@@ -5541,22 +5541,27 @@ impl JinraiApp {
                                 .xsmall(),
                         ),
                     )
-                    .child(
-                        Button::new("ws-browse-btn")
-                            .outline()
+                    .child({
+                        let btn = Button::new("ws-browse-btn")
                             .xsmall()
                             .icon(Icon::new(IconName::FolderOpen))
                             .label("Browse…")
-                            .tooltip("Open native OS folder picker dialog")
+                            .tooltip("Open native OS folder picker dialog to select a Workspace folder")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.browse_workspace_folder(window, cx);
-                            })),
-                    )
+                            }));
+                        if self.workspace_dir.is_none() {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
                     .child(
                         Button::new("ws-attach-btn")
-                            .primary()
+                            .outline()
                             .xsmall()
-                            .label("Attach")
+                            .icon(Icon::new(IconName::Check))
+                            .tooltip("Use the typed/pasted folder path as Workspace (or press Enter)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.attach_workspace_from_input(window, cx);
                             })),
