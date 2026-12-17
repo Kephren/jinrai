@@ -9,11 +9,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla,
-    ImageSource,
-    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
-    Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString, SharedUri, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, anchored,
+    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla, Image,
+    ImageFormat, ImageSource, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+    SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    WindowBounds, WindowOptions, anchored, img,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
     component::{
@@ -1162,6 +1162,7 @@ pub struct JinraiApp {
     help_modal: Option<HelpModalKind>,
 
     thumbs_dir: Option<PathBuf>,
+    brand_logo: Arc<Image>,
     cached_transcript_raw: String,
     doc_title: SharedString,
     doc_content: SharedString,
@@ -1484,6 +1485,10 @@ impl JinraiApp {
         let discovered_skills = discover_user_skills();
         let manual_skills = active.manual_skills.clone();
         let thumbs_dir = default_thumbs_cache_dir().ok();
+        let brand_logo = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/jinrai-64.png").to_vec(),
+        ));
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(
@@ -1895,6 +1900,7 @@ impl JinraiApp {
             manual_skills,
             help_modal: None,
             thumbs_dir,
+            brand_logo,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
             doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
@@ -7165,14 +7171,28 @@ impl JinraiApp {
                     }),
             )
             .child(
-                Button::new("brand-shortcuts")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(IconName::Zap))
-                    .label("jinr.ai")
+                div()
+                    .id("brand-shortcuts")
+                    .test_support()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_shortcuts_doc(window, cx);
-                    })),
+                    }))
+                    .child(img(self.brand_logo.clone()).w(px(20.)).h(px(20.)))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("jinr.ai"),
+                    ),
             )
     }
 

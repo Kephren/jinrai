@@ -1,15 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1a1b26"/>
-      <stop offset="100%" stop-color="#11121a"/>
+    
+    <linearGradient id="bolt-top-left" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38F6FF" />
+      <stop offset="100%" stop-color="#00C3FF" />
     </linearGradient>
-    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#7dcfff"/>
-      <stop offset="55%" stop-color="#7aa2f7"/>
-      <stop offset="100%" stop-color="#bb9af7"/>
+    <linearGradient id="bolt-top-right" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#0095FF" />
+    </linearGradient>
+    <linearGradient id="bolt-mid-left" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22F0FF" />
+      <stop offset="100%" stop-color="#00A6FF" />
+    </linearGradient>
+    <linearGradient id="bolt-right" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00D9FF" />
+      <stop offset="100%" stop-color="#007BFF" />
+    </linearGradient>
+    <linearGradient id="bolt-bottom-left" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00BFFF" />
+      <stop offset="100%" stop-color="#0080FF" />
+    </linearGradient>
+    <linearGradient id="bolt-bottom-right" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1FEFFF" />
+      <stop offset="100%" stop-color="#006CFF" />
     </linearGradient>
   </defs>
-  <rect x="12" y="12" width="232" height="232" rx="48" fill="url(#bg)" stroke="#3b4261" stroke-width="6"/>
-  <path d="M144 40L66 142h54l-14 74 84-108h-56l10-68z" fill="url(#bolt)"/>
+
+  
+  <g id="llama">
+    
+    <path d="
+      M 178 326
+      C 192 296, 206 266, 206 236
+      C 190 232, 174 228, 160 226
+      C 146 234, 126 238, 114 228
+      C 100 216, 98 190, 108 172
+      C 118 154, 146 144, 164 134
+      C 150 132, 148 122, 162 110
+      C 170 103, 176 98, 184 96
+      C 172 98, 168 88, 182 84
+      C 192 81, 204 82, 214 84
+      C 206 60, 204 34, 212 22
+      C 224 22, 238 40, 248 64
+      C 248 40, 250 20, 256 12
+      C 278 24, 300 54, 304 92
+      C 322 98, 338 110, 346 122
+      L 334 126
+      L 346 138
+      L 178 326 Z" fill="#FFFFFF" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" />
+
+    
+    <path d="M 262 32 C 276 44, 286 64, 286 84 C 280 90, 274 92, 268 88 C 262 72, 260 52, 262 32 Z" fill="#E4EBF2" />
+
+    
+    <path d="M 192 150 Q 214 148 234 144 C 232 156, 216 168, 200 162 C 194 160, 192 155, 192 150 Z" fill="#000000" />
+
+    
+    <ellipse cx="126" cy="182" rx="10" ry="5" transform="rotate(-22 126 182)" fill="#000000" />
+
+    
+    <path d="M 106 212 Q 126 220 148 206" fill="none" stroke="#000000" stroke-width="6.5" stroke-linecap="round" />
+  </g>
+
+  
+  <g id="lightning-bolt">
+    
+    
+    <polygon points="364,116 294,274 176,326" fill="url(#bolt-top-left)" />
+    
+    <polygon points="364,116 314,276 294,274" fill="url(#bolt-top-right)" />
+    
+    <polygon points="176,326 294,274 268,326" fill="url(#bolt-mid-left)" />
+    
+    <polygon points="294,274 406,276 268,326" fill="url(#bolt-right)" />
+    
+    <polygon points="268,326 294,352 214,496" fill="url(#bolt-bottom-left)" />
+    
+    <polygon points="406,276 214,496 294,352 268,326" fill="url(#bolt-bottom-right)" />
+
+    
+    <polygon points="176,326 276,282 294,274" fill="#63FAFF" opacity="0.55" />
+    <polygon points="364,116 300,262 294,274" fill="#7CFFFF" opacity="0.45" />
+
+    
+    <polygon points="364,116 314,276 406,276 214,496 268,326 176,326" fill="none" stroke="#000000" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" />
+  </g>
 </svg>
