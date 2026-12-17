@@ -9,11 +9,11 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla, Image,
-    ImageFormat, ImageSource, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
-    WindowBounds, WindowOptions, anchored, img,
+    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
+    HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, SharedString, SharedUri, StyledText, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, WindowBounds, WindowOptions, anchored, img,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
     component::{
@@ -54,7 +54,7 @@ use jinrai_core::{
     format_wikimedia_photos_markdown,
     list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
     lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
-    parse_image_prompt_update, parse_render_overrides,
+    parse_image_prompt_update, parse_render_overrides, parse_search_snippet,
     parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
     resolve_workspace_path, search_prompt_history, suggest_completions, token_at_cursor,
     unified_diff, write_workspace_file,
@@ -1060,6 +1060,7 @@ pub struct JinraiApp {
     global_search_all: bool,
     global_search_hits: Vec<SearchHit>,
     global_search_selected_idx: usize,
+    global_search_scroll: ScrollHandle,
 
     // Phase 3A/3B: Prompt History, live `/` slash menu, floating predictive, Spellcheck & Modal Vim
     prompt_history: Vec<String>,
@@ -1816,6 +1817,7 @@ impl JinraiApp {
             global_search_all: false,
             global_search_hits: Vec::new(),
             global_search_selected_idx: 0,
+            global_search_scroll: ScrollHandle::new(),
             prompt_history,
             history_cursor: None,
             history_saved_draft: String::new(),
@@ -4671,11 +4673,13 @@ impl JinraiApp {
     fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.global_search_open = !self.global_search_open;
         if self.global_search_open {
+            self.find_bar_open = false;
             self.active_picker = None;
             self.history_popup_open = false;
             self.predictive_popup_open = false;
             self.slash_matches.clear();
             self.global_search_selected_idx = 0;
+            self.global_search_scroll.scroll_to_item(0);
             self.global_search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
             self.recompute_global_search(cx);
@@ -4690,6 +4694,7 @@ impl JinraiApp {
         if q.is_empty() {
             self.global_search_hits.clear();
             self.global_search_selected_idx = 0;
+            self.global_search_scroll.scroll_to_item(0);
             cx.notify();
             return;
         }
@@ -4707,18 +4712,29 @@ impl JinraiApp {
                 if meta.to_lowercase().contains(&ql)
                     && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
                 {
+                    let mut parts = vec![
+                        format!("Model: {}", s.model),
+                        format!("API: {}", s.api_base),
+                    ];
+                    if let Some(ws) = s.workspace_dir.as_deref()
+                        && !ws.is_empty()
+                    {
+                        parts.push(format!("Workspace: {ws}"));
+                    }
                     hits.push(SearchHit {
                         session_id: s.id.clone(),
                         session_name: s.name.clone(),
                         turn_id: format!("meta-{}", s.id),
                         role: "settings".to_string(),
-                        snippet: format!("Model: {} • API: {}", s.model, s.api_base),
+                        model: s.model.clone(),
+                        snippet: parts.join("  •  "),
                     });
                 }
             }
         }
         self.global_search_hits = hits;
         self.global_search_selected_idx = 0;
+        self.global_search_scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -7971,7 +7987,14 @@ impl JinraiApp {
                     .tooltip("Search across all sessions (Ctrl+Shift+F)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         let cur = this.find_input.read(cx).value().to_string();
+                        this.find_bar_open = false;
+                        this.active_picker = None;
+                        this.history_popup_open = false;
+                        this.predictive_popup_open = false;
+                        this.slash_matches.clear();
                         this.global_search_open = true;
+                        this.global_search_selected_idx = 0;
+                        this.global_search_scroll.scroll_to_item(0);
                         this.global_search_input.update(cx, |inp, cx| {
                             if !cur.trim().is_empty() {
                                 inp.set_value(cur, window, cx);
@@ -7995,6 +8018,7 @@ impl JinraiApp {
 
     fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let query_str = self.global_search_input.read(cx).value().trim().to_string();
         let all_btn = Button::new("global-search-all")
             .xsmall()
             .label("All")
@@ -8009,56 +8033,117 @@ impl JinraiApp {
             all_btn.ghost()
         };
 
-        let mut results_col = div().flex().flex_col().gap_1().max_h(px(220.));
+        let mut results_col = div()
+            .id("global-search-results")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .w_full()
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .track_scroll(&self.global_search_scroll)
+            .pr_3();
+
         if self.global_search_hits.is_empty() {
-            let q = self.global_search_input.read(cx).value();
-            let msg = if q.trim().is_empty() {
+            let msg = if query_str.is_empty() {
                 "Type to search across every session with SQLite FTS5…"
             } else {
                 "No matches across sessions"
             };
             results_col = results_col.child(
                 div()
-                    .px_2()
-                    .py_2()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(msg),
             );
         } else {
-            for (idx, hit) in self.global_search_hits.iter().take(12).enumerate() {
+            let match_highlight = HighlightStyle {
+                color: Some(theme.foreground),
+                font_weight: Some(FontWeight::BOLD),
+                background_color: Some(theme.warning.opacity(0.28)),
+                ..Default::default()
+            };
+            for (idx, hit) in self.global_search_hits.iter().enumerate() {
                 let selected = idx == self.global_search_selected_idx;
+                let is_current_session = hit.session_id == self.active_session_id;
                 let row_bg = if selected {
-                    theme.primary
+                    theme.primary.opacity(0.14)
                 } else {
                     theme.background
                 };
-                let text_fg = if selected {
-                    theme.primary_foreground
+                let row_border = if selected {
+                    theme.primary
                 } else {
-                    theme.foreground
+                    theme.border.opacity(0.65)
                 };
-                let label = format!("[{}] ({}) {}", hit.session_name, hit.role, hit.snippet);
+                let (role_label, role_bg, role_fg) = match hit.role.as_str() {
+                    "user" => (
+                        "prompt".to_string(),
+                        theme.muted,
+                        theme.muted_foreground,
+                    ),
+                    "assistant" => (
+                        if !hit.model.trim().is_empty() {
+                            hit.model.clone()
+                        } else {
+                            "reply".to_string()
+                        },
+                        theme.primary.opacity(0.16),
+                        theme.primary,
+                    ),
+                    "settings" => (
+                        "settings".to_string(),
+                        theme.warning.opacity(0.18),
+                        theme.warning,
+                    ),
+                    other => (
+                        other.to_string(),
+                        theme.muted,
+                        theme.muted_foreground,
+                    ),
+                };
+
+                let (clean_snippet, match_ranges) =
+                    parse_search_snippet(&hit.snippet, &query_str);
+                let display_snippet = if clean_snippet.is_empty() {
+                    "(empty message)".to_string()
+                } else {
+                    clean_snippet
+                };
+                let styled_snippet = StyledText::new(display_snippet).with_highlights(
+                    match_ranges
+                        .into_iter()
+                        .map(|r| (r, match_highlight))
+                        .collect::<Vec<_>>(),
+                );
+
                 results_col = results_col.child(
                     div()
                         .id(SharedString::from(format!("gsearch-hit-{idx}")))
                         .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(row_border)
                         .bg(row_bg)
                         .hover(|s| {
                             if selected {
                                 s
                             } else {
-                                s.bg(theme.list_hover)
+                                s.bg(theme.list_hover).border_color(theme.border)
                             }
                         })
                         .cursor_pointer()
-                        .text_xs()
-                        .truncate()
-                        .text_color(text_fg)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
@@ -8066,17 +8151,86 @@ impl JinraiApp {
                                 cx.stop_propagation();
                             }),
                         )
-                        .child(label),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(hit.session_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(role_bg)
+                                                .text_xs()
+                                                .text_color(role_fg)
+                                                .child(role_label),
+                                        )
+                                        .when(is_current_session, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("current"),
+                                            )
+                                        }),
+                                )
+                                .when(selected, |el| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child("Enter ↵"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .line_height(px(17.))
+                                .text_color(theme.muted_foreground)
+                                .child(styled_snippet),
+                        ),
                 );
             }
         }
+
+        let hits_count = self.global_search_hits.len();
+        let count_label = if hits_count == 1 {
+            "1 match • ↑↓ Enter/Tab Esc".to_string()
+        } else {
+            format!("{hits_count} matches • ↑↓ Enter/Tab Esc")
+        };
 
         div()
             .id("jinrai-global-search")
             .test_support()
             .w_full()
+            .flex_shrink_0()
             .p_3()
-            .gap_2()
+            .gap_2p5()
             .flex()
             .flex_col()
             .bg(theme.title_bar)
@@ -8099,12 +8253,10 @@ impl JinraiApp {
                     .child(all_btn)
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} hits • ↑↓ Enter/Tab Esc",
-                                self.global_search_hits.len()
-                            )),
+                            .child(count_label),
                     )
                     .child(
                         Button::new("global-search-close")
@@ -8118,7 +8270,19 @@ impl JinraiApp {
                             })),
                     ),
             )
-            .child(results_col)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(theme.border.opacity(0.6)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(results_col)
+                    .child(Scrollbar::vertical(&self.global_search_scroll)),
+            )
     }
 
     /// Sessions sidebar matching ollama-gui: session list on top, 2x3 icon toolbar anchored at the BOTTOM
@@ -11447,9 +11611,11 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 } else if this.global_search_open {
                     if !this.global_search_hits.is_empty() {
-                        let vis = this.global_search_hits.len().min(12);
+                        let len = this.global_search_hits.len();
                         this.global_search_selected_idx =
-                            (this.global_search_selected_idx + 1) % vis;
+                            (this.global_search_selected_idx + 1) % len;
+                        this.global_search_scroll
+                            .scroll_to_item(this.global_search_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
@@ -11465,9 +11631,11 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 } else if this.global_search_open {
                     if !this.global_search_hits.is_empty() {
-                        let vis = this.global_search_hits.len().min(12);
+                        let len = this.global_search_hits.len();
                         this.global_search_selected_idx =
-                            (this.global_search_selected_idx + vis - 1) % vis;
+                            (this.global_search_selected_idx + len - 1) % len;
+                        this.global_search_scroll
+                            .scroll_to_item(this.global_search_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
@@ -14897,6 +15065,128 @@ mod tests {
             assert!(app.session_sort_asc);
             assert_eq!(app.sessions[0].name, "Alpha");
         });
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gsearch-layout-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Storm Lab", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let s2 = store
+            .create_session("Cloud Notes", DEFAULT_OLLAMA_URL, "qwen3:latest")
+            .unwrap();
+        // Seed 15 multi-line turns across both sessions matching "zephyr"
+        for i in 0..15 {
+            let sid = if i % 2 == 0 { &s1.id } else { &s2.id };
+            let role = if i % 3 == 0 { "user" } else { "assistant" };
+            let model = if role == "assistant" { "gemma4:latest" } else { "" };
+            store
+                .append_turn(
+                    sid,
+                    role,
+                    &format!("Entry #{i}\n\nMulti-line markdown heading\nThe zephyr wind sweeps across ridge {i} cleanly."),
+                    "",
+                    model,
+                )
+                .unwrap();
+        }
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        // Open Find bar first, then switch via "All Sessions" — must close Find bar cleanly
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-f", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).find_bar_open);
+            window.click("find-open-global", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).find_bar_open);
+            assert!(app_entity.read(cx).global_search_open);
+            app_entity.update(cx, |app, cx| {
+                app.global_search_input
+                    .update(cx, |inp, cx| inp.set_value("zephyr", window, cx));
+                app.recompute_global_search(cx);
+            });
+            window.render_frame(cx);
+
+            assert_eq!(app_entity.read(cx).global_search_hits.len(), 15);
+
+            // Results container must clamp to <= 345px and scroll instead of squashing cards
+            let list_bounds = window.find("global-search-results").bounds();
+            let list_h: f32 = list_bounds.size.height.into();
+            assert!(
+                list_h <= 345.0 && list_h >= 200.0,
+                "Expected scrollable list clamped near 340px, got {list_h}px"
+            );
+
+            // Adjacent hit cards must each have generous height (>= 44px) and NEVER overlap!
+            let b0 = window.find("gsearch-hit-0").bounds();
+            let b1 = window.find("gsearch-hit-1").bounds();
+            let b2 = window.find("gsearch-hit-2").bounds();
+            let h0: f32 = b0.size.height.into();
+            let h1: f32 = b1.size.height.into();
+            let y0: f32 = b0.origin.y.into();
+            let y1: f32 = b1.origin.y.into();
+            let y2: f32 = b2.origin.y.into();
+            assert!(
+                h0 >= 44.0 && h1 >= 44.0,
+                "Search result cards must not be squashed: h0={h0}, h1={h1}"
+            );
+            assert!(
+                y1 >= y0 + h0 + 4.0,
+                "Hit 1 must sit cleanly below Hit 0 with gap (y0={y0}, h0={h0}, y1={y1})"
+            );
+            assert!(
+                y2 >= y1 + h1 + 4.0,
+                "Hit 2 must sit cleanly below Hit 1 with gap (y1={y1}, h1={h1}, y2={y2})"
+            );
+
+            // Arrow navigation can traverse past the old 12-item limit to hit 14
+            for _ in 0..14 {
+                window.press("down", cx);
+            }
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).global_search_selected_idx, 14);
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -48,7 +48,7 @@ pub use skills::{
     discover_skills_in_dirs, discover_user_skills, parse_skill_file,
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
-pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
+pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord, parse_search_snippet};
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
 };

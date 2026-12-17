@@ -54,7 +54,109 @@ pub struct SearchHit {
     pub session_name: String,
     pub turn_id: String,
     pub role: String,
+    pub model: String,
     pub snippet: String,
+}
+
+/// Sentinel characters emitted by `search_global`'s SQLite FTS5 `snippet()`.
+pub const SEARCH_MATCH_START: char = '\u{0001}';
+pub const SEARCH_MATCH_END: char = '\u{0002}';
+
+/// Clean an FTS5 snippet (or metadata string) into a single readable line with
+/// collapsed whitespace (no raw newlines/tabs) and exact UTF-8 byte ranges for
+/// matched terms.
+pub fn parse_search_snippet(
+    raw: &str,
+    fallback_query: &str,
+) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = String::with_capacity(raw.len());
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut in_match = false;
+    let mut match_start = 0usize;
+    let mut prev_ws = true; // trims leading whitespace automatically
+
+    for ch in raw.chars() {
+        if ch == SEARCH_MATCH_START {
+            if !in_match {
+                in_match = true;
+                match_start = out.len();
+            }
+            continue;
+        }
+        if ch == SEARCH_MATCH_END {
+            if in_match {
+                in_match = false;
+                let end = out.trim_end().len();
+                if end > match_start {
+                    ranges.push(match_start..end);
+                }
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    if in_match {
+        let end = out.trim_end().len();
+        if end > match_start {
+            ranges.push(match_start..end);
+        }
+    }
+    // Trim trailing space
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    let final_len = out.len();
+    for r in &mut ranges {
+        if r.end > final_len {
+            r.end = final_len;
+        }
+    }
+    ranges.retain(|r| r.start < r.end && out.is_char_boundary(r.start) && out.is_char_boundary(r.end));
+
+    // Fallback case-insensitive highlighting (e.g. for metadata/settings hits)
+    if ranges.is_empty() && !fallback_query.trim().is_empty() {
+        let lower_out = out.to_lowercase();
+        if lower_out.len() == out.len() {
+            for tok in fallback_query.split_whitespace() {
+                let needle = tok.to_lowercase();
+                if needle.is_empty() {
+                    continue;
+                }
+                let mut offset = 0usize;
+                while let Some(pos) = lower_out[offset..].find(&needle) {
+                    let s = offset + pos;
+                    let e = s + needle.len();
+                    if out.is_char_boundary(s) && out.is_char_boundary(e) {
+                        ranges.push(s..e);
+                    }
+                    offset = e;
+                }
+            }
+            ranges.sort_by_key(|r| (r.start, r.end));
+            // Merge overlapping ranges
+            let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+            for r in ranges {
+                if let Some(last) = merged.last_mut()
+                    && r.start <= last.end
+                {
+                    last.end = last.end.max(r.end);
+                    continue;
+                }
+                merged.push(r);
+            }
+            ranges = merged;
+        }
+    }
+
+    (out, ranges)
 }
 
 pub struct JinraiStore {
@@ -943,8 +1045,8 @@ impl JinraiStore {
             .collect::<Vec<_>>()
             .join(" ");
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.name, t.id, t.role,
-                    snippet(turns_fts, 2, '[', ']', '…', 14)
+            "SELECT s.id, s.name, t.id, t.role, t.model,
+                    snippet(turns_fts, -1, char(1), char(2), '…', 20)
              FROM turns_fts
              JOIN turns t ON t.id = turns_fts.turn_id
              JOIN sessions s ON s.id = turns_fts.session_id
@@ -958,7 +1060,8 @@ impl JinraiStore {
                 session_name: r.get(1)?,
                 turn_id: r.get(2)?,
                 role: r.get(3)?,
-                snippet: r.get(4)?,
+                model: r.get(4)?,
+                snippet: r.get(5)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1152,5 +1255,47 @@ mod tests {
         assert_eq!(rdup.prompt_height, Some(290.0));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_search_snippet_collapses_newlines_and_extracts_highlights() {
+        let dir = TempDir::new().unwrap();
+        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
+        let s = store
+            .create_session("Notes", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(
+                &s.id,
+                "assistant",
+                "Line one\n\n### Heading\nThe thunderbolt   engine\trocks!",
+                "Internal thought about quartz crystals",
+                "gemma4:latest",
+            )
+            .unwrap();
+
+        // Content match: newlines & tabs collapsed, sentinel highlights extracted cleanly
+        let hits = store.search_global("thunderbolt", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].model, "gemma4:latest");
+        let (clean, ranges) = parse_search_snippet(&hits[0].snippet, "thunderbolt");
+        assert!(!clean.contains('\n'), "snippet must not contain newlines: {clean:?}");
+        assert!(!clean.contains('\t'), "snippet must not contain tabs: {clean:?}");
+        assert!(!clean.contains(SEARCH_MATCH_START));
+        assert!(!clean.contains(SEARCH_MATCH_END));
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&clean[ranges[0].clone()].to_lowercase(), "thunderbolt");
+
+        // Thinking-column match also returns snippet from thinking column (column -1)
+        let think_hits = store.search_global("quartz", 10).unwrap();
+        assert_eq!(think_hits.len(), 1);
+        let (t_clean, t_ranges) = parse_search_snippet(&think_hits[0].snippet, "quartz");
+        assert_eq!(t_ranges.len(), 1);
+        assert_eq!(&t_clean[t_ranges[0].clone()].to_lowercase(), "quartz");
+
+        // Metadata fallback highlighting (no sentinels)
+        let (m_clean, m_ranges) = parse_search_snippet("Model: gemma4:latest  •  API: http://localhost:11434", "gemma4");
+        assert_eq!(m_ranges.len(), 1);
+        assert_eq!(&m_clean[m_ranges[0].clone()], "gemma4");
     }
 }
