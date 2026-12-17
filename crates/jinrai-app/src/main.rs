@@ -6919,7 +6919,7 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_comfy_modal(cx);
                             }));
-                        if self.diffusion_enabled {
+                        if self.comfy_modal_open {
                             btn.primary()
                         } else {
                             btn.outline()
