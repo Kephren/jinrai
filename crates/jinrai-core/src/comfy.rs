@@ -308,7 +308,10 @@ pub fn list_comfy_workflows(dir: &Path) -> Vec<ComfyWorkflowSummary> {
     out
 }
 
-pub fn resolve_comfy_workflow(
+/// Strict workflow lookup (exact filename, exact stem, or exact alphanumeric-normalized stem).
+/// Used when scanning arbitrary natural-language prompts so common English words like `"a"`,
+/// `"it"`, or `"quality"` never accidentally hijack the user's selected ComfyUI workflow.
+pub fn resolve_comfy_workflow_exact(
     workflows: &[ComfyWorkflowSummary],
     name_or_file: &str,
 ) -> Option<ComfyWorkflowSummary> {
@@ -317,14 +320,7 @@ pub fn resolve_comfy_workflow(
     }
     let req = name_or_file.trim();
     if req.is_empty() {
-        // Prefer a fast turbo workflow by default if present, else first alphabetically
-        if let Some(turbo) = workflows
-            .iter()
-            .find(|w| w.stem.to_lowercase().contains("turbo"))
-        {
-            return Some(turbo.clone());
-        }
-        return Some(workflows[0].clone());
+        return None;
     }
     let req_low = req.to_lowercase();
     let req_stem = req_low.strip_suffix(".json").unwrap_or(&req_low);
@@ -343,13 +339,49 @@ pub fn resolve_comfy_workflow(
             .collect()
     };
     let norm_req = norm(req_stem);
-    if !norm_req.is_empty() {
-        if let Some(w) = workflows.iter().find(|w| norm(&w.stem) == norm_req) {
-            return Some(w.clone());
+    if !norm_req.is_empty()
+        && let Some(w) = workflows.iter().find(|w| norm(&w.stem) == norm_req)
+    {
+        return Some(w.clone());
+    }
+    None
+}
+
+pub fn resolve_comfy_workflow(
+    workflows: &[ComfyWorkflowSummary],
+    name_or_file: &str,
+) -> Option<ComfyWorkflowSummary> {
+    if workflows.is_empty() {
+        return None;
+    }
+    let req = name_or_file.trim();
+    if req.is_empty() {
+        // Prefer a fast turbo workflow by default if present, else first alphabetically
+        if let Some(turbo) = workflows
+            .iter()
+            .find(|w| w.stem.to_lowercase().contains("turbo"))
+        {
+            return Some(turbo.clone());
         }
-        if let Some(w) = workflows.iter().find(|w| norm(&w.stem).contains(&norm_req)) {
-            return Some(w.clone());
-        }
+        return Some(workflows[0].clone());
+    }
+    if let Some(exact) = resolve_comfy_workflow_exact(workflows, req) {
+        return Some(exact);
+    }
+
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let req_low = req.to_lowercase();
+    let req_stem = req_low.strip_suffix(".json").unwrap_or(&req_low);
+    let norm_req = norm(req_stem);
+    if norm_req.len() >= 3
+        && let Some(w) = workflows.iter().find(|w| norm(&w.stem).contains(&norm_req))
+    {
+        return Some(w.clone());
     }
     None
 }
@@ -950,7 +982,18 @@ pub fn parse_render_overrides(
             out.aspect_ratio = Some(low);
             continue;
         }
-        if let Some(wf) = resolve_comfy_workflow(workflows, &low) {
+        if let Some(explicit_wf) = low
+            .strip_prefix("workflow=")
+            .or_else(|| low.strip_prefix("workflow:"))
+            .or_else(|| low.strip_prefix("wf="))
+            .or_else(|| low.strip_prefix("wf:"))
+            && let Some(wf) = resolve_comfy_workflow(workflows, explicit_wf)
+        {
+            out.workflow = Some(wf.stem);
+            continue;
+        }
+        let clean_wf_tok = low.trim_matches(|c: char| matches!(c, ',' | '.' | '!' | '?' | ';' | ':' | '(' | ')' | '"' | '\'' | '`'));
+        if let Some(wf) = resolve_comfy_workflow_exact(workflows, clean_wf_tok) {
             out.workflow = Some(wf.stem);
             continue;
         }
@@ -1901,6 +1944,19 @@ mod tests {
         assert_eq!(parsed.seed, Some(777));
         assert_eq!(parsed.workflow.as_deref(), Some("moss-quality"));
         assert_eq!(parsed.leftover_text, "softer lighting");
+
+        // Common English words like "a", "it", "quality", "moss" MUST NOT hijack the selected workflow!
+        let natural = parse_render_overrides(
+            "Draw me a cat in a forest with high quality lighting and moss on it",
+            &workflows,
+        );
+        assert_eq!(
+            natural.workflow, None,
+            "natural prompt words must never override selected workflow: {natural:?}"
+        );
+        // Explicit workflow= prefix still allows partial match
+        let explicit = parse_render_overrides("workflow=turbo", &workflows);
+        assert_eq!(explicit.workflow.as_deref(), Some("moss-turbo"));
     }
 
     #[test]
