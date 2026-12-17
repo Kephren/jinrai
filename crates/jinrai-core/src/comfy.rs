@@ -1083,6 +1083,59 @@ pub fn build_prompt_draft_system_prompt() -> &'static str {
      Craft or refine the user's image generation prompt and present the final ready-to-render caption inside a single fenced ```prompt code block."
 }
 
+/// Detects natural-language image generation requests when Diffusion is ON
+/// (e.g. "Draw me a tree in a lake", "render a cyberpunk alley 2mp 16:9"),
+/// while skipping prompt-drafting discussions, meta questions, and real-photo lookups.
+pub fn detect_natural_render_intent(prompt: &str) -> bool {
+    static TRIGGER_RE: OnceLock<Regex> = OnceLock::new();
+    static DRAFTING_RE: OnceLock<Regex> = OnceLock::new();
+    static EXPLICIT_ACTION_RE: OnceLock<Regex> = OnceLock::new();
+    static META_Q_RE: OnceLock<Regex> = OnceLock::new();
+    static LOOKUP_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trigger_re = TRIGGER_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|photo|photos|art|variation|variations|it|this|that)|create\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|art|illustration)|make\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|it\s+bigger|that\s+bigger)|send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?|try\s+(?:it|this|that)\s+in\s+comfy(?:ui)?|same\s+seed|\d+(?:\.\d+)?\s*mp)\b",
+        )
+        .unwrap()
+    });
+    let drafting_re = DRAFTING_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:write|draft|craft|refine|tweak|adjust|improve|discuss|brainstorm|articulate|rewrite|edit)\b.{0,40}\bprompt\b",
+        )
+        .unwrap()
+    });
+    let explicit_re = EXPLICIT_ACTION_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:and\s+(?:render|draw|generate)|then\s+(?:render|draw|generate)|send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?)\b",
+        )
+        .unwrap()
+    });
+    let meta_re = META_Q_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:why|how|what|when|where|can\s+you\s+explain|explain|tell\s+me\s+about)\b",
+        )
+        .unwrap()
+    });
+    let lookup_re = LOOKUP_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:look\s+up|lookup|real\s+(?:photo|picture)|wikipedia|wikimedia|what\s+(?:does|do|did)\b.{1,50}\blook\s+like)\b",
+        )
+        .unwrap()
+    });
+
+    if !trigger_re.is_match(prompt) {
+        return false;
+    }
+    if meta_re.is_match(prompt) || lookup_re.is_match(prompt) {
+        return false;
+    }
+    if drafting_re.is_match(prompt) && !explicit_re.is_match(prompt) {
+        return false;
+    }
+    true
+}
+
 pub fn format_rendered_images_markdown(images: &[RenderedImage], prompt: &str) -> String {
     let mut out = String::new();
     for (idx, img) in images.iter().enumerate() {
@@ -1220,7 +1273,15 @@ pub struct ComfyClient {
 
 impl ComfyClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
-        let base = base_url.into().trim().trim_end_matches('/').to_string();
+        let raw = base_url.into();
+        let trimmed = raw.trim().trim_end_matches('/');
+        let base = if trimmed.is_empty() {
+            return Err(anyhow!("ComfyUI URL cannot be empty"));
+        } else if !trimmed.contains("://") {
+            format!("http://{trimmed}")
+        } else {
+            trimmed.to_string()
+        };
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(anyhow!("ComfyUI URL must start with http:// or https://"));
         }
@@ -1808,5 +1869,15 @@ mod tests {
             extract_latest_prompt_card(&turns).as_deref(),
             Some("Neon rainy Kyoto alley at midnight")
         );
+    }
+
+    #[test]
+    fn detects_natural_render_intent_without_clashing_with_prompt_drafting() {
+        assert!(detect_natural_render_intent("Draw me a tree in a lake"));
+        assert!(detect_natural_render_intent("render an image of a fox 2mp 16:9"));
+        assert!(detect_natural_render_intent("Create a picture of a lighthouse"));
+        assert!(!detect_natural_render_intent("Help me refine this image prompt for MOSS"));
+        assert!(!detect_natural_render_intent("Explain how diffusion samplers work"));
+        assert!(!detect_natural_render_intent("Look up a real photo of a snow leopard"));
     }
 }

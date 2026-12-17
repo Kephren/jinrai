@@ -110,6 +110,12 @@ pub struct ComfyUiConfig {
     pub thumb_px: u32,
     pub batch_count: u8,
     pub max_mp: f32,
+    pub megapixels: Option<f32>,
+    pub aspect_ratio: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f32>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
 }
 
 impl Default for ComfyUiConfig {
@@ -120,7 +126,13 @@ impl Default for ComfyUiConfig {
             output_dir: "~/Pictures/jinrai".to_string(),
             thumb_px: 320,
             batch_count: 1,
-            max_mp: 4.0,
+            max_mp: 3.0,
+            megapixels: None,
+            aspect_ratio: None,
+            steps: None,
+            cfg: None,
+            sampler_name: None,
+            scheduler: None,
         }
     }
 }

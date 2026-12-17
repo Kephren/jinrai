@@ -10,17 +10,19 @@ use std::time::Duration;
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, KeyDownEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render,
-    SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
-    WindowBounds, WindowOptions,
+    ScrollHandle, SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity,
+    Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{
-            CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope,
-            SpellChecker, Textarea, TextareaState,
+            CompletionProvider, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
+            IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Rope, SpellChecker,
+            Textarea, TextareaState,
         },
+        scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
         text::{TextView, TextViewState},
@@ -30,20 +32,21 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, ChatOptions, ComfyClient, ComfyPatchOptions, ComfyServerInfo,
-    ComfyWorkflowSummary, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
-    JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
-    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec,
-    StreamDelta, TurnRecord, VimEffect, VimEngine,
-    VimExAction, VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode,
-    auto_feature_skills, build_compaction_messages, build_draw_system_prompt,
-    build_effective_skill_system_message, build_prompt_draft_system_prompt,
-    build_workspace_system_prompt, compute_ghost_suggestion, create_empty_workspace_file,
-    default_comfy_workflows_dir, default_thumbs_cache_dir, detect_workspace_write_intent,
-    discover_user_skills, ensure_thumbnail, expand_tilde_path, extract_file_proposal,
-    extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
-    extract_session_vocab, filter_slash_commands, format_rendered_images_markdown,
-    format_web_search_context_for_llm, format_wikimedia_photos_markdown,
+    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ChatMessage,
+    ChatOptions, ComfyClient, ComfyPatchOptions, ComfyServerInfo, ComfyWorkflowSummary,
+    CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, OllamaClient,
+    OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProposedFileWrite,
+    RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta,
+    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
+    WorkspaceFileEntry, WorkspaceMode, auto_feature_skills, build_compaction_messages,
+    build_draw_system_prompt, build_effective_skill_system_message,
+    build_prompt_draft_system_prompt, build_workspace_system_prompt, compute_ghost_suggestion,
+    create_empty_workspace_file, default_comfy_workflows_dir, default_thumbs_cache_dir,
+    detect_natural_render_intent, detect_workspace_write_intent, discover_user_skills,
+    ensure_thumbnail, expand_tilde_path, extract_file_proposal, extract_latest_prompt_card,
+    extract_local_file_paths, extract_prompt_cards, extract_session_vocab, filter_slash_commands,
+    format_rendered_images_markdown, format_web_search_context_for_llm,
+    format_wikimedia_photos_markdown,
     list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
     lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides,
     parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
@@ -836,6 +839,7 @@ pub struct JinraiApp {
     editing_turn: Option<(String, i64, usize)>,
     in_place_streaming_turn_id: Option<String>,
     pending_delete_turn: Option<(String, usize, String)>,
+    pending_delete_session: Option<(String, String, usize)>,
     edit_saved_draft: String,
     last_cleared_prompt: String,
     thinking_overrides: HashMap<String, bool>,
@@ -895,6 +899,7 @@ pub struct JinraiApp {
     active_resize: Option<(ResizeKind, Point<Pixels>, f32)>,
 
     // Persistent background-parsed Markdown + rope-backed Raw states (strictly lazy!)
+    results_scroll: ScrollHandle,
     results_md_images: Entity<TextViewState>,
     results_md_links: Entity<TextViewState>,
     results_raw_state: Entity<TextareaState>,
@@ -933,7 +938,16 @@ pub struct JinraiApp {
     comfy_conn_status: SharedString,
     comfy_url_input: Entity<InputState>,
     comfy_out_input: Entity<InputState>,
+    comfy_max_mp_input: Entity<InputState>,
     comfy_wf_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_mp_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_ar_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_batch_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_thumb_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_steps_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_cfg_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_sampler_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_scheduler_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_wf_select_dirty: bool,
 
     // Phase 6: Bundled & User Skills Manager (Alt+K) + Floating Help Modals (Ctrl+/, Vim ?)
@@ -1047,6 +1061,181 @@ impl JinraiApp {
             InputState::new(window, cx)
                 .placeholder("~/Pictures/jinrai")
                 .default_value(init_comfy_out)
+        });
+        let init_max_mp = format!("{:.1}", config.comfyui.max_mp);
+        let comfy_max_mp_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("3.0")
+                .default_value(init_max_mp)
+        });
+        let mp_items: Vec<SharedString> = [
+            AUTO_SYMBOL,
+            "0.5",
+            "0.75",
+            "1.0",
+            "1.25",
+            "1.5",
+            "2.0",
+            "2.5",
+            "3.0",
+            "4.0",
+        ]
+        .iter()
+        .map(|s| SharedString::from(*s))
+        .collect();
+        let mp_idx = config
+            .comfyui
+            .megapixels
+            .and_then(|v| {
+                mp_items
+                    .iter()
+                    .position(|s| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+            })
+            .unwrap_or(0);
+        let comfy_mp_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(mp_items), Some(IndexPath::new(mp_idx)), window, cx)
+        });
+        let mut ar_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        ar_items.extend(
+            COMFY_DEFAULT_ASPECT_RATIOS
+                .iter()
+                .map(|s| SharedString::from(*s)),
+        );
+        let ar_idx = config
+            .comfyui
+            .aspect_ratio
+            .as_deref()
+            .and_then(|cur| ar_items.iter().position(|s| s.as_ref() == cur))
+            .unwrap_or(0);
+        let comfy_ar_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(ar_items), Some(IndexPath::new(ar_idx)), window, cx)
+                .searchable(true)
+        });
+        let batch_items: Vec<SharedString> = ["1", "2", "3", "4"]
+            .iter()
+            .map(|s| SharedString::from(*s))
+            .collect();
+        let batch_idx = (config.comfyui.batch_count.clamp(1, 4) - 1) as usize;
+        let comfy_batch_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(batch_items),
+                Some(IndexPath::new(batch_idx)),
+                window,
+                cx,
+            )
+        });
+        let thumb_items: Vec<SharedString> = ["224", "320", "400", "512", "640", "768"]
+            .iter()
+            .map(|s| SharedString::from(*s))
+            .collect();
+        let thumb_idx = thumb_items
+            .iter()
+            .position(|s| s.parse::<u32>().ok() == Some(config.comfyui.thumb_px))
+            .unwrap_or(1);
+        let comfy_thumb_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(thumb_items),
+                Some(IndexPath::new(thumb_idx)),
+                window,
+                cx,
+            )
+        });
+        let steps_items: Vec<SharedString> = [
+            AUTO_SYMBOL,
+            "4",
+            "6",
+            "8",
+            "12",
+            "16",
+            "20",
+            "25",
+            "30",
+            "40",
+        ]
+        .iter()
+        .map(|s| SharedString::from(*s))
+        .collect();
+        let steps_idx = config
+            .comfyui
+            .steps
+            .and_then(|v| steps_items.iter().position(|s| s.parse::<u32>().ok() == Some(v)))
+            .unwrap_or(0);
+        let comfy_steps_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(steps_items),
+                Some(IndexPath::new(steps_idx)),
+                window,
+                cx,
+            )
+        });
+        let cfg_items: Vec<SharedString> = [
+            AUTO_SYMBOL,
+            "1.0",
+            "1.5",
+            "2.0",
+            "2.5",
+            "3.0",
+            "4.0",
+            "5.0",
+            "7.0",
+        ]
+        .iter()
+        .map(|s| SharedString::from(*s))
+        .collect();
+        let cfg_idx = config
+            .comfyui
+            .cfg
+            .and_then(|v| {
+                cfg_items
+                    .iter()
+                    .position(|s| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+            })
+            .unwrap_or(0);
+        let comfy_cfg_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(cfg_items),
+                Some(IndexPath::new(cfg_idx)),
+                window,
+                cx,
+            )
+        });
+        let mut sampler_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        sampler_items.extend(COMFY_DEFAULT_SAMPLERS.iter().map(|s| SharedString::from(*s)));
+        let sampler_idx = config
+            .comfyui
+            .sampler_name
+            .as_deref()
+            .and_then(|cur| sampler_items.iter().position(|s| s.as_ref() == cur))
+            .unwrap_or(0);
+        let comfy_sampler_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(sampler_items),
+                Some(IndexPath::new(sampler_idx)),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let mut sched_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        sched_items.extend(
+            COMFY_DEFAULT_SCHEDULERS
+                .iter()
+                .map(|s| SharedString::from(*s)),
+        );
+        let sched_idx = config
+            .comfyui
+            .scheduler
+            .as_deref()
+            .and_then(|cur| sched_items.iter().position(|s| s.as_ref() == cur))
+            .unwrap_or(0);
+        let comfy_scheduler_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(sched_items),
+                Some(IndexPath::new(sched_idx)),
+                window,
+                cx,
+            )
+            .searchable(true)
         });
         let workspace_dir = active
             .workspace_dir
@@ -1261,6 +1450,148 @@ impl JinraiApp {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &comfy_url_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    let url = this.comfy_url_input.read(cx).value().trim().to_string();
+                    if !url.is_empty() {
+                        this.config.comfyui.url = url;
+                        if matches!(ev, InputEvent::PressEnter { .. }) {
+                            this.persist_config();
+                            this.test_comfy_connection(window, cx);
+                        }
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_max_mp_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. })
+                    && let Ok(val) = this.comfy_max_mp_input.read(cx).value().trim().parse::<f32>()
+                {
+                    this.config.comfyui.max_mp = val.clamp(0.5, 16.0);
+                    this.persist_config();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_mp_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.megapixels = if s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_ar_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.aspect_ratio = if s.is_empty() || s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_batch_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev
+                    && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
+                {
+                    this.config.comfyui.batch_count = n.clamp(1, 4);
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_thumb_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev
+                    && let Ok(px_v) = chosen.as_ref().trim().parse::<u32>()
+                {
+                    this.config.comfyui.thumb_px = px_v.clamp(120, 1200);
+                    this.persist_config();
+                    this.sync_results_views(None, cx);
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_steps_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.steps = if s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        s.parse::<u32>().ok()
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_cfg_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.cfg = if s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        s.parse::<f32>().ok()
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_sampler_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.sampler_name = if s.is_empty() || s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_scheduler_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.scheduler = if s.is_empty() || s == AUTO_SYMBOL {
+                        None
+                    } else {
+                        Some(s.to_string())
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
         subs.push(cx.subscribe(
             &prompt_input,
             |this, _, ev: &InputEvent, cx| {
@@ -1401,6 +1732,7 @@ impl JinraiApp {
             editing_turn: None,
             in_place_streaming_turn_id: None,
             pending_delete_turn: None,
+            pending_delete_session: None,
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
             thinking_overrides: HashMap::new(),
@@ -1447,6 +1779,7 @@ impl JinraiApp {
             prompt_input,
             predictive_snapshot,
             active_resize: None,
+            results_scroll: ScrollHandle::new(),
             results_md_images,
             results_md_links,
             results_raw_state,
@@ -1479,7 +1812,16 @@ impl JinraiApp {
             comfy_conn_status: SharedString::default(),
             comfy_url_input,
             comfy_out_input,
+            comfy_max_mp_input,
             comfy_wf_select,
+            comfy_mp_select,
+            comfy_ar_select,
+            comfy_batch_select,
+            comfy_thumb_select,
+            comfy_steps_select,
+            comfy_cfg_select,
+            comfy_sampler_select,
+            comfy_scheduler_select,
             comfy_wf_select_dirty: false,
             skills_modal_open: false,
             discovered_skills,
@@ -1498,6 +1840,7 @@ impl JinraiApp {
         }
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
+        app.results_scroll.scroll_to_bottom();
         if auto_fetch_models {
             app.refresh_models(cx);
             app.refresh_gpu_telemetry(cx);
@@ -2011,6 +2354,17 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn request_delete_last_entry(&mut self, cx: &mut Context<Self>) {
+        if let Some(last_user) = self.turns.iter().rev().find(|t| t.role == "user") {
+            let id = last_user.id.clone();
+            self.request_delete_entry_by_id(&id, cx);
+        } else {
+            self.status_text = SharedString::from("No entries to delete");
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
     fn delete_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             self.status_text = SharedString::from("Wait for generation to finish before deleting");
@@ -3023,7 +3377,7 @@ impl JinraiApp {
         };
         self.ghost_suggestion = compute_ghost_suggestion(&pctx);
         if self.predictive_popup_open {
-            self.predictive_items = suggest_completions(&pctx, 12);
+            self.predictive_items = suggest_completions(&pctx, 10);
             if self.predictive_items.is_empty() {
                 self.predictive_popup_open = false;
                 self.predictive_selected_idx = 0;
@@ -3100,7 +3454,7 @@ impl JinraiApp {
 
     fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
         let q = self.history_search_input.read(cx).value().to_string();
-        self.history_matches = search_prompt_history(&self.prompt_history, &q, 16);
+        self.history_matches = search_prompt_history(&self.prompt_history, &q, 10);
         self.history_selected_idx = 0;
         cx.notify();
     }
@@ -3185,7 +3539,7 @@ impl JinraiApp {
                 &[]
             },
         };
-        let items = suggest_completions(&pctx, 12);
+        let items = suggest_completions(&pctx, 10);
         if items.is_empty() {
             self.predictive_popup_open = false;
             self.predictive_items.clear();
@@ -3614,7 +3968,9 @@ impl JinraiApp {
 
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
-        if self.pending_delete_turn.take().is_some() {
+        if self.pending_delete_session.take().is_some() {
+            changed = true;
+        } else if self.pending_delete_turn.take().is_some() {
             changed = true;
         } else if self.help_modal.is_some() {
             self.help_modal = None;
@@ -3923,6 +4279,7 @@ impl JinraiApp {
             self.streaming_content.clear();
             self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
+            self.results_scroll.scroll_to_bottom();
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.find_bar_open {
                 self.recompute_find_matches(cx);
@@ -4004,6 +4361,26 @@ impl JinraiApp {
                 cx.notify();
             }
         }
+    }
+
+    fn request_delete_active_session(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting session");
+            cx.notify();
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        let name = self.active_session_name();
+        let count = self.turns.len();
+        self.pending_delete_session = Some((sid, name, count));
+        cx.notify();
+    }
+
+    fn confirm_delete_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_delete_session.take().is_none() {
+            return;
+        }
+        self.delete_active_session(window, cx);
     }
 
     fn delete_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4182,6 +4559,67 @@ impl JinraiApp {
         if !out_dir.is_empty() {
             self.config.comfyui.output_dir = out_dir;
         }
+        if let Ok(mp_cap) = self.comfy_max_mp_input.read(cx).value().trim().parse::<f32>() {
+            self.config.comfyui.max_mp = mp_cap.clamp(0.5, 16.0);
+        }
+        if let Some(chosen) = self.comfy_mp_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.megapixels = if s == AUTO_SYMBOL {
+                None
+            } else {
+                s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
+            };
+        }
+        if let Some(chosen) = self.comfy_ar_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.aspect_ratio = if s.is_empty() || s == AUTO_SYMBOL {
+                None
+            } else {
+                Some(s.to_string())
+            };
+        }
+        if let Some(chosen) = self.comfy_batch_select.read(cx).selected_value()
+            && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
+        {
+            self.config.comfyui.batch_count = n.clamp(1, 4);
+        }
+        if let Some(chosen) = self.comfy_thumb_select.read(cx).selected_value()
+            && let Ok(px_v) = chosen.as_ref().trim().parse::<u32>()
+        {
+            self.config.comfyui.thumb_px = px_v.clamp(120, 1200);
+        }
+        if let Some(chosen) = self.comfy_steps_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.steps = if s == AUTO_SYMBOL {
+                None
+            } else {
+                s.parse::<u32>().ok()
+            };
+        }
+        if let Some(chosen) = self.comfy_cfg_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.cfg = if s == AUTO_SYMBOL {
+                None
+            } else {
+                s.parse::<f32>().ok()
+            };
+        }
+        if let Some(chosen) = self.comfy_sampler_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.sampler_name = if s.is_empty() || s == AUTO_SYMBOL {
+                None
+            } else {
+                Some(s.to_string())
+            };
+        }
+        if let Some(chosen) = self.comfy_scheduler_select.read(cx).selected_value() {
+            let s = chosen.as_ref().trim();
+            self.config.comfyui.scheduler = if s.is_empty() || s == AUTO_SYMBOL {
+                None
+            } else {
+                Some(s.to_string())
+            };
+        }
         self.persist_config();
         self.refresh_predictive_sources();
         if close_modal {
@@ -4223,7 +4661,7 @@ impl JinraiApp {
         .detach();
     }
 
-    fn test_comfy_connection(&mut self, cx: &mut Context<Self>) {
+    fn test_comfy_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.comfy_url_input.read(cx).value().trim().to_string();
         let target = if url.is_empty() {
             self.config.comfyui.url.clone()
@@ -4236,20 +4674,84 @@ impl JinraiApp {
         cx.notify();
 
         let rt = self.rt.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let res = rt
                 .spawn(async move {
                     let client = ComfyClient::new(target)?;
                     client.fetch_server_info().await
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(Ok(info)) => {
                         app.comfy_conn_status = SharedString::from(format!(
                             "Connected • {}",
                             info.gpu_summary
                         ));
+                        // Refresh ComfyUI dropdowns with live options discovered from the server
+                        if !info.aspect_ratios.is_empty() {
+                            let mut ar_items: Vec<SharedString> =
+                                vec![SharedString::from(AUTO_SYMBOL)];
+                            ar_items.extend(
+                                info.aspect_ratios.iter().cloned().map(SharedString::from),
+                            );
+                            let selected_ar = app
+                                .config
+                                .comfyui
+                                .aspect_ratio
+                                .as_deref()
+                                .and_then(|v| ar_items.iter().position(|x| x.as_ref() == v))
+                                .unwrap_or(0);
+                            app.comfy_ar_select.update(cx, |sel, cx| {
+                                sel.set_items(SearchableVec::new(ar_items), window, cx);
+                                sel.set_selected_index(
+                                    Some(IndexPath::new(selected_ar)),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        if !info.samplers.is_empty() {
+                            let mut s_items: Vec<SharedString> =
+                                vec![SharedString::from(AUTO_SYMBOL)];
+                            s_items.extend(info.samplers.iter().cloned().map(SharedString::from));
+                            let selected_s = app
+                                .config
+                                .comfyui
+                                .sampler_name
+                                .as_deref()
+                                .and_then(|v| s_items.iter().position(|x| x.as_ref() == v))
+                                .unwrap_or(0);
+                            app.comfy_sampler_select.update(cx, |sel, cx| {
+                                sel.set_items(SearchableVec::new(s_items), window, cx);
+                                sel.set_selected_index(
+                                    Some(IndexPath::new(selected_s)),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        if !info.schedulers.is_empty() {
+                            let mut sc_items: Vec<SharedString> =
+                                vec![SharedString::from(AUTO_SYMBOL)];
+                            sc_items
+                                .extend(info.schedulers.iter().cloned().map(SharedString::from));
+                            let selected_sc = app
+                                .config
+                                .comfyui
+                                .scheduler
+                                .as_deref()
+                                .and_then(|v| sc_items.iter().position(|x| x.as_ref() == v))
+                                .unwrap_or(0);
+                            app.comfy_scheduler_select.update(cx, |sel, cx| {
+                                sel.set_items(SearchableVec::new(sc_items), window, cx);
+                                sel.set_selected_index(
+                                    Some(IndexPath::new(selected_sc)),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
                         app.comfy_server_info = info;
                     }
                     Ok(Err(err)) => {
@@ -4298,6 +4800,11 @@ impl JinraiApp {
             return;
         };
 
+        let live_url = self.comfy_url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
         let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
         let session_id = self.active_session_id.clone();
@@ -4311,13 +4818,17 @@ impl JinraiApp {
             prompt: clean_prompt.clone(),
             negative_prompt: None,
             seed: overrides.seed,
-            megapixels: overrides.megapixels,
-            aspect_ratio: overrides.aspect_ratio,
+            megapixels: overrides
+                .megapixels
+                .or_else(|| self.config.comfyui.megapixels.map(f64::from)),
+            aspect_ratio: overrides
+                .aspect_ratio
+                .or_else(|| self.config.comfyui.aspect_ratio.clone()),
             max_mp: f64::from(self.config.comfyui.max_mp),
-            steps: None,
-            cfg: None,
-            sampler_name: None,
-            scheduler: None,
+            steps: self.config.comfyui.steps,
+            cfg: self.config.comfyui.cfg.map(f64::from),
+            sampler_name: self.config.comfyui.sampler_name.clone(),
+            scheduler: self.config.comfyui.scheduler.clone(),
             clean_cache: None,
             valid_aspect_ratios: self.comfy_server_info.aspect_ratios.clone(),
         };
@@ -4385,6 +4896,7 @@ impl JinraiApp {
                         }
                         app.refresh_predictive_sources();
                         app.sync_results_views(None, cx);
+                        app.results_scroll.scroll_to_bottom();
                         app.status_text = SharedString::from(format!(
                             "ComfyUI ({wf_label}): rendered {count} {}",
                             if count == 1 { "image" } else { "images" }
@@ -4572,6 +5084,7 @@ impl JinraiApp {
 
         let mut force_ws_write = false;
         let mut auto_render_after_draw = false;
+        let mut draw_render_overrides = RenderOverrides::default();
         let mut extra_system_prompt: Option<String> = None;
         let mut web_search_query: Option<String> = None;
         let mut lock_online_off_for_turn = false;
@@ -4847,6 +5360,19 @@ impl JinraiApp {
                     self.doc_col_open,
                     self.workspace_active_doc.as_deref(),
                 ));
+        // Natural-language ComfyUI trigger when Diffusion is ON (e.g. "Draw me a tree in a lake")
+        if self.diffusion_enabled
+            && !auto_render_after_draw
+            && !ws_write_armed
+            && !lock_online_off_for_turn
+            && web_search_query.is_none()
+            && detect_natural_render_intent(&prompt)
+        {
+            auto_render_after_draw = true;
+            draw_render_overrides = parse_render_overrides(&prompt, &self.comfy_workflows);
+            lock_online_off_for_turn = true;
+            extra_system_prompt = Some(build_draw_system_prompt().to_string());
+        }
         let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
         if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
             &self.manual_skills,
@@ -4921,6 +5447,7 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.sync_results_views(Some(window), cx);
+        self.results_scroll.scroll_to_bottom();
         self.status_text = SharedString::from(if run_web_query.is_some() {
             format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
         } else {
@@ -5068,12 +5595,17 @@ impl JinraiApp {
                                 let render_prompt = extract_prompt_cards(&content)
                                     .into_iter()
                                     .last()
-                                    .unwrap_or_else(|| content.trim().to_string());
+                                    .or_else(|| {
+                                        let trimmed = content.trim();
+                                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                                    })
+                                    .unwrap_or_else(|| prompt.clone());
                                 if !render_prompt.is_empty() {
                                     app.sync_results_views(None, cx);
+                                    app.results_scroll.scroll_to_bottom();
                                     app.render_in_comfy(
                                         render_prompt,
-                                        RenderOverrides::default(),
+                                        draw_render_overrides.clone(),
                                         cx,
                                     );
                                     return;
@@ -5134,6 +5666,9 @@ impl JinraiApp {
                         }
                     }
                     app.sync_results_views(None, cx);
+                    if app.in_place_streaming_turn_id.is_none() {
+                        app.results_scroll.scroll_to_bottom();
+                    }
                     cx.notify();
                 });
                 if is_terminal || update_res.is_err() {
@@ -6177,8 +6712,9 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Minus))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.delete_active_session(window, cx);
+                                        .tooltip("Delete active session (Ctrl+Shift+Backspace)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_delete_active_session(cx);
                                         })),
                                 ),
                             ),
@@ -6189,7 +6725,13 @@ impl JinraiApp {
     fn render_history_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sess_name = self.active_session_name();
-        let mut list = div().flex().flex_col().gap_0p5().max_h(px(210.));
+        let mut list = div()
+            .id("jinrai-history-list")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_h(px(230.))
+            .overflow_y_scroll();
         if self.history_matches.is_empty() {
             list = list.child(
                 div()
@@ -6200,7 +6742,18 @@ impl JinraiApp {
                     .child("No matching prompts in this session's history"),
             );
         } else {
-            for (idx, item) in self.history_matches.iter().take(10).enumerate() {
+            for (idx, item) in self.history_matches.iter().enumerate() {
+                let selected = idx == self.history_selected_idx;
+                let row_bg = if selected {
+                    theme.primary
+                } else {
+                    theme.background
+                };
+                let text_fg = if selected {
+                    theme.primary_foreground
+                } else {
+                    theme.foreground
+                };
                 let single_line = item
                     .lines()
                     .map(str::trim)
@@ -6212,19 +6765,41 @@ impl JinraiApp {
                 } else {
                     single_line
                 };
-                let btn = Button::new(SharedString::from(format!("hist-hit-{idx}")))
-                    .xsmall()
-                    .w_full()
-                    .label(preview)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.accept_history_item(idx, window, cx);
-                    }));
-                let btn = if idx == self.history_selected_idx {
-                    btn.primary()
-                } else {
-                    btn.ghost()
-                };
-                list = list.child(btn);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("hist-hit-{idx}")))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(row_bg)
+                        .hover(|s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(theme.list_hover)
+                            }
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_history_item(idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(text_fg)
+                                .child(preview),
+                        )
+                        .test_support(),
+                );
             }
         }
 
@@ -6232,9 +6807,10 @@ impl JinraiApp {
             .id("jinrai-history-popup")
             .test_support()
             .absolute()
-            .bottom(px(prompt_h + 10.0))
+            .bottom(px(prompt_h + 6.0))
             .left(px(12.0))
-            .right(px(12.0))
+            .w(px(560.0))
+            .max_w(px(640.0))
             .p_2()
             .gap_1p5()
             .flex()
@@ -6298,8 +6874,14 @@ impl JinraiApp {
 
     fn render_predictive_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let mut rows = div().flex().flex_col().gap_0p5().max_h(px(240.));
-        for (idx, item) in self.predictive_items.iter().take(10).enumerate() {
+        let mut rows = div()
+            .id("jinrai-predictive-list")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_h(px(240.))
+            .overflow_y_scroll();
+        for (idx, item) in self.predictive_items.iter().enumerate() {
             let selected = idx == self.predictive_selected_idx;
             let row_bg = if selected {
                 theme.primary
@@ -6374,9 +6956,10 @@ impl JinraiApp {
             .id("jinrai-predictive-popup")
             .test_support()
             .absolute()
-            .bottom(px(prompt_h + 10.0))
+            .bottom(px(prompt_h + 6.0))
             .left(px(12.0))
-            .right(px(12.0))
+            .w(px(560.0))
+            .max_w(px(640.0))
             .p_2()
             .gap_1p5()
             .flex()
@@ -6440,50 +7023,111 @@ impl JinraiApp {
             .child(rows)
     }
 
-    fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_slash_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let mut rows = div().flex().flex_col().gap_0p5().max_h(px(210.));
-        for (idx, spec) in self.slash_matches.iter().take(7).enumerate() {
-            let label = format!("{}  —  {}", spec.cmd, spec.description);
-            let btn = Button::new(SharedString::from(format!("slash-hit-{idx}")))
-                .xsmall()
-                .w_full()
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.accept_slash_item(idx, true, window, cx);
-                }));
-            let btn = if idx == self.slash_selected_idx {
-                btn.primary()
+        let mut rows = div()
+            .id("jinrai-slash-list")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_h(px(230.))
+            .overflow_y_scroll();
+        for (idx, spec) in self.slash_matches.iter().enumerate() {
+            let selected = idx == self.slash_selected_idx;
+            let row_bg = if selected {
+                theme.primary
             } else {
-                btn.ghost()
+                theme.background
             };
-            rows = rows.child(btn);
+            let cmd_fg = if selected {
+                theme.primary_foreground
+            } else {
+                theme.primary
+            };
+            let desc_fg = if selected {
+                theme.primary_foreground.opacity(0.9)
+            } else {
+                theme.foreground
+            };
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("slash-hit-{idx}")))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(row_bg)
+                    .hover(|s| {
+                        if selected {
+                            s
+                        } else {
+                            s.bg(theme.list_hover)
+                        }
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.accept_slash_item(idx, true, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(76.))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cmd_fg)
+                            .child(spec.cmd),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(desc_fg)
+                            .child(spec.description),
+                    )
+                    .test_support(),
+            );
         }
 
         div()
             .id("jinrai-slash-popup")
             .test_support()
-            .w_full()
-            .px_3()
-            .py_2()
-            .gap_1()
+            .absolute()
+            .bottom(px(prompt_h + 6.0))
+            .left(px(12.0))
+            .w(px(560.0))
+            .max_w(px(640.0))
+            .p_2()
+            .gap_1p5()
             .flex()
             .flex_col()
-            .bg(theme.title_bar)
-            .border_t_1()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
             .border_color(theme.primary)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .px_1()
                     .child(
                         div()
                             .text_xs()
                             .font_semibold()
                             .text_color(theme.primary)
                             .child(format!(
-                                "Slash Commands ({} matching — Tab completes, click runs)",
+                                "Slash Commands ({} matching — ↑/↓ • Tab/Enter)",
                                 self.slash_matches.len()
                             )),
                     )
@@ -6541,9 +7185,9 @@ impl JinraiApp {
                     }
                 })
                 .selectable(true)
-                .scrollable(true)
+                .scrollable(false)
                 .stream_fade(busy)
-                .size_full()
+                .w_full()
                 .into_any_element()
         };
 
@@ -6553,10 +7197,23 @@ impl JinraiApp {
             .flex_col()
             .bg(bg)
             .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
-            .child(div().flex_1().min_h_0().p_4().child(results_view))
-            .when(!self.history_popup_open && !self.slash_matches.is_empty(), |el| {
-                el.child(self.render_slash_popup(cx))
-            });
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        div()
+                            .id("results-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.results_scroll)
+                            .p_4()
+                            .child(results_view),
+                    )
+                    .child(Scrollbar::vertical(&self.results_scroll)),
+            );
 
         let prompt_h = self.prompt_height;
         let vim_bar_h = if self.vim_enabled { 24.0 } else { 0.0 };
@@ -7006,10 +7663,78 @@ impl JinraiApp {
             );
 
         div()
+            .id("jinrai-chat-column")
             .relative()
             .size_full()
             .flex()
             .flex_col()
+            // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
+            // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.history_selected_idx =
+                        (this.history_selected_idx + 1) % this.history_matches.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.predictive_selected_idx =
+                        (this.predictive_selected_idx + 1) % this.predictive_items.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if !this.slash_matches.is_empty() {
+                    this.slash_selected_idx =
+                        (this.slash_selected_idx + 1) % this.slash_matches.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    let len = this.history_matches.len();
+                    this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    let len = this.predictive_items.len();
+                    this.predictive_selected_idx = (this.predictive_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if !this.slash_matches.is_empty() {
+                    let len = this.slash_matches.len();
+                    this.slash_selected_idx = (this.slash_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if ev.secondary || ev.shift {
+                    return;
+                }
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.accept_selected_history(window, cx);
+                    cx.stop_propagation();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                    cx.stop_propagation();
+                } else if !this.slash_matches.is_empty() {
+                    this.accept_slash_item(this.slash_selected_idx, true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.accept_selected_history(window, cx);
+                    cx.stop_propagation();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                    cx.stop_propagation();
+                } else if !this.slash_matches.is_empty() {
+                    this.accept_slash_item(this.slash_selected_idx, false, window, cx);
+                    cx.stop_propagation();
+                } else if this.accept_active_suggestion(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(div().flex_1().min_h_0().w_full().child(results_panel))
             .child(
                 div()
@@ -7055,6 +7780,12 @@ impl JinraiApp {
             .when(self.predictive_popup_open && !self.history_popup_open, |el| {
                 el.child(self.render_predictive_popup(prompt_h, cx))
             })
+            .when(
+                !self.history_popup_open
+                    && !self.predictive_popup_open
+                    && !self.slash_matches.is_empty(),
+                |el| el.child(self.render_slash_popup(prompt_h, cx)),
+            )
     }
 
     /// Clean floating Workspace Modal (Alt+W / top-bar Workspace button) — never clutters Column 2!
@@ -7328,11 +8059,12 @@ impl JinraiApp {
     }
 
     /// Clean floating ComfyUI Settings Modal (Alt+G / top-bar ComfyUI button).
+    /// Matches ollama-gui 1:1 with clean dropdowns instead of button walls.
     fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let wf_summary = self
             .active_comfy_workflow_summary()
-            .map(|w| format!("Defaults: {}", w.info.summary_line()))
+            .map(|w| format!("Defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
             .unwrap_or_else(|| {
                 "No API workflow JSON found in ~/.config/jinrai/comfy-workflows/".to_string()
             });
@@ -7341,63 +8073,6 @@ impl JinraiApp {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
-
-        let cur_batch = self.config.comfyui.batch_count.clamp(1, 4);
-        let cur_thumb = self.config.comfyui.thumb_px;
-        let cur_max_mp = self.config.comfyui.max_mp;
-
-        let mut batch_row = div().flex().items_center().gap_1();
-        for n in 1u8..=4 {
-            let btn = Button::new(SharedString::from(format!("comfy-batch-{n}")))
-                .xsmall()
-                .label(format!("×{n}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.config.comfyui.batch_count = n;
-                    this.persist_config();
-                    cx.notify();
-                }));
-            batch_row = batch_row.child(if cur_batch == n {
-                btn.primary()
-            } else {
-                btn.outline()
-            });
-        }
-
-        let mut thumb_row = div().flex().items_center().gap_1();
-        for px_val in [224u32, 320, 400, 512] {
-            let btn = Button::new(SharedString::from(format!("comfy-thumb-{px_val}")))
-                .xsmall()
-                .label(format!("{px_val}px"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.config.comfyui.thumb_px = px_val;
-                    this.persist_config();
-                    this.sync_results_views(None, cx);
-                    cx.notify();
-                }));
-            thumb_row = thumb_row.child(if cur_thumb == px_val {
-                btn.primary()
-            } else {
-                btn.outline()
-            });
-        }
-
-        let mut mp_row = div().flex().items_center().gap_1();
-        for mp_val in [1.5f32, 2.0, 3.0, 4.0] {
-            let lbl = format!("{mp_val:.1} MP");
-            let btn = Button::new(SharedString::from(format!("comfy-mp-{mp_val}")))
-                .xsmall()
-                .label(lbl)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.config.comfyui.max_mp = mp_val;
-                    this.persist_config();
-                    cx.notify();
-                }));
-            mp_row = mp_row.child(if (cur_max_mp - mp_val).abs() < 0.05 {
-                btn.primary()
-            } else {
-                btn.outline()
-            });
-        }
 
         div()
             .id("jinrai-comfy-backdrop")
@@ -7410,17 +8085,16 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.comfy_modal_open = false;
-                    cx.notify();
+                    this.save_comfy_settings(true, cx);
                 }),
             )
             .child(
                 div()
                     .id("jinrai-comfy-panel")
-                    .w(px(560.))
-                    .max_w(px(620.))
+                    .w(px(580.))
+                    .max_w(px(640.))
                     .p_4()
-                    .gap_3()
+                    .gap_2p5()
                     .flex()
                     .flex_col()
                     .rounded_lg()
@@ -7462,10 +8136,9 @@ impl JinraiApp {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
-                                    .tooltip("Close (Esc)")
+                                    .tooltip("Save & Close (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.comfy_modal_open = false;
-                                        cx.notify();
+                                        this.save_comfy_settings(true, cx);
                                     })),
                             ),
                     )
@@ -7482,7 +8155,7 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(86.))
+                                    .w(px(90.))
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child("Server URL"),
@@ -7501,9 +8174,9 @@ impl JinraiApp {
                                     .small()
                                     .icon(Icon::new(IconName::RefreshCw))
                                     .label("Test")
-                                    .tooltip("Ping ComfyUI /system_stats & inspect GPU VRAM")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.test_comfy_connection(cx);
+                                    .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.test_comfy_connection(window, cx);
                                     })),
                             ),
                     )
@@ -7526,7 +8199,7 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(86.))
+                                    .w(px(90.))
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child("Workflow"),
@@ -7569,7 +8242,169 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(86.))
+                                    .w(px(90.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Megapixels"),
+                            )
+                            .child(
+                                div().w(px(140.)).child(
+                                    Select::new(&self.comfy_mp_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .ml_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Max MP cap"),
+                            )
+                            .child(
+                                div().w(px(86.)).child(
+                                    Input::new(&self.comfy_max_mp_input)
+                                        .id("comfy-max-mp-input")
+                                        .aria_label("Max MP cap")
+                                        .small(),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(90.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Aspect Ratio"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_ar_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(90.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Batch"),
+                            )
+                            .child(
+                                div().w(px(140.)).child(
+                                    Select::new(&self.comfy_batch_select)
+                                        .small()
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .ml_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Thumb px"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_thumb_select)
+                                        .small()
+                                        .w_full(),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(90.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Steps"),
+                            )
+                            .child(
+                                div().w(px(140.)).child(
+                                    Select::new(&self.comfy_steps_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .ml_3()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("CFG"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_cfg_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(90.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Sampler"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_sampler_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Sched"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_scheduler_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder(AUTO_SYMBOL),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(90.))
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child("Output Dir"),
@@ -7597,54 +8432,8 @@ impl JinraiApp {
                         div()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Batch:"),
-                                    )
-                                    .child(batch_row),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Max:"),
-                                    )
-                                    .child(mp_row),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("Thumb:"),
-                                    )
-                                    .child(thumb_row),
-                            )
+                            .justify_end()
+                            .pt_1()
                             .child(
                                 Button::new("comfy-save-close")
                                     .primary()
@@ -8288,7 +9077,97 @@ impl JinraiApp {
             )
     }
 
-    /// Pure, minimal Document Column (1:1 parity with ollama-gui):
+    fn render_delete_session_modal(
+        &self,
+        name: &str,
+        turn_count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("jinrai-del-session-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.pending_delete_session = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-del-session-panel")
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(format!("Delete Session \"{name}\"?")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "Permanently deletes this session and its {turn_count} {}. External Workspace files and saved ComfyUI images are NOT deleted.",
+                                if turn_count == 1 { "message" } else { "messages" }
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("del-session-cancel")
+                                    .outline()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_delete_session = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("del-session-confirm")
+                                    .danger()
+                                    .small()
+                                    .icon(Icon::new(IconName::Trash))
+                                    .label("Delete")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_session(window, cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
     /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
@@ -8673,6 +9552,26 @@ impl Render for JinraiApp {
                     }
                 }),
             )
+            .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
+                let any_overlay = this.pending_delete_turn.is_some()
+                    || this.pending_delete_session.is_some()
+                    || this.help_modal.is_some()
+                    || this.comfy_modal_open
+                    || this.skills_modal_open
+                    || this.ws_panel_open
+                    || this.history_popup_open
+                    || this.predictive_popup_open
+                    || !this.slash_matches.is_empty()
+                    || this.global_search_open
+                    || this.find_bar_open
+                    || this.renaming_session
+                    || this.editing_turn.is_some()
+                    || (this.vim_enabled && this.vim.mode != VimMode::Normal);
+                if any_overlay {
+                    this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 this.send_prompt(window, cx);
             }))
@@ -8691,8 +9590,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CopyLastReply, _, cx| {
                 this.copy_last_reply(cx);
             }))
-            .on_action(cx.listener(|this, _: &DeleteLastEntry, window, cx| {
-                this.delete_last_entry(window, cx);
+            .on_action(cx.listener(|this, _: &DeleteLastEntry, _, cx| {
+                this.request_delete_last_entry(cx);
             }))
             .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
                 this.compact_session(cx);
@@ -8823,8 +9722,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &DuplicateSession, window, cx| {
                 this.duplicate_active_session(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DeleteSession, window, cx| {
-                this.delete_active_session(window, cx);
+            .on_action(cx.listener(|this, _: &DeleteSession, _, cx| {
+                this.request_delete_active_session(cx);
             }))
             .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
                 this.start_rename_session(window, cx);
@@ -8878,6 +9777,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
                 el.child(self.render_delete_turn_modal(*num, preview, cx))
+            })
+            .when_some(self.pending_delete_session.as_ref(), |el, (_, name, count)| {
+                el.child(self.render_delete_session_modal(name, *count, cx))
             })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
@@ -9900,13 +10802,29 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Open floating ComfyUI Settings modal via top-bar button, toggle batch=2, close via Save
+            // 1. Open floating ComfyUI Settings modal via top-bar button, update URL/MP/batch via dropdowns, Save
             window.click("comfy-btn", cx);
             assert!(window.find("jinrai-comfy-panel").visible());
-            window.click("comfy-batch-2", cx);
-            assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
+            app_entity.update(cx, |app, cx| {
+                app.comfy_url_input.update(cx, |inp, cx| {
+                    inp.set_value("http://192.168.1.50:8188", window, cx);
+                });
+                // Select "1.0" MP (index 3 in ["✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
+                app.comfy_mp_select.update(cx, |sel, cx| {
+                    sel.set_selected_index(Some(IndexPath::new(3)), window, cx);
+                });
+                app.comfy_batch_select.update(cx, |sel, cx| {
+                    sel.set_selected_index(Some(IndexPath::new(1)), window, cx);
+                });
+            });
             window.click("comfy-save-close", cx);
             assert!(!app_entity.read(cx).comfy_modal_open);
+            assert_eq!(
+                app_entity.read(cx).config.comfyui.url,
+                "http://192.168.1.50:8188"
+            );
+            assert_eq!(app_entity.read(cx).config.comfyui.megapixels, Some(1.0));
+            assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
 
             // 2. /workflow switches and persists per-session ComfyUI workflow to SQLite
             app_entity.update(cx, |app, cx| {
@@ -10178,6 +11096,166 @@ mod tests {
             window.click("del-turn-confirm", cx);
             assert_eq!(app_entity.read(cx).turns.len(), 2);
             assert_eq!(app_entity.read(cx).turns[0].content, "Second prompt");
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_ux_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "user", "Explain Rust ownership rules", "", "")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "assistant", "Ownership ensures memory safety.", "", "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "user", "Explain GPUI action dispatch", "", "")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "assistant", "Actions bubble through focus.", "", "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Delete Session MUST go through the confirmation modal (Cancel keeps, Confirm deletes)
+            let initial_sessions = app_entity.read(cx).sessions.len();
+            assert_eq!(initial_sessions, 2);
+            window.click("del-session", cx);
+            assert!(window.find("jinrai-del-session-panel").visible());
+            window.click("del-session-cancel", cx);
+            assert!(app_entity.read(cx).pending_delete_session.is_none());
+            assert_eq!(app_entity.read(cx).sessions.len(), 2);
+
+            // Switch to Beta so we keep Alpha (with turns) for popup tests, then delete Beta via modal
+            app_entity.update(cx, |app, cx| {
+                let beta_id = app
+                    .sessions
+                    .iter()
+                    .find(|s| s.name == "Beta")
+                    .unwrap()
+                    .id
+                    .clone();
+                app.select_session(beta_id, window, cx);
+            });
+            window.render_frame(cx);
+            window.click("del-session", cx);
+            assert!(window.find("jinrai-del-session-panel").visible());
+            window.click("del-session-confirm", cx);
+            assert_eq!(app_entity.read(cx).sessions.len(), 1);
+            assert_eq!(app_entity.read(cx).active_session_name(), "Alpha");
+
+            // 2. History popup (Ctrl+R): REAL key presses (down / up / enter) work while history_search_input has focus!
+            app_entity.update(cx, |app, cx| {
+                app.open_history_search(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-history-popup").visible());
+            assert_eq!(app_entity.read(cx).history_selected_idx, 0);
+            assert_eq!(app_entity.read(cx).history_matches.len(), 2);
+            window.press("down", cx);
+            assert_eq!(app_entity.read(cx).history_selected_idx, 1);
+            window.press("up", cx);
+            assert_eq!(app_entity.read(cx).history_selected_idx, 0);
+            window.press("down", cx);
+            window.press("enter", cx);
+            assert!(!app_entity.read(cx).history_popup_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Explain Rust ownership rules"
+            );
+
+            // 3. Predictive popup (Ctrl+Space): REAL key presses (down / tab) work while Editor has focus!
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value("Exp", window, cx);
+                    ed.focus(window, cx);
+                });
+                app.open_floating_completions(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-predictive-popup").visible());
+            assert!(app_entity.read(cx).predictive_items.len() >= 2);
+            assert_eq!(app_entity.read(cx).predictive_selected_idx, 0);
+            window.press("down", cx);
+            assert_eq!(app_entity.read(cx).predictive_selected_idx, 1);
+            let expected_second = app_entity.read(cx).predictive_items[1].full_text.clone();
+            window.press("tab", cx);
+            assert!(!app_entity.read(cx).predictive_popup_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                expected_second
+            );
+
+            // 4. Slash popup (/): REAL key presses (down / escape) work while Editor has focus!
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value("/c", window, cx);
+                    ed.focus(window, cx);
+                });
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-slash-popup").visible());
+            assert!(app_entity.read(cx).slash_matches.len() >= 2);
+            window.press("down", cx);
+            assert_eq!(app_entity.read(cx).slash_selected_idx, 1);
+            window.press("escape", cx);
+            assert!(app_entity.read(cx).slash_matches.is_empty());
+
+            // 5. Real Escape key press exits Vim Insert -> Normal!
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value("hello", window, cx);
+                    ed.focus(window, cx);
+                });
+                app.toggle_vim_mode(cx);
+                app.vim.mode = VimMode::Insert;
+                app.sync_vim_cursor(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+            window.press("escape", cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
         })
         .unwrap();
 
