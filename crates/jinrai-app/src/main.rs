@@ -22,8 +22,8 @@ use gpui_kit::{
         input::{
             Backspace as InputBackspace, CompletionProvider, Delete as InputDelete, Editor,
             EditorState, Enter as InputEnter, Escape as InputEscape, IndentInline, Input,
-            InputEvent, InputState, MoveDown, MoveRight, MoveUp, Rope, SpellChecker, Textarea,
-            TextareaState,
+            InputEvent, InputState, MoveDown, MoveRight, MoveUp, Paste as InputPaste, Rope,
+            SpellChecker, Textarea, TextareaState,
         },
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
@@ -11382,6 +11382,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", ClearPrompt, None),
         KeyBinding::new("alt-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
+        KeyBinding::new("ctrl-shift-v", InputPaste, Some("Input")),
         KeyBinding::new("alt-k", ToggleSkillsModal, None),
         KeyBinding::new("ctrl-shift-a", CompactSession, None),
         KeyBinding::new("alt-a", FocusApiInput, None),
@@ -14090,6 +14091,15 @@ mod tests {
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
                 "hello"
+            );
+
+            // 6. Ctrl+Shift+V also pastes cleanly inside Prompt Editor (terminal muscle memory)
+            cx.write_to_clipboard(ClipboardItem::new_string(" world".into()));
+            window.press("ctrl-shift-v", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "hello world"
             );
         })
         .unwrap();
