@@ -7407,7 +7407,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_workspace_panel(cx);
             }));
-        let ws_btn = if self.workspace_dir.is_some() || self.ws_panel_open {
+        let ws_btn = if self.ws_panel_open {
             ws_btn.primary()
         } else {
             ws_btn.outline()
