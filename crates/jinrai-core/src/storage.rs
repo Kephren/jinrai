@@ -28,6 +28,10 @@ pub struct SessionRecord {
     pub workspace_mode: String,
     pub workspace_pane_open: bool,
     pub workspace_active_doc: Option<String>,
+    pub sidebar_open: Option<bool>,
+    pub sidebar_width: Option<f32>,
+    pub doc_width: Option<f32>,
+    pub prompt_height: Option<f32>,
     pub updated_at: String,
 }
 
@@ -153,6 +157,10 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN repeat_penalty REAL",
             "ALTER TABLE sessions ADD COLUMN comfy_workflow TEXT",
             "ALTER TABLE sessions ADD COLUMN skills_json TEXT",
+            "ALTER TABLE sessions ADD COLUMN sidebar_open INTEGER",
+            "ALTER TABLE sessions ADD COLUMN sidebar_width REAL",
+            "ALTER TABLE sessions ADD COLUMN doc_width REAL",
+            "ALTER TABLE sessions ADD COLUMN prompt_height REAL",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -163,7 +171,8 @@ impl JinraiStore {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
-                    workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, updated_at
+                    workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
+                    sidebar_open, sidebar_width, doc_width, prompt_height, updated_at
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -192,7 +201,11 @@ impl JinraiStore {
                 workspace_mode: row.get(15)?,
                 workspace_pane_open: row.get::<_, i64>(16)? != 0,
                 workspace_active_doc: row.get(17)?,
-                updated_at: row.get(18)?,
+                sidebar_open: row.get::<_, Option<i64>>(18)?.map(|v| v != 0),
+                sidebar_width: row.get::<_, Option<f64>>(19)?.map(|v| v as f32),
+                doc_width: row.get::<_, Option<f64>>(20)?.map(|v| v as f32),
+                prompt_height: row.get::<_, Option<f64>>(21)?.map(|v| v as f32),
+                updated_at: row.get(22)?,
             })
         })?;
         let mut out = Vec::new();
@@ -237,6 +250,10 @@ impl JinraiStore {
             workspace_mode: "approval".to_string(),
             workspace_pane_open: false,
             workspace_active_doc: None,
+            sidebar_open: None,
+            sidebar_width: None,
+            doc_width: None,
+            prompt_height: None,
             updated_at: Utc::now().to_rfc3339(),
         };
         self.conn.execute(
@@ -341,6 +358,25 @@ impl JinraiStore {
             src.workspace_pane_open,
             src.workspace_active_doc.as_deref(),
         )?;
+        if src.sidebar_open.is_some()
+            || src.sidebar_width.is_some()
+            || src.doc_width.is_some()
+            || src.prompt_height.is_some()
+        {
+            self.conn.execute(
+                "UPDATE sessions
+                 SET sidebar_open = ?1, sidebar_width = ?2, doc_width = ?3, prompt_height = ?4, updated_at = ?5
+                 WHERE id = ?6",
+                params![
+                    src.sidebar_open.map(i64::from),
+                    src.sidebar_width.map(f64::from),
+                    src.doc_width.map(f64::from),
+                    src.prompt_height.map(f64::from),
+                    Utc::now().to_rfc3339(),
+                    dup.id,
+                ],
+            )?;
+        }
         for t in self.list_turns(&src.id)? {
             self.append_turn(&dup.id, &t.role, &t.content, &t.thinking, &t.model)?;
         }
@@ -369,6 +405,37 @@ impl JinraiStore {
             )?;
         }
         Ok(true)
+    }
+
+    pub fn update_session_layout(
+        &self,
+        session_id: &str,
+        sidebar_open: bool,
+        sidebar_width: f32,
+        doc_col_open: bool,
+        doc_width: f32,
+        prompt_height: f32,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions
+             SET sidebar_open = ?1,
+                 sidebar_width = ?2,
+                 workspace_pane_open = ?3,
+                 doc_width = ?4,
+                 prompt_height = ?5,
+                 updated_at = ?6
+             WHERE id = ?7",
+            params![
+                i64::from(sidebar_open),
+                f64::from(sidebar_width),
+                i64::from(doc_col_open),
+                f64::from(doc_width),
+                f64::from(prompt_height),
+                Utc::now().to_rfc3339(),
+                session_id,
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn update_session_toggles(
@@ -1006,6 +1073,56 @@ mod tests {
         assert!(store.search_global("zeppelin", 10).unwrap().is_empty());
         assert_eq!(store.search_global("fast native Rust", 10).unwrap().len(), 1);
         assert_eq!(store.search_global("Recent answer", 10).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_panel_layout_persists_independently_and_clones_on_duplicate() {
+        let dir = std::env::temp_dir().join(format!("jinrai_layout_test_{}", Uuid::new_v4()));
+        let db = dir.join("jinrai.db");
+        let store = JinraiStore::open(&db).unwrap();
+
+        let s1 = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let s2 = store
+            .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        store
+            .update_session_layout(&s1.id, false, 188.0, true, 540.0, 290.0)
+            .unwrap();
+        store
+            .update_session_layout(&s2.id, true, 310.0, false, 410.0, 175.0)
+            .unwrap();
+
+        let dup = store.duplicate_session(&s1.id).unwrap();
+
+        drop(store);
+        let reopened = JinraiStore::open(&db).unwrap();
+        let all = reopened.list_sessions().unwrap();
+        let r1 = all.iter().find(|s| s.id == s1.id).unwrap();
+        let r2 = all.iter().find(|s| s.id == s2.id).unwrap();
+        let rdup = all.iter().find(|s| s.id == dup.id).unwrap();
+
+        assert_eq!(r1.sidebar_open, Some(false));
+        assert_eq!(r1.sidebar_width, Some(188.0));
+        assert!(r1.workspace_pane_open);
+        assert_eq!(r1.doc_width, Some(540.0));
+        assert_eq!(r1.prompt_height, Some(290.0));
+
+        assert_eq!(r2.sidebar_open, Some(true));
+        assert_eq!(r2.sidebar_width, Some(310.0));
+        assert!(!r2.workspace_pane_open);
+        assert_eq!(r2.doc_width, Some(410.0));
+        assert_eq!(r2.prompt_height, Some(175.0));
+
+        assert_eq!(rdup.sidebar_open, Some(false));
+        assert_eq!(rdup.sidebar_width, Some(188.0));
+        assert!(rdup.workspace_pane_open);
+        assert_eq!(rdup.doc_width, Some(540.0));
+        assert_eq!(rdup.prompt_height, Some(290.0));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

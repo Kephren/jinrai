@@ -1685,12 +1685,21 @@ impl JinraiApp {
         } else {
             !config.ui.theme_mode.eq_ignore_ascii_case("light")
         };
-        let sidebar_open = config.ui.sidebar_open;
+        let sidebar_open = active.sidebar_open.unwrap_or(config.ui.sidebar_open);
         let markdown_formatted = config.ui.markdown_formatted;
         let brief_mode = config.ui.brief_mode;
-        let sidebar_width = config.ui.sidebar_width.clamp(160.0, 380.0);
-        let doc_width = config.ui.doc_column_width.clamp(260.0, 920.0);
-        let prompt_height = config.ui.prompt_height.clamp(150.0, 440.0);
+        let sidebar_width = active
+            .sidebar_width
+            .unwrap_or(config.ui.sidebar_width)
+            .clamp(160.0, 380.0);
+        let doc_width = active
+            .doc_width
+            .unwrap_or(config.ui.doc_column_width)
+            .clamp(260.0, 920.0);
+        let prompt_height = active
+            .prompt_height
+            .unwrap_or(config.ui.prompt_height)
+            .clamp(120.0, 560.0);
 
         let mut app = Self {
             rt,
@@ -1964,10 +1973,6 @@ impl JinraiApp {
         } else {
             "light".to_string()
         };
-        self.config.ui.sidebar_open = self.sidebar_open;
-        self.config.ui.sidebar_width = self.sidebar_width;
-        self.config.ui.doc_column_width = self.doc_width;
-        self.config.ui.prompt_height = self.prompt_height;
         self.config.ui.markdown_formatted = self.markdown_formatted;
         self.config.ui.brief_mode = self.brief_mode;
         self.config.ui.show_images = self.images_enabled;
@@ -1976,6 +1981,45 @@ impl JinraiApp {
         if let Some(path) = &self.config_path {
             let _ = self.config.save(path);
         }
+    }
+
+    fn persist_session_layout(&mut self) {
+        let _ = self.store.update_session_layout(
+            &self.active_session_id,
+            self.sidebar_open,
+            self.sidebar_width,
+            self.doc_col_open,
+            self.doc_width,
+            self.prompt_height,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.sidebar_open = Some(self.sidebar_open);
+            s.sidebar_width = Some(self.sidebar_width);
+            s.workspace_pane_open = self.doc_col_open;
+            s.doc_width = Some(self.doc_width);
+            s.prompt_height = Some(self.prompt_height);
+        }
+    }
+
+    fn apply_session_layout(&mut self, sess: &SessionRecord) {
+        self.sidebar_open = sess.sidebar_open.unwrap_or(self.config.ui.sidebar_open);
+        self.sidebar_width = sess
+            .sidebar_width
+            .unwrap_or(self.config.ui.sidebar_width)
+            .clamp(160.0, 380.0);
+        self.doc_col_open = sess.workspace_pane_open;
+        self.doc_width = sess
+            .doc_width
+            .unwrap_or(self.config.ui.doc_column_width)
+            .clamp(260.0, 920.0);
+        self.prompt_height = sess
+            .prompt_height
+            .unwrap_or(self.config.ui.prompt_height)
+            .clamp(120.0, 560.0);
     }
 
     fn persist_session_toggles(&mut self) {
@@ -2751,19 +2795,7 @@ impl JinraiApp {
 
     fn toggle_doc_column(&mut self, cx: &mut Context<Self>) {
         self.doc_col_open = !self.doc_col_open;
-        if let Some(s) = self
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == self.active_session_id)
-        {
-            s.workspace_pane_open = self.doc_col_open;
-            let _ = self.store.update_session_workspace(
-                &s.id,
-                s.workspace_dir.as_deref(),
-                self.doc_col_open,
-                s.workspace_active_doc.as_deref(),
-            );
-        }
+        self.persist_session_layout();
         self.status_text = SharedString::from(if self.doc_col_open {
             "Document column opened"
         } else {
@@ -4159,7 +4191,7 @@ impl JinraiApp {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-        self.persist_config();
+        self.persist_session_layout();
         cx.notify();
     }
 
@@ -4219,7 +4251,7 @@ impl JinraiApp {
             self.active_session_id = sess.id.clone();
             self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
             if !sess.model.is_empty() {
-                self.selected_model = sess.model;
+                self.selected_model = sess.model.clone();
             }
             self.model_select_dirty = true;
             self.session_select_dirty = true;
@@ -4248,7 +4280,7 @@ impl JinraiApp {
             self.ctx_override = sess.ctx_override;
             self.temp_override = sess.temp_override;
             self.repeat_penalty = sess.repeat_penalty;
-            self.doc_col_open = sess.workspace_pane_open;
+            self.apply_session_layout(&sess);
             self.workspace_dir = sess
                 .workspace_dir
                 .as_deref()
@@ -4311,7 +4343,7 @@ impl JinraiApp {
             .create_session(&name, &self.api_base, &self.selected_model)
         {
             self.sessions = self.store.list_sessions().unwrap_or_default();
-            self.active_session_id = rec.id;
+            self.active_session_id = rec.id.clone();
             self.turns.clear();
             self.thinking_enabled = rec.thinking;
             self.online_enabled = rec.online;
@@ -4322,7 +4354,7 @@ impl JinraiApp {
             self.repeat_penalty = rec.repeat_penalty;
             self.param_selects_dirty = true;
             self.session_select_dirty = true;
-            self.doc_col_open = rec.workspace_pane_open;
+            self.apply_session_layout(&rec);
             self.editing_turn = None;
             self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
@@ -4349,6 +4381,7 @@ impl JinraiApp {
                 self.repeat_penalty = dup.repeat_penalty;
                 self.param_selects_dirty = true;
                 self.session_select_dirty = true;
+                self.apply_session_layout(&dup);
                 self.editing_turn = None;
                 self.last_tok_per_sec = None;
                 self.last_prompt_tokens = None;
@@ -4411,7 +4444,7 @@ impl JinraiApp {
         self.model_select_dirty = true;
         self.session_select_dirty = true;
         self.param_selects_dirty = true;
-        self.doc_col_open = next.workspace_pane_open;
+        self.apply_session_layout(&next);
         self.editing_turn = None;
         self.last_tok_per_sec = None;
         self.last_prompt_tokens = None;
@@ -4453,6 +4486,7 @@ impl JinraiApp {
         });
         self.renaming_session = true;
         self.sidebar_open = true;
+        self.persist_session_layout();
         cx.notify();
     }
 
@@ -7754,7 +7788,7 @@ impl JinraiApp {
                             if ev.click_count >= 2 {
                                 this.prompt_height = 184.0;
                                 this.active_resize = None;
-                                this.persist_config();
+                                this.persist_session_layout();
                                 cx.notify();
                                 return;
                             }
@@ -9419,7 +9453,7 @@ impl Render for JinraiApp {
                                 if ev.click_count >= 2 {
                                     this.doc_width = 460.0;
                                     this.active_resize = None;
-                                    this.persist_config();
+                                    this.persist_session_layout();
                                     cx.notify();
                                     return;
                                 }
@@ -9477,7 +9511,7 @@ impl Render for JinraiApp {
                                     if ev.click_count >= 2 {
                                         this.sidebar_width = 220.0;
                                         this.active_resize = None;
-                                        this.persist_config();
+                                        this.persist_session_layout();
                                         cx.notify();
                                         return;
                                     }
@@ -9513,7 +9547,7 @@ impl Render for JinraiApp {
                 };
                 if !ev.dragging() {
                     this.active_resize = None;
-                    this.persist_config();
+                    this.persist_session_layout();
                     cx.notify();
                     return;
                 }
@@ -9538,7 +9572,7 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.active_resize.take().is_some() {
-                        this.persist_config();
+                        this.persist_session_layout();
                         cx.notify();
                     }
                 }),
@@ -9547,7 +9581,7 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     if this.active_resize.take().is_some() {
-                        this.persist_config();
+                        this.persist_session_layout();
                         cx.notify();
                     }
                 }),
@@ -11256,6 +11290,143 @@ mod tests {
             assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
             window.press("escape", cx);
             assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_panels_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let s2 = store
+            .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt.clone(), cfg.clone(), Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // Customize Alpha: hide sidebar, open doc col, custom sizes
+            app_entity.update(cx, |app, cx| {
+                assert_eq!(app.active_session_id, s1.id);
+                app.sidebar_open = false;
+                app.sidebar_width = 185.0;
+                app.doc_col_open = true;
+                app.doc_width = 580.0;
+                app.prompt_height = 310.0;
+                app.persist_session_layout();
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            // Switch to Beta: Beta should STILL have clean default visibility & sizes (not Alpha's!)
+            app_entity.update(cx, |app, cx| {
+                app.select_session(s2.id.clone(), window, cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                assert!(app.sidebar_open);
+                assert!(!app.doc_col_open);
+                assert!((app.prompt_height - cfg.ui.prompt_height).abs() < 1.0);
+            }
+
+            // Give Beta its own distinct layout
+            app_entity.update(cx, |app, cx| {
+                app.sidebar_open = true;
+                app.sidebar_width = 320.0;
+                app.doc_col_open = false;
+                app.doc_width = 390.0;
+                app.prompt_height = 160.0;
+                app.persist_session_layout();
+                cx.notify();
+            });
+
+            // Switch back to Alpha: Alpha's exact visibility & sizes are restored!
+            app_entity.update(cx, |app, cx| {
+                app.select_session(s1.id.clone(), window, cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                assert!(!app.sidebar_open);
+                assert!((app.sidebar_width - 185.0).abs() < 0.5);
+                assert!(app.doc_col_open);
+                assert!((app.doc_width - 580.0).abs() < 0.5);
+                assert!((app.prompt_height - 310.0).abs() < 0.5);
+            }
+        })
+        .unwrap();
+
+        // Simulate full app restart by reopening SQLite and instantiating JinraiApp fresh
+        let reopened_store = JinraiStore::open(&db_path).unwrap();
+        let reopened_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let mut app2: Option<Entity<JinraiApp>> = None;
+        let win2 = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, reopened_cfg, Some(cfg_path.clone()), reopened_store, false, window, cx)
+            });
+            app2 = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app2 = app2.unwrap();
+
+        cx.update_window(win2.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Alpha loads first with its persisted layout
+            {
+                let app = app2.read(cx);
+                assert_eq!(app.active_session_id, s1.id);
+                assert!(!app.sidebar_open);
+                assert!((app.sidebar_width - 185.0).abs() < 0.5);
+                assert!(app.doc_col_open);
+                assert!((app.doc_width - 580.0).abs() < 0.5);
+                assert!((app.prompt_height - 310.0).abs() < 0.5);
+            }
+            // Switch to Beta -> Beta's persisted layout loads intact!
+            app2.update(cx, |app, cx| {
+                app.select_session(s2.id.clone(), window, cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app2.read(cx);
+                assert!(app.sidebar_open);
+                assert!((app.sidebar_width - 320.0).abs() < 0.5);
+                assert!(!app.doc_col_open);
+                assert!((app.doc_width - 390.0).abs() < 0.5);
+                assert!((app.prompt_height - 160.0).abs() < 0.5);
+            }
         })
         .unwrap();
 
