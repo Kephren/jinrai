@@ -20,9 +20,10 @@ use gpui_kit::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{
-            CompletionProvider, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
-            IndentInline, Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp, Rope,
-            SpellChecker, Textarea, TextareaState,
+            Backspace as InputBackspace, CompletionProvider, Delete as InputDelete, Editor,
+            EditorState, Enter as InputEnter, Escape as InputEscape, IndentInline, Input,
+            InputEvent, InputState, MoveDown, MoveRight, MoveUp, Rope, SpellChecker, Textarea,
+            TextareaState,
         },
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
@@ -1025,6 +1026,7 @@ pub struct JinraiApp {
     spell_checker: Arc<Mutex<JinraiSpellChecker>>,
     vim_enabled: bool,
     vim: VimEngine,
+    vim_cmd_input: Entity<InputState>,
     vim_undo_stack: Vec<(String, usize)>,
     vim_redo_stack: Vec<(String, usize)>,
 
@@ -1166,6 +1168,10 @@ impl JinraiApp {
         });
         let picker_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter…"));
+        let vim_cmd_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("w, q, wq, s/old/new/g, set spell, help…")
+        });
         let mut picker_trigger_bounds = HashMap::new();
         for kind in [
             PickerKind::Session,
@@ -1477,6 +1483,15 @@ impl JinraiApp {
                 }
             },
         ));
+        subs.push(cx.subscribe(
+            &vim_cmd_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.vim.cmdline = this.vim_cmd_input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
         subs.push(cx.subscribe_in(
             &comfy_url_input,
             window,
@@ -1730,6 +1745,7 @@ impl JinraiApp {
             spell_checker,
             vim_enabled,
             vim: VimEngine::default(),
+            vim_cmd_input,
             vim_undo_stack: Vec::new(),
             vim_redo_stack: Vec::new(),
             renaming_session: false,
@@ -3815,43 +3831,35 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn handle_prompt_vim_keydown(
+    fn commit_vim_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cmd = self.vim_cmd_input.read(cx).value().to_string();
+        self.vim.mode = VimMode::Normal;
+        self.vim.cmdline.clear();
+        self.vim.reset_pending();
+        self.vim_cmd_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        let effects = self.vim.execute_ex_command(&cmd, &text, cursor);
+        self.apply_vim_effects(effects, &text, cursor, window, cx);
+        // Return focus straight back to the Prompt editor (unless `:help` opened a modal).
+        if self.help_modal.is_none() {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn apply_vim_effects(
         &mut self,
-        ev: &KeyDownEvent,
+        effects: Vec<VimEffect>,
+        text: &str,
+        cursor: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.vim_enabled {
-            return;
-        }
-        // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
-        if ev.keystroke.modifiers.control
-            || ev.keystroke.modifiers.alt
-            || ev.keystroke.modifiers.platform
-        {
-            return;
-        }
-        let key = ev.keystroke.key.as_str();
-        let key_char = ev.keystroke.key_char.as_deref();
-        if self.vim.mode == VimMode::Insert && key != "escape" {
-            return;
-        }
-
-        let text = self.prompt_input.read(cx).value().to_string();
-        let cursor = if self.vim.mode == VimMode::Normal {
-            self.prompt_input.read(cx).selected_range().start
-        } else {
-            self.prompt_input.read(cx).cursor()
-        };
-        let clip = cx.read_from_clipboard().and_then(|c| c.text());
-        let (consumed, effects) =
-            self.vim
-                .handle_key(key, key_char, &text, cursor, clip.as_deref());
-        if !consumed {
-            return;
-        }
-        cx.stop_propagation();
-
         for eff in effects {
             match eff {
                 VimEffect::None => {}
@@ -3860,7 +3868,7 @@ impl JinraiApp {
                     cursor: new_cur,
                 } => {
                     if new_text != text {
-                        self.vim_undo_stack.push((text.clone(), cursor));
+                        self.vim_undo_stack.push((text.to_string(), cursor));
                         if self.vim_undo_stack.len() > 64 {
                             self.vim_undo_stack.remove(0);
                         }
@@ -3892,7 +3900,7 @@ impl JinraiApp {
                 }
                 VimEffect::Undo => {
                     if let Some((prev_text, prev_cur)) = self.vim_undo_stack.pop() {
-                        self.vim_redo_stack.push((text.clone(), cursor));
+                        self.vim_redo_stack.push((text.to_string(), cursor));
                         self.prompt_input.update(cx, |ed, cx| {
                             ed.set_value(prev_text, window, cx);
                             ed.set_selections(vec![(prev_cur..prev_cur, false)], cx);
@@ -3902,7 +3910,7 @@ impl JinraiApp {
                 }
                 VimEffect::Redo => {
                     if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
-                        self.vim_undo_stack.push((text.clone(), cursor));
+                        self.vim_undo_stack.push((text.to_string(), cursor));
                         self.prompt_input.update(cx, |ed, cx| {
                             ed.set_value(next_text, window, cx);
                             ed.set_selections(vec![(next_cur..next_cur, false)], cx);
@@ -3956,6 +3964,61 @@ impl JinraiApp {
             self.status_text = SharedString::from(self.vim.status_msg.clone());
         }
         self.sync_vim_cursor(cx);
+    }
+
+    fn handle_prompt_vim_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vim_enabled || self.vim.mode == VimMode::Command {
+            return;
+        }
+        // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
+        if ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+            || ev.keystroke.modifiers.platform
+        {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let key_char = ev.keystroke.key_char.as_deref();
+        if self.vim.mode == VimMode::Insert && key != "escape" {
+            return;
+        }
+
+        let was_mode = self.vim.mode;
+        let text = self.prompt_input.read(cx).value().to_string();
+        let cursor = if self.vim.mode == VimMode::Normal {
+            self.prompt_input.read(cx).selected_range().start
+        } else {
+            self.prompt_input.read(cx).cursor()
+        };
+        let clip = cx.read_from_clipboard().and_then(|c| c.text());
+        let (consumed, effects) =
+            self.vim
+                .handle_key(key, key_char, &text, cursor, clip.as_deref());
+        if !consumed {
+            return;
+        }
+        cx.stop_propagation();
+
+        if was_mode != VimMode::Command && self.vim.mode == VimMode::Command {
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.slash_matches.clear();
+            self.vim.cmdline.clear();
+            self.vim_cmd_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
+            return;
+        }
+
+        self.apply_vim_effects(effects, &text, cursor, window, cx);
         cx.notify();
     }
 
@@ -4565,10 +4628,15 @@ impl JinraiApp {
         } else if self.vim_enabled && self.vim.mode != VimMode::Normal {
             // Belt-and-suspenders: guarantee Escape ALWAYS leaves Vim Insert/Visual/Command -> Normal!
             let was_insert = self.vim.mode == VimMode::Insert;
+            let was_command = self.vim.mode == VimMode::Command;
             self.vim.mode = VimMode::Normal;
             self.vim.cmdline.clear();
             self.vim.reset_pending();
-            if was_insert {
+            if was_command {
+                self.vim_cmd_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            } else if was_insert {
                 self.prompt_input.update(cx, |ed, cx| {
                     let cur = ed.cursor();
                     if cur > 0 {
@@ -8680,9 +8748,8 @@ impl JinraiApp {
             .when(self.vim_enabled, |el| {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
-                let left_text = if self.vim.mode == VimMode::Command {
-                    format!(":{}", self.vim.cmdline)
-                } else {
+                let is_cmd = self.vim.mode == VimMode::Command;
+                let left_text = {
                     let pending = self.vim.pending_display();
                     if pending.is_empty() {
                         format!("-- {} --", self.vim.mode.label())
@@ -8694,23 +8761,54 @@ impl JinraiApp {
                     div()
                         .id("jinrai-vim-bar")
                         .w_full()
-                        .h(px(22.))
+                        .h(if is_cmd { px(28.) } else { px(22.) })
                         .px_2()
+                        .gap_1p5()
                         .rounded_sm()
                         .bg(title_bar)
                         .border_1()
-                        .border_color(border)
+                        .border_color(if is_cmd { primary } else { border })
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
+                        .child(if is_cmd {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_bold()
+                                        .text_color(primary)
+                                        .child(":"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.vim_cmd_input)
+                                            .id("vim-cmd-input")
+                                            .aria_label("Vim Ex command")
+                                            .xsmall(),
+                                    ),
+                                )
+                                .into_any_element()
+                        } else {
                             div()
                                 .text_xs()
                                 .font_semibold()
                                 .text_color(primary)
-                                .child(left_text),
-                        )
-                        .child(
+                                .child(left_text)
+                                .into_any_element()
+                        })
+                        .child(if is_cmd {
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("Enter • Esc")
+                                .into_any_element()
+                        } else {
                             Button::new("vim-help-btn")
                                 .ghost()
                                 .xsmall()
@@ -8718,8 +8816,9 @@ impl JinraiApp {
                                 .tooltip("Open Prompt Vim Reference (? in Normal mode or :help)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_vim_help_doc(window, cx);
-                                })),
-                        )
+                                }))
+                                .into_any_element()
+                        })
                         .test_support(),
                 )
             })
@@ -8844,7 +8943,10 @@ impl JinraiApp {
             // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
             // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
                     return;
                 }
                 if this.history_popup_open && !this.history_matches.is_empty() {
@@ -8868,7 +8970,10 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
                     return;
                 }
                 if this.history_popup_open && !this.history_matches.is_empty() {
@@ -8898,6 +9003,15 @@ impl JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
+                if this.vim_enabled && this.vim.mode == VimMode::Command {
+                    this.commit_vim_command(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     this.accept_selected_history(window, cx);
                     cx.stop_propagation();
@@ -8909,8 +9023,41 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+            .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
                 if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode == VimMode::Command {
+                    if this.vim_cmd_input.read(cx).value().is_empty() {
+                        this.vim.mode = VimMode::Normal;
+                        this.vim.cmdline.clear();
+                        this.vim.reset_pending();
+                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                        this.sync_vim_cursor(cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputDelete, _, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
+                if this.vim_enabled
+                    && !matches!(this.vim.mode, VimMode::Insert | VimMode::Command)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
                     return;
                 }
                 if !this.history_popup_open
@@ -8925,7 +9072,10 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
                     return;
                 }
                 if this.history_popup_open && !this.history_matches.is_empty() {
@@ -13643,6 +13793,156 @@ mod tests {
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).cursor(),
                 "A wonderful".len()
+            );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_vim_ex_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app =
+                    JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+                app.vim_enabled = true;
+                app.vim.mode = VimMode::Normal;
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("foo and foo".into(), 0, true, window, cx);
+            });
+            window.render_frame(cx);
+
+            // 1. Pressing `:` in Vim Normal mode opens `vim-cmd-input` and steals focus out of prompt textarea!
+            window.input(":", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
+            assert!(
+                gpui_kit::Focusable::focus_handle(
+                    app_entity.read(cx).vim_cmd_input.read(cx),
+                    cx
+                )
+                .is_focused(window),
+                "Vim `:` command input must steal focus!"
+            );
+            assert!(
+                !gpui_kit::Focusable::focus_handle(
+                    app_entity.read(cx).prompt_input.read(cx),
+                    cx
+                )
+                .is_focused(window),
+                "Prompt textarea must NOT keep focus during Vim `:` command mode!"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "foo and foo"
+            );
+
+            // 2. Typing `%s/foo/bar/g` + Enter executes the Ex substitution with zero newline leak and refocuses Prompt!
+            window.input("%s/foo/bar/g", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(),
+                "%s/foo/bar/g"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "foo and foo"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "bar and bar"
+            );
+            assert!(
+                gpui_kit::Focusable::focus_handle(
+                    app_entity.read(cx).prompt_input.read(cx),
+                    cx
+                )
+                .is_focused(window)
+            );
+
+            // 3. `:q` + Enter clears prompt and returns focus to Prompt
+            window.input(":", cx);
+            window.render_frame(cx);
+            window.input("q", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+
+            // 4. Backspace inside `:` edits the Ex command, and Backspace on empty `:` exits back to Normal!
+            window.input(":", cx);
+            window.render_frame(cx);
+            window.input("x", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "x");
+            window.press("backspace", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
+            assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "");
+            window.press("backspace", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert!(
+                gpui_kit::Focusable::focus_handle(
+                    app_entity.read(cx).prompt_input.read(cx),
+                    cx
+                )
+                .is_focused(window)
+            );
+
+            // 5. `Esc` cancels `:` command mode and restores focus so `i` + typing works immediately!
+            window.input(":", cx);
+            window.render_frame(cx);
+            window.input("help", cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert!(app_entity.read(cx).help_modal.is_none());
+            window.input("i", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+            window.input("hello", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "hello"
             );
         })
         .unwrap();

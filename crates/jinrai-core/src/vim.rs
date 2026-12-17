@@ -278,7 +278,7 @@ impl VimEngine {
         (true, Vec::new())
     }
 
-    fn execute_ex_command(&mut self, raw: &str, text: &str, cursor: usize) -> Vec<VimEffect> {
+    pub fn execute_ex_command(&mut self, raw: &str, text: &str, cursor: usize) -> Vec<VimEffect> {
         let s = raw.trim();
         if s.is_empty() {
             return Vec::new();
