@@ -6747,7 +6747,7 @@ impl JinraiApp {
             .child(div().text_xs().text_color(text_color).child(label))
     }
 
-    /// Top bar matching ollama-gui: [Sidebar] API: [entry] [Save API] [Theme] [Workspace] ... ⚡ jinr.ai
+    /// Top bar: [Sidebar] API: [entry] [Save API] [Theme] [ComfyUI] ... ⚡ jinr.ai
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
@@ -6814,21 +6814,6 @@ impl JinraiApp {
                                 this.toggle_theme_mode(window, cx);
                             })),
                     )
-                    .child({
-                        let btn = Button::new("workspace-btn")
-                            .small()
-                            .icon(Icon::new(IconName::Folder))
-                            .label("Workspace")
-                            .tooltip("Open Planning Workspace settings & files (Alt+W)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_workspace_panel(cx);
-                            }));
-                        if self.workspace_dir.is_some() {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        }
-                    })
                     .child({
                         let btn = Button::new("comfy-btn")
                             .small()
@@ -7319,6 +7304,19 @@ impl JinraiApp {
             find_btn.outline()
         };
 
+        let ws_btn = Button::new("workspace-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Folder))
+            .tooltip("Open Planning Workspace settings & files (Alt+W)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_workspace_panel(cx);
+            }));
+        let ws_btn = if self.workspace_dir.is_some() || self.ws_panel_open {
+            ws_btn.primary()
+        } else {
+            ws_btn.outline()
+        };
+
         let doc_btn = Button::new("toggle-doc")
             .xsmall()
             .icon(Icon::new(IconName::FileText))
@@ -7404,16 +7402,62 @@ impl JinraiApp {
             }))
             .child(self.gpu_badge.clone());
 
-        div()
-            .w_full()
-            .h(px(36.))
+        let doc_controls = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(ws_btn)
+            .child(doc_btn);
+
+        let results_right_group = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(find_btn)
+            .child(compact_btn)
+            .child(
+                div()
+                    .id("jinrai-ctx-meter")
+                    .test_support()
+                    .aria_label(ctx_label.clone())
+                    .ml_1()
+                    .text_xs()
+                    .text_color(if ctx_near_full { danger } else { muted_fg })
+                    .child(ctx_label),
+            )
+            .child(
+                div()
+                    .id("jinrai-ctx-bar")
+                    .test_support()
+                    .w(px(bar_w_px))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(muted)
+                    .border_1()
+                    .border_color(border)
+                    .overflow_hidden()
+                    .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
+            )
+            .child(gpu_pill)
+            .when_some(self.last_tok_per_sec, |el, tps| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(primary)
+                        .child(format!("{tps:.1} tok/s")),
+                )
+            });
+
+        let results_header = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .px_3()
             .flex()
             .items_center()
             .justify_between()
-            .bg(secondary)
-            .border_b_1()
-            .border_color(border)
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -7450,48 +7494,39 @@ impl JinraiApp {
                         cx,
                     )),
             )
-            .child(
+            .child(results_right_group);
+
+        let doc_w = self.doc_width;
+        div()
+            .w_full()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(results_header)
+            .child(if self.doc_col_open {
                 div()
+                    .w(px(doc_w + 6.0))
+                    .h_full()
+                    .px_3()
+                    .border_l_1()
+                    .border_color(border)
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .child(find_btn)
-                    .child(compact_btn)
-                    .child(
-                        div()
-                            .id("jinrai-ctx-meter")
-                            .test_support()
-                            .aria_label(ctx_label.clone())
-                            .ml_1()
-                            .text_xs()
-                            .text_color(if ctx_near_full { danger } else { muted_fg })
-                            .child(ctx_label),
-                    )
-                    .child(
-                        div()
-                            .id("jinrai-ctx-bar")
-                            .test_support()
-                            .w(px(bar_w_px))
-                            .h(px(8.))
-                            .rounded_full()
-                            .bg(muted)
-                            .border_1()
-                            .border_color(border)
-                            .overflow_hidden()
-                            .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
-                    )
-                    .child(gpu_pill)
-                    .when_some(self.last_tok_per_sec, |el, tps| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(primary)
-                                .child(format!("{tps:.1} tok/s")),
-                        )
-                    })
-                    .child(doc_btn),
-            )
+                    .justify_end()
+                    .child(doc_controls)
+                    .into_any_element()
+            } else {
+                div()
+                    .h_full()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .child(doc_controls)
+                    .into_any_element()
+            })
     }
 
     fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
