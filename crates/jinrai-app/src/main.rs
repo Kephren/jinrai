@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -8,12 +9,13 @@ use std::sync::{
 use std::time::Duration;
 
 use gpui_kit::{
-    Anchor, App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point,
-    Render, ScrollHandle, SharedString, SharedUri, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, WindowBounds, WindowOptions, anchored,
+    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla,
+    ImageSource,
+    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
+    Pixels, Point, Render, ScrollHandle, SharedString, SharedUri, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, anchored,
     assets::{AllAssets, IconName},
-    base::{Disableable as _, StyledExt as _},
+    base::{Disableable as _, ElementExt as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
@@ -852,6 +854,64 @@ enum HelpModalKind {
     Vim,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PickerKind {
+    Session,
+    Model,
+    WorkspaceDoc,
+    ComfyWorkflow,
+    ComfyAspect,
+    ComfySampler,
+    ComfyScheduler,
+}
+
+impl PickerKind {
+    fn is_comfy_modal(self) -> bool {
+        matches!(
+            self,
+            Self::ComfyWorkflow | Self::ComfyAspect | Self::ComfySampler | Self::ComfyScheduler
+        )
+    }
+
+    fn opens_above(self) -> bool {
+        matches!(self, Self::Session)
+    }
+
+    fn search_placeholder(self) -> &'static str {
+        match self {
+            Self::Session => "Filter sessions…",
+            Self::Model => "Filter Ollama models…",
+            Self::WorkspaceDoc => "Filter workspace files…",
+            Self::ComfyWorkflow => "Filter ComfyUI workflows…",
+            Self::ComfyAspect => "Filter aspect ratios…",
+            Self::ComfySampler => "Filter samplers…",
+            Self::ComfyScheduler => "Filter schedulers…",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Session => "Sessions",
+            Self::Model => "Ollama Models",
+            Self::WorkspaceDoc => "Workspace Files",
+            Self::ComfyWorkflow => "ComfyUI Workflow",
+            Self::ComfyAspect => "Aspect Ratio",
+            Self::ComfySampler => "Sampler",
+            Self::ComfyScheduler => "Scheduler",
+        }
+    }
+
+    fn min_popup_width(self) -> f32 {
+        match self {
+            Self::Session => 260.0,
+            Self::Model => 320.0,
+            Self::WorkspaceDoc => 300.0,
+            Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
+            Self::ComfySampler | Self::ComfyScheduler => 240.0,
+        }
+    }
+}
+
 pub struct JinraiApp {
     rt: Arc<tokio::runtime::Runtime>,
     config: JinraiConfig,
@@ -885,15 +945,20 @@ pub struct JinraiApp {
     last_tok_per_sec: Option<f64>,
     last_prompt_tokens: Option<u64>,
 
-    // Native Model Bar dropdown states (synced lazily on render when dirty)
-    model_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    session_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    // Small fixed-preset dropdown states (synced lazily on render when dirty)
     ctx_select: Entity<SelectState<SearchableVec<SharedString>>>,
     temp_select: Entity<SelectState<SearchableVec<SharedString>>>,
     rep_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    model_select_dirty: bool,
-    session_select_dirty: bool,
     param_selects_dirty: bool,
+
+    // Unified searchable picker engine (Session Alt+S, Model Alt+M, Workspace Docs Alt+F, ComfyUI searchable dropdowns)
+    root_focus_handle: FocusHandle,
+    active_picker: Option<PickerKind>,
+    picker_search_input: Entity<InputState>,
+    picker_all_items: Vec<SharedString>,
+    picker_filtered: Vec<SharedString>,
+    picker_selected_idx: usize,
+    picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
 
     // In-place per-entry edit (Alt+E or [Edit]), per-entry delete confirmation, undoable Ctrl+L prompt clear, collapsible thinking
     editing_turn: Option<(String, i64, usize)>,
@@ -915,6 +980,7 @@ pub struct JinraiApp {
     global_search_open: bool,
     global_search_all: bool,
     global_search_hits: Vec<SearchHit>,
+    global_search_selected_idx: usize,
 
     // Phase 3A/3B: Prompt History, live `/` slash menu, floating predictive, Spellcheck & Modal Vim
     prompt_history: Vec<String>,
@@ -980,8 +1046,6 @@ pub struct JinraiApp {
     workspace_mode: WorkspaceMode,
     workspace_files: Vec<WorkspaceFileEntry>,
     workspace_active_doc: Option<String>,
-    ws_doc_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    ws_doc_select_dirty: bool,
     ws_panel_open: bool,
     ws_dir_input: Entity<InputState>,
     ws_new_name_input: Entity<InputState>,
@@ -999,16 +1063,12 @@ pub struct JinraiApp {
     comfy_url_input: Entity<InputState>,
     comfy_out_input: Entity<InputState>,
     comfy_max_mp_input: Entity<InputState>,
-    comfy_wf_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_mp_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    comfy_ar_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_batch_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_thumb_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_steps_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_cfg_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    comfy_sampler_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    comfy_scheduler_select: Entity<SelectState<SearchableVec<SharedString>>>,
-    comfy_wf_select_dirty: bool,
+    comfy_params_dirty: bool,
 
     // Phase 6: Bundled & User Skills Manager (Alt+K) + Floating Help Modals (Ctrl+/, Vim ?)
     skills_modal_open: bool,
@@ -1082,10 +1142,20 @@ impl JinraiApp {
         let ws_new_name_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("New empty file (e.g. notes/plan.md) — Enter to create…")
         });
-        let ws_doc_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(Vec::<SharedString>::new()), None, window, cx)
-                .searchable(true)
-        });
+        let picker_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter…"));
+        let mut picker_trigger_bounds = HashMap::new();
+        for kind in [
+            PickerKind::Session,
+            PickerKind::Model,
+            PickerKind::WorkspaceDoc,
+            PickerKind::ComfyWorkflow,
+            PickerKind::ComfyAspect,
+            PickerKind::ComfySampler,
+            PickerKind::ComfyScheduler,
+        ] {
+            picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
+        }
         let comfy_workflows_dir = default_comfy_workflows_dir().ok();
         let comfy_workflows = comfy_workflows_dir
             .as_deref()
@@ -1098,18 +1168,6 @@ impl JinraiApp {
             .or_else(|| {
                 resolve_comfy_workflow(&comfy_workflows, "").map(|w| w.stem)
             });
-        let comfy_wf_items: Vec<SharedString> = comfy_workflows
-            .iter()
-            .map(|w| SharedString::from(w.stem.clone()))
-            .collect();
-        let comfy_wf_idx = comfy_active_workflow
-            .as_deref()
-            .and_then(|sel| comfy_wf_items.iter().position(|s| s.as_ref() == sel))
-            .map(IndexPath::new);
-        let comfy_wf_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(comfy_wf_items), comfy_wf_idx, window, cx)
-                .searchable(true)
-        });
         let init_comfy_url = config.comfyui.url.clone();
         let comfy_url_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1149,23 +1207,6 @@ impl JinraiApp {
             .unwrap_or(0);
         let comfy_mp_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(mp_items), Some(IndexPath::new(mp_idx)), window, cx)
-        });
-        let mut ar_items: Vec<SharedString> =
-            vec![comfy_default_ar_label(init_wf_summary.as_ref())];
-        ar_items.extend(
-            COMFY_DEFAULT_ASPECT_RATIOS
-                .iter()
-                .map(|s| SharedString::from(*s)),
-        );
-        let ar_idx = config
-            .comfyui
-            .aspect_ratio
-            .as_deref()
-            .and_then(|cur| ar_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
-            .unwrap_or(0);
-        let comfy_ar_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(ar_items), Some(IndexPath::new(ar_idx)), window, cx)
-                .searchable(true)
         });
         let batch_items: Vec<SharedString> = ["1", "2", "3", "4"]
             .iter()
@@ -1242,52 +1283,6 @@ impl JinraiApp {
                 cx,
             )
         });
-        let mut sampler_items: Vec<SharedString> = vec![comfy_default_str_label(
-            init_wf_summary
-                .as_ref()
-                .and_then(|w| w.info.defaults.sampler_name.as_deref()),
-        )];
-        sampler_items.extend(COMFY_DEFAULT_SAMPLERS.iter().map(|s| SharedString::from(*s)));
-        let sampler_idx = config
-            .comfyui
-            .sampler_name
-            .as_deref()
-            .and_then(|cur| sampler_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
-            .unwrap_or(0);
-        let comfy_sampler_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(sampler_items),
-                Some(IndexPath::new(sampler_idx)),
-                window,
-                cx,
-            )
-            .searchable(true)
-        });
-        let mut sched_items: Vec<SharedString> = vec![comfy_default_str_label(
-            init_wf_summary
-                .as_ref()
-                .and_then(|w| w.info.defaults.scheduler.as_deref()),
-        )];
-        sched_items.extend(
-            COMFY_DEFAULT_SCHEDULERS
-                .iter()
-                .map(|s| SharedString::from(*s)),
-        );
-        let sched_idx = config
-            .comfyui
-            .scheduler
-            .as_deref()
-            .and_then(|cur| sched_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
-            .unwrap_or(0);
-        let comfy_scheduler_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(sched_items),
-                Some(IndexPath::new(sched_idx)),
-                window,
-                cx,
-            )
-            .searchable(true)
-        });
         let workspace_dir = active
             .workspace_dir
             .as_deref()
@@ -1329,37 +1324,6 @@ impl JinraiApp {
                 });
             }
             ed
-        });
-        let initial_models: Vec<SharedString> = if active.model.is_empty() {
-            Vec::new()
-        } else {
-            vec![SharedString::from(active.model.clone())]
-        };
-        let initial_model_idx = if initial_models.is_empty() {
-            None
-        } else {
-            Some(IndexPath::default())
-        };
-        let model_select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(initial_models),
-                initial_model_idx,
-                window,
-                cx,
-            )
-            .searchable(true)
-        });
-        let session_items: Vec<SharedString> = sessions
-            .iter()
-            .map(|s| SharedString::from(s.name.clone()))
-            .collect();
-        let session_idx = sessions
-            .iter()
-            .position(|s| s.id == active_session_id)
-            .map(IndexPath::new);
-        let session_select = cx.new(|cx| {
-            SelectState::new(SearchableVec::new(session_items), session_idx, window, cx)
-                .searchable(true)
         });
         let ctx_items: Vec<SharedString> = CTX_PRESETS
             .iter()
@@ -1449,7 +1413,7 @@ impl JinraiApp {
         subs.push(cx.subscribe(
             &global_search_input,
             |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                if matches!(ev, InputEvent::Change) {
                     this.recompute_global_search(cx);
                 }
             },
@@ -1481,26 +1445,11 @@ impl JinraiApp {
                 }
             },
         ));
-        subs.push(cx.subscribe_in(
-            &ws_doc_select,
-            window,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let rel = chosen.to_string();
-                    if !rel.is_empty() && this.workspace_active_doc.as_deref() != Some(rel.as_str()) {
-                        this.open_workspace_doc(&rel, Some(window), cx);
-                    }
-                }
-            },
-        ));
         subs.push(cx.subscribe(
-            &comfy_wf_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let wf = chosen.to_string();
-                    if !wf.is_empty() {
-                        this.set_session_comfy_workflow(&wf, cx);
-                    }
+            &picker_search_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.recompute_picker_matches(cx);
                 }
             },
         ));
@@ -1540,21 +1489,6 @@ impl JinraiApp {
                         None
                     } else {
                         s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
-                    };
-                    this.persist_config();
-                    cx.notify();
-                }
-            },
-        ));
-        subs.push(cx.subscribe(
-            &comfy_ar_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        Some(s.to_string())
                     };
                     this.persist_config();
                     cx.notify();
@@ -1617,36 +1551,6 @@ impl JinraiApp {
             },
         ));
         subs.push(cx.subscribe(
-            &comfy_sampler_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        Some(s.to_string())
-                    };
-                    this.persist_config();
-                    cx.notify();
-                }
-            },
-        ));
-        subs.push(cx.subscribe(
-            &comfy_scheduler_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        Some(s.to_string())
-                    };
-                    this.persist_config();
-                    cx.notify();
-                }
-            },
-        ));
-        subs.push(cx.subscribe(
             &prompt_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -1654,44 +1558,10 @@ impl JinraiApp {
                 }
             },
         ));
-        subs.push(cx.subscribe(
-            &model_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let chosen_s = chosen.to_string();
-                    if !chosen_s.is_empty() && chosen_s != this.selected_model {
-                        this.selected_model = chosen_s;
-                        let _ = this
-                            .store
-                            .update_session_model(&this.active_session_id, &this.selected_model);
-                        this.status_text =
-                            SharedString::from(format!("Model: {}", this.selected_model));
-                        this.refresh_gpu_telemetry(cx);
-                        cx.notify();
-                    }
-                }
-            },
-        ));
         subs.push(cx.subscribe_in(
-            &session_select,
+            &ctx_select,
             window,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
-                if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let chosen_name = chosen.to_string();
-                    if let Some(target) = this
-                        .sessions
-                        .iter()
-                        .find(|s| s.name == chosen_name)
-                        .map(|s| s.id.clone())
-                    {
-                        this.select_session(target, window, cx);
-                    }
-                }
-            },
-        ));
-        subs.push(cx.subscribe(
-            &ctx_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.ctx_override = parse_ctx_label(chosen.as_ref());
                     this.persist_model_params();
@@ -1699,13 +1569,15 @@ impl JinraiApp {
                         Some(c) => format!("Context size: {c} — saved"),
                         None => "Context size: Auto (✦) — saved".to_string(),
                     });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
         ));
-        subs.push(cx.subscribe(
+        subs.push(cx.subscribe_in(
             &temp_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.temp_override = parse_temp_label(chosen.as_ref());
                     this.persist_model_params();
@@ -1713,13 +1585,15 @@ impl JinraiApp {
                         Some(t) => format!("Temperature: {t:.1} — saved"),
                         None => "Temperature: Auto (✦) — saved".to_string(),
                     });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
         ));
-        subs.push(cx.subscribe(
+        subs.push(cx.subscribe_in(
             &rep_select,
-            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.repeat_penalty = parse_rep_label(chosen.as_ref());
                     this.persist_model_params();
@@ -1727,6 +1601,7 @@ impl JinraiApp {
                         Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
                         None => "Repeat penalty: Auto (✦) — saved".to_string(),
                     });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
@@ -1784,14 +1659,17 @@ impl JinraiApp {
             running_model_ctx: None,
             last_tok_per_sec: None,
             last_prompt_tokens: None,
-            model_select,
-            session_select,
             ctx_select,
             temp_select,
             rep_select,
-            model_select_dirty: false,
-            session_select_dirty: false,
             param_selects_dirty: false,
+            root_focus_handle: cx.focus_handle(),
+            active_picker: None,
+            picker_search_input,
+            picker_all_items: Vec::new(),
+            picker_filtered: Vec::new(),
+            picker_selected_idx: 0,
+            picker_trigger_bounds,
             editing_turn: None,
             in_place_streaming_turn_id: None,
             pending_delete_turn: None,
@@ -1807,6 +1685,7 @@ impl JinraiApp {
             global_search_open: false,
             global_search_all: false,
             global_search_hits: Vec::new(),
+            global_search_selected_idx: 0,
             prompt_history,
             history_cursor: None,
             history_saved_draft: String::new(),
@@ -1859,8 +1738,6 @@ impl JinraiApp {
             workspace_mode,
             workspace_files: Vec::new(),
             workspace_active_doc,
-            ws_doc_select,
-            ws_doc_select_dirty: true,
             ws_panel_open: false,
             ws_dir_input,
             ws_new_name_input,
@@ -1876,16 +1753,12 @@ impl JinraiApp {
             comfy_url_input,
             comfy_out_input,
             comfy_max_mp_input,
-            comfy_wf_select,
             comfy_mp_select,
-            comfy_ar_select,
             comfy_batch_select,
             comfy_thumb_select,
             comfy_steps_select,
             comfy_cfg_select,
-            comfy_sampler_select,
-            comfy_scheduler_select,
-            comfy_wf_select_dirty: false,
+            comfy_params_dirty: false,
             skills_modal_open: false,
             discovered_skills,
             manual_skills,
@@ -2115,26 +1988,6 @@ impl JinraiApp {
     }
 
     fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model_select_dirty {
-            let mut names: Vec<SharedString> = self
-                .models
-                .iter()
-                .map(|m| SharedString::from(m.name.clone()))
-                .collect();
-            if !self.selected_model.is_empty()
-                && !names.iter().any(|n| n.as_ref() == self.selected_model)
-            {
-                names.insert(0, SharedString::from(self.selected_model.clone()));
-            }
-            let selected = SharedString::from(self.selected_model.clone());
-            self.model_select.update(cx, |sel, cx| {
-                sel.set_items(SearchableVec::new(names), window, cx);
-                if !selected.is_empty() {
-                    sel.set_selected_value(&selected, window, cx);
-                }
-            });
-            self.model_select_dirty = false;
-        }
         if self.param_selects_dirty {
             let ctx_items: Vec<SharedString> = CTX_PRESETS
                 .iter()
@@ -2156,49 +2009,9 @@ impl JinraiApp {
                 .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
             self.param_selects_dirty = false;
         }
-        if self.ws_doc_select_dirty {
-            let items: Vec<SharedString> = self
-                .workspace_files
-                .iter()
-                .map(|f| SharedString::from(f.rel.clone()))
-                .collect();
-            let active = self.workspace_active_doc.clone().map(SharedString::from);
-            self.ws_doc_select.update(cx, |sel, cx| {
-                sel.set_items(SearchableVec::new(items), window, cx);
-                if let Some(a) = &active {
-                    sel.set_selected_value(a, window, cx);
-                }
-            });
-            self.ws_doc_select_dirty = false;
-        }
-        if self.comfy_wf_select_dirty {
-            let items: Vec<SharedString> = self
-                .comfy_workflows
-                .iter()
-                .map(|w| SharedString::from(w.stem.clone()))
-                .collect();
-            let active = self.comfy_active_workflow.clone().map(SharedString::from);
-            self.comfy_wf_select.update(cx, |sel, cx| {
-                sel.set_items(SearchableVec::new(items), window, cx);
-                if let Some(a) = &active {
-                    sel.set_selected_value(a, window, cx);
-                }
-            });
+        if self.comfy_params_dirty {
             self.sync_comfy_param_selects(window, cx);
-            self.comfy_wf_select_dirty = false;
-        }
-        if self.session_select_dirty {
-            let items: Vec<SharedString> = self
-                .sessions
-                .iter()
-                .map(|s| SharedString::from(s.name.clone()))
-                .collect();
-            let active_name = SharedString::from(self.active_session_name());
-            self.session_select.update(cx, |sel, cx| {
-                sel.set_items(SearchableVec::new(items), window, cx);
-                sel.set_selected_value(&active_name, window, cx);
-            });
-            self.session_select_dirty = false;
+            self.comfy_params_dirty = false;
         }
     }
 
@@ -2280,6 +2093,9 @@ impl JinraiApp {
     }
 
     fn refresh_gpu_telemetry(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
         let api_base = self.api_base.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
@@ -2927,7 +2743,6 @@ impl JinraiApp {
             .as_ref()
             .and_then(|root| list_workspace_files(root, 200).ok())
             .unwrap_or_default();
-        self.ws_doc_select_dirty = true;
     }
 
     fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
@@ -3112,7 +2927,6 @@ impl JinraiApp {
         };
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
             self.workspace_active_doc = Some(norm_rel.clone());
-            self.ws_doc_select_dirty = true;
             self.doc_title = SharedString::from(norm_rel);
             self.doc_content = SharedString::from(content);
             self.sync_doc_views(window, cx);
@@ -3131,7 +2945,6 @@ impl JinraiApp {
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
                 self.workspace_active_doc = Some(norm_rel.clone());
-                self.ws_doc_select_dirty = true;
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.doc_content = SharedString::from(content);
                 self.doc_col_open = true;
@@ -4166,11 +3979,405 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn open_global_search(&mut self, cx: &mut Context<Self>) {
+    // ─── Unified Searchable Picker Engine (Session, Model, WorkspaceDoc, ComfyUI) ───
+
+    fn picker_display_label(&self, kind: PickerKind) -> SharedString {
+        match kind {
+            PickerKind::Session => SharedString::from(self.active_session_name()),
+            PickerKind::Model => SharedString::from(self.selected_model.clone()),
+            PickerKind::WorkspaceDoc => {
+                SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
+            }
+            PickerKind::ComfyWorkflow => {
+                SharedString::from(self.comfy_active_workflow.clone().unwrap_or_default())
+            }
+            PickerKind::ComfyAspect => self
+                .config
+                .comfyui
+                .aspect_ratio
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| comfy_default_ar_label(self.active_comfy_workflow_summary().as_ref())),
+            PickerKind::ComfySampler => self
+                .config
+                .comfyui
+                .sampler_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| {
+                    comfy_default_str_label(
+                        self.active_comfy_workflow_summary()
+                            .as_ref()
+                            .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+                    )
+                }),
+            PickerKind::ComfyScheduler => self
+                .config
+                .comfyui
+                .scheduler
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| {
+                    comfy_default_str_label(
+                        self.active_comfy_workflow_summary()
+                            .as_ref()
+                            .and_then(|w| w.info.defaults.scheduler.as_deref()),
+                    )
+                }),
+        }
+    }
+
+    fn picker_items_and_current(&self, kind: PickerKind) -> (Vec<SharedString>, usize) {
+        match kind {
+            PickerKind::Session => {
+                let items: Vec<SharedString> = self
+                    .sessions
+                    .iter()
+                    .map(|s| SharedString::from(s.name.clone()))
+                    .collect();
+                let idx = self
+                    .sessions
+                    .iter()
+                    .position(|s| s.id == self.active_session_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::Model => {
+                let mut items: Vec<SharedString> = self
+                    .models
+                    .iter()
+                    .map(|m| SharedString::from(m.name.clone()))
+                    .collect();
+                if !self.selected_model.is_empty()
+                    && !items.iter().any(|n| n.as_ref() == self.selected_model)
+                {
+                    items.insert(0, SharedString::from(self.selected_model.clone()));
+                }
+                let idx = items
+                    .iter()
+                    .position(|n| n.as_ref() == self.selected_model)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::WorkspaceDoc => {
+                let items: Vec<SharedString> = self
+                    .workspace_files
+                    .iter()
+                    .map(|f| SharedString::from(f.rel.clone()))
+                    .collect();
+                let cur = self.workspace_active_doc.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyWorkflow => {
+                let items: Vec<SharedString> = self
+                    .comfy_workflows
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy_active_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyAspect => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
+                if !self.comfy_server_info.aspect_ratios.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .aspect_ratios
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_ASPECT_RATIOS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .aspect_ratio
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfySampler => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_str_label(
+                    wf.as_ref()
+                        .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+                )];
+                if !self.comfy_server_info.samplers.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .samplers
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_SAMPLERS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .sampler_name
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyScheduler => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_str_label(
+                    wf.as_ref()
+                        .and_then(|w| w.info.defaults.scheduler.as_deref()),
+                )];
+                if !self.comfy_server_info.schedulers.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .schedulers
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_SCHEDULERS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .scheduler
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+        }
+    }
+
+    fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        // Close competing transient popups so focus & arrows belong exclusively to this picker.
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+        if !kind.is_comfy_modal() {
+            self.global_search_open = false;
+        }
+        let (items, cur_idx) = self.picker_items_and_current(kind);
+        self.active_picker = Some(kind);
+        self.picker_all_items = items.clone();
+        self.picker_filtered = items;
+        self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        self.picker_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn toggle_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_picker == Some(kind) {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker(kind, window, cx);
+        }
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.active_picker.take();
+        self.picker_all_items.clear();
+        self.picker_filtered.clear();
+        self.picker_selected_idx = 0;
+        if let Some(kind) = prev {
+            if kind.is_comfy_modal() {
+                self.root_focus_handle.focus(window, cx);
+            } else {
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn recompute_picker_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.active_picker else {
+            return;
+        };
+        let q = self
+            .picker_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        if q.is_empty() {
+            let (items, cur_idx) = self.picker_items_and_current(kind);
+            self.picker_all_items = items.clone();
+            self.picker_filtered = items;
+            self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        } else {
+            let mut prefix_hits = Vec::new();
+            let mut sub_hits = Vec::new();
+            for item in &self.picker_all_items {
+                let low = item.to_lowercase();
+                if low.starts_with(&q) {
+                    prefix_hits.push(item.clone());
+                } else if low.contains(&q) {
+                    sub_hits.push(item.clone());
+                }
+            }
+            prefix_hits.extend(sub_hits);
+            self.picker_filtered = prefix_hits;
+            self.picker_selected_idx = 0;
+        }
+        cx.notify();
+    }
+
+    fn confirm_selected_picker_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.active_picker else {
+            return;
+        };
+        let Some(chosen) = self.picker_filtered.get(self.picker_selected_idx).cloned() else {
+            self.close_picker(window, cx);
+            return;
+        };
+        self.confirm_picker_item(kind, chosen, window, cx);
+    }
+
+    fn confirm_picker_item(
+        &mut self,
+        kind: PickerKind,
+        chosen: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_picker = None;
+        self.picker_all_items.clear();
+        self.picker_filtered.clear();
+        self.picker_selected_idx = 0;
+
+        match kind {
+            PickerKind::Session => {
+                if let Some(sid) = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.name == chosen.as_ref())
+                    .map(|s| s.id.clone())
+                {
+                    self.select_session(sid, window, cx);
+                }
+            }
+            PickerKind::Model => {
+                self.selected_model = chosen.to_string();
+                let _ = self
+                    .store
+                    .update_session_model(&self.active_session_id, &self.selected_model);
+                if let Some(s) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.id == self.active_session_id)
+                {
+                    s.model = self.selected_model.clone();
+                }
+                self.refresh_gpu_telemetry(cx);
+                self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
+            }
+            PickerKind::WorkspaceDoc => {
+                self.open_workspace_doc(chosen.as_ref(), Some(window), cx);
+            }
+            PickerKind::ComfyWorkflow => {
+                self.set_session_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyAspect => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+            PickerKind::ComfySampler => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+            PickerKind::ComfyScheduler => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+        }
+
+        if kind.is_comfy_modal() {
+            self.root_focus_handle.focus(window, cx);
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.global_search_open = !self.global_search_open;
         if self.global_search_open {
+            self.active_picker = None;
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.slash_matches.clear();
+            self.global_search_selected_idx = 0;
+            self.global_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
             self.recompute_global_search(cx);
         } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             cx.notify();
         }
     }
@@ -4179,6 +4386,7 @@ impl JinraiApp {
         let q = self.global_search_input.read(cx).value().trim().to_string();
         if q.is_empty() {
             self.global_search_hits.clear();
+            self.global_search_selected_idx = 0;
             cx.notify();
             return;
         }
@@ -4207,26 +4415,56 @@ impl JinraiApp {
             }
         }
         self.global_search_hits = hits;
+        self.global_search_selected_idx = 0;
         cx.notify();
+    }
+
+    fn accept_global_search_hit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.global_search_hits.get(idx).cloned() else {
+            return;
+        };
+        self.global_search_open = false;
+        self.select_session(hit.session_id, window, cx);
+        self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+
+    fn accept_selected_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.global_search_hits.is_empty() {
+            self.recompute_global_search(cx);
+        }
+        if !self.global_search_hits.is_empty() {
+            let idx = self
+                .global_search_selected_idx
+                .min(self.global_search_hits.len() - 1);
+            self.accept_global_search_hit(idx, window, cx);
+        }
     }
 
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
-        if self.pending_delete_session.take().is_some() {
+        if self.active_picker.is_some() {
+            self.close_picker(window, cx);
+            return;
+        } else if self.pending_delete_session.take().is_some() {
             changed = true;
         } else if self.pending_delete_turn.take().is_some() {
             changed = true;
         } else if self.help_modal.is_some() {
             self.help_modal = None;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.skills_modal_open {
             self.skills_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.comfy_modal_open {
             self.comfy_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.ws_panel_open {
             self.ws_panel_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.history_popup_open {
             self.history_popup_open = false;
@@ -4239,15 +4477,19 @@ impl JinraiApp {
             changed = true;
         } else if !self.slash_matches.is_empty() {
             self.slash_matches.clear();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.global_search_open {
             self.global_search_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.find_bar_open {
             self.find_bar_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.renaming_session {
             self.renaming_session = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.editing_turn.is_some() {
             self.cancel_edit_last_entry(window, cx);
@@ -4434,7 +4676,6 @@ impl JinraiApp {
                                 .update_session_model(&app.active_session_id, &app.selected_model);
                         }
                         app.models = models;
-                        app.model_select_dirty = true;
                         app.refresh_gpu_telemetry(cx);
                         app.status_text = SharedString::from(format!(
                             "Ollama ready • {count} {}",
@@ -4465,8 +4706,7 @@ impl JinraiApp {
             if !sess.model.is_empty() {
                 self.selected_model = sess.model.clone();
             }
-            self.model_select_dirty = true;
-            self.session_select_dirty = true;
+            self.active_picker = None;
             self.param_selects_dirty = true;
             if !sess.api_base.is_empty() && sess.api_base != self.api_base {
                 self.api_base = sess.api_base.clone();
@@ -4485,7 +4725,7 @@ impl JinraiApp {
                 .or_else(|| {
                     resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem)
                 });
-            self.comfy_wf_select_dirty = true;
+            self.comfy_params_dirty = true;
             self.comfy_modal_open = false;
             self.skills_modal_open = false;
             self.manual_skills = sess.manual_skills.clone();
@@ -4565,7 +4805,6 @@ impl JinraiApp {
             self.temp_override = rec.temp_override;
             self.repeat_penalty = rec.repeat_penalty;
             self.param_selects_dirty = true;
-            self.session_select_dirty = true;
             self.apply_session_layout(&rec);
             self.editing_turn = None;
             self.thinking_overrides.clear();
@@ -4592,7 +4831,6 @@ impl JinraiApp {
                 self.temp_override = dup.temp_override;
                 self.repeat_penalty = dup.repeat_penalty;
                 self.param_selects_dirty = true;
-                self.session_select_dirty = true;
                 self.apply_session_layout(&dup);
                 self.editing_turn = None;
                 self.last_tok_per_sec = None;
@@ -4653,8 +4891,6 @@ impl JinraiApp {
         self.ctx_override = next.ctx_override;
         self.temp_override = next.temp_override;
         self.repeat_penalty = next.repeat_penalty;
-        self.model_select_dirty = true;
-        self.session_select_dirty = true;
         self.param_selects_dirty = true;
         self.apply_session_layout(&next);
         self.editing_turn = None;
@@ -4678,7 +4914,6 @@ impl JinraiApp {
         }
         if let Ok(true) = self.store.move_session(&self.active_session_id, delta) {
             self.sessions = self.store.list_sessions().unwrap_or_default();
-            self.session_select_dirty = true;
             self.status_text = SharedString::from(format!(
                 "Moved '{}' {}",
                 self.active_session_name(),
@@ -4715,7 +4950,6 @@ impl JinraiApp {
         {
             Ok(()) => {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
-                self.session_select_dirty = true;
                 self.renaming_session = false;
                 self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
             }
@@ -4756,7 +4990,7 @@ impl JinraiApp {
                 self.comfy_active_workflow =
                     resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem);
             }
-            self.comfy_wf_select_dirty = true;
+            self.comfy_params_dirty = true;
         }
         cx.notify();
     }
@@ -4777,7 +5011,7 @@ impl JinraiApp {
             return;
         };
         self.comfy_active_workflow = Some(found.stem.clone());
-        self.comfy_wf_select_dirty = true;
+        self.comfy_params_dirty = true;
         if let Some(s) = self
             .sessions
             .iter_mut()
@@ -4816,14 +5050,6 @@ impl JinraiApp {
                 s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
             };
         }
-        if let Some(chosen) = self.comfy_ar_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                Some(s.to_string())
-            };
-        }
         if let Some(chosen) = self.comfy_batch_select.read(cx).selected_value()
             && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
         {
@@ -4848,22 +5074,6 @@ impl JinraiApp {
                 None
             } else {
                 s.parse::<f32>().ok()
-            };
-        }
-        if let Some(chosen) = self.comfy_sampler_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                Some(s.to_string())
-            };
-        }
-        if let Some(chosen) = self.comfy_scheduler_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                Some(s.to_string())
             };
         }
         self.persist_config();
@@ -4907,8 +5117,8 @@ impl JinraiApp {
         .detach();
     }
 
-    /// Rebuilds the 6 default-bearing ComfyUI dropdowns so index 0 shows `<workflow default> ✦`
-    /// (e.g. `1.0 ✦`, `4 ✦`, `euler ✦`, `1:1 (Square) ✦`) rather than a bare star.
+    /// Rebuilds the 3 non-searchable default-bearing ComfyUI dropdowns (`MP`, `Steps`, `CFG`) so
+    /// index 0 shows `<workflow default> ✦` (e.g. `1.0 ✦`, `4 ✦`) rather than a bare star.
     fn sync_comfy_param_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wf = self.active_comfy_workflow_summary();
 
@@ -4930,41 +5140,6 @@ impl JinraiApp {
         self.comfy_mp_select.update(cx, |sel, cx| {
             sel.set_items(SearchableVec::new(mp_items), window, cx);
             sel.set_selected_index(Some(IndexPath::new(mp_idx)), window, cx);
-        });
-
-        let mut ar_items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
-        if !self.comfy_server_info.aspect_ratios.is_empty() {
-            ar_items.extend(
-                self.comfy_server_info
-                    .aspect_ratios
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from),
-            );
-        } else {
-            ar_items.extend(
-                COMFY_DEFAULT_ASPECT_RATIOS
-                    .iter()
-                    .map(|s| SharedString::from(*s)),
-            );
-        }
-        let ar_idx = self
-            .config
-            .comfyui
-            .aspect_ratio
-            .as_deref()
-            .and_then(|cur| {
-                ar_items
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, s)| s.as_ref() == cur)
-                    .map(|(i, _)| i)
-            })
-            .unwrap_or(0);
-        self.comfy_ar_select.update(cx, |sel, cx| {
-            sel.set_items(SearchableVec::new(ar_items), window, cx);
-            sel.set_selected_index(Some(IndexPath::new(ar_idx)), window, cx);
         });
 
         let mut steps_items: Vec<SharedString> = vec![comfy_default_steps_label(wf.as_ref())];
@@ -5005,74 +5180,6 @@ impl JinraiApp {
         self.comfy_cfg_select.update(cx, |sel, cx| {
             sel.set_items(SearchableVec::new(cfg_items), window, cx);
             sel.set_selected_index(Some(IndexPath::new(cfg_idx)), window, cx);
-        });
-
-        let mut s_items: Vec<SharedString> = vec![comfy_default_str_label(
-            wf.as_ref()
-                .and_then(|w| w.info.defaults.sampler_name.as_deref()),
-        )];
-        if !self.comfy_server_info.samplers.is_empty() {
-            s_items.extend(
-                self.comfy_server_info
-                    .samplers
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from),
-            );
-        } else {
-            s_items.extend(COMFY_DEFAULT_SAMPLERS.iter().map(|s| SharedString::from(*s)));
-        }
-        let s_idx = self
-            .config
-            .comfyui
-            .sampler_name
-            .as_deref()
-            .and_then(|cur| {
-                s_items
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, s)| s.as_ref() == cur)
-                    .map(|(i, _)| i)
-            })
-            .unwrap_or(0);
-        self.comfy_sampler_select.update(cx, |sel, cx| {
-            sel.set_items(SearchableVec::new(s_items), window, cx);
-            sel.set_selected_index(Some(IndexPath::new(s_idx)), window, cx);
-        });
-
-        let mut sc_items: Vec<SharedString> = vec![comfy_default_str_label(
-            wf.as_ref()
-                .and_then(|w| w.info.defaults.scheduler.as_deref()),
-        )];
-        if !self.comfy_server_info.schedulers.is_empty() {
-            sc_items.extend(
-                self.comfy_server_info
-                    .schedulers
-                    .iter()
-                    .cloned()
-                    .map(SharedString::from),
-            );
-        } else {
-            sc_items.extend(COMFY_DEFAULT_SCHEDULERS.iter().map(|s| SharedString::from(*s)));
-        }
-        let sc_idx = self
-            .config
-            .comfyui
-            .scheduler
-            .as_deref()
-            .and_then(|cur| {
-                sc_items
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .find(|(_, s)| s.as_ref() == cur)
-                    .map(|(i, _)| i)
-            })
-            .unwrap_or(0);
-        self.comfy_scheduler_select.update(cx, |sel, cx| {
-            sel.set_items(SearchableVec::new(sc_items), window, cx);
-            sel.set_selected_index(Some(IndexPath::new(sc_idx)), window, cx);
         });
     }
 
@@ -6611,6 +6718,276 @@ impl JinraiApp {
             )
     }
 
+    /// Renders a compact searchable dropdown trigger button whose live window bounds are recorded
+    /// during prepaint so the unified floating picker anchors cleanly above or below it.
+    fn render_picker_trigger(
+        &self,
+        kind: PickerKind,
+        trigger_id: &'static str,
+        placeholder: &'static str,
+        small: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let label = self.picker_display_label(kind);
+        let is_empty = label.trim().is_empty();
+        let is_open = self.active_picker == Some(kind);
+        let bounds_cell = self
+            .picker_trigger_bounds
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+
+        div()
+            .id(trigger_id)
+            .test_support()
+            .w_full()
+            .h(if small { px(28.) } else { px(24.) })
+            .px_2()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
+            .border_color(if is_open { theme.primary } else { theme.input })
+            .hover(|s| s.border_color(theme.primary))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .on_prepaint(move |bounds, _window, _cx| {
+                bounds_cell.set(bounds);
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_picker(kind, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .truncate()
+                    .text_color(if is_empty {
+                        theme.muted_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .child(if is_empty {
+                        SharedString::from(placeholder)
+                    } else {
+                        label
+                    }),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .xsmall()
+                    .text_color(if is_open {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }),
+            )
+    }
+
+    /// Unified floating searchable picker popup used by ALL searchable dropdowns (`Session` Alt+S,
+    /// `Model` Alt+M, `WorkspaceDoc` Alt+F, and ComfyUI `Workflow`/`Aspect Ratio`/`Sampler`/`Scheduler`).
+    /// Identical keyboard UX to History/Predictive/Slash: steals focus immediately on open, filters
+    /// live as you type, navigates with ↑/↓, confirms with Enter/Tab/Click, dismisses with Esc/Click-outside.
+    fn render_active_picker_overlay(
+        &self,
+        kind: PickerKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let current_label = self.picker_display_label(kind);
+        let bounds = self
+            .picker_trigger_bounds
+            .get(&kind)
+            .map(|c| c.get())
+            .unwrap_or_default();
+
+        let popup_w = f32::from(bounds.size.width)
+            .max(kind.min_popup_width())
+            .min(460.0);
+
+        let (anchor_pos, anchor) = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            if kind.opens_above() {
+                (
+                    point(bounds.origin.x, (bounds.origin.y - px(4.)).max(px(8.))),
+                    Anchor::BottomLeft,
+                )
+            } else {
+                (
+                    point(bounds.origin.x, bounds.bottom() + px(4.)),
+                    Anchor::TopLeft,
+                )
+            }
+        } else if kind.opens_above() {
+            (point(px(320.), px(520.)), Anchor::BottomLeft)
+        } else {
+            (point(px(140.), px(96.)), Anchor::TopLeft)
+        };
+
+        const MAX_VISIBLE: usize = 12;
+        let total = self.picker_filtered.len();
+        let (vis_start, vis_end) = if total <= MAX_VISIBLE {
+            (0, total)
+        } else {
+            let start = self
+                .picker_selected_idx
+                .saturating_sub(MAX_VISIBLE / 2)
+                .min(total - MAX_VISIBLE);
+            (start, (start + MAX_VISIBLE).min(total))
+        };
+
+        let mut rows = div()
+            .id("jinrai-picker-list")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_h(px(280.));
+
+        if total == 0 {
+            rows = rows.child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No matching items"),
+            );
+        } else {
+            for idx in vis_start..vis_end {
+                let item = self.picker_filtered[idx].clone();
+                let item_click = item.clone();
+                let selected = idx == self.picker_selected_idx;
+                let is_current = !current_label.is_empty() && item == current_label;
+                let row_bg = if selected {
+                    theme.primary
+                } else {
+                    theme.background
+                };
+                let text_fg = if selected {
+                    theme.primary_foreground
+                } else {
+                    theme.foreground
+                };
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!("picker-hit-{idx}")))
+                        .test_support()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(row_bg)
+                        .hover(|s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(theme.list_hover)
+                            }
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.confirm_picker_item(kind, item_click.clone(), window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .text_color(text_fg)
+                                .child(item),
+                        )
+                        .when(is_current, |el| {
+                            el.child(Icon::new(IconName::Check).xsmall().text_color(text_fg))
+                        }),
+                );
+            }
+        }
+
+        let count_hint = if total == self.picker_all_items.len() {
+            format!("{total} • ↑↓ Enter/Tab Esc")
+        } else {
+            format!("{total}/{} • ↑↓ Enter/Tab Esc", self.picker_all_items.len())
+        };
+
+        let popup_card = div()
+            .id("jinrai-picker-popup")
+            .test_support()
+            .w(px(popup_w))
+            .max_w(px(460.))
+            .p_2()
+            .gap_1p5()
+            .rounded_lg()
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_xl()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.primary)
+                            .child(kind.title()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count_hint),
+                    ),
+            )
+            .child(
+                Input::new(&self.picker_search_input)
+                    .id("picker-search-input")
+                    .aria_label(kind.search_placeholder())
+                    .xsmall(),
+            )
+            .child(rows);
+
+        div()
+            .id("jinrai-picker-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_picker(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                deferred(
+                    anchored()
+                        .position(anchor_pos)
+                        .anchor(anchor)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(popup_card),
+                )
+                .with_priority(2),
+            )
+    }
+
     /// Model bar matching ollama-gui 1:1:
     /// Left: icon-only microchip Preload (Alt+P) + expanding Model dropdown (Alt+M)
     /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
@@ -6699,12 +7076,13 @@ impl JinraiApp {
                     )
                     .child(
                         div().flex_1().min_w(px(140.)).max_w(px(360.)).child(
-                            Select::new(&self.model_select)
-                                .id("model-select")
-                                .xsmall()
-                                .placeholder("Select Ollama model…")
-                                .accessibility_label("Select Ollama model")
-                                .menu_width(px(300.)),
+                            self.render_picker_trigger(
+                                PickerKind::Model,
+                                "model-select",
+                                "Select Ollama model…",
+                                false,
+                                cx,
+                            ),
                         ),
                     ),
             )
@@ -7063,14 +7441,16 @@ impl JinraiApp {
                     .xsmall()
                     .label("All Sessions")
                     .tooltip("Search across all sessions (Ctrl+Shift+F)")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let cur = this.find_input.read(cx).value().to_string();
                         this.global_search_open = true;
-                        let cur = this.find_input.read(cx).value();
-                        if !cur.trim().is_empty() {
-                            this.global_search_hits =
-                                this.store.search_global(cur.trim(), 40).unwrap_or_default();
-                        }
-                        cx.notify();
+                        this.global_search_input.update(cx, |inp, cx| {
+                            if !cur.trim().is_empty() {
+                                inp.set_value(cur, window, cx);
+                            }
+                            inp.focus(window, cx);
+                        });
+                        this.recompute_global_search(cx);
                     })),
             )
             .child(
@@ -7119,18 +7499,46 @@ impl JinraiApp {
             );
         } else {
             for (idx, hit) in self.global_search_hits.iter().take(12).enumerate() {
-                let sid = hit.session_id.clone();
+                let selected = idx == self.global_search_selected_idx;
+                let row_bg = if selected {
+                    theme.primary
+                } else {
+                    theme.background
+                };
+                let text_fg = if selected {
+                    theme.primary_foreground
+                } else {
+                    theme.foreground
+                };
                 let label = format!("[{}] ({}) {}", hit.session_name, hit.role, hit.snippet);
                 results_col = results_col.child(
-                    Button::new(SharedString::from(format!("gsearch-hit-{idx}")))
-                        .ghost()
-                        .xsmall()
+                    div()
+                        .id(SharedString::from(format!("gsearch-hit-{idx}")))
+                        .test_support()
                         .w_full()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.global_search_open = false;
-                            this.select_session(sid.clone(), window, cx);
-                        })),
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(row_bg)
+                        .hover(|s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(theme.list_hover)
+                            }
+                        })
+                        .cursor_pointer()
+                        .text_xs()
+                        .truncate()
+                        .text_color(text_fg)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_global_search_hit(idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(label),
                 );
             }
         }
@@ -7165,15 +7573,19 @@ impl JinraiApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} hits", self.global_search_hits.len())),
+                            .child(format!(
+                                "{} hits • ↑↓ Enter/Tab Esc",
+                                self.global_search_hits.len()
+                            )),
                     )
                     .child(
                         Button::new("global-search-close")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.global_search_open = false;
+                                this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                                 cx.notify();
                             })),
                     ),
@@ -8039,12 +8451,13 @@ impl JinraiApp {
                                 )
                             })
                             .child(
-                                div().w(px(176.)).child(
-                                    Select::new(&self.session_select)
-                                        .xsmall()
-                                        .w_full()
-                                        .placeholder("Session (Alt+S)…"),
-                                ),
+                                div().w(px(176.)).child(self.render_picker_trigger(
+                                    PickerKind::Session,
+                                    "session-select",
+                                    "Session (Alt+S)…",
+                                    false,
+                                    cx,
+                                )),
                             ),
                     ),
             )
@@ -8352,6 +8765,9 @@ impl JinraiApp {
             // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
             // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     this.history_selected_idx =
                         (this.history_selected_idx + 1) % this.history_matches.len();
@@ -8373,6 +8789,9 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     let len = this.history_matches.len();
                     this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
@@ -8394,6 +8813,9 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
                 if ev.secondary || ev.shift {
                     return;
                 }
@@ -8409,6 +8831,9 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
                 if !this.history_popup_open
                     && !this.predictive_popup_open
                     && this.slash_matches.is_empty()
@@ -8421,6 +8846,9 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     this.accept_selected_history(window, cx);
                     cx.stop_propagation();
@@ -8760,6 +9188,34 @@ impl JinraiApp {
     /// Clean floating ComfyUI Settings Modal (Alt+G / top-bar ComfyUI button).
     /// Matches ollama-gui 1:1 with clean dropdowns instead of button walls.
     fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let comfy_wf_trigger = self.render_picker_trigger(
+            PickerKind::ComfyWorkflow,
+            "comfy-wf-select",
+            "Select workflow…",
+            true,
+            cx,
+        );
+        let comfy_ar_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAspect,
+            "comfy-ar-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let comfy_sampler_trigger = self.render_picker_trigger(
+            PickerKind::ComfySampler,
+            "comfy-sampler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
+        let comfy_sched_trigger = self.render_picker_trigger(
+            PickerKind::ComfyScheduler,
+            "comfy-scheduler-select",
+            AUTO_SYMBOL,
+            true,
+            cx,
+        );
         let theme = cx.theme();
         let wf_summary = self
             .active_comfy_workflow_summary()
@@ -8903,14 +9359,7 @@ impl JinraiApp {
                                     .text_color(theme.muted_foreground)
                                     .child("Workflow"),
                             )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_wf_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder("Select workflow…"),
-                                ),
-                            )
+                            .child(div().flex_1().min_w_0().child(comfy_wf_trigger))
                             .child(
                                 Button::new("comfy-wf-reload")
                                     .ghost()
@@ -8982,14 +9431,7 @@ impl JinraiApp {
                                     .text_color(theme.muted_foreground)
                                     .child("Aspect Ratio"),
                             )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_ar_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            ),
+                            .child(div().flex_1().min_w_0().child(comfy_ar_trigger)),
                     )
                     .child(
                         div()
@@ -9073,28 +9515,14 @@ impl JinraiApp {
                                     .text_color(theme.muted_foreground)
                                     .child("Sampler"),
                             )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_sampler_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            )
+                            .child(div().flex_1().min_w_0().child(comfy_sampler_trigger))
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child("Sched"),
                             )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_scheduler_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            ),
+                            .child(div().flex_1().min_w_0().child(comfy_sched_trigger)),
                     )
                     .child(
                         div()
@@ -9936,14 +10364,13 @@ impl JinraiApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                Select::new(&self.ws_doc_select)
-                                    .id("ws-doc-select")
-                                    .xsmall()
-                                    .placeholder("Select Workspace document…")
-                                    .accessibility_label("Switch Workspace document")
-                                    .menu_width(px(280.)),
-                            )
+                            .child(self.render_picker_trigger(
+                                PickerKind::WorkspaceDoc,
+                                "ws-doc-select",
+                                "Select Workspace document…",
+                                false,
+                                cx,
+                            ))
                             .into_any_element()
                     } else {
                         div()
@@ -10206,6 +10633,7 @@ impl Render for JinraiApp {
             .flex()
             .flex_col()
             .key_context("Jinrai")
+            .track_focus(&self.root_focus_handle)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let Some((kind, start_pos, start_size)) = this.active_resize else {
                     return;
@@ -10251,8 +10679,66 @@ impl Render for JinraiApp {
                     }
                 }),
             )
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.active_picker.is_some() {
+                    if !this.picker_filtered.is_empty() {
+                        this.picker_selected_idx =
+                            (this.picker_selected_idx + 1) % this.picker_filtered.len();
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if this.global_search_open {
+                    if !this.global_search_hits.is_empty() {
+                        let vis = this.global_search_hits.len().min(12);
+                        this.global_search_selected_idx =
+                            (this.global_search_selected_idx + 1) % vis;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.active_picker.is_some() {
+                    if !this.picker_filtered.is_empty() {
+                        let len = this.picker_filtered.len();
+                        this.picker_selected_idx = (this.picker_selected_idx + len - 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                } else if this.global_search_open {
+                    if !this.global_search_hits.is_empty() {
+                        let vis = this.global_search_hits.len().min(12);
+                        this.global_search_selected_idx =
+                            (this.global_search_selected_idx + vis - 1) % vis;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if ev.secondary || ev.shift {
+                    return;
+                }
+                if this.active_picker.is_some() {
+                    this.confirm_selected_picker_item(window, cx);
+                    cx.stop_propagation();
+                } else if this.global_search_open {
+                    this.accept_selected_global_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.active_picker.is_some() {
+                    this.confirm_selected_picker_item(window, cx);
+                    cx.stop_propagation();
+                } else if this.global_search_open {
+                    this.accept_selected_global_search(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
-                let any_overlay = this.pending_delete_turn.is_some()
+                let any_overlay = this.active_picker.is_some()
+                    || this.pending_delete_turn.is_some()
                     || this.pending_delete_session.is_some()
                     || this.help_modal.is_some()
                     || this.comfy_modal_open
@@ -10305,10 +10791,10 @@ impl Render for JinraiApp {
                 this.api_input.update(cx, |inp, cx| inp.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
-                this.model_select.update(cx, |sel, cx| sel.focus(window, cx));
+                this.open_picker(PickerKind::Model, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSessionSelect, window, cx| {
-                this.session_select.update(cx, |sel, cx| sel.focus(window, cx));
+                this.open_picker(PickerKind::Session, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
                 this.cycle_ctx(cx);
@@ -10342,7 +10828,7 @@ impl Render for JinraiApp {
                     if !this.doc_col_open {
                         this.toggle_doc_column(cx);
                     }
-                    this.ws_doc_select.update(cx, |sel, cx| sel.focus(window, cx));
+                    this.open_picker(PickerKind::WorkspaceDoc, window, cx);
                 } else if !this.ws_panel_open {
                     this.toggle_workspace_panel(cx);
                 }
@@ -10392,8 +10878,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
                 this.open_find_bar(cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenGlobalSearch, _, cx| {
-                this.open_global_search(cx);
+            .on_action(cx.listener(|this, _: &OpenGlobalSearch, window, cx| {
+                this.open_global_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenHistorySearch, window, cx| {
                 this.open_history_search(window, cx);
@@ -10408,7 +10894,11 @@ impl Render for JinraiApp {
                 this.open_floating_completions(window, cx);
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
-                if !this.accept_active_suggestion(window, cx) {
+                if this.active_picker.is_some() {
+                    this.confirm_selected_picker_item(window, cx);
+                } else if this.global_search_open {
+                    this.accept_selected_global_search(window, cx);
+                } else if !this.accept_active_suggestion(window, cx) {
                     cx.propagate();
                 }
             }))
@@ -10479,6 +10969,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.pending_delete_session.as_ref(), |el, (_, name, count)| {
                 el.child(self.render_delete_session_modal(name, *count, cx))
+            })
+            .when_some(self.active_picker, |el, kind| {
+                el.child(self.render_active_picker_overlay(kind, cx))
             })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
@@ -11556,11 +12049,9 @@ mod tests {
             assert_eq!(
                 app_entity
                     .read(cx)
-                    .comfy_sampler_select
-                    .read(cx)
-                    .selected_value()
-                    .map(|s| s.as_ref()),
-                Some("euler ✦")
+                    .picker_display_label(PickerKind::ComfySampler)
+                    .as_ref(),
+                "euler ✦"
             );
             app_entity.update(cx, |app, cx| {
                 app.comfy_url_input.update(cx, |inp, cx| {
@@ -12671,6 +13162,260 @@ mod tests {
             assert_eq!(app_entity.read(cx).turns.len(), 2);
             assert_eq!(app_entity.read(cx).turns[0].content, "tree in the clouds.");
             assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_pickers_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let alpha = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:26b")
+            .unwrap();
+        let beta = store
+            .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:26b")
+            .unwrap();
+        let moss = store
+            .create_session("MOSS", DEFAULT_OLLAMA_URL, "gemma4:26b")
+            .unwrap();
+        store
+            .append_turn(&alpha.id, "user", "aurora over alpine lake", "", "")
+            .unwrap();
+        store
+            .append_turn(&beta.id, "user", "aurora neon city skyline", "", "")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app = JinraiApp::new(
+                    rt.clone(),
+                    cfg.clone(),
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                );
+                app.models = vec![
+                    OllamaModelInfo {
+                        name: "gemma4:26b".into(),
+                        size_bytes: 0,
+                        parameter_size: None,
+                        quantization_level: None,
+                    },
+                    OllamaModelInfo {
+                        name: "qwen3:32b".into(),
+                        size_bytes: 0,
+                        parameter_size: None,
+                        quantization_level: None,
+                    },
+                    OllamaModelInfo {
+                        name: "llama3.3:70b".into(),
+                        size_bytes: 0,
+                        parameter_size: None,
+                        quantization_level: None,
+                    },
+                ];
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.select_session(alpha.id.clone(), window, cx);
+                app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        // 1. Alt+S opens Session picker immediately, steals focus, and ↑/↓ navigate Sessions
+        // WITHOUT leaking into blank-prompt history cycling!
+        let start_idx = cx
+            .update_window(window_handle.into(), |_, window, cx| {
+                window.press("alt-s", cx);
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
+                assert!(window.find("jinrai-picker-popup").visible());
+                let start_idx = app_entity.read(cx).picker_selected_idx;
+                window.press("down", cx);
+                assert_eq!(
+                    app_entity.read(cx).picker_selected_idx,
+                    (start_idx + 1) % 3
+                );
+                window.press("up", cx);
+                assert_eq!(app_entity.read(cx).picker_selected_idx, start_idx);
+                assert!(
+                    app_entity.read(cx).prompt_input.read(cx).value().is_empty(),
+                    "Up/Down in Session picker must never leak into blank-prompt history!"
+                );
+                assert!(app_entity.read(cx).history_cursor.is_none());
+                // Type filter into Session picker (focus belongs exclusively to picker_search_input!)
+                window.input("mo", cx);
+                start_idx
+            })
+            .unwrap();
+        let _ = start_idx;
+
+        // After the keystroke event flushes effects, picker_filtered is narrowed to ["MOSS"] and Prompt is untouched.
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).picker_filtered,
+                vec![SharedString::from("MOSS")]
+            );
+            assert!(app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+            assert_eq!(app_entity.read(cx).active_session_id, moss.id);
+            window.input("hi", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "hi",
+                "Confirming Session picker must return focus straight to Prompt!"
+            );
+
+            // 2. Esc cancels Alt+S without switching session and returns focus to Prompt
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(String::new(), false, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("alt-s", cx);
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+            assert_eq!(app_entity.read(cx).active_session_id, moss.id);
+            window.input("ok", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "ok"
+            );
+
+            // 3. Alt+M opens Model picker & filters live
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(String::new(), false, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("alt-m", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Model));
+            window.input("qwen", cx);
+        })
+        .unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).picker_filtered,
+                vec![SharedString::from("qwen3:32b")]
+            );
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+            assert_eq!(app_entity.read(cx).selected_model, "qwen3:32b");
+            window.input("go", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "go"
+            );
+
+            // 4. ComfyUI modal searchable picker: Esc closes ONLY picker (modal stays open); Enter saves choice
+            window.press("alt-g", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy_modal_open);
+            window.click("comfy-sampler-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_picker,
+                Some(PickerKind::ComfySampler)
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+            assert!(
+                app_entity.read(cx).comfy_modal_open,
+                "First Esc inside a ComfyUI picker should keep the ComfyUI modal open!"
+            );
+            window.click("comfy-sampler-select", cx);
+            window.render_frame(cx);
+            window.input("dpmpp_2m", cx);
+        })
+        .unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+            assert!(app_entity.read(cx).comfy_modal_open);
+            assert_eq!(
+                app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
+                Some("dpmpp_2m")
+            );
+            // Second Esc closes ComfyUI modal and returns focus to Prompt
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).comfy_modal_open);
+
+            // 5. Global Search (Ctrl+Shift+F): type query
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(String::new(), false, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-shift-f", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).global_search_open);
+            window.input("aurora", cx);
+        })
+        .unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).global_search_hits.len(), 2);
+            assert_eq!(app_entity.read(cx).global_search_selected_idx, 0);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).global_search_selected_idx, 1);
+            let target_sid = app_entity.read(cx).global_search_hits[1].session_id.clone();
+            assert!(target_sid == alpha.id || target_sid == beta.id);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).global_search_open);
+            assert_eq!(app_entity.read(cx).active_session_id, target_sid);
+            window.input("done", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "done"
+            );
         })
         .unwrap();
 
