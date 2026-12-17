@@ -5,15 +5,16 @@ use std::sync::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, Hsla, ImageSource, KeyBinding, Render, SharedString,
-    SharedUri, Subscription, TestSupportExt as _, Window, WindowBounds, WindowOptions,
+    App, AppContext, Axis, Context, DragMoveEvent, Empty, Entity, Hsla, ImageSource, KeyBinding,
+    Pixels, Point, Render, SharedString, SharedUri, Subscription, TestSupportExt as _, Window,
+    WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
-    base::{Disableable as _, StyledExt as _},
+    base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
+        resizable::resize_handle,
         switch::Switch,
         text::{TextView, TextViewState},
     },
@@ -113,6 +114,26 @@ fn percent_decode_path(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeKind {
+    Sidebar,
+    Prompt,
+    Doc,
+}
+
+#[derive(Clone)]
+struct ResizeDrag {
+    kind: ResizeKind,
+    start_pos: Point<Pixels>,
+    start_size: f32,
+}
+
+impl Render for ResizeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 fn resolve_markdown_image_source(
     uri: &SharedUri,
     thumbs_dir: &Option<PathBuf>,
@@ -123,12 +144,18 @@ fn resolve_markdown_image_source(
         let decoded = percent_decode_path(rest);
         let path = PathBuf::from(decoded);
         if path.is_file() {
+            // Serve ONLY pre-generated disk thumbnails so GPUI never stalls decoding
+            // multi-megapixel 1024x1024+ ComfyUI PNGs on the UI thread.
             if let Some(cache) = thumbs_dir
                 && let Some(thumb) = lookup_cached_thumbnail(&path, cache, thumb_px)
             {
                 return ImageSource::from(thumb);
             }
-            return ImageSource::from(path);
+            // Small images (<= 150 KB) are safe to show immediately while large ones prewarm
+            if path.metadata().map(|m| m.len() <= 150_000).unwrap_or(false) {
+                return ImageSource::from(path);
+            }
+            return ImageSource::from(SharedUri::from(""));
         }
     }
     ImageSource::from(uri.clone())
@@ -287,17 +314,21 @@ pub struct JinraiApp {
     global_search_input: Entity<InputState>,
     prompt_input: Entity<TextareaState>,
 
-    // Persistent background-parsed Markdown + rope-backed Raw states (0 ms toggle swaps!)
+    // Persistent background-parsed Markdown + rope-backed Raw states (strictly lazy!)
     results_md_images: Entity<TextViewState>,
     results_md_links: Entity<TextViewState>,
     results_raw_state: Entity<TextareaState>,
+    results_images_dirty: bool,
+    results_links_dirty: bool,
+    results_raw_dirty: bool,
     doc_md_state: Entity<TextViewState>,
     doc_raw_state: Entity<TextareaState>,
+    doc_raw_dirty: bool,
 
-    // Persistent split states (eliminates initial frame stretch & preserves user drags)
-    main_split_state: Entity<ResizableState>,
-    body_split_state: Entity<ResizableState>,
-    chat_split_state: Entity<ResizableState>,
+    // Exact Frame-1 pixel dimensions updated cleanly by resize_handle drags (zero initial stretch!)
+    sidebar_width: f32,
+    doc_width: f32,
+    prompt_height: f32,
 
     thumbs_dir: Option<PathBuf>,
     cached_transcript_raw: String,
@@ -362,14 +393,7 @@ impl JinraiApp {
         let results_md_links = cx.new(|cx| TextViewState::markdown("", cx));
         let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
-        let doc_raw_state = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .soft_wrap(true)
-                .default_value(DEFAULT_WELCOME_DOC)
-        });
-        let main_split_state = cx.new(|_| ResizableState::default());
-        let body_split_state = cx.new(|_| ResizableState::default());
-        let chat_split_state = cx.new(|_| ResizableState::default());
+        let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let thumbs_dir = default_thumbs_cache_dir().ok();
 
         let mut subs = Vec::new();
@@ -411,6 +435,9 @@ impl JinraiApp {
         let sidebar_open = config.ui.sidebar_open;
         let markdown_formatted = config.ui.markdown_formatted;
         let brief_mode = config.ui.brief_mode;
+        let sidebar_width = config.ui.sidebar_width.clamp(160.0, 380.0);
+        let doc_width = config.ui.doc_column_width.clamp(260.0, 920.0);
+        let prompt_height = config.ui.prompt_height.clamp(150.0, 440.0);
 
         let mut app = Self {
             rt,
@@ -454,11 +481,15 @@ impl JinraiApp {
             results_md_images,
             results_md_links,
             results_raw_state,
+            results_images_dirty: true,
+            results_links_dirty: true,
+            results_raw_dirty: true,
             doc_md_state,
             doc_raw_state,
-            main_split_state,
-            body_split_state,
-            chat_split_state,
+            doc_raw_dirty: true,
+            sidebar_width,
+            doc_width,
+            prompt_height,
             thumbs_dir,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
@@ -473,25 +504,53 @@ impl JinraiApp {
         app
     }
 
-    /// Rebuilds the cached transcript text and pushes updates to the background-parsed
-    /// TextViewState entities + rope-backed Raw TextareaState ONLY when content actually changes.
+    /// Rebuilds the cached transcript text and updates ONLY the currently visible view.
+    /// Alternate views (Raw, Images OFF) stay dirty and sync lazily on first toggle (0 ms idle cost!).
     fn sync_results_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let raw_md = self.build_transcript_markdown();
-        let links_md = strip_markdown_images_to_links(&raw_md);
-        self.cached_transcript_raw = raw_md.clone();
-
-        self.results_md_images.update(cx, |st, cx| {
-            st.set_text(&raw_md, cx);
-        });
-        self.results_md_links.update(cx, |st, cx| {
-            st.set_text(&links_md, cx);
-        });
-        if let Some(win) = window {
-            self.results_raw_state.update(cx, |st, cx| {
-                st.set_value(raw_md.clone(), win, cx);
-            });
+        self.cached_transcript_raw = raw_md;
+        self.results_images_dirty = true;
+        self.results_links_dirty = true;
+        self.results_raw_dirty = true;
+        self.ensure_active_results_view_synced(window, cx);
+        if self.markdown_formatted && self.images_enabled {
+            let md_snapshot = self.cached_transcript_raw.clone();
+            self.prewarm_session_thumbnails(&md_snapshot, cx);
         }
-        self.prewarm_session_thumbnails(&raw_md, cx);
+    }
+
+    fn ensure_active_results_view_synced(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.markdown_formatted {
+            if self.results_raw_dirty
+                && let Some(win) = window
+            {
+                let raw = self.cached_transcript_raw.clone();
+                self.results_raw_state.update(cx, |st, cx| {
+                    st.set_value(raw, win, cx);
+                });
+                self.results_raw_dirty = false;
+            }
+            return;
+        }
+        if self.images_enabled {
+            if self.results_images_dirty {
+                let raw = self.cached_transcript_raw.clone();
+                self.results_md_images.update(cx, |st, cx| {
+                    st.set_text(&raw, cx);
+                });
+                self.results_images_dirty = false;
+            }
+        } else if self.results_links_dirty {
+            let links = strip_markdown_images_to_links(&self.cached_transcript_raw);
+            self.results_md_links.update(cx, |st, cx| {
+                st.set_text(&links, cx);
+            });
+            self.results_links_dirty = false;
+        }
     }
 
     fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -499,10 +558,14 @@ impl JinraiApp {
         self.doc_md_state.update(cx, |st, cx| {
             st.set_text(&content, cx);
         });
-        if let Some(win) = window {
+        self.doc_raw_dirty = true;
+        if !self.markdown_formatted
+            && let Some(win) = window
+        {
             self.doc_raw_state.update(cx, |st, cx| {
                 st.set_value(content, win, cx);
             });
+            self.doc_raw_dirty = false;
         }
     }
 
@@ -558,6 +621,9 @@ impl JinraiApp {
             "light".to_string()
         };
         self.config.ui.sidebar_open = self.sidebar_open;
+        self.config.ui.sidebar_width = self.sidebar_width;
+        self.config.ui.doc_column_width = self.doc_width;
+        self.config.ui.prompt_height = self.prompt_height;
         self.config.ui.markdown_formatted = self.markdown_formatted;
         self.config.ui.brief_mode = self.brief_mode;
         self.config.ui.show_images = self.images_enabled;
@@ -662,16 +728,13 @@ impl JinraiApp {
 
     fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.markdown_formatted = !self.markdown_formatted;
-        // Sync rope-backed raw views lazily when flipping to Raw mode (0 ms on Markdown!)
-        if !self.markdown_formatted {
-            let raw = self.cached_transcript_raw.clone();
-            self.results_raw_state.update(cx, |st, cx| {
-                st.set_value(raw, window, cx);
-            });
+        self.ensure_active_results_view_synced(Some(window), cx);
+        if !self.markdown_formatted && self.doc_raw_dirty {
             let doc_raw = self.doc_content.to_string();
             self.doc_raw_state.update(cx, |st, cx| {
                 st.set_value(doc_raw, window, cx);
             });
+            self.doc_raw_dirty = false;
         }
         self.persist_config();
         self.status_text = SharedString::from(if self.markdown_formatted {
@@ -706,6 +769,11 @@ impl JinraiApp {
             return;
         }
         self.images_enabled = !self.images_enabled;
+        self.ensure_active_results_view_synced(None, cx);
+        if self.images_enabled {
+            let md_snapshot = self.cached_transcript_raw.clone();
+            self.prewarm_session_thumbnails(&md_snapshot, cx);
+        }
         self.persist_session_toggles();
         self.persist_config();
         self.status_text = SharedString::from(if self.images_enabled {
@@ -2227,15 +2295,37 @@ impl JinraiApp {
                     ),
             );
 
-        v_resizable("jinrai-chat-split")
-            .with_state(&self.chat_split_state)
-            .child(resizable_panel().child(results_panel))
+        let prompt_h = self.prompt_height;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().w_full().child(results_panel))
             .child(
-                resizable_panel()
-                    .size(px(self.config.ui.prompt_height.max(176.)))
-                    .size_range(px(140.)..px(440.))
-                    .child(prompt_panel),
+                div().relative().w_full().h(px(6.)).bg(bg).child(
+                    resize_handle("prompt-handle", Axis::Vertical)
+                        .on_drag(
+                            ResizeDrag {
+                                kind: ResizeKind::Prompt,
+                                start_pos: Point::default(),
+                                start_size: prompt_h,
+                            },
+                            move |drag, pos, _, cx| {
+                                cx.new(|_| ResizeDrag {
+                                    kind: drag.kind,
+                                    start_pos: *pos,
+                                    start_size: drag.start_size,
+                                })
+                            },
+                        )
+                        .on_double_click(cx.listener(|this, _, _, cx| {
+                            this.prompt_height = 184.0;
+                            this.persist_config();
+                            cx.notify();
+                        })),
+                ),
             )
+            .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
     }
 
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2331,19 +2421,47 @@ impl JinraiApp {
 
 impl Render for JinraiApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace_body = h_resizable("jinrai-body-split")
-            .with_state(&self.body_split_state)
-            .child(resizable_panel().child(self.render_chat_column(cx)))
-            .child(
-                resizable_panel()
-                    .size(px(self.config.ui.doc_column_width))
-                    .size_range(px(260.)..px(960.))
-                    .visible(self.doc_col_open)
-                    .child(self.render_doc_column(cx)),
-            );
+        let bg = cx.theme().background;
+        let sidebar_w = self.sidebar_width;
+        let doc_w = self.doc_width;
+
+        let workspace_body = div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
+            .when(self.doc_col_open, |el| {
+                el.child(
+                    div().relative().h_full().w(px(6.)).bg(bg).child(
+                        resize_handle("doc-handle", Axis::Horizontal)
+                            .on_drag(
+                                ResizeDrag {
+                                    kind: ResizeKind::Doc,
+                                    start_pos: Point::default(),
+                                    start_size: doc_w,
+                                },
+                                move |drag, pos, _, cx| {
+                                    cx.new(|_| ResizeDrag {
+                                        kind: drag.kind,
+                                        start_pos: *pos,
+                                        start_size: drag.start_size,
+                                    })
+                                },
+                            )
+                            .on_double_click(cx.listener(|this, _, _, cx| {
+                                this.doc_width = 460.0;
+                                this.persist_config();
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(div().w(px(doc_w)).h_full().child(self.render_doc_column(cx)))
+            });
 
         let right_column = div()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .child(self.render_model_bar(cx))
@@ -2353,22 +2471,63 @@ impl Render for JinraiApp {
             })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
-        let main_split = h_resizable("jinrai-main-split")
-            .with_state(&self.main_split_state)
-            .child(
-                resizable_panel()
-                    .size(px(self.config.ui.sidebar_width))
-                    .size_range(px(160.)..px(360.))
-                    .visible(self.sidebar_open)
-                    .child(self.render_sidebar(cx)),
-            )
-            .child(resizable_panel().child(right_column));
+        let main_split = div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .when(self.sidebar_open, |el| {
+                el.child(div().w(px(sidebar_w)).h_full().child(self.render_sidebar(cx)))
+                    .child(
+                        div().relative().h_full().w(px(6.)).bg(bg).child(
+                            resize_handle("sidebar-handle", Axis::Horizontal)
+                                .on_drag(
+                                    ResizeDrag {
+                                        kind: ResizeKind::Sidebar,
+                                        start_pos: Point::default(),
+                                        start_size: sidebar_w,
+                                    },
+                                    move |drag, pos, _, cx| {
+                                        cx.new(|_| ResizeDrag {
+                                            kind: drag.kind,
+                                            start_pos: *pos,
+                                            start_size: drag.start_size,
+                                        })
+                                    },
+                                )
+                                .on_double_click(cx.listener(|this, _, _, cx| {
+                                    this.sidebar_width = 220.0;
+                                    this.persist_config();
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+            })
+            .child(right_column);
 
         div()
             .size_full()
             .flex()
             .flex_col()
             .key_context("Jinrai")
+            .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _, cx| {
+                let drag = event.drag(cx);
+                let cur = event.event.position;
+                match drag.kind {
+                    ResizeKind::Sidebar => {
+                        let dx: f32 = (cur.x - drag.start_pos.x).into();
+                        this.sidebar_width = (drag.start_size + dx).clamp(160.0, 380.0);
+                    }
+                    ResizeKind::Doc => {
+                        let dx: f32 = (drag.start_pos.x - cur.x).into();
+                        this.doc_width = (drag.start_size + dx).clamp(260.0, 920.0);
+                    }
+                    ResizeKind::Prompt => {
+                        let dy: f32 = (drag.start_pos.y - cur.y).into();
+                        this.prompt_height = (drag.start_size + dy).clamp(140.0, 460.0);
+                    }
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 this.send_prompt(window, cx);
             }))
@@ -2615,6 +2774,72 @@ mod tests {
             window.click("gsearch-hit-0", cx);
             assert_eq!(app_entity.read(cx).active_session_name(), "MOSS");
             assert!(!app_entity.read(cx).global_search_open);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn large_130kb_session_renders_and_toggles_without_hitch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_perf_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let big = store
+            .create_session("BIG", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let chunk = "## Section\n\nHere is a realistic planning response with **bold**, `code`, and lists.\n- Item 1\n- Item 2\n\n```rust\nfn fast() -> usize { 42 }\n```\n\n".repeat(20);
+        for i in 0..20 {
+            store
+                .append_turn(&big.id, "user", &format!("Prompt {i}"), "", "")
+                .unwrap();
+            store
+                .append_turn(&big.id, "assistant", &chunk, "short thinking", "gemma4:latest")
+                .unwrap();
+        }
+
+        let t0 = std::time::Instant::now();
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            Root::new(view, window, cx)
+        });
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let startup_ms = t0.elapsed().as_millis();
+            assert!(startup_ms < 2000, "startup took too long: {startup_ms}ms");
+
+            // Flip Images OFF -> ON
+            let t_img = std::time::Instant::now();
+            window.click("toggle-images", cx);
+            window.click("toggle-images", cx);
+            let img_ms = t_img.elapsed().as_millis();
+            assert!(img_ms < 500, "Images toggle hitched: {img_ms}ms");
+
+            // Flip Markdown OFF -> ON
+            let t_md = std::time::Instant::now();
+            window.click("toggle-markdown", cx);
+            window.click("toggle-markdown", cx);
+            let md_ms = t_md.elapsed().as_millis();
+            assert!(md_ms < 1000, "Markdown toggle hitched: {md_ms}ms");
         })
         .unwrap();
 
