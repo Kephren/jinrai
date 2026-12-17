@@ -1,5 +1,6 @@
 pub mod config;
 pub mod ollama;
+pub mod prompt_engine;
 pub mod storage;
 pub mod thumbs;
 pub mod workspace;
@@ -11,6 +12,12 @@ pub use config::{
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
     build_compaction_messages,
+};
+pub use prompt_engine::{
+    CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,
+    compute_ghost_suggestion, extract_session_vocab, filter_slash_commands,
+    list_comfy_session_images, parse_slash_command, sanitize_session_folder,
+    search_prompt_history, suggest_completions,
 };
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
 pub use thumbs::{

@@ -25,10 +25,13 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, ChatOptions, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo,
-    OmarchyPalette, SearchHit, SessionRecord, StreamDelta, TurnRecord, build_compaction_messages,
-    default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, load_omarchy_palette,
-    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
+    ChatMessage, ChatOptions, CompletionItem, JinraiConfig, JinraiStore, OllamaClient,
+    OllamaModelInfo, OmarchyPalette, PredictiveContext, SearchHit, SessionRecord, SlashCommandSpec,
+    StreamDelta, TurnRecord, build_compaction_messages, compute_ghost_suggestion,
+    default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, extract_session_vocab,
+    filter_slash_commands, list_comfy_session_images, list_workspace_files, load_omarchy_palette,
+    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command,
+    resolve_workspace_path, search_prompt_history, suggest_completions,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -60,6 +63,11 @@ gpui_kit::actions!(
         ToggleOnline,
         OpenFindBar,
         OpenGlobalSearch,
+        OpenHistorySearch,
+        HistoryPrev,
+        HistoryNext,
+        OpenPredictive,
+        AcceptSuggestion,
         CloseOverlay,
         NewSession,
         DuplicateSession,
@@ -177,6 +185,9 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Enter` | Send prompt (or Update & re-run while editing) |
 | `Ctrl+.` | Stop streaming generation |
 | `Ctrl+L` | Clear prompt (press again to undo / restore) |
+| `Ctrl+R` | Reverse prompt history search (active session) |
+| `Ctrl+Up` / `Ctrl+Down` | Step backward / forward in prompt history |
+| `Ctrl+Space` / `Tab` | Predictive completions / Accept ghost or slash suggestion |
 | `Alt+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy latest assistant reply |
 | `Alt+K` / `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
@@ -514,6 +525,24 @@ pub struct JinraiApp {
     global_search_all: bool,
     global_search_hits: Vec<SearchHit>,
 
+    // Phase 3A: Prompt History (Ctrl+R / Ctrl+Up/Down), live `/` slash menu, Fish ghost & Ctrl+Space predictive
+    prompt_history: Vec<String>,
+    history_cursor: Option<usize>,
+    history_saved_draft: String,
+    history_popup_open: bool,
+    history_search_input: Entity<InputState>,
+    history_matches: Vec<String>,
+    history_selected_idx: usize,
+    slash_matches: Vec<&'static SlashCommandSpec>,
+    slash_selected_idx: usize,
+    predictive_open: bool,
+    predictive_items: Vec<CompletionItem>,
+    predictive_selected_idx: usize,
+    ghost_suggestion: Option<CompletionItem>,
+    session_vocab: Vec<String>,
+    cached_workspace_docs: Vec<String>,
+    cached_comfy_images: Vec<String>,
+
     renaming_session: bool,
     busy: bool,
     status_text: SharedString,
@@ -598,6 +627,13 @@ impl JinraiApp {
         let global_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search across all sessions (FTS5)…")
         });
+        let history_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
+        });
+        let prompt_history = store
+            .list_prompt_history(&active_session_id, 200)
+            .unwrap_or_default();
+        let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
         let prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
@@ -707,6 +743,23 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
                     this.recompute_global_search(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &history_search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.recompute_history_matches(cx),
+                InputEvent::PressEnter { .. } => this.accept_selected_history(window, cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe(
+            &prompt_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.on_prompt_changed(cx);
                 }
             },
         ));
@@ -826,6 +879,22 @@ impl JinraiApp {
             global_search_open: false,
             global_search_all: false,
             global_search_hits: Vec::new(),
+            prompt_history,
+            history_cursor: None,
+            history_saved_draft: String::new(),
+            history_popup_open: false,
+            history_search_input,
+            history_matches: Vec::new(),
+            history_selected_idx: 0,
+            slash_matches: Vec::new(),
+            slash_selected_idx: 0,
+            predictive_open: false,
+            predictive_items: Vec::new(),
+            predictive_selected_idx: 0,
+            ghost_suggestion: None,
+            session_vocab,
+            cached_workspace_docs: Vec::new(),
+            cached_comfy_images: Vec::new(),
             renaming_session: false,
             busy: false,
             status_text: SharedString::from("Ready — local & private"),
@@ -856,6 +925,7 @@ impl JinraiApp {
             _subscriptions: subs,
         };
 
+        app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
         if auto_fetch_models {
             app.refresh_models(cx);
@@ -1565,6 +1635,8 @@ impl JinraiApp {
     fn toggle_diffusion(&mut self, cx: &mut Context<Self>) {
         self.diffusion_enabled = !self.diffusion_enabled;
         self.persist_session_toggles();
+        self.refresh_predictive_sources();
+        self.on_prompt_changed(cx);
         self.status_text = SharedString::from(if self.diffusion_enabled {
             "Diffusion (LAN ComfyUI) ON — saved"
         } else {
@@ -1604,7 +1676,265 @@ impl JinraiApp {
         } else {
             "Document column hidden"
         });
+        self.refresh_predictive_sources();
+        self.on_prompt_changed(cx);
         cx.notify();
+    }
+
+    /// Rebuilds the gated predictive sources:
+    /// - Workspace docs ONLY when Document column is open and workspace_dir is attached
+    /// - ComfyUI images ONLY when Diffusion is enabled
+    fn refresh_predictive_sources(&mut self) {
+        if self.doc_col_open {
+            let ws_dir = self
+                .sessions
+                .iter()
+                .find(|s| s.id == self.active_session_id)
+                .and_then(|s| s.workspace_dir.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            self.cached_workspace_docs = ws_dir
+                .and_then(|root| list_workspace_files(&root, 200).ok())
+                .map(|entries| entries.into_iter().map(|e| e.rel).collect())
+                .unwrap_or_default();
+        } else {
+            self.cached_workspace_docs.clear();
+        }
+
+        if self.diffusion_enabled {
+            let sess_name = self.active_session_name();
+            self.cached_comfy_images =
+                list_comfy_session_images(&self.config.comfyui.output_dir, &sess_name, 100);
+        } else {
+            self.cached_comfy_images.clear();
+        }
+    }
+
+    fn reload_session_prompt_intelligence(&mut self) {
+        self.prompt_history = self
+            .store
+            .list_prompt_history(&self.active_session_id, 200)
+            .unwrap_or_default();
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
+        self.refresh_predictive_sources();
+        self.slash_matches.clear();
+        self.predictive_open = false;
+        self.predictive_items.clear();
+        self.ghost_suggestion = None;
+    }
+
+    fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
+        let prompt = self.prompt_input.read(cx).value().to_string();
+        self.slash_matches = filter_slash_commands(&prompt);
+        self.slash_selected_idx = 0;
+
+        let pctx = PredictiveContext {
+            prompt: &prompt,
+            history: &self.prompt_history,
+            session_vocab: &self.session_vocab,
+            workspace_docs: if self.doc_col_open {
+                &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            comfy_images: if self.diffusion_enabled {
+                &self.cached_comfy_images
+            } else {
+                &[]
+            },
+        };
+        self.ghost_suggestion = compute_ghost_suggestion(&pctx);
+        if self.predictive_open {
+            self.predictive_items = suggest_completions(&pctx, 8);
+            self.predictive_selected_idx = 0;
+        }
+        cx.notify();
+    }
+
+    fn open_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Pressing Ctrl+R while already open advances to the next older match (bash/fish style)
+        if self.history_popup_open {
+            if !self.history_matches.is_empty() {
+                self.history_selected_idx =
+                    (self.history_selected_idx + 1) % self.history_matches.len();
+                cx.notify();
+            }
+            return;
+        }
+        self.predictive_open = false;
+        self.slash_matches.clear();
+        self.history_popup_open = true;
+        self.history_selected_idx = 0;
+        self.history_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        self.recompute_history_matches(cx);
+    }
+
+    fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
+        let q = self.history_search_input.read(cx).value().to_string();
+        self.history_matches = search_prompt_history(&self.prompt_history, &q, 12);
+        self.history_selected_idx = 0;
+        cx.notify();
+    }
+
+    fn accept_history_item(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chosen) = self.history_matches.get(idx).cloned() {
+            self.history_popup_open = false;
+            self.history_cursor = None;
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value(chosen, window, cx);
+            });
+            self.on_prompt_changed(cx);
+            self.status_text = SharedString::from("Loaded prompt from history");
+            cx.notify();
+        }
+    }
+
+    fn accept_selected_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_popup_open && !self.history_matches.is_empty() {
+            self.accept_history_item(self.history_selected_idx, window, cx);
+        }
+    }
+
+    fn step_history(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_history.is_empty() {
+            return;
+        }
+        let len = self.prompt_history.len();
+        if older {
+            let next_idx = match self.history_cursor {
+                None => {
+                    self.history_saved_draft = self.prompt_input.read(cx).value().to_string();
+                    len - 1
+                }
+                Some(0) => 0,
+                Some(i) => i - 1,
+            };
+            self.history_cursor = Some(next_idx);
+            let text = self.prompt_history[next_idx].clone();
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value(text, window, cx);
+            });
+            self.on_prompt_changed(cx);
+        } else if let Some(cur) = self.history_cursor {
+            if cur + 1 < len {
+                let next_idx = cur + 1;
+                self.history_cursor = Some(next_idx);
+                let text = self.prompt_history[next_idx].clone();
+                self.prompt_input.update(cx, |inp, cx| {
+                    inp.set_value(text, window, cx);
+                });
+            } else {
+                self.history_cursor = None;
+                let restored = std::mem::take(&mut self.history_saved_draft);
+                self.prompt_input.update(cx, |inp, cx| {
+                    inp.set_value(restored, window, cx);
+                });
+            }
+            self.on_prompt_changed(cx);
+        }
+    }
+
+    fn toggle_predictive_menu(&mut self, cx: &mut Context<Self>) {
+        if self.predictive_open {
+            self.predictive_open = false;
+            self.predictive_items.clear();
+            cx.notify();
+            return;
+        }
+        self.history_popup_open = false;
+        self.refresh_predictive_sources();
+        let prompt = self.prompt_input.read(cx).value().to_string();
+        let pctx = PredictiveContext {
+            prompt: &prompt,
+            history: &self.prompt_history,
+            session_vocab: &self.session_vocab,
+            workspace_docs: if self.doc_col_open {
+                &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            comfy_images: if self.diffusion_enabled {
+                &self.cached_comfy_images
+            } else {
+                &[]
+            },
+        };
+        self.predictive_items = suggest_completions(&pctx, 8);
+        self.predictive_selected_idx = 0;
+        self.predictive_open = true;
+        cx.notify();
+    }
+
+    fn accept_completion_text(
+        &mut self,
+        full_text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.predictive_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+        self.ghost_suggestion = None;
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(full_text, window, cx);
+        });
+        self.on_prompt_changed(cx);
+    }
+
+    fn accept_slash_item(
+        &mut self,
+        idx: usize,
+        execute_if_no_arg: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.slash_matches.get(idx).copied() else {
+            return;
+        };
+        self.slash_matches.clear();
+        let text = if spec.needs_arg {
+            format!("{} ", spec.cmd)
+        } else {
+            spec.cmd.to_string()
+        };
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(text, window, cx);
+        });
+        if execute_if_no_arg && !spec.needs_arg {
+            self.send_prompt(window, cx);
+        } else {
+            self.on_prompt_changed(cx);
+        }
+    }
+
+    fn accept_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.history_popup_open && !self.history_matches.is_empty() {
+            self.accept_history_item(self.history_selected_idx, window, cx);
+            return true;
+        }
+        if !self.slash_matches.is_empty() {
+            self.accept_slash_item(self.slash_selected_idx, false, window, cx);
+            return true;
+        }
+        if self.predictive_open
+            && let Some(item) = self
+                .predictive_items
+                .get(self.predictive_selected_idx)
+                .cloned()
+        {
+            self.accept_completion_text(item.full_text, window, cx);
+            return true;
+        }
+        if let Some(ghost) = self.ghost_suggestion.clone() {
+            self.accept_completion_text(ghost.full_text, window, cx);
+            return true;
+        }
+        false
     }
 
     fn open_find_bar(&mut self, cx: &mut Context<Self>) {
@@ -1686,7 +2016,17 @@ impl JinraiApp {
             return;
         }
         let mut changed = false;
-        if self.global_search_open {
+        if self.history_popup_open {
+            self.history_popup_open = false;
+            changed = true;
+        } else if self.predictive_open {
+            self.predictive_open = false;
+            self.predictive_items.clear();
+            changed = true;
+        } else if !self.slash_matches.is_empty() {
+            self.slash_matches.clear();
+            changed = true;
+        } else if self.global_search_open {
             self.global_search_open = false;
             changed = true;
         } else if self.find_bar_open {
@@ -1798,6 +2138,7 @@ impl JinraiApp {
             self.last_prompt_tokens = None;
             self.streaming_thinking.clear();
             self.streaming_content.clear();
+            self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.find_bar_open {
@@ -1845,6 +2186,7 @@ impl JinraiApp {
             self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
+            self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
             self.status_text = SharedString::from(format!("Created '{name}'"));
             cx.notify();
@@ -1916,6 +2258,7 @@ impl JinraiApp {
                 inp.set_value(next.api_base.clone(), window, cx);
             });
         }
+        self.reload_session_prompt_intelligence();
         self.sync_results_views(Some(window), cx);
         self.status_text = SharedString::from(format!("Deleted '{old_name}'"));
         cx.notify();
@@ -1988,12 +2331,84 @@ impl JinraiApp {
         if prompt.is_empty() {
             return;
         }
-        if prompt.eq_ignore_ascii_case("/compact") && self.editing_turn.is_none() {
+        self.slash_matches.clear();
+        self.predictive_open = false;
+        self.history_popup_open = false;
+        self.history_cursor = None;
+        self.ghost_suggestion = None;
+
+        if self.editing_turn.is_none()
+            && let Some((spec, arg)) = parse_slash_command(&prompt)
+        {
             self.prompt_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
             });
-            self.compact_session(cx);
-            return;
+            match spec.cmd {
+                "/compact" => {
+                    self.compact_session(cx);
+                    return;
+                }
+                "/copy" => {
+                    self.copy_last_reply(cx);
+                    return;
+                }
+                "/ws" => {
+                    self.toggle_doc_column(cx);
+                    return;
+                }
+                "/open" => {
+                    let ws_dir = self
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == self.active_session_id)
+                        .and_then(|s| s.workspace_dir.as_deref())
+                        .map(PathBuf::from);
+                    if let (Some(root), false) = (ws_dir, arg.is_empty()) {
+                        match resolve_workspace_path(&root, &arg, false) {
+                            Ok((abs, _rel)) => {
+                                open_external_target(&format!("file://{}", abs.display()));
+                                self.status_text =
+                                    SharedString::from(format!("Opened {}", abs.display()));
+                            }
+                            Err(err) => {
+                                self.status_text =
+                                    SharedString::from(format!("Cannot open '{arg}': {err}"));
+                            }
+                        }
+                    } else {
+                        self.status_text = SharedString::from(
+                            "Attach a Workspace folder & pass a filename: /open <file>",
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                "/vim" | "/spell" => {
+                    self.status_text = SharedString::from(format!(
+                        "{} command recognized — modal Vim & Rust spellcheck arrive in Phase 3B",
+                        spec.cmd
+                    ));
+                    cx.notify();
+                    return;
+                }
+                "/write" | "/new" | "/read" | "/edit" | "/save" => {
+                    self.status_text = SharedString::from(format!(
+                        "{} command recognized — Workspace file operations wire up in Phase 4",
+                        spec.cmd
+                    ));
+                    cx.notify();
+                    return;
+                }
+                "/render" | "/comfy" | "/draw" | "/prompt" | "/pic" | "/web" | "/workflow" => {
+                    self.status_text = SharedString::from(format!(
+                        "{} command recognized — ComfyUI & Online search wire up in Phase 5",
+                        spec.cmd
+                    ));
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
         }
         let model = self.selected_model.clone();
         if model.is_empty() {
@@ -2009,6 +2424,8 @@ impl JinraiApp {
 
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &prompt);
+        self.prompt_history.push(prompt.clone());
+        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
         if let Some((edit_tid, edit_seq)) = self.editing_turn.take() {
             self.edit_saved_draft.clear();
             let _ = self.store.update_turn_content(&edit_tid, &prompt);
@@ -3198,6 +3615,230 @@ impl JinraiApp {
             )
     }
 
+    fn render_history_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut list = div().flex().flex_col().gap_0p5().max_h(px(190.));
+        if self.history_matches.is_empty() {
+            list = list.child(
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No matching prompts in this session's history"),
+            );
+        } else {
+            for (idx, item) in self.history_matches.iter().take(8).enumerate() {
+                let single_line = item.replace('\n', " ↵ ");
+                let preview = if single_line.chars().count() > 110 {
+                    format!("{}…", single_line.chars().take(109).collect::<String>())
+                } else {
+                    single_line
+                };
+                let btn = Button::new(SharedString::from(format!("hist-hit-{idx}")))
+                    .xsmall()
+                    .w_full()
+                    .label(preview)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_history_item(idx, window, cx);
+                    }));
+                let btn = if idx == self.history_selected_idx {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                };
+                list = list.child(btn);
+            }
+        }
+
+        div()
+            .id("jinrai-history-popup")
+            .test_support()
+            .w_full()
+            .p_2()
+            .gap_1p5()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_t_1()
+            .border_color(theme.primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(IconName::Clock).xsmall().text_color(theme.primary))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.history_search_input)
+                                .id("history-search-input")
+                                .aria_label("Reverse prompt history search")
+                                .xsmall(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} matches • Ctrl+R next", self.history_matches.len())),
+                    )
+                    .child(
+                        Button::new("history-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history_popup_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(list)
+    }
+
+    fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut rows = div().flex().flex_col().gap_0p5().max_h(px(210.));
+        for (idx, spec) in self.slash_matches.iter().take(7).enumerate() {
+            let label = format!("{}  —  {}", spec.cmd, spec.description);
+            let btn = Button::new(SharedString::from(format!("slash-hit-{idx}")))
+                .xsmall()
+                .w_full()
+                .label(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.accept_slash_item(idx, true, window, cx);
+                }));
+            let btn = if idx == self.slash_selected_idx {
+                btn.primary()
+            } else {
+                btn.ghost()
+            };
+            rows = rows.child(btn);
+        }
+
+        div()
+            .id("jinrai-slash-popup")
+            .test_support()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_t_1()
+            .border_color(theme.primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.primary)
+                            .child(format!(
+                                "Slash Commands ({} matching — Tab completes, click runs)",
+                                self.slash_matches.len()
+                            )),
+                    )
+                    .child(
+                        Button::new("slash-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.slash_matches.clear();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(rows)
+    }
+
+    fn render_predictive_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut rows = div().flex().flex_col().gap_0p5().max_h(px(200.));
+        if self.predictive_items.is_empty() {
+            rows = rows.child(
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No predictive completions for current token"),
+            );
+        } else {
+            for (idx, item) in self.predictive_items.iter().take(7).enumerate() {
+                let full_text = item.full_text.clone();
+                let label = format!("[{}] {}", item.source.tag(), item.label);
+                let btn = Button::new(SharedString::from(format!("pred-hit-{idx}")))
+                    .xsmall()
+                    .w_full()
+                    .label(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_completion_text(full_text.clone(), window, cx);
+                    }));
+                let btn = if idx == self.predictive_selected_idx {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                };
+                rows = rows.child(btn);
+            }
+        }
+
+        div()
+            .id("jinrai-predictive-popup")
+            .test_support()
+            .w_full()
+            .px_3()
+            .py_2()
+            .gap_1()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_t_1()
+            .border_color(theme.primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Sparkles)
+                                    .xsmall()
+                                    .text_color(theme.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .child("Predictive Completions (Tab / Click to insert)"),
+                            ),
+                    )
+                    .child(
+                        Button::new("pred-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.predictive_open = false;
+                                this.predictive_items.clear();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(rows)
+    }
+
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -3251,7 +3892,17 @@ impl JinraiApp {
             .flex_col()
             .bg(bg)
             .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
-            .child(div().flex_1().min_h_0().p_4().child(results_view));
+            .child(div().flex_1().min_h_0().p_4().child(results_view))
+            .when(self.history_popup_open, |el| {
+                el.child(self.render_history_popup(cx))
+            })
+            .when(!self.history_popup_open && !self.slash_matches.is_empty(), |el| {
+                el.child(self.render_slash_popup(cx))
+            })
+            .when(
+                !self.history_popup_open && self.slash_matches.is_empty() && self.predictive_open,
+                |el| el.child(self.render_predictive_popup(cx)),
+            );
 
         let prompt_panel = div()
             .size_full()
@@ -3309,6 +3960,37 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when_some(
+                                self.ghost_suggestion.clone().filter(|_| {
+                                    !self.history_popup_open
+                                        && self.slash_matches.is_empty()
+                                        && !self.predictive_open
+                                }),
+                                |el, ghost| {
+                                    let preview: String =
+                                        ghost.ghost_suffix.chars().take(36).collect();
+                                    let pill_text = format!(
+                                        "Tab ⇥ {} [{}]",
+                                        preview,
+                                        ghost.source.tag()
+                                    );
+                                    let full = ghost.full_text.clone();
+                                    el.child(
+                                        Button::new("jinrai-ghost-pill")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(pill_text)
+                                            .tooltip("Accept inline suggestion (Tab or click)")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.accept_completion_text(
+                                                    full.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                },
+                            )
                             .when(self.editing_turn.is_some(), |el| {
                                 let primary = cx.theme().primary;
                                 el.child(
@@ -3329,12 +4011,67 @@ impl JinraiApp {
                     ),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    Textarea::new(&self.prompt_input)
-                        .accessibility_id("jinrai-prompt")
-                        .aria_label("Prompt input")
-                        .h_full(),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child({
+                                let btn = Button::new("rail-history-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Clock))
+                                    .tooltip("Reverse prompt history search — active session (Ctrl+R)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_history_search(window, cx);
+                                    }));
+                                if self.history_popup_open {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("rail-predictive-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Sparkles))
+                                    .tooltip("Predictive completions — history, vocab, docs & images (Ctrl+Space)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_predictive_menu(cx);
+                                    }));
+                                if self.predictive_open {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child(
+                                Button::new("rail-clear-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Eraser))
+                                    .tooltip("Clear prompt — press again to undo/restore (Ctrl+L)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.clear_prompt_undoable(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            Textarea::new(&self.prompt_input)
+                                .accessibility_id("jinrai-prompt")
+                                .aria_label("Prompt input")
+                                .h_full(),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -3731,6 +4468,23 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &OpenGlobalSearch, _, cx| {
                 this.open_global_search(cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenHistorySearch, window, cx| {
+                this.open_history_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HistoryPrev, window, cx| {
+                this.step_history(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HistoryNext, window, cx| {
+                this.step_history(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPredictive, _, cx| {
+                this.toggle_predictive_menu(cx);
+            }))
+            .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
+                if !this.accept_active_suggestion(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
                 this.close_overlays(window, cx);
             }))
@@ -3787,6 +4541,11 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-shift-r", ResetRepeat, None),
         KeyBinding::new("ctrl-f", OpenFindBar, None),
         KeyBinding::new("ctrl-shift-f", OpenGlobalSearch, None),
+        KeyBinding::new("ctrl-r", OpenHistorySearch, None),
+        KeyBinding::new("ctrl-up", HistoryPrev, None),
+        KeyBinding::new("ctrl-down", HistoryNext, None),
+        KeyBinding::new("ctrl-space", OpenPredictive, None),
+        KeyBinding::new("tab", AcceptSuggestion, None),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
@@ -4274,6 +5033,172 @@ mod tests {
 
             // Compact button is disabled when fewer than 6 messages exist
             assert!(app_entity.read(cx).turns.len() < 6);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p3a_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let ws_dir = tmp_dir.join("ws");
+        let comfy_dir = tmp_dir.join("pictures");
+        let comfy_sess_dir = comfy_dir.join("Planner");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::create_dir_all(&comfy_sess_dir).unwrap();
+        std::fs::write(ws_dir.join("roadmap.md"), "# Roadmap\n").unwrap();
+        std::fs::write(comfy_sess_dir.join("moss_01.png"), b"fakepng").unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        cfg.comfyui.output_dir = comfy_dir.to_string_lossy().to_string();
+
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("Planner", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&sess.id, Some(ws_dir.to_str().unwrap()), true, None)
+            .unwrap();
+        store
+            .update_session_toggles(&sess.id, true, false, true, true)
+            .unwrap();
+        store
+            .push_prompt_history(&sess.id, "Outline Rust architecture")
+            .unwrap();
+        store
+            .push_prompt_history(&sess.id, "Draft GPU shader notes")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Ctrl+Up / Ctrl+Down history stepping preserves unsent draft
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |inp, cx| inp.set_value("Unsent WIP", window, cx));
+                app.step_history(true, window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Draft GPU shader notes"
+            );
+            app_entity.update(cx, |app, cx| {
+                app.step_history(true, window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Outline Rust architecture"
+            );
+            app_entity.update(cx, |app, cx| {
+                app.step_history(false, window, cx);
+                app.step_history(false, window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Unsent WIP"
+            );
+
+            // 2. Ctrl+R reverse history search popup + click loads match
+            window.click("rail-history-btn", cx);
+            assert!(window.find("jinrai-history-popup").visible());
+            app_entity.update(cx, |app, cx| {
+                app.history_search_input
+                    .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
+                app.recompute_history_matches(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).history_matches.len(), 1);
+            window.click("hist-hit-0", cx);
+            assert!(!app_entity.read(cx).history_popup_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Outline Rust architecture"
+            );
+
+            // 3. Live `/` slash-command popup + Tab completion
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |inp, cx| inp.set_value("/co", window, cx));
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-slash-popup").visible());
+            assert!(app_entity.read(cx).slash_matches.len() >= 3);
+            app_entity.update(cx, |app, cx| {
+                assert!(app.accept_active_suggestion(window, cx));
+            });
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .starts_with("/co")
+            );
+
+            // 4. Predictive gates Workspace docs on Doc column open & ComfyUI images on Diffusion ON
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |inp, cx| inp.set_value("Check road", window, cx));
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .map(|g| g.full_text.as_str()),
+                Some("Check roadmap.md")
+            );
+            // Closing Doc column immediately removes roadmap.md from ghost suggestions!
+            window.click("toggle-doc", cx);
+            assert!(app_entity.read(cx).ghost_suggestion.is_none());
+
+            // ComfyUI image appears when Diffusion is ON, disappears immediately when OFF
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |inp, cx| inp.set_value("Compare moss_", window, cx));
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .map(|g| g.full_text.as_str()),
+                Some("Compare moss_01.png")
+            );
+            window.click("toggle-diffusion", cx);
+            assert!(app_entity.read(cx).ghost_suggestion.is_none());
         })
         .unwrap();
 
