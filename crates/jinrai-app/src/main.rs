@@ -8,10 +8,10 @@ use std::sync::{
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render,
-    ScrollHandle, SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window, WindowBounds, WindowOptions,
+    Anchor, App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point,
+    Render, ScrollHandle, SharedString, SharedUri, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window, WindowBounds, WindowOptions, anchored,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -19,15 +19,15 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         input::{
             CompletionProvider, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
-            IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Rope, SpellChecker,
-            Textarea, TextareaState,
+            IndentInline, Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp, Rope,
+            SpellChecker, Textarea, TextareaState,
         },
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
         text::{TextView, TextViewState},
     },
-    div,
+    deferred, div, point,
     prelude::*,
     px, rgb, size,
 };
@@ -37,7 +37,7 @@ use jinrai_core::{
     CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, OllamaClient,
     OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProposedFileWrite,
     RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta,
-    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
+    SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
     WorkspaceFileEntry, WorkspaceMode, auto_feature_skills, build_compaction_messages,
     build_draw_system_prompt, build_effective_skill_system_message,
     build_prompt_draft_system_prompt, build_workspace_system_prompt, compute_ghost_suggestion,
@@ -50,8 +50,8 @@ use jinrai_core::{
     list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
     lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides,
     parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
-    resolve_workspace_path, search_prompt_history, suggest_completions, unified_diff,
-    write_workspace_file,
+    resolve_workspace_path, search_prompt_history, suggest_completions, token_at_cursor,
+    unified_diff, write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -488,6 +488,7 @@ impl CompletionProvider for JinraiCompletionProvider {
         };
         let pctx = PredictiveContext {
             prompt: &prompt,
+            cursor: Some(offset),
             history: &snap.history,
             session_vocab: &snap.session_vocab,
             workspace_docs: if snap.doc_col_open {
@@ -500,6 +501,7 @@ impl CompletionProvider for JinraiCompletionProvider {
             } else {
                 &[]
             },
+            spell_suggestions: &[],
         };
         let items = compute_ghost_suggestion(&pctx)
             .map(|g| {
@@ -2293,10 +2295,7 @@ impl JinraiApp {
             self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
         }
         self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
-        self.prompt_input.update(cx, |inp, cx| {
-            inp.set_value(target.content.clone(), window, cx);
-            inp.focus(window, cx);
-        });
+        self.set_prompt_text_at_end(target.content.clone(), true, window, cx);
         if self.vim_enabled {
             self.vim.mode = VimMode::Insert;
             self.sync_vim_cursor(cx);
@@ -2391,9 +2390,7 @@ impl JinraiApp {
         }
         self.editing_turn = None;
         let restored = std::mem::take(&mut self.edit_saved_draft);
-        self.prompt_input.update(cx, |inp, cx| {
-            inp.set_value(restored, window, cx);
-        });
+        self.set_prompt_text_at_end(restored, false, window, cx);
         self.status_text = SharedString::from("Entry edit cancelled");
         cx.notify();
     }
@@ -2475,9 +2472,7 @@ impl JinraiApp {
             self.status_text = SharedString::from("Prompt cleared (Ctrl+L again to restore)");
         } else if !self.last_cleared_prompt.is_empty() {
             let restored = std::mem::take(&mut self.last_cleared_prompt);
-            self.prompt_input.update(cx, |inp, cx| {
-                inp.set_value(restored, window, cx);
-            });
+            self.set_prompt_text_at_end(restored, false, window, cx);
             self.status_text = SharedString::from("Restored cleared prompt");
         }
         cx.notify();
@@ -3379,8 +3374,87 @@ impl JinraiApp {
         self.ghost_suggestion = None;
     }
 
+    fn set_prompt_text_at(
+        &mut self,
+        text: String,
+        cursor: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut safe_cur = cursor.min(text.len());
+        while safe_cur > 0 && !text.is_char_boundary(safe_cur) {
+            safe_cur -= 1;
+        }
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(text, window, cx);
+            ed.set_selections(vec![(safe_cur..safe_cur, false)], cx);
+            if focus {
+                ed.focus(window, cx);
+            }
+        });
+    }
+
+    fn set_prompt_text_at_end(
+        &mut self,
+        text: String,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = text.len();
+        self.set_prompt_text_at(text, end, focus, window, cx);
+    }
+
+    fn prompt_at_end_unselected(&self, cx: &App) -> bool {
+        let ed = self.prompt_input.read(cx);
+        let len = ed.value().len();
+        len > 0 && ed.cursor() >= len && ed.selected_range().is_empty()
+    }
+
+    fn spell_suggestions_for_cursor(&self, prompt: &str, cursor: usize) -> Vec<String> {
+        if !self.spell_enabled {
+            return Vec::new();
+        }
+        let (_, _, raw_tok) = token_at_cursor(prompt, cursor);
+        if raw_tok.is_empty()
+            || raw_tok.starts_with('/')
+            || raw_tok.starts_with('@')
+            || raw_tok.contains("://")
+            || raw_tok.contains('/')
+            || raw_tok.contains('_')
+        {
+            return Vec::new();
+        }
+        let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2
+            || core.chars().any(|c| !(c.is_alphabetic() || c == '\'' || c == '’'))
+        {
+            return Vec::new();
+        }
+        // Skip ALL_CAPS acronyms & camelCase identifiers (matching check_text rules)
+        if core.chars().all(|c| !c.is_alphabetic() || c.is_uppercase()) {
+            return Vec::new();
+        }
+        let mut chars = core.chars();
+        let _first = chars.next();
+        if chars.any(char::is_uppercase) {
+            return Vec::new();
+        }
+        let Ok(checker) = self.spell_checker.lock() else {
+            return Vec::new();
+        };
+        if !checker.has_dictionary() || checker.is_word_correct(core) {
+            return Vec::new();
+        }
+        checker.suggest(core, 5)
+    }
+
     fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
-        let prompt = self.prompt_input.read(cx).value().to_string();
+        let (prompt, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
         if self.editing_ws_file.is_some() {
             self.slash_matches.clear();
             self.ghost_suggestion = None;
@@ -3392,8 +3466,14 @@ impl JinraiApp {
         self.slash_matches = filter_slash_commands(&prompt);
         self.slash_selected_idx = 0;
 
+        let spell_suggs = if self.predictive_popup_open {
+            self.spell_suggestions_for_cursor(&prompt, cursor)
+        } else {
+            Vec::new()
+        };
         let pctx = PredictiveContext {
             prompt: &prompt,
+            cursor: Some(cursor),
             history: &self.prompt_history,
             session_vocab: &self.session_vocab,
             workspace_docs: if self.doc_col_open {
@@ -3406,8 +3486,13 @@ impl JinraiApp {
             } else {
                 &[]
             },
+            spell_suggestions: &spell_suggs,
         };
-        self.ghost_suggestion = compute_ghost_suggestion(&pctx);
+        self.ghost_suggestion = if cursor >= prompt.len() {
+            compute_ghost_suggestion(&pctx)
+        } else {
+            None
+        };
         if self.predictive_popup_open {
             self.predictive_items = suggest_completions(&pctx, 10);
             if self.predictive_items.is_empty() {
@@ -3495,10 +3580,7 @@ impl JinraiApp {
         if let Some(chosen) = self.history_matches.get(idx).cloned() {
             self.history_popup_open = false;
             self.history_cursor = None;
-            self.prompt_input.update(cx, |inp, cx| {
-                inp.set_value(chosen, window, cx);
-                inp.focus(window, cx);
-            });
+            self.set_prompt_text_at_end(chosen, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
             self.status_text = SharedString::from("Loaded prompt from history");
@@ -3528,24 +3610,18 @@ impl JinraiApp {
             };
             self.history_cursor = Some(next_idx);
             let text = self.prompt_history[next_idx].clone();
-            self.prompt_input.update(cx, |inp, cx| {
-                inp.set_value(text, window, cx);
-            });
+            self.set_prompt_text_at_end(text, false, window, cx);
             self.on_prompt_changed(cx);
         } else if let Some(cur) = self.history_cursor {
             if cur + 1 < len {
                 let next_idx = cur + 1;
                 self.history_cursor = Some(next_idx);
                 let text = self.prompt_history[next_idx].clone();
-                self.prompt_input.update(cx, |inp, cx| {
-                    inp.set_value(text, window, cx);
-                });
+                self.set_prompt_text_at_end(text, false, window, cx);
             } else {
                 self.history_cursor = None;
                 let restored = std::mem::take(&mut self.history_saved_draft);
-                self.prompt_input.update(cx, |inp, cx| {
-                    inp.set_value(restored, window, cx);
-                });
+                self.set_prompt_text_at_end(restored, false, window, cx);
             }
             self.on_prompt_changed(cx);
         }
@@ -3555,9 +3631,14 @@ impl JinraiApp {
         self.history_popup_open = false;
         self.slash_matches.clear();
         self.refresh_predictive_sources();
-        let prompt = self.prompt_input.read(cx).value().to_string();
+        let (prompt, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor);
         let pctx = PredictiveContext {
             prompt: &prompt,
+            cursor: Some(cursor),
             history: &self.prompt_history,
             session_vocab: &self.session_vocab,
             workspace_docs: if self.doc_col_open {
@@ -3570,6 +3651,7 @@ impl JinraiApp {
             } else {
                 &[]
             },
+            spell_suggestions: &spell_suggs,
         };
         let items = suggest_completions(&pctx, 10);
         if items.is_empty() {
@@ -3590,13 +3672,7 @@ impl JinraiApp {
             self.predictive_popup_open = false;
             self.predictive_items.clear();
             self.predictive_selected_idx = 0;
-            let full = item.full_text;
-            let end = full.len();
-            self.prompt_input.update(cx, |ed, cx| {
-                ed.set_value(full, window, cx);
-                ed.set_selections(vec![(end..end, false)], cx);
-                ed.focus(window, cx);
-            });
+            self.set_prompt_text_at(item.full_text, item.cursor_after, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
             cx.notify();
@@ -3868,14 +3944,13 @@ impl JinraiApp {
     fn accept_completion_text(
         &mut self,
         full_text: String,
+        cursor_after: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.slash_matches.clear();
         self.ghost_suggestion = None;
-        self.prompt_input.update(cx, |inp, cx| {
-            inp.set_value(full_text, window, cx);
-        });
+        self.set_prompt_text_at(full_text, cursor_after, true, window, cx);
         self.on_prompt_changed(cx);
     }
 
@@ -3895,9 +3970,7 @@ impl JinraiApp {
         } else {
             spec.cmd.to_string()
         };
-        self.prompt_input.update(cx, |inp, cx| {
-            inp.set_value(text, window, cx);
-        });
+        self.set_prompt_text_at_end(text, true, window, cx);
         if execute_if_no_arg && !spec.needs_arg {
             self.send_prompt(window, cx);
         } else {
@@ -3918,8 +3991,10 @@ impl JinraiApp {
             self.accept_slash_item(self.slash_selected_idx, false, window, cx);
             return true;
         }
-        if let Some(ghost) = self.ghost_suggestion.clone() {
-            self.accept_completion_text(ghost.full_text, window, cx);
+        if self.prompt_at_end_unselected(cx)
+            && let Some(ghost) = self.ghost_suggestion.clone()
+        {
+            self.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
             return true;
         }
         false
@@ -6906,7 +6981,7 @@ impl JinraiApp {
             .child(list)
     }
 
-    fn render_predictive_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_predictive_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut rows = div()
             .id("jinrai-predictive-list")
@@ -6929,6 +7004,8 @@ impl JinraiApp {
             };
             let tag_fg = if selected {
                 theme.primary_foreground.opacity(0.85)
+            } else if item.source == SuggestionSource::Spelling {
+                theme.warning
             } else {
                 theme.muted_foreground
             };
@@ -6986,14 +7063,25 @@ impl JinraiApp {
             );
         }
 
-        div()
+        // Anchor directly at the live caret position in window coordinates (directly above the caret line)
+        let anchor_pos = {
+            let ed = self.prompt_input.read(cx);
+            if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
+                ed.prepaint_caret_geometry()
+                    .map(|g| (g.cursor_bounds(), g.line_height()))
+            }) {
+                point(cb.origin.x, (cb.origin.y - px(4.0)).max(px(8.0)))
+            } else {
+                let ib = ed.input_bounds();
+                point(ib.origin.x + px(8.0), (ib.origin.y - px(4.0)).max(px(8.0)))
+            }
+        };
+
+        let popup_card = div()
             .id("jinrai-predictive-popup")
             .test_support()
-            .absolute()
-            .bottom(px(prompt_h + 6.0))
-            .left(px(12.0))
-            .w(px(560.0))
-            .max_w(px(640.0))
+            .w(px(380.0))
+            .max_w(px(520.0))
             .p_2()
             .gap_1p5()
             .flex()
@@ -7023,22 +7111,19 @@ impl JinraiApp {
                                     .text_xs()
                                     .font_semibold()
                                     .text_color(theme.primary)
-                                    .child(format!(
-                                        "Predictive ({} matches)",
-                                        self.predictive_items.len()
-                                    )),
+                                    .child(format!("Suggestions ({})", self.predictive_items.len())),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("↑/↓ select • Enter/Tab/Click insert • Esc close"),
+                                    .child("↑/↓ • Enter/Tab • Esc"),
                             )
                             .child(
                                 Button::new("pred-close")
@@ -7054,7 +7139,16 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .child(rows)
+            .child(rows);
+
+        deferred(
+            anchored()
+                .position(anchor_pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(popup_card),
+        )
+        .with_priority(10)
     }
 
     fn render_slash_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7755,6 +7849,18 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if !this.history_popup_open
+                    && !this.predictive_popup_open
+                    && this.slash_matches.is_empty()
+                    && (!this.vim_enabled || this.vim.mode == VimMode::Insert)
+                    && this.prompt_at_end_unselected(cx)
+                    && let Some(ghost) = this.ghost_suggestion.clone()
+                {
+                    this.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     this.accept_selected_history(window, cx);
@@ -7812,7 +7918,7 @@ impl JinraiApp {
                 el.child(self.render_history_popup(prompt_h, cx))
             })
             .when(self.predictive_popup_open && !self.history_popup_open, |el| {
-                el.child(self.render_predictive_popup(prompt_h, cx))
+                el.child(self.render_predictive_popup(cx))
             })
             .when(
                 !self.history_popup_open
@@ -10480,8 +10586,7 @@ mod tests {
 
             // 3. Live `/` slash-command popup + Tab completion
             app_entity.update(cx, |app, cx| {
-                app.prompt_input
-                    .update(cx, |inp, cx| inp.set_value("/co", window, cx));
+                app.set_prompt_text_at_end("/co".into(), true, window, cx);
                 app.on_prompt_changed(cx);
             });
             window.render_frame(cx);
@@ -10501,8 +10606,7 @@ mod tests {
 
             // 4. Predictive gates Workspace docs on Doc column open & ComfyUI images on Diffusion ON
             app_entity.update(cx, |app, cx| {
-                app.prompt_input
-                    .update(cx, |inp, cx| inp.set_value("Check road", window, cx));
+                app.set_prompt_text_at_end("Check road".into(), true, window, cx);
                 app.on_prompt_changed(cx);
             });
             window.render_frame(cx);
@@ -10520,8 +10624,7 @@ mod tests {
 
             // ComfyUI image appears when Diffusion is ON, disappears immediately when OFF
             app_entity.update(cx, |app, cx| {
-                app.prompt_input
-                    .update(cx, |inp, cx| inp.set_value("Compare moss_", window, cx));
+                app.set_prompt_text_at_end("Compare moss_".into(), true, window, cx);
                 app.on_prompt_changed(cx);
             });
             window.render_frame(cx);
@@ -11051,8 +11154,7 @@ mod tests {
             app_entity.update(cx, |app, cx| {
                 app.prompt_history.push("Explain Rust lifetimes in detail".into());
                 app.prompt_history.push("Explain GPUI rendering pipeline".into());
-                app.prompt_input
-                    .update(cx, |ed, cx| ed.set_value("Exp", window, cx));
+                app.set_prompt_text_at_end("Exp".into(), true, window, cx);
                 app.open_floating_completions(window, cx);
             });
             window.render_frame(cx);
@@ -11240,10 +11342,7 @@ mod tests {
 
             // 3. Predictive popup (Ctrl+Space): REAL key presses (down / tab) work while Editor has focus!
             app_entity.update(cx, |app, cx| {
-                app.prompt_input.update(cx, |ed, cx| {
-                    ed.set_value("Exp", window, cx);
-                    ed.focus(window, cx);
-                });
+                app.set_prompt_text_at_end("Exp".into(), true, window, cx);
                 app.open_floating_completions(window, cx);
             });
             window.render_frame(cx);
@@ -11426,6 +11525,143 @@ mod tests {
                 assert!(!app.doc_col_open);
                 assert!((app.doc_width - 390.0).abs() < 0.5);
                 assert!((app.prompt_height - 160.0).abs() < 0.5);
+            }
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_pred_ux_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s = store
+            .create_session("Main", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s.id, "user", "Explain Rust borrowing rules", "", "")
+            .unwrap();
+        store
+            .append_turn(&s.id, "assistant", "Borrowing prevents races.", "", "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app =
+                    JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+                app.doc_col_open = true;
+                app.cached_workspace_docs = vec!["roadmap.md".into(), "notes/spec.md".into()];
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Right arrow in Insert mode completes Fish ghost text AND keeps cursor at END (never jumps to 0!)
+            app_entity.update(cx, |app, cx| {
+                app.vim_enabled = true;
+                app.vim.mode = VimMode::Insert;
+                app.set_prompt_text_at_end("Expl".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).ghost_suggestion.is_some());
+            window.press("right", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Explain Rust borrowing rules"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).cursor(),
+                "Explain Rust borrowing rules".len()
+            );
+            // Typing right after Right-arrow completion appends at the end, NEVER at index 0!
+            window.input("!", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Explain Rust borrowing rules!"
+            );
+
+            // 2. Empty prompt or trailing space MUST NOT dump unfiltered filenames/words in Predictive popup
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("".into(), true, window, cx);
+                app.open_floating_completions(window, cx);
+            });
+            assert!(!app_entity.read(cx).predictive_popup_open);
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("Hello ".into(), true, window, cx);
+                app.open_floating_completions(window, cx);
+            });
+            assert!(!app_entity.read(cx).predictive_popup_open);
+
+            // 3. Spelling corrections appear in cursor-anchored Predictive popup & replace ONLY that word!
+            let has_dict = app_entity
+                .read(cx)
+                .spell_checker
+                .lock()
+                .map(|c| c.has_dictionary())
+                .unwrap_or(false);
+            if has_dict {
+                app_entity.update(cx, |app, cx| {
+                    app.spell_enabled = true;
+                    app.set_prompt_text_at(
+                        "Please recieve this".into(),
+                        "Please recieve".len(),
+                        true,
+                        window,
+                        cx,
+                    );
+                    app.open_floating_completions(window, cx);
+                });
+                window.render_frame(cx);
+                assert!(window.find("jinrai-predictive-popup").visible());
+                let items = app_entity.read(cx).predictive_items.clone();
+                assert!(
+                    items
+                        .iter()
+                        .any(|i| i.source == SuggestionSource::Spelling && i.label == "receive"),
+                    "expected [spell] 'receive' in predictive items: {items:?}"
+                );
+                let rec_idx = items
+                    .iter()
+                    .position(|i| i.source == SuggestionSource::Spelling && i.label == "receive")
+                    .unwrap();
+                app_entity.update(cx, |app, cx| {
+                    app.accept_predictive_item(rec_idx, window, cx);
+                });
+                assert_eq!(
+                    app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                    "Please receive this"
+                );
+                assert_eq!(
+                    app_entity.read(cx).prompt_input.read(cx).cursor(),
+                    "Please receive".len()
+                );
             }
         })
         .unwrap();

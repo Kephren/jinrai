@@ -178,9 +178,10 @@ pub fn search_prompt_history(history: &[String], query: &str, limit: usize) -> V
         .collect()
 }
 
-/// Source tag for predictive completions so the UI can display crisp `[hist]`/`[doc]`/`[img]`/`[word]` badges.
+/// Source tag for predictive completions so the UI can display crisp `[spell]`/`[hist]`/`[doc]`/`[img]`/`[word]` badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionSource {
+    Spelling,
     History,
     WorkspaceDoc,
     ComfyImage,
@@ -191,6 +192,7 @@ pub enum SuggestionSource {
 impl SuggestionSource {
     pub fn tag(self) -> &'static str {
         match self {
+            Self::Spelling => "spell",
             Self::History => "hist",
             Self::WorkspaceDoc => "doc",
             Self::ComfyImage => "img",
@@ -205,6 +207,8 @@ pub struct CompletionItem {
     pub label: String,
     /// Full replacement text for the prompt if accepted.
     pub full_text: String,
+    /// UTF-8 byte offset where the caret should land after accepting this completion.
+    pub cursor_after: usize,
     /// The suffix appended to the current prompt (for Fish-style inline ghost display).
     pub ghost_suffix: String,
     pub source: SuggestionSource,
@@ -213,12 +217,16 @@ pub struct CompletionItem {
 #[derive(Debug, Default)]
 pub struct PredictiveContext<'a> {
     pub prompt: &'a str,
+    /// Caret byte offset within `prompt` (`None` = end of `prompt`).
+    pub cursor: Option<usize>,
     pub history: &'a [String],
     pub session_vocab: &'a [String],
     /// Pass non-empty ONLY when the Document column is open!
     pub workspace_docs: &'a [String],
     /// Pass non-empty ONLY when Diffusion is enabled!
     pub comfy_images: &'a [String],
+    /// Spelling corrections for the active word at `cursor` (when spellcheck flags it).
+    pub spell_suggestions: &'a [String],
 }
 
 /// Extracts frequency-ranked vocabulary tokens (>= 3 chars) from session turns & prompt history.
@@ -315,67 +323,55 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Extracts the active trailing token (word/path) at the end of `prompt`.
-fn trailing_token(prompt: &str) -> (&str, &str) {
-    let mut split_at = prompt.len();
-    for (idx, ch) in prompt.char_indices().rev() {
+/// Extracts the active whitespace-delimited token `(start, end, slice)` at byte offset `cursor`.
+pub fn token_at_cursor(prompt: &str, cursor: usize) -> (usize, usize, &str) {
+    let mut cur = cursor.min(prompt.len());
+    while cur > 0 && !prompt.is_char_boundary(cur) {
+        cur -= 1;
+    }
+    let mut start = cur;
+    for (idx, ch) in prompt[..cur].char_indices().rev() {
         if ch.is_whitespace() {
-            split_at = idx + ch.len_utf8();
             break;
         }
-        split_at = idx;
+        start = idx;
     }
-    (&prompt[..split_at], &prompt[split_at..])
+    let mut end = cur;
+    for (rel, ch) in prompt[cur..].char_indices() {
+        if ch.is_whitespace() {
+            break;
+        }
+        end = cur + rel + ch.len_utf8();
+    }
+    (start, end, &prompt[start..end])
+}
+
+fn expects_workspace_doc_arg(before_tok: &str) -> bool {
+    let trimmed = before_tok.trim();
+    matches!(trimmed, "/edit" | "/read" | "/open" | "/save")
 }
 
 /// Computes ranked predictive completions for both Fish-style ghost text and `Ctrl+Space`.
-/// Workspace docs and ComfyUI images are included ONLY when provided by the caller
-/// (caller gates them on `doc_col_open` and `diffusion_enabled`).
+/// Strictly filters by what the user is currently typing at the cursor (never dumps unfiltered
+/// lists of filenames or words). Workspace docs and ComfyUI images are included ONLY when
+/// provided by the caller (gated on `doc_col_open` and `diffusion_enabled`).
 pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<CompletionItem> {
     let prompt = ctx.prompt;
     let mut results: Vec<CompletionItem> = Vec::new();
     let mut seen_full = HashSet::new();
 
     if prompt.is_empty() {
-        // When opened explicitly via Ctrl+Space on empty prompt, surface active workspace docs,
-        // ComfyUI images, and recent prompts first.
-        for doc in ctx.workspace_docs.iter().take(6) {
-            if seen_full.insert(doc.clone()) {
-                results.push(CompletionItem {
-                    label: doc.clone(),
-                    full_text: doc.clone(),
-                    ghost_suffix: doc.clone(),
-                    source: SuggestionSource::WorkspaceDoc,
-                });
-            }
-        }
-        for img in ctx.comfy_images.iter().take(6) {
-            if seen_full.insert(img.clone()) {
-                results.push(CompletionItem {
-                    label: img.clone(),
-                    full_text: img.clone(),
-                    ghost_suffix: img.clone(),
-                    source: SuggestionSource::ComfyImage,
-                });
-            }
-        }
-        for h in ctx.history.iter().rev().take(6) {
-            let trimmed = h.trim();
-            if !trimmed.is_empty() && seen_full.insert(trimmed.to_string()) {
-                results.push(CompletionItem {
-                    label: trimmed.to_string(),
-                    full_text: trimmed.to_string(),
-                    ghost_suffix: trimmed.to_string(),
-                    source: SuggestionSource::History,
-                });
-            }
-        }
-        results.truncate(limit);
         return results;
     }
 
-    // 1. Slash-command completion when typing `/...`
-    if prompt.trim_start().starts_with('/') && !prompt.trim_start().contains(char::is_whitespace) {
+    let mut cursor = ctx.cursor.unwrap_or(prompt.len()).min(prompt.len());
+    while cursor > 0 && !prompt.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    let at_end = cursor == prompt.len();
+
+    // 1. Slash-command completion when typing `/...` as the first token
+    if at_end && prompt.trim_start().starts_with('/') && !prompt.trim_start().contains(char::is_whitespace) {
         let lead_ws_len = prompt.len() - prompt.trim_start().len();
         let lead_ws = &prompt[..lead_ws_len];
         let tok = prompt.trim_start();
@@ -396,10 +392,12 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                     }
                 })
                 .unwrap_or_default();
+            let cur_after = replacement.len();
             if seen_full.insert(replacement.clone()) {
                 results.push(CompletionItem {
                     label: format!("{} — {}", spec.cmd, spec.description),
                     full_text: replacement,
+                    cursor_after: cur_after,
                     ghost_suffix: suffix,
                     source: SuggestionSource::SlashCommand,
                 });
@@ -409,12 +407,46 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         return results;
     }
 
-    let (before_tok, tok) = trailing_token(prompt);
-    let tok_low = tok.to_lowercase();
+    let (word_start, word_end, full_tok) = token_at_cursor(prompt, cursor);
+    let typed_tok = &prompt[word_start..cursor];
+    let before_tok = &prompt[..word_start];
+    let after_tok = &prompt[word_end..];
+    let typed_low = typed_tok.to_lowercase();
     let prompt_low = prompt.to_lowercase();
 
-    // 2. Fish-style whole-prompt history prefix match (requires >= 2 chars)
-    if prompt.len() >= 2 {
+    // 2. Spelling corrections for the active word under/before cursor (shown first so typos fix in 1 tap!)
+    if !full_tok.is_empty() && !ctx.spell_suggestions.is_empty() {
+        // Preserve leading/trailing punctuation around the misspelled alphabetic core (e.g. "(recieve," -> "(receive,")
+        let lead_punct_len = full_tok
+            .find(|c: char| c.is_alphabetic())
+            .unwrap_or(0);
+        let core_and_trail = &full_tok[lead_punct_len..];
+        let trail_punct_start = core_and_trail
+            .rfind(|c: char| c.is_alphabetic() || c == '\'' || c == '’')
+            .map(|i| i + core_and_trail[i..].chars().next().map_or(1, char::len_utf8))
+            .unwrap_or(core_and_trail.len());
+        let lead_punct = &full_tok[..lead_punct_len];
+        let trail_punct = &core_and_trail[trail_punct_start..];
+
+        for sugg in ctx.spell_suggestions.iter().take(5) {
+            let replaced = format!("{lead_punct}{sugg}{trail_punct}");
+            let full_text = format!("{before_tok}{replaced}{after_tok}");
+            let cur_after = word_start + lead_punct.len() + sugg.len() + trail_punct.len();
+            if seen_full.insert(full_text.clone()) {
+                results.push(CompletionItem {
+                    label: sugg.clone(),
+                    full_text,
+                    cursor_after: cur_after,
+                    ghost_suffix: String::new(),
+                    source: SuggestionSource::Spelling,
+                });
+            }
+        }
+    }
+
+    // 3. Fish-style whole-prompt history prefix match (only when caret is at end & >= 2 chars typed)
+    if at_end && prompt.len() >= 2 {
+        let mut hist_added = 0usize;
         for h in ctx.history.iter().rev() {
             let trimmed = h.trim();
             if trimmed.len() > prompt.len()
@@ -422,45 +454,63 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 && seen_full.insert(trimmed.to_string())
             {
                 let suffix = trimmed[prompt.len()..].to_string();
+                let cur_after = trimmed.len();
                 results.push(CompletionItem {
                     label: trimmed.to_string(),
                     full_text: trimmed.to_string(),
+                    cursor_after: cur_after,
                     ghost_suffix: suffix,
                     source: SuggestionSource::History,
                 });
-                if results.len() >= 3 {
+                hist_added += 1;
+                if hist_added >= 3 {
                     break;
                 }
             }
         }
     }
 
-    // 3. Workspace document path matches (only when Document column is open)
-    if !ctx.workspace_docs.is_empty() {
+    // 4. Workspace document path matches (ONLY filtered by typed chars, or explicitly after `@` / `/edit ` / `/read ` / `/open ` / `/save `)
+    let has_at_prefix = typed_tok.starts_with('@');
+    let doc_needle = if has_at_prefix {
+        &typed_tok[1..]
+    } else {
+        typed_tok
+    };
+    let doc_needle_low = doc_needle.to_lowercase();
+    let allow_empty_doc_list = has_at_prefix || (typed_tok.is_empty() && expects_workspace_doc_arg(before_tok));
+    if !ctx.workspace_docs.is_empty() && (!doc_needle_low.is_empty() || allow_empty_doc_list) {
         for doc in ctx.workspace_docs {
             let doc_low = doc.to_lowercase();
-            let matched = if tok_low.is_empty() {
-                true
+            let matched = if doc_needle_low.is_empty() {
+                allow_empty_doc_list
             } else {
-                doc_low.starts_with(&tok_low)
+                doc_low.starts_with(&doc_needle_low)
                     || Path::new(doc)
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .map(|n| n.to_lowercase().starts_with(&tok_low))
+                        .map(|n| n.to_lowercase().starts_with(&doc_needle_low))
                         .unwrap_or(false)
-                    || (tok_low.len() >= 2 && doc_low.contains(&tok_low))
+                    || (doc_needle_low.len() >= 2 && doc_low.contains(&doc_needle_low))
             };
-            if matched && doc != tok {
-                let full_text = format!("{before_tok}{doc}");
-                let ghost_suffix = if doc_low.starts_with(&tok_low) {
-                    doc[tok.len()..].to_string()
+            if matched && doc != doc_needle {
+                let inserted = if has_at_prefix {
+                    format!("@{doc}")
+                } else {
+                    doc.clone()
+                };
+                let full_text = format!("{before_tok}{inserted}{after_tok}");
+                let cur_after = word_start + inserted.len();
+                let ghost_suffix = if at_end && !doc_needle_low.is_empty() && doc_low.starts_with(&doc_needle_low) {
+                    doc[doc_needle.len()..].to_string()
                 } else {
                     String::new()
                 };
                 if seen_full.insert(full_text.clone()) {
                     results.push(CompletionItem {
-                        label: doc.clone(),
+                        label: inserted,
                         full_text,
+                        cursor_after: cur_after,
                         ghost_suffix,
                         source: SuggestionSource::WorkspaceDoc,
                     });
@@ -469,19 +519,17 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
-    // 4. ComfyUI generated image matches (only when Diffusion is enabled)
-    if !ctx.comfy_images.is_empty() {
+    // 5. ComfyUI generated image matches (ONLY when Diffusion is ON AND user typed matching chars)
+    if !ctx.comfy_images.is_empty() && !typed_low.is_empty() {
         for img in ctx.comfy_images {
             let img_low = img.to_lowercase();
-            let matched = if tok_low.is_empty() {
-                true
-            } else {
-                img_low.starts_with(&tok_low) || (tok_low.len() >= 2 && img_low.contains(&tok_low))
-            };
-            if matched && img != tok {
-                let full_text = format!("{before_tok}{img}");
-                let ghost_suffix = if img_low.starts_with(&tok_low) {
-                    img[tok.len()..].to_string()
+            let matched = img_low.starts_with(&typed_low)
+                || (typed_low.len() >= 2 && img_low.contains(&typed_low));
+            if matched && img != typed_tok {
+                let full_text = format!("{before_tok}{img}{after_tok}");
+                let cur_after = word_start + img.len();
+                let ghost_suffix = if at_end && img_low.starts_with(&typed_low) {
+                    img[typed_tok.len()..].to_string()
                 } else {
                     String::new()
                 };
@@ -489,6 +537,7 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                     results.push(CompletionItem {
                         label: img.clone(),
                         full_text,
+                        cursor_after: cur_after,
                         ghost_suffix,
                         source: SuggestionSource::ComfyImage,
                     });
@@ -497,17 +546,23 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
-    // 5. Session vocabulary word completions (when current token >= 2 chars)
-    if tok.len() >= 2 {
+    // 6. Session vocabulary word completions (strictly prefix-filtered by typed chars >= 1)
+    if !typed_tok.is_empty() && !has_at_prefix {
         for word in ctx.session_vocab {
             let w_low = word.to_lowercase();
-            if word.len() > tok.len() && w_low.starts_with(&tok_low) {
-                let full_text = format!("{before_tok}{word}");
-                let ghost_suffix = word[tok.len()..].to_string();
+            if word.len() > typed_tok.len() && w_low.starts_with(&typed_low) {
+                let full_text = format!("{before_tok}{word}{after_tok}");
+                let cur_after = word_start + word.len();
+                let ghost_suffix = if at_end && typed_tok.len() >= 2 {
+                    word[typed_tok.len()..].to_string()
+                } else {
+                    String::new()
+                };
                 if seen_full.insert(full_text.clone()) {
                     results.push(CompletionItem {
                         label: word.clone(),
                         full_text,
+                        cursor_after: cur_after,
                         ghost_suffix,
                         source: SuggestionSource::SessionWord,
                     });
@@ -580,33 +635,80 @@ mod tests {
         // Doc column open -> finds roadmap.md
         let open_ctx = PredictiveContext {
             prompt: "Review road",
+            cursor: None,
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &docs,
             comfy_images: &imgs,
+            spell_suggestions: &[],
         };
         let ghost = compute_ghost_suggestion(&open_ctx).unwrap();
         assert_eq!(ghost.source, SuggestionSource::WorkspaceDoc);
         assert_eq!(ghost.full_text, "Review roadmap.md");
+        assert_eq!(ghost.cursor_after, "Review roadmap.md".len());
         assert_eq!(ghost.ghost_suffix, "map.md");
+
+        // Empty prompt or plain trailing space MUST NOT dump unfiltered filenames or words
+        let empty_ctx = PredictiveContext {
+            prompt: "",
+            cursor: None,
+            history: &history,
+            session_vocab: &vocab,
+            workspace_docs: &docs,
+            comfy_images: &imgs,
+            spell_suggestions: &[],
+        };
+        assert!(suggest_completions(&empty_ctx, 10).is_empty());
+
+        let trailing_space_ctx = PredictiveContext {
+            prompt: "Hello ",
+            cursor: None,
+            history: &history,
+            session_vocab: &vocab,
+            workspace_docs: &docs,
+            comfy_images: &imgs,
+            spell_suggestions: &[],
+        };
+        assert!(suggest_completions(&trailing_space_ctx, 10).is_empty());
+
+        // Mid-sentence spelling correction replaces ONLY the active word and places cursor after it!
+        let spell_suggs = vec!["receive".to_string(), "relieve".to_string()];
+        let spell_ctx = PredictiveContext {
+            prompt: "Please recieve this soon",
+            cursor: Some("Please recieve".len()),
+            history: &history,
+            session_vocab: &vocab,
+            workspace_docs: &docs,
+            comfy_images: &imgs,
+            spell_suggestions: &spell_suggs,
+        };
+        let spell_items = suggest_completions(&spell_ctx, 10);
+        assert_eq!(spell_items[0].source, SuggestionSource::Spelling);
+        assert_eq!(spell_items[0].label, "receive");
+        assert_eq!(spell_items[0].full_text, "Please receive this soon");
+        assert_eq!(spell_items[0].cursor_after, "Please receive".len());
 
         // Doc column closed -> roadmap.md disappears immediately
         let closed_ctx = PredictiveContext {
             prompt: "Review road",
+            cursor: None,
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
             comfy_images: &[],
+            spell_suggestions: &[],
         };
         assert!(compute_ghost_suggestion(&closed_ctx).is_none());
 
         // Diffusion ON -> moss_00042.png appears; OFF -> disappears
         let img_ctx = PredictiveContext {
             prompt: "Check moss_",
+            cursor: None,
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
             comfy_images: &imgs,
+            spell_suggestions: &[],
         };
         assert_eq!(
             compute_ghost_suggestion(&img_ctx).unwrap().source,
@@ -615,20 +717,24 @@ mod tests {
 
         let img_off_ctx = PredictiveContext {
             prompt: "Check moss_",
+            cursor: None,
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
             comfy_images: &[],
+            spell_suggestions: &[],
         };
         assert!(compute_ghost_suggestion(&img_off_ctx).is_none());
 
         // Fish-style whole-prompt history ghost
         let hist_ctx = PredictiveContext {
             prompt: "Summ",
+            cursor: None,
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
             comfy_images: &[],
+            spell_suggestions: &[],
         };
         let hist_ghost = compute_ghost_suggestion(&hist_ctx).unwrap();
         assert_eq!(hist_ghost.source, SuggestionSource::History);

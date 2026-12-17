@@ -41,7 +41,7 @@ pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,
     compute_ghost_suggestion, extract_session_vocab, filter_slash_commands,
     list_comfy_session_images, parse_slash_command, sanitize_session_folder,
-    search_prompt_history, suggest_completions,
+    search_prompt_history, suggest_completions, token_at_cursor,
 };
 pub use skills::{
     SkillEntry, auto_feature_skills, build_effective_skill_system_message, bundled_skills_dir,
