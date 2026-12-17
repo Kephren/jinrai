@@ -595,6 +595,117 @@ impl JinraiStore {
         Ok(())
     }
 
+    /// Deletes a specific user entry (`user_turn_id`) and its immediately following assistant reply
+    /// (if present), preserving all earlier and later entries in the session.
+    pub fn delete_entry_by_user_turn_id(
+        &self,
+        session_id: &str,
+        user_turn_id: &str,
+    ) -> Result<usize> {
+        let turns = self.list_turns(session_id)?;
+        let Some(idx) = turns.iter().position(|t| t.id == user_turn_id) else {
+            return Ok(0);
+        };
+        let mut to_delete = vec![turns[idx].id.clone()];
+        if turns[idx].role == "user"
+            && idx + 1 < turns.len()
+            && turns[idx + 1].role == "assistant"
+        {
+            to_delete.push(turns[idx + 1].id.clone());
+        }
+        let count = to_delete.len();
+        for tid in to_delete {
+            self.conn
+                .execute("DELETE FROM turns_fts WHERE turn_id = ?1", params![tid])?;
+            self.conn
+                .execute("DELETE FROM turns WHERE id = ?1", params![tid])?;
+        }
+        self.conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(count)
+    }
+
+    /// Replaces the assistant reply immediately following `user_turn_id` in place (preserving
+    /// subsequent turns in the session), or inserts one right after `user_turn_id` if none existed.
+    pub fn replace_assistant_reply_for_user_turn(
+        &self,
+        session_id: &str,
+        user_turn_id: &str,
+        new_content: &str,
+        new_thinking: &str,
+        model: &str,
+    ) -> Result<TurnRecord> {
+        let turns = self.list_turns(session_id)?;
+        let idx = turns
+            .iter()
+            .position(|t| t.id == user_turn_id)
+            .ok_or_else(|| anyhow!("user turn '{user_turn_id}' not found"))?;
+        let now = Utc::now().to_rfc3339();
+
+        if idx + 1 < turns.len() && turns[idx + 1].role == "assistant" {
+            let mut reply = turns[idx + 1].clone();
+            self.conn.execute(
+                "UPDATE turns SET content = ?1, thinking = ?2, model = ?3, created_at = ?4 WHERE id = ?5",
+                params![new_content, new_thinking, model, now, reply.id],
+            )?;
+            self.conn.execute(
+                "UPDATE turns_fts SET content = ?1, thinking = ?2 WHERE turn_id = ?3",
+                params![new_content, new_thinking, reply.id],
+            )?;
+            self.conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?;
+            reply.content = new_content.to_string();
+            reply.thinking = new_thinking.to_string();
+            reply.model = model.to_string();
+            reply.created_at = now;
+            return Ok(reply);
+        }
+
+        // No paired assistant reply yet — shift later turns by +1 and insert immediately after user_turn
+        let insert_seq = turns[idx].seq + 1;
+        self.conn.execute(
+            "UPDATE turns SET seq = seq + 1 WHERE session_id = ?1 AND seq >= ?2",
+            params![session_id, insert_seq],
+        )?;
+        let turn = TurnRecord {
+            id: Uuid::new_v4().to_string(),
+            session_id: session_id.to_string(),
+            seq: insert_seq,
+            role: "assistant".to_string(),
+            content: new_content.to_string(),
+            thinking: new_thinking.to_string(),
+            model: model.to_string(),
+            created_at: now.clone(),
+        };
+        self.conn.execute(
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                turn.id,
+                turn.session_id,
+                turn.seq,
+                turn.role,
+                turn.content,
+                turn.thinking,
+                turn.model,
+                turn.created_at,
+            ],
+        )?;
+        self.conn.execute(
+            "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
+            params![turn.id, turn.session_id, turn.content, turn.thinking],
+        )?;
+        self.conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        Ok(turn)
+    }
+
     /// Deletes a single turn (and if it's a user prompt immediately followed by an assistant reply,
     /// removes that paired reply too so chat context stays balanced). Returns number of deleted rows.
     pub fn delete_last_entry_pair(&self, session_id: &str) -> Result<usize> {

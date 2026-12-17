@@ -34,7 +34,7 @@ use jinrai_core::{
     ComfyWorkflowSummary, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
     JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
     ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec,
-    StreamDelta, SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine,
+    StreamDelta, SuggestionSource, TurnRecord, VimEffect, VimEngine,
     VimExAction, VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode,
     auto_feature_skills, build_compaction_messages, build_draw_system_prompt,
     build_effective_skill_system_message, build_prompt_draft_system_prompt,
@@ -68,6 +68,7 @@ gpui_kit::actions!(
         ToggleThemeMode,
         FocusApiInput,
         FocusModelSelect,
+        FocusSessionSelect,
         CycleCtx,
         ResetCtx,
         CycleTemp,
@@ -825,6 +826,25 @@ fn apply_omarchy_palette(
     }
 }
 
+fn merge_session_prompt_history(turns: &[TurnRecord], db_history: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(turns.len() + db_history.len());
+    for t in turns {
+        if t.role == "user" {
+            let trimmed = t.content.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    for h in db_history {
+        let trimmed = h.trim();
+        if !trimmed.is_empty() && out.last().map(String::as_str) != Some(trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpModalKind {
     Shortcuts,
@@ -866,14 +886,18 @@ pub struct JinraiApp {
 
     // Native Model Bar dropdown states (synced lazily on render when dirty)
     model_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    session_select: Entity<SelectState<SearchableVec<SharedString>>>,
     ctx_select: Entity<SelectState<SearchableVec<SharedString>>>,
     temp_select: Entity<SelectState<SearchableVec<SharedString>>>,
     rep_select: Entity<SelectState<SearchableVec<SharedString>>>,
     model_select_dirty: bool,
+    session_select_dirty: bool,
     param_selects_dirty: bool,
 
-    // In-place last-entry edit (Alt+E), undoable Ctrl+L prompt clear, per-turn collapsible thinking
-    editing_turn: Option<(String, i64)>,
+    // In-place per-entry edit (Alt+E or [Edit]), per-entry delete confirmation, undoable Ctrl+L prompt clear, collapsible thinking
+    editing_turn: Option<(String, i64, usize)>,
+    in_place_streaming_turn_id: Option<String>,
+    pending_delete_turn: Option<(String, usize, String)>,
     edit_saved_draft: String,
     last_cleared_prompt: String,
     thinking_overrides: HashMap<String, bool>,
@@ -976,7 +1000,6 @@ pub struct JinraiApp {
     discovered_skills: Vec<SkillEntry>,
     manual_skills: Vec<String>,
     help_modal: Option<HelpModalKind>,
-    help_md_state: Entity<TextViewState>,
 
     thumbs_dir: Option<PathBuf>,
     cached_transcript_raw: String,
@@ -1096,16 +1119,10 @@ impl JinraiApp {
             WorkspaceMode::Approval
         };
         let workspace_active_doc = active.workspace_active_doc.clone();
-        let mut prompt_history = store
+        let db_prompt_history = store
             .list_prompt_history(&active_session_id, 200)
             .unwrap_or_default();
-        if prompt_history.is_empty() {
-            prompt_history = turns
-                .iter()
-                .filter(|t| t.role == "user" && !t.content.trim().is_empty())
-                .map(|t| t.content.clone())
-                .collect();
-        }
+        let prompt_history = merge_session_prompt_history(&turns, &db_prompt_history);
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
         let predictive_snapshot = Arc::new(Mutex::new(PredictiveSnapshot::default()));
         let provider_snap = predictive_snapshot.clone();
@@ -1150,6 +1167,18 @@ impl JinraiApp {
                 cx,
             )
             .searchable(true)
+        });
+        let session_items: Vec<SharedString> = sessions
+            .iter()
+            .map(|s| SharedString::from(s.name.clone()))
+            .collect();
+        let session_idx = sessions
+            .iter()
+            .position(|s| s.id == active_session_id)
+            .map(IndexPath::new);
+        let session_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(session_items), session_idx, window, cx)
+                .searchable(true)
         });
         let ctx_items: Vec<SharedString> = CTX_PRESETS.iter().map(|&v| ctx_to_label(v)).collect();
         let ctx_idx = CTX_PRESETS
@@ -1203,7 +1232,6 @@ impl JinraiApp {
         let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
         let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
-        let help_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
         let discovered_skills = discover_user_skills();
         let manual_skills = active.manual_skills.clone();
         let thumbs_dir = default_thumbs_cache_dir().ok();
@@ -1318,6 +1346,23 @@ impl JinraiApp {
                 }
             },
         ));
+        subs.push(cx.subscribe_in(
+            &session_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let chosen_name = chosen.to_string();
+                    if let Some(target) = this
+                        .sessions
+                        .iter()
+                        .find(|s| s.name == chosen_name)
+                        .map(|s| s.id.clone())
+                    {
+                        this.select_session(target, window, cx);
+                    }
+                }
+            },
+        ));
         subs.push(cx.subscribe(
             &ctx_select,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
@@ -1405,12 +1450,16 @@ impl JinraiApp {
             last_tok_per_sec: None,
             last_prompt_tokens: None,
             model_select,
+            session_select,
             ctx_select,
             temp_select,
             rep_select,
             model_select_dirty: false,
+            session_select_dirty: false,
             param_selects_dirty: false,
             editing_turn: None,
+            in_place_streaming_turn_id: None,
+            pending_delete_turn: None,
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
             thinking_overrides: HashMap::new(),
@@ -1492,7 +1541,6 @@ impl JinraiApp {
             discovered_skills,
             manual_skills,
             help_modal: None,
-            help_md_state,
             thumbs_dir,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
@@ -1744,6 +1792,19 @@ impl JinraiApp {
             });
             self.comfy_wf_select_dirty = false;
         }
+        if self.session_select_dirty {
+            let items: Vec<SharedString> = self
+                .sessions
+                .iter()
+                .map(|s| SharedString::from(s.name.clone()))
+                .collect();
+            let active_name = SharedString::from(self.active_session_name());
+            self.session_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(items), window, cx);
+                sel.set_selected_value(&active_name, window, cx);
+            });
+            self.session_select_dirty = false;
+        }
     }
 
     fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
@@ -1870,27 +1931,126 @@ impl JinraiApp {
         .detach();
     }
 
-    fn start_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_edit_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             self.status_text = SharedString::from("Wait for generation to finish before editing");
             cx.notify();
             return;
         }
-        let Some(last_user) = self.turns.iter().rev().find(|t| t.role == "user").cloned() else {
-            self.status_text = SharedString::from("No user entry to edit in this session");
+        let mut entry_num = 0usize;
+        let mut found: Option<TurnRecord> = None;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    found = Some(t.clone());
+                    break;
+                }
+            }
+        }
+        let Some(target) = found else {
+            self.status_text = SharedString::from("Entry not found in this session");
             cx.notify();
             return;
         };
         if self.editing_turn.is_none() {
             self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
         }
-        self.editing_turn = Some((last_user.id.clone(), last_user.seq));
+        self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
         self.prompt_input.update(cx, |inp, cx| {
-            inp.set_value(last_user.content.clone(), window, cx);
+            inp.set_value(target.content.clone(), window, cx);
+            inp.focus(window, cx);
         });
-        self.status_text = SharedString::from(
-            "Editing last entry — Ctrl+Enter updates & re-runs, Esc cancels",
-        );
+        if self.vim_enabled {
+            self.vim.mode = VimMode::Insert;
+            self.sync_vim_cursor(cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Editing Entry #{entry_num} in place — Ctrl+Enter updates & re-runs, Esc cancels"
+        ));
+        cx.notify();
+    }
+
+    fn start_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last_id) = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "user")
+            .map(|t| t.id.clone())
+        {
+            self.start_edit_turn_by_id(&last_id, window, cx);
+        } else {
+            self.status_text = SharedString::from("No user entry to edit in this session");
+            cx.notify();
+        }
+    }
+
+    fn request_delete_entry_by_id(&mut self, turn_id: &str, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    let preview: String = t
+                        .content
+                        .replace('\n', " ")
+                        .chars()
+                        .take(96)
+                        .collect();
+                    self.pending_delete_turn = Some((t.id.clone(), entry_num, preview));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn confirm_delete_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((turn_id, entry_num, _)) = self.pending_delete_turn.take() else {
+            return;
+        };
+        if self
+            .editing_turn
+            .as_ref()
+            .map(|(id, _, _)| id == &turn_id)
+            .unwrap_or(false)
+        {
+            self.editing_turn = None;
+        }
+        match self
+            .store
+            .delete_entry_by_user_turn_id(&self.active_session_id, &turn_id)
+        {
+            Ok(n) if n > 0 => {
+                self.turns = self
+                    .store
+                    .list_turns(&self.active_session_id)
+                    .unwrap_or_default();
+                self.reload_session_prompt_intelligence();
+                self.sync_results_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Deleted Entry #{entry_num} ({n} {}) — removed from context",
+                    if n == 1 { "message" } else { "messages" }
+                ));
+            }
+            Ok(_) => {
+                self.status_text = SharedString::from("Entry already removed");
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Delete failed: {err}"));
+            }
+        }
         cx.notify();
     }
 
@@ -1999,9 +2159,22 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn handle_markdown_link_click(&mut self, url: &str, cx: &mut Context<Self>) {
+    fn handle_markdown_link_click(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(turn_id) = url.strip_prefix("jinrai://toggle-think/") {
             self.toggle_turn_thinking(turn_id, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://edit-turn/") {
+            self.start_edit_turn_by_id(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
+            self.request_delete_entry_by_id(turn_id, cx);
             return;
         }
         if url.starts_with("file://")
@@ -2863,19 +3036,11 @@ impl JinraiApp {
     }
 
     fn reload_session_prompt_intelligence(&mut self) {
-        let mut hist = self
+        let db_hist = self
             .store
             .list_prompt_history(&self.active_session_id, 200)
             .unwrap_or_default();
-        if hist.is_empty() {
-            hist = self
-                .turns
-                .iter()
-                .filter(|t| t.role == "user" && !t.content.trim().is_empty())
-                .map(|t| t.content.clone())
-                .collect();
-        }
-        self.prompt_history = hist;
+        self.prompt_history = merge_session_prompt_history(&self.turns, &db_hist);
         self.history_cursor = None;
         self.history_saved_draft.clear();
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
@@ -2927,17 +3092,60 @@ impl JinraiApp {
             return;
         }
         self.slash_matches.clear();
+        self.reload_session_prompt_intelligence();
+        if self.prompt_history.is_empty() {
+            self.status_text = SharedString::from("No prompt history yet in this session");
+            cx.notify();
+            return;
+        }
         self.history_popup_open = true;
         self.history_selected_idx = 0;
         self.history_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
+            inp.focus(window, cx);
         });
         self.recompute_history_matches(cx);
     }
 
+    fn handle_history_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history_popup_open {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        if key == "down" || (ctrl && (key == "n" || key == "r")) {
+            if !self.history_matches.is_empty() {
+                self.history_selected_idx =
+                    (self.history_selected_idx + 1) % self.history_matches.len();
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if key == "up" || (ctrl && key == "p") {
+            if !self.history_matches.is_empty() {
+                let len = self.history_matches.len();
+                self.history_selected_idx = (self.history_selected_idx + len - 1) % len;
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if key == "enter" {
+            self.accept_selected_history(window, cx);
+            cx.stop_propagation();
+        } else if key == "escape" {
+            self.history_popup_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
     fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
         let q = self.history_search_input.read(cx).value().to_string();
-        self.history_matches = search_prompt_history(&self.prompt_history, &q, 12);
+        self.history_matches = search_prompt_history(&self.prompt_history, &q, 16);
         self.history_selected_idx = 0;
         cx.notify();
     }
@@ -2948,8 +3156,10 @@ impl JinraiApp {
             self.history_cursor = None;
             self.prompt_input.update(cx, |inp, cx| {
                 inp.set_value(chosen, window, cx);
+                inp.focus(window, cx);
             });
             self.on_prompt_changed(cx);
+            self.sync_vim_cursor(cx);
             self.status_text = SharedString::from("Loaded prompt from history");
             cx.notify();
         }
@@ -3043,14 +3253,53 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Syncs visual cursor shape in Prompt: full 1-char block highlight in Vim Normal mode,
+    /// thin I-beam bar in Insert mode or when Vim is OFF.
+    fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
+        if !self.vim_enabled {
+            self.prompt_input.update(cx, |ed, cx| {
+                let pos = ed.selected_range().start;
+                ed.set_selections(vec![(pos..pos, false)], cx);
+            });
+            return;
+        }
+        match self.vim.mode {
+            VimMode::Normal => {
+                self.prompt_input.update(cx, |ed, cx| {
+                    let text = ed.value().to_string();
+                    let len = text.len();
+                    let mut pos = ed.selected_range().start.min(len);
+                    while pos > 0 && !text.is_char_boundary(pos) {
+                        pos -= 1;
+                    }
+                    let end = if pos < len {
+                        let ch = text[pos..].chars().next().unwrap();
+                        if ch == '\n' { pos } else { pos + ch.len_utf8() }
+                    } else {
+                        pos
+                    };
+                    ed.set_selections(vec![(pos..end, false)], cx);
+                });
+            }
+            VimMode::Insert => {
+                self.prompt_input.update(cx, |ed, cx| {
+                    let pos = ed.selected_range().start;
+                    ed.set_selections(vec![(pos..pos, false)], cx);
+                });
+            }
+            VimMode::Visual | VimMode::VisualLine | VimMode::Command => {}
+        }
+    }
+
     fn toggle_vim_mode(&mut self, cx: &mut Context<Self>) {
         self.vim_enabled = !self.vim_enabled;
         self.vim.reset_pending();
         self.vim.cmdline.clear();
         self.vim.mode = VimMode::Normal;
+        self.sync_vim_cursor(cx);
         self.persist_config();
         self.status_text = SharedString::from(if self.vim_enabled {
-            "Prompt Vim mode ON (Esc=Normal, i=Insert, ?=Help)"
+            "Prompt Vim mode ON (Esc=Normal block, i=Insert bar, ?=Help)"
         } else {
             "Prompt Vim mode OFF"
         });
@@ -3062,9 +3311,6 @@ impl JinraiApp {
         self.ws_panel_open = false;
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
-        self.help_md_state.update(cx, |tv, cx| {
-            tv.set_text(VIM_HELP_MARKDOWN, cx);
-        });
         cx.notify();
     }
 
@@ -3091,7 +3337,11 @@ impl JinraiApp {
         }
 
         let text = self.prompt_input.read(cx).value().to_string();
-        let cursor = self.prompt_input.read(cx).cursor();
+        let cursor = if self.vim.mode == VimMode::Normal {
+            self.prompt_input.read(cx).selected_range().start
+        } else {
+            self.prompt_input.read(cx).cursor()
+        };
         let clip = cx.read_from_clipboard().and_then(|c| c.text());
         let (consumed, effects) =
             self.vim
@@ -3204,6 +3454,7 @@ impl JinraiApp {
         if !self.vim.status_msg.is_empty() {
             self.status_text = SharedString::from(self.vim.status_msg.clone());
         }
+        self.sync_vim_cursor(cx);
         cx.notify();
     }
 
@@ -3337,12 +3588,10 @@ impl JinraiApp {
     }
 
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_turn.is_some() {
-            self.cancel_edit_last_entry(window, cx);
-            return;
-        }
         let mut changed = false;
-        if self.help_modal.is_some() {
+        if self.pending_delete_turn.take().is_some() {
+            changed = true;
+        } else if self.help_modal.is_some() {
             self.help_modal = None;
             changed = true;
         } else if self.skills_modal_open {
@@ -3356,6 +3605,7 @@ impl JinraiApp {
             changed = true;
         } else if self.history_popup_open {
             self.history_popup_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if !self.slash_matches.is_empty() {
             self.slash_matches.clear();
@@ -3368,6 +3618,32 @@ impl JinraiApp {
             changed = true;
         } else if self.renaming_session {
             self.renaming_session = false;
+            changed = true;
+        } else if self.editing_turn.is_some() {
+            self.cancel_edit_last_entry(window, cx);
+            return;
+        } else if self.vim_enabled && self.vim.mode != VimMode::Normal {
+            // Belt-and-suspenders: guarantee Escape ALWAYS leaves Vim Insert/Visual/Command -> Normal!
+            let was_insert = self.vim.mode == VimMode::Insert;
+            self.vim.mode = VimMode::Normal;
+            self.vim.cmdline.clear();
+            self.vim.reset_pending();
+            if was_insert {
+                self.prompt_input.update(cx, |ed, cx| {
+                    let cur = ed.cursor();
+                    if cur > 0 {
+                        let txt = ed.value().to_string();
+                        let prev = txt[..cur.min(txt.len())]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        ed.set_selections(vec![(prev..prev, false)], cx);
+                    }
+                });
+            }
+            self.sync_vim_cursor(cx);
+            self.status_text = SharedString::from("-- NORMAL --");
             changed = true;
         }
         if changed {
@@ -3385,9 +3661,6 @@ impl JinraiApp {
         self.ws_panel_open = false;
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
-        self.help_md_state.update(cx, |tv, cx| {
-            tv.set_text(DEFAULT_WELCOME_DOC, cx);
-        });
         cx.notify();
     }
 
@@ -3563,6 +3836,7 @@ impl JinraiApp {
                 self.selected_model = sess.model;
             }
             self.model_select_dirty = true;
+            self.session_select_dirty = true;
             self.param_selects_dirty = true;
             if !sess.api_base.is_empty() && sess.api_base != self.api_base {
                 self.api_base = sess.api_base.clone();
@@ -3660,6 +3934,7 @@ impl JinraiApp {
             self.temp_override = rec.temp_override;
             self.repeat_penalty = rec.repeat_penalty;
             self.param_selects_dirty = true;
+            self.session_select_dirty = true;
             self.doc_col_open = rec.workspace_pane_open;
             self.editing_turn = None;
             self.thinking_overrides.clear();
@@ -3686,6 +3961,7 @@ impl JinraiApp {
                 self.temp_override = dup.temp_override;
                 self.repeat_penalty = dup.repeat_penalty;
                 self.param_selects_dirty = true;
+                self.session_select_dirty = true;
                 self.editing_turn = None;
                 self.last_tok_per_sec = None;
                 self.last_prompt_tokens = None;
@@ -3726,6 +4002,7 @@ impl JinraiApp {
         self.temp_override = next.temp_override;
         self.repeat_penalty = next.repeat_penalty;
         self.model_select_dirty = true;
+        self.session_select_dirty = true;
         self.param_selects_dirty = true;
         self.doc_col_open = next.workspace_pane_open;
         self.editing_turn = None;
@@ -3749,6 +4026,7 @@ impl JinraiApp {
         }
         if let Ok(true) = self.store.move_session(&self.active_session_id, delta) {
             self.sessions = self.store.list_sessions().unwrap_or_default();
+            self.session_select_dirty = true;
             self.status_text = SharedString::from(format!(
                 "Moved '{}' {}",
                 self.active_session_name(),
@@ -3784,6 +4062,7 @@ impl JinraiApp {
         {
             Ok(()) => {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
+                self.session_select_dirty = true;
                 self.renaming_session = false;
                 self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
             }
@@ -4512,14 +4791,21 @@ impl JinraiApp {
         self.prompt_history.push(prompt.clone());
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
         self.sync_predictive_snapshot();
-        if let Some((edit_tid, edit_seq)) = self.editing_turn.take() {
+        let edit_splice_target = self.editing_turn.take();
+        let in_place_turn_id: Option<String> = if let Some((edit_tid, _edit_seq, _entry_num)) =
+            edit_splice_target
+        {
             self.edit_saved_draft.clear();
             let _ = self.store.update_turn_content(&edit_tid, &prompt);
-            let _ = self.store.delete_turns_after_seq(&session_id, edit_seq);
             self.turns = self.store.list_turns(&session_id).unwrap_or_default();
-        } else if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
-            self.turns.push(turn);
-        }
+            Some(edit_tid)
+        } else {
+            if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
+                self.turns.push(turn);
+            }
+            None
+        };
+        self.in_place_streaming_turn_id = in_place_turn_id.clone();
 
         let ws_write_armed = self.workspace_dir.is_some()
             && !auto_render_after_draw
@@ -4564,10 +4850,23 @@ impl JinraiApp {
                 content: extra_sys,
             });
         }
-        messages.extend(self.turns.iter().map(|t| ChatMessage {
-            role: t.role.clone(),
-            content: t.content.clone(),
-        }));
+        // For in-place edits, feed ONLY context up through the edited user turn (preserving later turns intact!)
+        if let Some(ref target_tid) = in_place_turn_id {
+            for t in &self.turns {
+                messages.push(ChatMessage {
+                    role: t.role.clone(),
+                    content: t.content.clone(),
+                });
+                if &t.id == target_tid {
+                    break;
+                }
+            }
+        } else {
+            messages.extend(self.turns.iter().map(|t| ChatMessage {
+                role: t.role.clone(),
+                content: t.content.clone(),
+            }));
+        }
 
         // Private-by-default Online search: ONLY runs when Online toggle is ON and not locked off by local-only slash commands
         let run_web_query = if let Some(explicit_q) = web_search_query {
@@ -4688,16 +4987,29 @@ impl JinraiApp {
                         } => {
                             let content = std::mem::take(&mut app.streaming_content);
                             let thinking = std::mem::take(&mut app.streaming_thinking);
-                            if (!content.is_empty() || !thinking.is_empty())
-                                && let Ok(turn) = app.store.append_turn(
+                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            if !content.is_empty() || !thinking.is_empty() {
+                                if let Some(ref uid) = splice_tid {
+                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                        &session_id,
+                                        uid,
+                                        &content,
+                                        &thinking,
+                                        &model,
+                                    );
+                                    app.turns = app
+                                        .store
+                                        .list_turns(&session_id)
+                                        .unwrap_or_default();
+                                } else if let Ok(turn) = app.store.append_turn(
                                     &session_id,
                                     "assistant",
                                     &content,
                                     &thinking,
                                     &model,
-                                )
-                            {
-                                app.turns.push(turn);
+                                ) {
+                                    app.turns.push(turn);
+                                }
                             }
                             app.busy = false;
                             app.cancel_flag = None;
@@ -4751,16 +5063,30 @@ impl JinraiApp {
                         StreamDelta::Cancelled => {
                             let content = std::mem::take(&mut app.streaming_content);
                             let thinking = std::mem::take(&mut app.streaming_thinking);
-                            if !content.is_empty()
-                                && let Ok(turn) = app.store.append_turn(
+                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            if !content.is_empty() {
+                                let stopped_md = format!("{content}\n\n*(stopped)*");
+                                if let Some(ref uid) = splice_tid {
+                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                        &session_id,
+                                        uid,
+                                        &stopped_md,
+                                        &thinking,
+                                        &model,
+                                    );
+                                    app.turns = app
+                                        .store
+                                        .list_turns(&session_id)
+                                        .unwrap_or_default();
+                                } else if let Ok(turn) = app.store.append_turn(
                                     &session_id,
                                     "assistant",
-                                    &format!("{content}\n\n*(stopped)*"),
+                                    &stopped_md,
                                     &thinking,
                                     &model,
-                                )
-                            {
-                                app.turns.push(turn);
+                                ) {
+                                    app.turns.push(turn);
+                                }
                             }
                             app.busy = false;
                             app.cancel_flag = None;
@@ -4769,6 +5095,7 @@ impl JinraiApp {
                         StreamDelta::Error(err) => {
                             app.streaming_thinking.clear();
                             app.streaming_content.clear();
+                            app.in_place_streaming_turn_id = None;
                             app.busy = false;
                             app.cancel_flag = None;
                             app.status_text = SharedString::from(format!("Error: {err}"));
@@ -4802,19 +5129,57 @@ impl JinraiApp {
         }
 
         let mut md = String::new();
-        for t in &self.turns {
+        let streaming_in_place_id = self.in_place_streaming_turn_id.as_deref();
+        let mut idx = 0usize;
+        while idx < self.turns.len() {
+            let t = &self.turns[idx];
             if t.role == "user" {
-                md.push_str("### You\n\n");
-                md.push_str(&t.content);
-                md.push_str("\n\n---\n\n");
-            } else {
-                let hdr = if t.model.is_empty() {
-                    "### Assistant".to_string()
+                let is_streaming_here = self.busy && streaming_in_place_id == Some(t.id.as_str());
+                if is_streaming_here {
+                    md.push_str("`[prompt]` · *reprocessing in place…*\n\n");
                 } else {
-                    format!("### Assistant `{}`", t.model)
-                };
-                md.push_str(&hdr);
+                    md.push_str(&format!(
+                        "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [✕ Delete](jinrai://delete-turn/{})\n\n",
+                        t.id, t.id
+                    ));
+                }
+                md.push_str(&t.content);
                 md.push_str("\n\n");
+
+                if is_streaming_here {
+                    let mlabel = if self.selected_model.is_empty() {
+                        "assistant"
+                    } else {
+                        self.selected_model.as_str()
+                    };
+                    md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
+                    if !self.streaming_thinking.trim().is_empty() {
+                        if self.brief_mode {
+                            let words = self.streaming_thinking.split_whitespace().count();
+                            md.push_str(&format!("> *Thinking… ({words} words)*\n\n"));
+                        } else {
+                            md.push_str("> **Thinking:** ");
+                            md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
+                            md.push_str("\n\n");
+                        }
+                    }
+                    md.push_str(&self.streaming_content);
+                    md.push_str("\n\n---\n\n");
+                    // Skip the old paired assistant reply while streaming its replacement in place
+                    if idx + 1 < self.turns.len() && self.turns[idx + 1].role == "assistant" {
+                        idx += 2;
+                        continue;
+                    }
+                } else {
+                    md.push_str("---\n\n");
+                }
+            } else {
+                let mlabel = if t.model.is_empty() {
+                    "assistant"
+                } else {
+                    t.model.as_str()
+                };
+                md.push_str(&format!("`[{mlabel}]`\n\n"));
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
                     let expanded = self
@@ -4839,14 +5204,19 @@ impl JinraiApp {
                 md.push_str(&t.content);
                 md.push_str("\n\n---\n\n");
             }
+            idx += 1;
         }
 
-        if self.busy && (!self.streaming_thinking.is_empty() || !self.streaming_content.is_empty())
+        if self.busy
+            && streaming_in_place_id.is_none()
+            && (!self.streaming_thinking.is_empty() || !self.streaming_content.is_empty())
         {
-            md.push_str(&format!(
-                "### Assistant `{}` *(streaming…)*\n\n",
-                self.selected_model
-            ));
+            let mlabel = if self.selected_model.is_empty() {
+                "assistant"
+            } else {
+                self.selected_model.as_str()
+            };
+            md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
             if !self.streaming_thinking.trim().is_empty() {
                 if self.brief_mode {
                     let words = self.streaming_thinking.split_whitespace().count();
@@ -5784,9 +6154,10 @@ impl JinraiApp {
             )
     }
 
-    fn render_history_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_history_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let mut list = div().flex().flex_col().gap_0p5().max_h(px(190.));
+        let sess_name = self.active_session_name();
+        let mut list = div().flex().flex_col().gap_0p5().max_h(px(210.));
         if self.history_matches.is_empty() {
             list = list.child(
                 div()
@@ -5797,8 +6168,13 @@ impl JinraiApp {
                     .child("No matching prompts in this session's history"),
             );
         } else {
-            for (idx, item) in self.history_matches.iter().take(8).enumerate() {
-                let single_line = item.replace('\n', " ↵ ");
+            for (idx, item) in self.history_matches.iter().take(10).enumerate() {
+                let single_line = item
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ↵ ");
                 let preview = if single_line.chars().count() > 110 {
                     format!("{}…", single_line.chars().take(109).collect::<String>())
                 } else {
@@ -5823,20 +6199,38 @@ impl JinraiApp {
         div()
             .id("jinrai-history-popup")
             .test_support()
-            .w_full()
+            .absolute()
+            .bottom(px(prompt_h + 10.0))
+            .left(px(12.0))
+            .right(px(12.0))
             .p_2()
             .gap_1p5()
             .flex()
             .flex_col()
-            .bg(theme.title_bar)
-            .border_t_1()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
             .border_color(theme.primary)
+            .shadow_lg()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_history_keydown(ev, window, cx);
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(Icon::new(IconName::Clock).xsmall().text_color(theme.primary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.primary)
+                            .child(format!("History ({sess_name}):")),
+                    )
                     .child(
                         div().flex_1().child(
                             Input::new(&self.history_search_input)
@@ -5849,15 +6243,20 @@ impl JinraiApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} matches • Ctrl+R next", self.history_matches.len())),
+                            .child(format!(
+                                "{} matches • ↑/↓ • Enter",
+                                self.history_matches.len()
+                            )),
                     )
                     .child(
                         Button::new("history-close")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .tooltip("Close (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.history_popup_open = false;
+                                this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                                 cx.notify();
                             })),
                     ),
@@ -5932,7 +6331,6 @@ impl JinraiApp {
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
         let busy = self.busy;
-        let active_name = self.active_session_name();
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
 
@@ -5958,11 +6356,11 @@ impl JinraiApp {
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
                 })
-                .on_link_click(move |url, _, _, cx| {
+                .on_link_click(move |url, _, window, cx| {
                     if let Some(app) = weak_for_link.upgrade() {
                         let url_s = url.to_string();
                         app.update(cx, |this, cx| {
-                            this.handle_markdown_link_click(&url_s, cx);
+                            this.handle_markdown_link_click(&url_s, window, cx);
                         });
                     }
                 })
@@ -5980,9 +6378,6 @@ impl JinraiApp {
             .bg(bg)
             .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
             .child(div().flex_1().min_h_0().p_4().child(results_view))
-            .when(self.history_popup_open, |el| {
-                el.child(self.render_history_popup(cx))
-            })
             .when(!self.history_popup_open && !self.slash_matches.is_empty(), |el| {
                 el.child(self.render_slash_popup(cx))
             });
@@ -6119,22 +6514,23 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(self.editing_turn.is_some(), |el| {
+                            .when_some(self.editing_turn.as_ref(), |el, (_, _, num)| {
                                 let primary = cx.theme().primary;
                                 el.child(
                                     div()
                                         .text_xs()
                                         .font_semibold()
                                         .text_color(primary)
-                                        .child("Editing last entry"),
+                                        .child(format!("Editing Entry #{num}")),
                                 )
                             })
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(muted_fg)
-                                    .child(active_name),
+                                div().w(px(176.)).child(
+                                    Select::new(&self.session_select)
+                                        .xsmall()
+                                        .w_full()
+                                        .placeholder("Session (Alt+S)…"),
+                                ),
                             ),
                     ),
             )
@@ -6147,6 +6543,23 @@ impl JinraiApp {
                     .gap_1p5()
                     .child(
                         div()
+                            .id("jinrai-prompt-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(editor_h))
+                            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                this.handle_prompt_vim_keydown(ev, window, cx);
+                            }))
+                            .child(
+                                Editor::new(&self.prompt_input)
+                                    .aria_label("Prompt input")
+                                    .h(px(editor_h)),
+                            )
+                            .test_support(),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-prompt-rail")
                             .w(px(28.))
                             .h_full()
                             .flex()
@@ -6157,7 +6570,7 @@ impl JinraiApp {
                                 let btn = Button::new("rail-vim-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
-                                    .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal, i=Insert, ?=Help)")
+                                    .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal block, i=Insert bar, ?=Help)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_vim_mode(cx);
                                     }));
@@ -6195,22 +6608,6 @@ impl JinraiApp {
                                     btn.ghost()
                                 }
                             }),
-                    )
-                    .child(
-                        div()
-                            .id("jinrai-prompt-wrap")
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(editor_h))
-                            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                this.handle_prompt_vim_keydown(ev, window, cx);
-                            }))
-                            .child(
-                                Editor::new(&self.prompt_input)
-                                    .aria_label("Prompt input")
-                                    .h(px(editor_h)),
-                            )
-                            .test_support(),
                     ),
             )
             .when(self.vim_enabled, |el| {
@@ -6306,6 +6703,36 @@ impl JinraiApp {
                                         })),
                                 )
                             })
+                            .when(
+                                !busy && self.editing_ws_file.is_none() && self.diffusion_enabled,
+                                |el| {
+                                    el.child(
+                                        Button::new("direct-comfy-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(IconName::Paintbrush))
+                                            .tooltip("Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_direct_comfy_from_prompt(window, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            .when(
+                                !busy && self.editing_ws_file.is_none() && self.online_enabled,
+                                |el| {
+                                    el.child(
+                                        Button::new("direct-search-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(IconName::Search))
+                                            .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_direct_search_from_prompt(window, cx);
+                                            })),
+                                    )
+                                },
+                            )
                             .child(
                                 Button::new("send-btn")
                                     .primary()
@@ -6342,6 +6769,7 @@ impl JinraiApp {
             );
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -6384,6 +6812,9 @@ impl JinraiApp {
                     .test_support(),
             )
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
+            .when(self.history_popup_open, |el| {
+                el.child(self.render_history_popup(prompt_h, cx))
+            })
     }
 
     /// Clean floating Workspace Modal (Alt+W / top-bar Workspace button) — never clutters Column 2!
@@ -7155,19 +7586,239 @@ impl JinraiApp {
             )
     }
 
-    /// Clean floating Reference Modal for Keyboard Shortcuts (Ctrl+/) and Prompt Vim Help (? / :help).
-    /// Never overwrites the user's active Workspace file in Column 2.
+    /// Clean zero-scroll 2-column Cheatsheet Modal for Keyboard Shortcuts (Ctrl+/)
+    /// and Prompt Vim Reference (? / :help) — 1:1 with ollama-gui!
     fn render_help_modal(&self, kind: HelpModalKind, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (title, icon) = match kind {
-            HelpModalKind::Shortcuts => ("Keyboard Shortcuts (Ctrl+/)", IconName::Zap),
-            HelpModalKind::Vim => ("Prompt Vim Reference (? / :help)", IconName::Terminal),
+        let bg = theme.background;
+        let panel = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let accent = theme.primary;
+
+        let render_card = |title: &'static str, rows: &[(&'static str, &'static str)]| {
+            let mut body = div().flex().flex_col().gap(px(2.));
+            for &(combo, desc) in rows {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w(px(148.))
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(bg)
+                                .border_1()
+                                .border_color(border)
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(combo),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(fg)
+                                .truncate()
+                                .child(desc),
+                        ),
+                );
+            }
+            div()
+                .w_full()
+                .p_2p5()
+                .gap_1p5()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .bg(panel)
+                .border_1()
+                .border_color(border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(accent)
+                        .child(title),
+                )
+                .child(body)
         };
+
+        let (title, subtitle, icon, left_col, right_col, switch_label, switch_target) = match kind {
+            HelpModalKind::Shortcuts => {
+                let left = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(render_card(
+                        "Core Chat & Universal",
+                        &[
+                            ("Ctrl + Enter", "Send prompt (or Commit doc / Update entry)"),
+                            ("Ctrl + Shift + Enter", "Direct web search + AI summary (Online)"),
+                            ("Alt + Enter", "Direct ComfyUI render — skips LLM (Diffusion)"),
+                            ("Alt + Shift + Enter", "Render latest ```prompt card (/render)"),
+                            ("/  (in Prompt)", "Open live slash-command autocomplete"),
+                            ("Ctrl + M", "Toggle Markdown / Raw text view"),
+                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
+                            ("Ctrl + Shift + F", "Global FTS5 search across all sessions"),
+                            ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
+                            ("Esc", "Close popup / cancel edit / Vim Normal"),
+                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
+                            ("Ctrl + ,", "Toggle Dark / Light theme"),
+                            ("Ctrl + = / - / 0", "Zoom font in / out / reset"),
+                            ("F2 / F5", "Rename session / Refresh models & VRAM"),
+                            ("Ctrl + PgUp / PgDn", "Previous / next session"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Sessions & Mode Toggles  (Ctrl + Shift)",
+                        &[
+                            ("Ctrl + Shift + S", "Toggle Sessions sidebar"),
+                            ("Ctrl + Shift + N / D", "New / Duplicate session"),
+                            ("Ctrl + Shift + BkSp", "Delete active session"),
+                            ("Ctrl + Shift + A", "Compact / archive older context (/compact)"),
+                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
+                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI (LAN)"),
+                            ("Ctrl + Shift + W", "Toggle Online web & Wikimedia photos"),
+                            ("Ctrl + Shift + I / H", "Toggle Images / Brief view"),
+                            ("Ctrl + Shift + C", "Copy latest ```prompt card or reply"),
+                        ],
+                    ));
+
+                let right = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(render_card(
+                        "Model Bar, Server & Pickers  (Alt)",
+                        &[
+                            ("Alt + M / Alt + P", "Focus Model dropdown / Preload VRAM"),
+                            ("Alt + C / Alt+Shift+C", "Cycle Context size / Reset Auto (✦)"),
+                            ("Alt + T / Alt+Shift+T", "Cycle Temperature / Reset Auto (✦)"),
+                            ("Alt + R / Alt+Shift+R", "Cycle Repeat penalty / Reset Auto (✦)"),
+                            ("Alt + A / Alt + S", "Focus API URL / Open Session dropdown"),
+                            ("Alt + K / Alt + G", "Open Skills modal / ComfyUI modal"),
+                            ("Alt + W / Alt + D", "Open Workspace modal / Toggle Doc pane"),
+                            ("Alt + F / Alt + [ / ]", "Workspace file switcher / Prev & Next doc"),
+                            ("Alt + Shift + E", "Pull active Workspace file into Prompt"),
+                            ("Alt + Y / Alt + N", "Approve / Reject inline Workspace diff"),
+                            ("Alt + E", "Edit last entry in place (Esc cancels)"),
+                            ("Alt + Up / Down", "Reorder active session in sidebar"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Prompt Editor, History & Vim",
+                        &[
+                            ("Ctrl + R", "Reverse prompt history search (active session)"),
+                            ("Ctrl + L", "Clear Prompt (twice restores; :q! in file edit)"),
+                            ("Ctrl + Up / Down", "Recall previous / next prompt in session"),
+                            ("Tab / Ctrl + Space", "Accept Fish ghost / Floating predictive menu"),
+                            ("Right-click (Prompt)", "Hunspell suggestions & Learn Spelling"),
+                            ("Right Rail Icons", "Toggle Vim (/vim), Spell (/spell), History"),
+                            ("Vim ?  or  :help", "Open Prompt Vim Reference cheatsheet"),
+                        ],
+                    ));
+
+                (
+                    "Keyboard Shortcuts",
+                    "Conflict-free 3-plane layout — zero scrolling cheatsheet",
+                    IconName::Zap,
+                    left,
+                    right,
+                    "Vim Help (?)",
+                    HelpModalKind::Vim,
+                )
+            }
+            HelpModalKind::Vim => {
+                let left = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(render_card(
+                        "Modes & Cursor",
+                        &[
+                            ("Esc", "Normal mode (block cursor)"),
+                            ("i / a / I / A", "Insert before / after / line start / end (bar)"),
+                            ("o / O", "Open new line below / above & Insert"),
+                            ("v / V", "Character-wise / Line-wise Visual selection"),
+                            (":", "Ex command bar (:w, :wq, :q!, :%s/a/b/g)"),
+                            ("?  or  :help", "Open this Prompt Vim cheatsheet"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Motions, Counts & Text Objects",
+                        &[
+                            ("h / j / k / l", "Move left / down / up / right (supports 5j)"),
+                            ("w / b / e", "Word forward / backward / end"),
+                            ("W / B / E", "WORD (whitespace-delimited) motions"),
+                            ("0 / ^ / $", "Start of line / first non-blank / end"),
+                            ("gg / G / 5G", "Top / bottom / jump to line 5"),
+                            ("f{c} / t{c} / %", "Find char / till char / matching bracket"),
+                            ("iw / aw / iW", "Inner / around word or WORD text object"),
+                            ("i\" / a\" / i( / i{", "Inner / around quotes, parens, braces"),
+                        ],
+                    ));
+
+                let right = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(render_card(
+                        "Editing, Yank / Paste & Undo",
+                        &[
+                            ("x / r{c}", "Delete char under block / replace single char"),
+                            ("dd / 2dd / D", "Delete line / N lines / to end of line"),
+                            ("dw / cw / ciw", "Delete word / change word / change inner word"),
+                            ("yy / yw / y", "Yank line / word / visual to system clipboard"),
+                            ("p / P", "Paste clipboard after / before cursor"),
+                            ("u / U", "Undo / Redo (keeps Ctrl+R free for History)"),
+                            ("Ctrl + Enter", "Send prompt (or Commit doc) from ANY mode"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Ex Commands (:)",
+                        &[
+                            (":w", "Save Workspace file without exiting"),
+                            (":wq  or  :x", "Send prompt (or Commit doc & return to chat)"),
+                            (":q  or  :q!", "Clear prompt (or discard unsaved doc edits)"),
+                            (":s/a/b/g  :%s/a/b/g", "Substitute on line / entire prompt"),
+                            (":set spell / nospell", "Enable / disable live Hunspell spellcheck"),
+                            (":set novim", "Exit Prompt Vim mode"),
+                            (":compact / :copy", "Delegates directly to Jinrai /slash commands"),
+                        ],
+                    ));
+
+                (
+                    "Prompt Vim Reference",
+                    "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
+                    IconName::Terminal,
+                    left,
+                    right,
+                    "All Shortcuts (Ctrl+/)",
+                    HelpModalKind::Shortcuts,
+                )
+            }
+        };
+
         div()
             .id("jinrai-help-backdrop")
             .absolute()
             .inset_0()
-            .bg(gpui_kit::black().opacity(0.48))
+            .bg(gpui_kit::black().opacity(0.50))
             .flex()
             .items_center()
             .justify_center()
@@ -7181,16 +7832,16 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-help-panel")
-                    .w(px(720.))
-                    .h(px(580.))
-                    .p_4()
-                    .gap_2()
+                    .w(px(940.))
+                    .max_w(px(1020.))
+                    .p_3()
+                    .gap_2p5()
                     .flex()
                     .flex_col()
                     .rounded_lg()
-                    .bg(theme.background)
+                    .bg(bg)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(border)
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -7202,19 +7853,31 @@ impl JinraiApp {
                             .justify_between()
                             .pb_1()
                             .border_b_1()
-                            .border_color(theme.border)
+                            .border_color(border)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(Icon::new(icon).small().text_color(theme.primary))
+                                    .child(Icon::new(icon).small().text_color(accent))
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(theme.foreground)
-                                            .child(title),
+                                            .flex()
+                                            .items_baseline()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(fg)
+                                                    .child(title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(subtitle),
+                                            ),
                                     ),
                             )
                             .child(
@@ -7230,12 +7893,156 @@ impl JinraiApp {
                             ),
                     )
                     .child(
-                        div().flex_1().min_h_0().w_full().child(
-                            TextView::new(&self.help_md_state)
-                                .selectable(true)
-                                .scrollable(true)
-                                .size_full(),
-                        ),
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2p5()
+                            .child(left_col)
+                            .child(right_col),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("help-footer-close")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .label("Close")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.help_modal = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("help-footer-switch")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Terminal))
+                                            .label(switch_label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.help_modal = Some(switch_target);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("Double-click any pane divider to reset its default size"),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
+    fn render_delete_turn_modal(
+        &self,
+        entry_num: usize,
+        preview: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .id("jinrai-del-turn-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.pending_delete_turn = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-del-turn-panel")
+                    .w(px(420.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(format!("Delete Entry #{entry_num}?")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("\"{preview}\"")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Removes this prompt and its paired reply from Results and live LLM context."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("del-turn-cancel")
+                                    .outline()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_delete_turn = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("del-turn-confirm")
+                                    .danger()
+                                    .small()
+                                    .icon(Icon::new(IconName::Trash))
+                                    .label("Delete")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_delete_entry(window, cx);
+                                    })),
+                            ),
                     )
                     .test_support(),
             )
@@ -7272,11 +8079,11 @@ impl JinraiApp {
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
                 })
-                .on_link_click(move |url, _, _, cx| {
+                .on_link_click(move |url, _, window, cx| {
                     if let Some(app) = weak_for_link.upgrade() {
                         let url_s = url.to_string();
                         app.update(cx, |this, cx| {
-                            this.handle_markdown_link_click(&url_s, cx);
+                            this.handle_markdown_link_click(&url_s, window, cx);
                         });
                     }
                 })
@@ -7662,6 +8469,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
                 this.model_select.update(cx, |sel, cx| sel.focus(window, cx));
             }))
+            .on_action(cx.listener(|this, _: &FocusSessionSelect, window, cx| {
+                this.session_select.update(cx, |sel, cx| sel.focus(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
                 this.cycle_ctx(cx);
             }))
@@ -7826,6 +8636,9 @@ impl Render for JinraiApp {
             .when_some(self.help_modal, |el, kind| {
                 el.child(self.render_help_modal(kind, cx))
             })
+            .when_some(self.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
+                el.child(self.render_delete_turn_modal(*num, preview, cx))
+            })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
                     div()
@@ -7853,6 +8666,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-a", CompactSession, None),
         KeyBinding::new("alt-a", FocusApiInput, None),
         KeyBinding::new("alt-m", FocusModelSelect, None),
+        KeyBinding::new("alt-s", FocusSessionSelect, None),
         KeyBinding::new("alt-c", CycleCtx, None),
         KeyBinding::new("alt-shift-c", ResetCtx, None),
         KeyBinding::new("alt-t", CycleTemp, None),
@@ -8349,7 +9163,7 @@ mod tests {
             // Clicking the per-turn toggle link collapses only that turn's thinking
             let link = format!("jinrai://toggle-think/{}", asst_turn.id);
             app_entity.update(cx, |app, cx| {
-                app.handle_markdown_link_click(&link, cx);
+                app.handle_markdown_link_click(&link, window, cx);
             });
             window.render_frame(cx);
             assert!(
@@ -8367,7 +9181,7 @@ mod tests {
 
             // Clicking again expands it back
             app_entity.update(cx, |app, cx| {
-                app.handle_markdown_link_click(&link, cx);
+                app.handle_markdown_link_click(&link, window, cx);
             });
             window.render_frame(cx);
             assert!(
@@ -9000,6 +9814,123 @@ mod tests {
             assert!(!app_entity.read(cx).dark_mode);
             window.click("toggle-theme", cx);
             assert!(app_entity.read(cx).dark_mode);
+
+            // 4. Direct action buttons left of Send appear when Diffusion / Online are enabled
+            app_entity.update(cx, |app, cx| {
+                app.toggle_diffusion(cx);
+                app.toggle_online(cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("direct-comfy-btn").visible());
+            assert!(window.find("direct-search-btn").visible());
+
+            // 5. Vim mode switches cursor between block (Normal) and bar (Insert), and Escape leaves Insert
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("hello world", window, cx));
+                app.toggle_vim_mode(cx);
+            });
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .selected_range()
+                    .len(),
+                1
+            );
+            app_entity.update(cx, |app, cx| {
+                app.vim.mode = VimMode::Insert;
+                app.sync_vim_cursor(cx);
+            });
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .selected_range()
+                    .len(),
+                0
+            );
+            // Escape exits Insert -> Normal and restores block cursor!
+            app_entity.update(cx, |app, cx| {
+                app.close_overlays(window, cx);
+            });
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .selected_range()
+                    .len(),
+                1
+            );
+            app_entity.update(cx, |app, cx| {
+                app.toggle_vim_mode(cx);
+            });
+
+            // 6. Per-entry [prompt] / [<model>] headers + in-place Edit & Delete confirmation modal
+            let u1_id = app_entity.update(cx, |app, cx| {
+                let sid = app.active_session_id.clone();
+                let u1 = app.store.append_turn(&sid, "user", "First prompt", "", "").unwrap();
+                let _a1 = app
+                    .store
+                    .append_turn(&sid, "assistant", "First reply", "", "gemma4:latest")
+                    .unwrap();
+                let _u2 = app.store.append_turn(&sid, "user", "Second prompt", "", "").unwrap();
+                let _a2 = app
+                    .store
+                    .append_turn(&sid, "assistant", "Second reply", "", "gemma4:latest")
+                    .unwrap();
+                app.turns = app.store.list_turns(&sid).unwrap();
+                app.sync_results_views(Some(window), cx);
+                u1.id
+            });
+            let md = app_entity.read(cx).cached_transcript_raw.clone();
+            assert!(md.contains("`[prompt]`"));
+            assert!(md.contains("`[gemma4:latest]`"));
+            assert!(!md.contains("### You"));
+            assert!(md.contains(&format!("jinrai://edit-turn/{u1_id}")));
+            assert!(md.contains(&format!("jinrai://delete-turn/{u1_id}")));
+
+            // Clicking Edit link loads Entry #1 into Prompt; in-place reply replacement keeps Entry #2 intact
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(&format!("jinrai://edit-turn/{u1_id}"), window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "First prompt"
+            );
+            app_entity.update(cx, |app, _cx| {
+                let sid = app.active_session_id.clone();
+                app.store.update_turn_content(&u1_id, "Edited first").unwrap();
+                app.store
+                    .replace_assistant_reply_for_user_turn(
+                        &sid,
+                        &u1_id,
+                        "Updated first reply",
+                        "",
+                        "gemma4:latest",
+                    )
+                    .unwrap();
+                app.turns = app.store.list_turns(&sid).unwrap();
+                app.editing_turn = None;
+            });
+            assert_eq!(app_entity.read(cx).turns.len(), 4);
+            assert_eq!(app_entity.read(cx).turns[1].content, "Updated first reply");
+            assert_eq!(app_entity.read(cx).turns[2].content, "Second prompt");
+
+            // Clicking Delete link opens confirmation modal and deletes ONLY Entry #1 pair!
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(&format!("jinrai://delete-turn/{u1_id}"), window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-del-turn-panel").visible());
+            window.click("del-turn-confirm", cx);
+            assert_eq!(app_entity.read(cx).turns.len(), 2);
+            assert_eq!(app_entity.read(cx).turns[0].content, "Second prompt");
         })
         .unwrap();
 
