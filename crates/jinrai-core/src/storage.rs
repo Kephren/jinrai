@@ -131,6 +131,15 @@ impl JinraiStore {
                 thinking,
                 tokenize='unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS prompt_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                prompt TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_prompt_history_session ON prompt_history(session_id, id DESC);
             "#,
         )?;
         Ok(())
@@ -231,6 +240,87 @@ impl JinraiStore {
             params![model, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
+    }
+
+    pub fn update_session_toggles(
+        &self,
+        session_id: &str,
+        thinking: bool,
+        online: bool,
+        images: bool,
+        comfy_enabled: bool,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions
+             SET thinking = ?1, online = ?2, images = ?3, comfy_enabled = ?4, updated_at = ?5
+             WHERE id = ?6",
+            params![
+                i64::from(thinking),
+                i64::from(online),
+                i64::from(images),
+                i64::from(comfy_enabled),
+                Utc::now().to_rfc3339(),
+                session_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_session(&self, session_id: &str, new_name: &str) -> Result<()> {
+        let clean = new_name.trim();
+        if clean.is_empty() {
+            return Err(anyhow!("session name cannot be empty"));
+        }
+        self.conn.execute(
+            "UPDATE sessions SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM turns_fts WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        self.conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        Ok(())
+    }
+
+    pub fn push_prompt_history(&self, session_id: &str, prompt: &str) -> Result<()> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let last: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT prompt FROM prompt_history WHERE session_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if last.as_deref() == Some(trimmed) {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO prompt_history (session_id, prompt, created_at) VALUES (?1, ?2, ?3)",
+            params![session_id, trimmed, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_prompt_history(&self, session_id: &str, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT prompt FROM prompt_history WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, limit as i64], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
     }
 
     pub fn update_session_workspace(
@@ -492,6 +582,30 @@ mod tests {
         let hits = store.search_global("thunderclap", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session_name, "Planning");
+
+        // Toggles + prompt history + rename + delete
+        store
+            .update_session_toggles(&s.id, false, true, false, true)
+            .unwrap();
+        store.push_prompt_history(&s.id, "first prompt").unwrap();
+        store.push_prompt_history(&s.id, "first prompt").unwrap(); // dedup consecutive
+        store.push_prompt_history(&s.id, "second prompt").unwrap();
+        assert_eq!(
+            store.list_prompt_history(&s.id, 10).unwrap(),
+            vec!["first prompt".to_string(), "second prompt".to_string()]
+        );
+
+        store.rename_session(&s.id, "Roadmap").unwrap();
+        let reloaded = store.list_sessions().unwrap();
+        assert_eq!(reloaded[0].name, "Roadmap");
+        assert!(!reloaded[0].thinking);
+        assert!(reloaded[0].online);
+        assert!(!reloaded[0].images);
+        assert!(reloaded[0].comfy_enabled);
+
+        store.delete_session(&s.id).unwrap();
+        assert!(store.list_sessions().unwrap().is_empty());
+        assert!(store.search_global("thunderclap", 10).unwrap().is_empty());
     }
 
     #[test]

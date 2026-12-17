@@ -1,7 +1,12 @@
+pub mod config;
 pub mod ollama;
 pub mod storage;
 pub mod workspace;
 
+pub use config::{
+    ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
+    WorkspaceConfig, load_omarchy_palette, parse_hex_rgb,
+};
 pub use ollama::{ChatMessage, OllamaClient, OllamaModelInfo, StreamDelta};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
 pub use workspace::{

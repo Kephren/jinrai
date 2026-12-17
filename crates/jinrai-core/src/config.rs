@@ -1,0 +1,330 @@
+use anyhow::{Context, Result, anyhow};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::ollama::DEFAULT_OLLAMA_URL;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct JinraiConfig {
+    pub ollama: OllamaConfig,
+    pub ui: UiConfig,
+    pub editor: EditorConfig,
+    pub comfyui: ComfyUiConfig,
+    pub workspace: WorkspaceConfig,
+}
+
+impl Default for JinraiConfig {
+    fn default() -> Self {
+        Self {
+            ollama: OllamaConfig::default(),
+            ui: UiConfig::default(),
+            editor: EditorConfig::default(),
+            comfyui: ComfyUiConfig::default(),
+            workspace: WorkspaceConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OllamaConfig {
+    pub default_url: String,
+    pub default_thinking: bool,
+    pub default_online: bool,
+}
+
+impl Default for OllamaConfig {
+    fn default() -> Self {
+        Self {
+            default_url: DEFAULT_OLLAMA_URL.to_string(),
+            default_thinking: true,
+            default_online: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UiConfig {
+    /// "dark" or "light"
+    pub theme_mode: String,
+    /// Automatically tint UI with ~/.config/omarchy/current/theme/colors.toml when present
+    pub follow_omarchy_theme: bool,
+    pub font_size: f32,
+    pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub doc_column_width: f32,
+    pub prompt_height: f32,
+    pub markdown_formatted: bool,
+    pub brief_mode: bool,
+    pub show_images: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme_mode: "dark".to_string(),
+            follow_omarchy_theme: true,
+            font_size: 14.0,
+            sidebar_open: true,
+            sidebar_width: 220.0,
+            doc_column_width: 460.0,
+            prompt_height: 156.0,
+            markdown_formatted: true,
+            brief_mode: false,
+            show_images: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct EditorConfig {
+    pub vim_mode: bool,
+    pub spellcheck: bool,
+    pub cursor_blink: bool,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            vim_mode: false,
+            spellcheck: true,
+            cursor_blink: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ComfyUiConfig {
+    pub default_enabled: bool,
+    pub url: String,
+    pub output_dir: String,
+    pub thumb_px: u32,
+    pub batch_count: u8,
+    pub max_mp: f32,
+}
+
+impl Default for ComfyUiConfig {
+    fn default() -> Self {
+        Self {
+            default_enabled: false,
+            url: "http://127.0.0.1:8188".to_string(),
+            output_dir: "~/Pictures/jinrai".to_string(),
+            thumb_px: 320,
+            batch_count: 1,
+            max_mp: 4.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WorkspaceConfig {
+    /// "approval" or "yolo"
+    pub default_mode: String,
+}
+
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: "approval".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OmarchyPalette {
+    pub name: String,
+    pub is_dark: bool,
+    pub background: String,
+    pub panel: String,
+    pub foreground: String,
+    pub accent: String,
+    pub muted: String,
+}
+
+impl JinraiConfig {
+    pub fn default_config_dir() -> Result<PathBuf> {
+        let proj = ProjectDirs::from("ai", "jinr", "jinrai")
+            .ok_or_else(|| anyhow!("could not resolve OS config directory for jinrai"))?;
+        let dir = proj.config_dir().to_path_buf();
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create config dir {}", dir.display()))?;
+        Ok(dir)
+    }
+
+    pub fn default_config_path() -> Result<PathBuf> {
+        Ok(Self::default_config_dir()?.join("config.toml"))
+    }
+
+    pub fn load_or_create_default() -> Result<(Self, PathBuf)> {
+        let path = Self::default_config_path()?;
+        let cfg = Self::load_or_create(&path)?;
+        Ok((cfg, path))
+    }
+
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if path.is_file() {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            let cfg: JinraiConfig = toml::from_str(&raw)
+                .with_context(|| format!("failed to parse TOML in {}", path.display()))?;
+            return Ok(cfg);
+        }
+        let cfg = Self::default();
+        cfg.save(path)?;
+        Ok(cfg)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self).context("failed to serialize JinraiConfig")?;
+        let header = "# Jinrai (jinr.ai) configuration — human-readable, local-first defaults\n\n";
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, format!("{header}{body}"))
+            .with_context(|| format!("failed to write {}", tmp.display()))?;
+        std::fs::rename(&tmp, path)
+            .with_context(|| format!("failed to commit {}", path.display()))?;
+        Ok(())
+    }
+}
+
+pub fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+pub fn relative_luminance(hex: &str) -> f32 {
+    let Some((r, g, b)) = parse_hex_rgb(hex) else {
+        return 0.0;
+    };
+    let to_lin = |c: u8| {
+        let v = (c as f32) / 255.0;
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * to_lin(r) + 0.7152 * to_lin(g) + 0.0722 * to_lin(b)
+}
+
+pub fn load_omarchy_palette() -> Option<OmarchyPalette> {
+    let home = std::env::var_os("HOME")?;
+    let current = PathBuf::from(home).join(".config/omarchy/current");
+    let colors_path = current.join("theme/colors.toml");
+    let name_path = current.join("theme.name");
+    let name = std::fs::read_to_string(name_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Omarchy".to_string());
+    parse_omarchy_colors_toml(&colors_path, &name)
+}
+
+pub fn parse_omarchy_colors_toml(path: &Path, name: &str) -> Option<OmarchyPalette> {
+    if !path.is_file() {
+        return None;
+    }
+    let raw = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = toml::from_str(&raw).ok()?;
+    let get_hex = |key: &str| -> Option<String> {
+        let v = table.get(key)?.as_str()?.trim();
+        parse_hex_rgb(v)?;
+        Some(if v.starts_with('#') {
+            v.to_string()
+        } else {
+            format!("#{v}")
+        })
+    };
+
+    let background = get_hex("background").or_else(|| get_hex("color0"))?;
+    let foreground = get_hex("foreground").or_else(|| get_hex("color7"))?;
+    let accent = get_hex("accent")
+        .or_else(|| get_hex("color4"))
+        .or_else(|| get_hex("color6"))
+        .unwrap_or_else(|| "#7aa2f7".to_string());
+    let panel = get_hex("color0")
+        .filter(|c| c.to_lowercase() != background.to_lowercase())
+        .or_else(|| get_hex("selection_background"))
+        .unwrap_or_else(|| background.clone());
+    let muted = get_hex("color8").unwrap_or_else(|| "#7f849c".to_string());
+    let is_dark = relative_luminance(&background) < 0.42;
+
+    Some(OmarchyPalette {
+        name: name.to_string(),
+        is_dark,
+        background,
+        panel,
+        foreground,
+        accent,
+        muted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn creates_and_reloads_config_toml_with_partial_override() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let cfg = JinraiConfig::load_or_create(&path).unwrap();
+        assert_eq!(cfg.ollama.default_url, DEFAULT_OLLAMA_URL);
+        assert!(!cfg.ollama.default_online);
+        assert!(!cfg.comfyui.default_enabled);
+        assert!(path.is_file());
+
+        // Partial user edit preserves defaults for unspecified fields
+        std::fs::write(
+            &path,
+            "[ui]\ntheme_mode = \"light\"\nfont_size = 15.5\n",
+        )
+        .unwrap();
+        let reloaded = JinraiConfig::load_or_create(&path).unwrap();
+        assert_eq!(reloaded.ui.theme_mode, "light");
+        assert_eq!(reloaded.ui.font_size, 15.5);
+        assert_eq!(reloaded.ollama.default_url, DEFAULT_OLLAMA_URL);
+        assert_eq!(reloaded.comfyui.thumb_px, 320);
+    }
+
+    #[test]
+    fn parses_omarchy_dark_and_light_palettes() {
+        let dir = TempDir::new().unwrap();
+        let dark_p = dir.path().join("dark.toml");
+        std::fs::write(
+            &dark_p,
+            "background = \"#1a1b26\"\nforeground = \"#c0caf5\"\naccent = \"#7aa2f7\"\ncolor8 = \"#565f89\"\n",
+        )
+        .unwrap();
+        let pal = parse_omarchy_colors_toml(&dark_p, "Tokyo Night").unwrap();
+        assert!(pal.is_dark);
+        assert_eq!(pal.accent, "#7aa2f7");
+
+        let light_p = dir.path().join("light.toml");
+        std::fs::write(
+            &light_p,
+            "background = \"#eff1f5\"\nforeground = \"#4c4f69\"\naccent = \"#1e66f5\"\n",
+        )
+        .unwrap();
+        let pal_l = parse_omarchy_colors_toml(&light_p, "Latte").unwrap();
+        assert!(!pal_l.is_dark);
+    }
+}
