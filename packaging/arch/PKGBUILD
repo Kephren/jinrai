@@ -26,7 +26,8 @@ package() {
   cd "$startdir/../.."
   install -Dm755 "target/release/jinrai" "$pkgdir/usr/bin/jinrai"
   install -Dm644 "packaging/linux/jinrai.desktop" "$pkgdir/usr/share/applications/jinrai.desktop"
-  install -Dm644 "assets/jinrai.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/jinrai.svg"
+  install -Dm644 "assets/jinrai-256.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/jinrai.png"
+  install -Dm644 "assets/jinrai-64.png" "$pkgdir/usr/share/icons/hicolor/64x64/apps/jinrai.png"
   install -dm755 "$pkgdir/usr/share/jinrai/skills"
   cp -a skills/. "$pkgdir/usr/share/jinrai/skills/"
 }

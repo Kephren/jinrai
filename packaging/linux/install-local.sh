@@ -12,13 +12,20 @@ fi
 
 mkdir -p "$HOME/.local/bin" \
          "$HOME/.local/share/applications" \
-         "$HOME/.local/share/icons/hicolor/scalable/apps" \
+         "$HOME/.local/share/icons/hicolor/256x256/apps" \
+         "$HOME/.local/share/icons/hicolor/64x64/apps" \
          "$HOME/.local/share/jinrai"
 
 ln -sfn "$BIN_SRC" "$HOME/.local/bin/jinrai"
 install -m 644 "$ROOT_DIR/packaging/linux/jinrai.desktop" "$HOME/.local/share/applications/jinrai.desktop"
-install -m 644 "$ROOT_DIR/assets/jinrai.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/jinrai.svg"
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/jinrai.svg"
+install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$HOME/.local/share/icons/hicolor/256x256/apps/jinrai.png"
+install -m 644 "$ROOT_DIR/assets/jinrai-64.png" "$HOME/.local/share/icons/hicolor/64x64/apps/jinrai.png"
 cp -r "$ROOT_DIR/skills" "$HOME/.local/share/jinrai/"
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
