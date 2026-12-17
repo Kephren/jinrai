@@ -30,17 +30,23 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, ChatOptions, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
-    JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, PredictiveContext,
-    ProposedFileWrite, SearchHit, SessionRecord, SlashCommandSpec, StreamDelta, SuggestionSource,
-    TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode, WorkspaceFileEntry,
-    WorkspaceMode, build_compaction_messages, build_workspace_system_prompt,
-    compute_ghost_suggestion, create_empty_workspace_file, default_thumbs_cache_dir,
-    detect_workspace_write_intent, ensure_thumbnail, extract_file_proposal, extract_local_file_paths, extract_session_vocab, filter_slash_commands,
-    list_comfy_session_images, list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
-    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command, read_workspace_file,
-    resolve_workspace_path, search_prompt_history, suggest_completions, unified_diff,
-    write_workspace_file,
+    ChatMessage, ChatOptions, ComfyClient, ComfyPatchOptions, ComfyServerInfo,
+    ComfyWorkflowSummary, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
+    JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
+    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SlashCommandSpec, StreamDelta,
+    SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode,
+    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, build_compaction_messages,
+    build_draw_system_prompt, build_prompt_draft_system_prompt, build_workspace_system_prompt,
+    compute_ghost_suggestion, create_empty_workspace_file, default_comfy_workflows_dir,
+    default_thumbs_cache_dir, detect_workspace_write_intent, ensure_thumbnail, expand_tilde_path,
+    extract_file_proposal, extract_latest_prompt_card, extract_local_file_paths,
+    extract_prompt_cards, extract_session_vocab, filter_slash_commands,
+    format_rendered_images_markdown, format_web_search_context_for_llm,
+    format_wikimedia_photos_markdown, list_comfy_session_images, list_comfy_workflows,
+    list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
+    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides, parse_slash_command,
+    read_workspace_file, resolve_comfy_workflow, resolve_workspace_path, search_prompt_history,
+    suggest_completions, unified_diff, write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -77,6 +83,9 @@ gpui_kit::actions!(
         ToggleThinking,
         ToggleDiffusion,
         ToggleOnline,
+        ToggleComfyModal,
+        RenderLatestPrompt,
+        SendDirectComfy,
         OpenFindBar,
         OpenGlobalSearch,
         OpenHistorySearch,
@@ -223,6 +232,9 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+Shift+E` | Edit active Workspace file in Prompt (live preview, `Ctrl+Enter` commits, `Ctrl+L` discards) |
 | `Alt+Y` / `Alt+N` | Approve / Reject inline Workspace diff |
 | `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
+| `Alt+G` | Open ComfyUI Settings modal (URL, Workflow, Batch, Thumb px, Max MP) |
+| `Alt+Enter` | Send exact prompt directly to ComfyUI (skips Ollama LLM) |
+| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI |
 | `Alt+C` / `Alt+Shift+C` | Cycle / Reset Context size (`Ctx`) |
 | `Alt+T` / `Alt+Shift+T` | Cycle / Reset Temperature (`Temp`) |
 | `Alt+R` / `Alt+Shift+R` | Cycle / Reset Repeat penalty (`Rep`) |
@@ -283,7 +295,17 @@ fn build_code_block_action_bar(
     let muted_fg = cx.theme().muted_foreground;
     let hash = fnv1a_hash(code.as_ref());
     let btn_id = SharedString::from(format!("code-copy-{hash:016x}"));
+    let render_btn_id = SharedString::from(format!("code-render-{hash:016x}"));
     let code_copy = code.to_string();
+    let code_render = code.to_string();
+    let is_prompt_card = lang
+        .as_deref()
+        .map(|l| {
+            let low = l.trim().to_ascii_lowercase();
+            matches!(low.as_str(), "prompt" | "image" | "comfy" | "comfyui")
+        })
+        .unwrap_or(false);
+    let weak_for_render = weak_app.clone();
 
     div()
         .flex()
@@ -291,6 +313,27 @@ fn build_code_block_action_bar(
         .gap_1()
         .when_some(lang.filter(|l| !l.trim().is_empty()), |el, l| {
             el.child(div().text_xs().text_color(muted_fg).px_1().child(l))
+        })
+        .when(is_prompt_card, |el| {
+            el.child(
+                Button::new(render_btn_id)
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Paintbrush))
+                    .label("Render")
+                    .tooltip("Render this prompt block in ComfyUI")
+                    .on_click(move |_, _, cx| {
+                        if let Some(app) = weak_for_render.upgrade() {
+                            app.update(cx, |this, cx| {
+                                this.render_in_comfy(
+                                    code_render.clone(),
+                                    RenderOverrides::default(),
+                                    cx,
+                                );
+                            });
+                        }
+                    }),
+            )
         })
         .child(
             Button::new(btn_id)
@@ -783,6 +826,18 @@ pub struct JinraiApp {
     editing_ws_file: Option<String>,
     ws_edit_saved_draft: String,
 
+    // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
+    comfy_modal_open: bool,
+    comfy_workflows_dir: Option<PathBuf>,
+    comfy_workflows: Vec<ComfyWorkflowSummary>,
+    comfy_active_workflow: Option<String>,
+    comfy_server_info: ComfyServerInfo,
+    comfy_conn_status: SharedString,
+    comfy_url_input: Entity<InputState>,
+    comfy_out_input: Entity<InputState>,
+    comfy_wf_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    comfy_wf_select_dirty: bool,
+
     thumbs_dir: Option<PathBuf>,
     cached_transcript_raw: String,
     doc_title: SharedString,
@@ -852,6 +907,42 @@ impl JinraiApp {
         let ws_doc_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::<SharedString>::new()), None, window, cx)
                 .searchable(true)
+        });
+        let comfy_workflows_dir = default_comfy_workflows_dir().ok();
+        let comfy_workflows = comfy_workflows_dir
+            .as_deref()
+            .map(list_comfy_workflows)
+            .unwrap_or_default();
+        let comfy_active_workflow = active
+            .comfy_workflow
+            .clone()
+            .filter(|w| !w.trim().is_empty())
+            .or_else(|| {
+                resolve_comfy_workflow(&comfy_workflows, "").map(|w| w.stem)
+            });
+        let comfy_wf_items: Vec<SharedString> = comfy_workflows
+            .iter()
+            .map(|w| SharedString::from(w.stem.clone()))
+            .collect();
+        let comfy_wf_idx = comfy_active_workflow
+            .as_deref()
+            .and_then(|sel| comfy_wf_items.iter().position(|s| s.as_ref() == sel))
+            .map(IndexPath::new);
+        let comfy_wf_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(comfy_wf_items), comfy_wf_idx, window, cx)
+                .searchable(true)
+        });
+        let init_comfy_url = config.comfyui.url.clone();
+        let comfy_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://127.0.0.1:8188")
+                .default_value(init_comfy_url)
+        });
+        let init_comfy_out = config.comfyui.output_dir.clone();
+        let comfy_out_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/Pictures/jinrai")
+                .default_value(init_comfy_out)
         });
         let workspace_dir = active
             .workspace_dir
@@ -1048,6 +1139,17 @@ impl JinraiApp {
             },
         ));
         subs.push(cx.subscribe(
+            &comfy_wf_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let wf = chosen.to_string();
+                    if !wf.is_empty() {
+                        this.set_session_comfy_workflow(&wf, cx);
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
             &prompt_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -1227,6 +1329,16 @@ impl JinraiApp {
             pending_ws_approval: None,
             editing_ws_file: None,
             ws_edit_saved_draft: String::new(),
+            comfy_modal_open: false,
+            comfy_workflows_dir,
+            comfy_workflows,
+            comfy_active_workflow,
+            comfy_server_info: ComfyServerInfo::default(),
+            comfy_conn_status: SharedString::default(),
+            comfy_url_input,
+            comfy_out_input,
+            comfy_wf_select,
+            comfy_wf_select_dirty: false,
             thumbs_dir,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
@@ -1463,6 +1575,21 @@ impl JinraiApp {
             });
             self.ws_doc_select_dirty = false;
         }
+        if self.comfy_wf_select_dirty {
+            let items: Vec<SharedString> = self
+                .comfy_workflows
+                .iter()
+                .map(|w| SharedString::from(w.stem.clone()))
+                .collect();
+            let active = self.comfy_active_workflow.clone().map(SharedString::from);
+            self.comfy_wf_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(items), window, cx);
+                if let Some(a) = &active {
+                    sel.set_selected_value(a, window, cx);
+                }
+            });
+            self.comfy_wf_select_dirty = false;
+        }
     }
 
     fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
@@ -1656,6 +1783,12 @@ impl JinraiApp {
     }
 
     fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = extract_latest_prompt_card(&self.turns) {
+            cx.write_to_clipboard(ClipboardItem::new_string(card));
+            self.status_text = SharedString::from("Copied latest prompt card to clipboard");
+            cx.notify();
+            return;
+        }
         let Some(last_asst) = self
             .turns
             .iter()
@@ -3055,7 +3188,10 @@ impl JinraiApp {
             return;
         }
         let mut changed = false;
-        if self.ws_panel_open {
+        if self.comfy_modal_open {
+            self.comfy_modal_open = false;
+            changed = true;
+        } else if self.ws_panel_open {
             self.ws_panel_open = false;
             changed = true;
         } else if self.history_popup_open {
@@ -3166,6 +3302,15 @@ impl JinraiApp {
             self.online_enabled = sess.online;
             self.images_enabled = sess.images;
             self.diffusion_enabled = sess.comfy_enabled;
+            self.comfy_active_workflow = sess
+                .comfy_workflow
+                .clone()
+                .filter(|w| !w.trim().is_empty())
+                .or_else(|| {
+                    resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem)
+                });
+            self.comfy_wf_select_dirty = true;
+            self.comfy_modal_open = false;
             self.ctx_override = sess.ctx_override;
             self.temp_override = sess.temp_override;
             self.repeat_penalty = sess.repeat_penalty;
@@ -3383,6 +3528,445 @@ impl JinraiApp {
         }
     }
 
+    fn toggle_comfy_modal(&mut self, cx: &mut Context<Self>) {
+        self.comfy_modal_open = !self.comfy_modal_open;
+        if self.comfy_modal_open {
+            self.ws_panel_open = false;
+            self.reload_comfy_workflows(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn reload_comfy_workflows(&mut self, cx: &mut Context<Self>) {
+        if let Some(dir) = self.comfy_workflows_dir.as_deref() {
+            self.comfy_workflows = list_comfy_workflows(dir);
+            if self
+                .comfy_active_workflow
+                .as_deref()
+                .map(|cur| !self.comfy_workflows.iter().any(|w| w.stem == cur))
+                .unwrap_or(true)
+            {
+                self.comfy_active_workflow =
+                    resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem);
+            }
+            self.comfy_wf_select_dirty = true;
+        }
+        cx.notify();
+    }
+
+    fn set_session_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
+        let Some(found) = resolve_comfy_workflow(&self.comfy_workflows, workflow_req) else {
+            let names: Vec<&str> = self.comfy_workflows.iter().map(|w| w.stem.as_str()).collect();
+            self.status_text = SharedString::from(if names.is_empty() {
+                "No ComfyUI workflows found in ~/.config/jinrai/comfy-workflows".to_string()
+            } else {
+                format!(
+                    "Workflow '{}' not found. Available: {}",
+                    workflow_req,
+                    names.join(", ")
+                )
+            });
+            cx.notify();
+            return;
+        };
+        self.comfy_active_workflow = Some(found.stem.clone());
+        self.comfy_wf_select_dirty = true;
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.comfy_workflow = Some(found.stem.clone());
+            let _ = self
+                .store
+                .update_session_comfy_workflow(&s.id, Some(&found.stem));
+        }
+        self.status_text = SharedString::from(format!(
+            "ComfyUI workflow: {} ({})",
+            found.stem,
+            found.info.summary_line()
+        ));
+        cx.notify();
+    }
+
+    fn save_comfy_settings(&mut self, close_modal: bool, cx: &mut Context<Self>) {
+        let url = self.comfy_url_input.read(cx).value().trim().to_string();
+        if !url.is_empty() {
+            self.config.comfyui.url = url;
+        }
+        let out_dir = self.comfy_out_input.read(cx).value().trim().to_string();
+        if !out_dir.is_empty() {
+            self.config.comfyui.output_dir = out_dir;
+        }
+        self.persist_config();
+        self.refresh_predictive_sources();
+        if close_modal {
+            self.comfy_modal_open = false;
+        }
+        self.status_text = SharedString::from(format!(
+            "Saved ComfyUI settings ({})",
+            self.config.comfyui.url
+        ));
+        cx.notify();
+    }
+
+    fn browse_comfy_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Select ComfyUI Output Folder")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(chosen) = paths.into_iter().next() else {
+                return;
+            };
+            let chosen_str = chosen.to_string_lossy().to_string();
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.comfy_out_input.update(cx, |inp, cx| {
+                    inp.set_value(chosen_str.clone(), window, cx);
+                });
+                app.config.comfyui.output_dir = chosen_str;
+                app.persist_config();
+                app.refresh_predictive_sources();
+                app.status_text = SharedString::from("Updated ComfyUI output folder");
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn test_comfy_connection(&mut self, cx: &mut Context<Self>) {
+        let url = self.comfy_url_input.read(cx).value().trim().to_string();
+        let target = if url.is_empty() {
+            self.config.comfyui.url.clone()
+        } else {
+            self.config.comfyui.url = url.clone();
+            self.persist_config();
+            url
+        };
+        self.comfy_conn_status = SharedString::from("Testing connection…");
+        cx.notify();
+
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let client = ComfyClient::new(target)?;
+                    client.fetch_server_info().await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(info)) => {
+                        app.comfy_conn_status = SharedString::from(format!(
+                            "Connected • {}",
+                            info.gpu_summary
+                        ));
+                        app.comfy_server_info = info;
+                    }
+                    Ok(Err(err)) => {
+                        app.comfy_conn_status = SharedString::from(format!("Failed: {err}"));
+                    }
+                    Err(join_err) => {
+                        app.comfy_conn_status = SharedString::from(format!("Error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn active_comfy_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
+        let req = self.comfy_active_workflow.as_deref().unwrap_or("");
+        resolve_comfy_workflow(&self.comfy_workflows, req)
+    }
+
+    fn render_in_comfy(
+        &mut self,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let clean_prompt = prompt_text.trim().to_string();
+        if clean_prompt.is_empty() {
+            self.status_text = SharedString::from("Image prompt cannot be empty");
+            cx.notify();
+            return;
+        }
+        let wf_req = overrides
+            .workflow
+            .as_deref()
+            .or(self.comfy_active_workflow.as_deref())
+            .unwrap_or("");
+        let Some(wf) = resolve_comfy_workflow(&self.comfy_workflows, wf_req) else {
+            self.status_text = SharedString::from(
+                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
+            );
+            cx.notify();
+            return;
+        };
+
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let batch_count = overrides
+            .batch_count
+            .unwrap_or(self.config.comfyui.batch_count)
+            .clamp(1, 4);
+        let thumb_px = self.config.comfyui.thumb_px;
+        let patch_opts = ComfyPatchOptions {
+            prompt: clean_prompt.clone(),
+            negative_prompt: None,
+            seed: overrides.seed,
+            megapixels: overrides.megapixels,
+            aspect_ratio: overrides.aspect_ratio,
+            max_mp: f64::from(self.config.comfyui.max_mp),
+            steps: None,
+            cfg: None,
+            sampler_name: None,
+            scheduler: None,
+            clean_cache: None,
+            valid_aspect_ratios: self.comfy_server_info.aspect_ratios.clone(),
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        self.busy = true;
+        self.status_text = SharedString::from(format!(
+            "ComfyUI ({}): queuing {} image(s)…",
+            wf.stem, batch_count
+        ));
+        cx.notify();
+
+        let (status_tx, mut status_rx) = mpsc::unbounded_channel::<String>();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+        let rt = self.rt.clone();
+
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::new(comfy_url)?;
+            client
+                .run_batch(
+                    &wf_path,
+                    &wf_stem,
+                    &patch_opts,
+                    batch_count,
+                    &out_root,
+                    &session_name,
+                    thumb_px,
+                    &cancel,
+                    |msg| {
+                        let _ = status_tx.send(msg);
+                    },
+                )
+                .await
+        });
+
+        let wf_label = wf.stem.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = status_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(msg);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.cancel_flag = None;
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        let count = images.len();
+                        let md = format_rendered_images_markdown(&images, &clean_prompt);
+                        let model_tag = format!("ComfyUI ({wf_label})");
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "assistant", &md, "", &model_tag)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.refresh_predictive_sources();
+                        app.sync_results_views(None, cx);
+                        app.status_text = SharedString::from(format!(
+                            "ComfyUI ({wf_label}): rendered {count} {}",
+                            if count == 1 { "image" } else { "images" }
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from("ComfyUI produced no images");
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("ComfyUI error: {err}"));
+                    }
+                    Err(join_err) => {
+                        app.status_text = SharedString::from(format!("ComfyUI task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_latest_prompt_card(
+        &mut self,
+        arg_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.diffusion_enabled {
+            self.status_text = SharedString::from(
+                "Enable Diffusion (Ctrl+Shift+G) first to render in ComfyUI",
+            );
+            cx.notify();
+            return;
+        }
+        let overrides = parse_render_overrides(arg_text, &self.comfy_workflows);
+        if !overrides.leftover_text.is_empty() {
+            // Natural-language tweak instructions route through Ollama /draw
+            let tweak = overrides.leftover_text.clone();
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value(format!("/draw {tweak}"), window, cx);
+            });
+            self.send_prompt(window, cx);
+            return;
+        }
+        let Some(card) = extract_latest_prompt_card(&self.turns) else {
+            self.status_text = SharedString::from(
+                "No ```prompt card found in this session — use /draw <idea> or /comfy <prompt>",
+            );
+            cx.notify();
+            return;
+        };
+        let session_id = self.active_session_id.clone();
+        let label = if arg_text.trim().is_empty() {
+            "/render".to_string()
+        } else {
+            format!("/render {}", arg_text.trim())
+        };
+        if let Ok(turn) = self.store.append_turn(&session_id, "user", &label, "", "") {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+        self.render_in_comfy(card, overrides, cx);
+    }
+
+    fn send_direct_comfy_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.diffusion_enabled {
+            self.status_text = SharedString::from(
+                "Enable Diffusion (Ctrl+Shift+G) first to send directly to ComfyUI (Alt+Enter)",
+            );
+            cx.notify();
+            return;
+        }
+        let text = self.prompt_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        let session_id = self.active_session_id.clone();
+        let _ = self.store.push_prompt_history(&session_id, &text);
+        self.prompt_history.push(text.clone());
+        if let Ok(turn) = self
+            .store
+            .append_turn(&session_id, "user", &format!("/comfy {text}"), "", "")
+        {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+        self.render_in_comfy(text, RenderOverrides::default(), cx);
+    }
+
+    fn run_pic_lookup(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.online_enabled {
+            self.status_text =
+                SharedString::from("Enable Online (Ctrl+Shift+W) first to use /pic");
+            cx.notify();
+            return;
+        }
+        let clean = query.trim().to_string();
+        if clean.is_empty() {
+            self.status_text = SharedString::from("Usage: /pic <subject>");
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        if let Ok(turn) = self
+            .store
+            .append_turn(&session_id, "user", &format!("/pic {clean}"), "", "")
+        {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+
+        self.busy = true;
+        self.status_text = SharedString::from(format!("Searching Wikipedia/Wikimedia for '{clean}'…"));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let client = OnlineClient::new()?;
+                    client.fetch_wikimedia_photos(&clean, 3).await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(Ok(photos)) => {
+                        let count = photos.len();
+                        let md = format_wikimedia_photos_markdown(&query, &photos);
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            "Wikimedia",
+                        ) {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        app.status_text = SharedString::from(format!(
+                            "Found {count} real photo(s) on Wikipedia/Wikimedia"
+                        ));
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Photo lookup error: {err}"));
+                    }
+                    Err(join_err) => {
+                        app.status_text = SharedString::from(format!("Task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -3402,6 +3986,11 @@ impl JinraiApp {
         self.ghost_suggestion = None;
 
         let mut force_ws_write = false;
+        let mut auto_render_after_draw = false;
+        let mut extra_system_prompt: Option<String> = None;
+        let mut web_search_query: Option<String> = None;
+        let mut lock_online_off_for_turn = false;
+
         if self.editing_turn.is_none()
             && let Some((spec, arg)) = parse_slash_command(&prompt)
         {
@@ -3452,6 +4041,7 @@ impl JinraiApp {
                     if !arg.is_empty() {
                         self.open_workspace_doc(&arg, Some(window), cx);
                         prompt = format!("Let's review and discuss `{arg}`.");
+                        lock_online_off_for_turn = true;
                     } else {
                         self.status_text = SharedString::from("Usage: /read <file.md>");
                         cx.notify();
@@ -3505,6 +4095,7 @@ impl JinraiApp {
                         return;
                     }
                     force_ws_write = true;
+                    lock_online_off_for_turn = true;
                     prompt = arg;
                 }
                 "/open" => {
@@ -3536,13 +4127,96 @@ impl JinraiApp {
                     self.toggle_spellcheck(cx);
                     return;
                 }
-                "/render" | "/comfy" | "/draw" | "/prompt" | "/pic" | "/web" | "/workflow" => {
-                    self.status_text = SharedString::from(format!(
-                        "{} command recognized — ComfyUI & Online search wire up in Phase 5",
-                        spec.cmd
-                    ));
-                    cx.notify();
+                "/workflow" => {
+                    if arg.is_empty() {
+                        let names: Vec<&str> =
+                            self.comfy_workflows.iter().map(|w| w.stem.as_str()).collect();
+                        let active = self.comfy_active_workflow.as_deref().unwrap_or("(none)");
+                        self.status_text = SharedString::from(if names.is_empty() {
+                            "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows".to_string()
+                        } else {
+                            format!("Active workflow: {active} • Available: {}", names.join(", "))
+                        });
+                        cx.notify();
+                    } else {
+                        self.set_session_comfy_workflow(&arg, cx);
+                    }
                     return;
+                }
+                "/comfy" => {
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /comfy",
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /comfy <exact image prompt>");
+                        cx.notify();
+                        return;
+                    }
+                    let session_id = self.active_session_id.clone();
+                    if let Ok(turn) =
+                        self.store
+                            .append_turn(&session_id, "user", &format!("/comfy {arg}"), "", "")
+                    {
+                        self.turns.push(turn);
+                        self.sync_results_views(Some(window), cx);
+                    }
+                    self.render_in_comfy(arg, RenderOverrides::default(), cx);
+                    return;
+                }
+                "/render" => {
+                    self.render_latest_prompt_card(&arg, window, cx);
+                    return;
+                }
+                "/draw" => {
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /draw",
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /draw <describe the image>");
+                        cx.notify();
+                        return;
+                    }
+                    auto_render_after_draw = true;
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_draw_system_prompt().to_string());
+                    prompt = arg;
+                }
+                "/prompt" => {
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /prompt <describe or refine image prompt>");
+                        cx.notify();
+                        return;
+                    }
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_prompt_draft_system_prompt().to_string());
+                    prompt = arg;
+                }
+                "/pic" => {
+                    self.run_pic_lookup(arg, window, cx);
+                    return;
+                }
+                "/web" => {
+                    if !self.online_enabled {
+                        self.status_text =
+                            SharedString::from("Enable Online (Ctrl+Shift+W) first to use /web");
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /web <search query>");
+                        cx.notify();
+                        return;
+                    }
+                    web_search_query = Some(arg.clone());
+                    prompt = arg;
                 }
                 _ => {}
             }
@@ -3574,13 +4248,14 @@ impl JinraiApp {
         }
 
         let ws_write_armed = self.workspace_dir.is_some()
+            && !auto_render_after_draw
             && (force_ws_write
                 || detect_workspace_write_intent(
                     &prompt,
                     self.doc_col_open,
                     self.workspace_active_doc.as_deref(),
                 ));
-        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 1);
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 3);
         if let Some(root) = &self.workspace_dir {
             let active_content = self
                 .workspace_active_doc
@@ -3598,10 +4273,25 @@ impl JinraiApp {
                 content: sys_prompt,
             });
         }
+        if let Some(extra_sys) = extra_system_prompt {
+            messages.push(ChatMessage {
+                role: "system".to_string(),
+                content: extra_sys,
+            });
+        }
         messages.extend(self.turns.iter().map(|t| ChatMessage {
             role: t.role.clone(),
             content: t.content.clone(),
         }));
+
+        // Private-by-default Online search: ONLY runs when Online toggle is ON and not locked off by local-only slash commands
+        let run_web_query = if let Some(explicit_q) = web_search_query {
+            Some(explicit_q)
+        } else if self.online_enabled && !lock_online_off_for_turn && !ws_write_armed {
+            Some(prompt.clone())
+        } else {
+            None
+        };
 
         let think_flag = self.thinking_enabled;
         let chat_opts = ChatOptions {
@@ -3615,7 +4305,11 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.sync_results_views(Some(window), cx);
-        self.status_text = SharedString::from(format!("Streaming from {model}…"));
+        self.status_text = SharedString::from(if run_web_query.is_some() {
+            format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
+        } else {
+            format!("Streaming from {model}…")
+        });
         cx.notify();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -3624,12 +4318,61 @@ impl JinraiApp {
         let rt = self.rt.clone();
 
         rt.spawn(async move {
+            let mut final_messages = messages;
+            if let Some(q) = run_web_query
+                && !cancel.load(Ordering::SeqCst)
+                && let Ok(online) = OnlineClient::new()
+            {
+                match online.search_duckduckgo_lite(&q).await {
+                    Ok(results) if !results.is_empty() => {
+                        let mut page_extract: Option<(String, String)> = None;
+                        if let Some(top) = results.first()
+                            && !cancel.load(Ordering::SeqCst)
+                            && let Ok(txt) = online
+                                .fetch_public_webpage_text(&top.url, WEB_FETCH_MAX_CHARS)
+                                .await
+                        {
+                            page_extract = Some((top.url.clone(), txt));
+                        }
+                        let web_ctx = format_web_search_context_for_llm(
+                            &q,
+                            &results,
+                            page_extract
+                                .as_ref()
+                                .map(|(u, t)| (u.as_str(), t.as_str())),
+                        );
+                        final_messages.insert(
+                            0,
+                            ChatMessage {
+                                role: "system".to_string(),
+                                content: web_ctx,
+                            },
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        final_messages.insert(
+                            0,
+                            ChatMessage {
+                                role: "system".to_string(),
+                                content: format!(
+                                    "Live web search was unavailable ({err}). Answer honestly from local knowledge and note that live search could not be reached."
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
             match OllamaClient::new(api_base) {
                 Ok(client) => {
                     let _ = client
                         .chat_stream(
                             &model_for_net,
-                            &messages,
+                            &final_messages,
                             Some(think_flag),
                             Some(&chat_opts),
                             cancel,
@@ -3691,6 +4434,21 @@ impl JinraiApp {
                                 )
                             {
                                 app.propose_or_apply_ws_write(proposal, cx);
+                            }
+                            if auto_render_after_draw && app.diffusion_enabled {
+                                let render_prompt = extract_prompt_cards(&content)
+                                    .into_iter()
+                                    .last()
+                                    .unwrap_or_else(|| content.trim().to_string());
+                                if !render_prompt.is_empty() {
+                                    app.sync_results_views(None, cx);
+                                    app.render_in_comfy(
+                                        render_prompt,
+                                        RenderOverrides::default(),
+                                        cx,
+                                    );
+                                    return;
+                                }
                             }
                             if app.config.ollama.auto_compact
                                 && let Some(ctx_limit) = app.ctx_override
@@ -3963,6 +4721,21 @@ impl JinraiApp {
                                 this.toggle_workspace_panel(cx);
                             }));
                         if self.workspace_dir.is_some() {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
+                    .child({
+                        let btn = Button::new("comfy-btn")
+                            .small()
+                            .icon(Icon::new(IconName::Paintbrush))
+                            .label("ComfyUI")
+                            .tooltip("Open ComfyUI Diffusion settings & workflows (Alt+G)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_comfy_modal(cx);
+                            }));
+                        if self.diffusion_enabled {
                             btn.primary()
                         } else {
                             btn.outline()
@@ -5605,6 +6378,339 @@ impl JinraiApp {
             )
     }
 
+    /// Clean floating ComfyUI Settings Modal (Alt+G / top-bar ComfyUI button).
+    fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let wf_summary = self
+            .active_comfy_workflow_summary()
+            .map(|w| format!("Defaults: {}", w.info.summary_line()))
+            .unwrap_or_else(|| {
+                "No API workflow JSON found in ~/.config/jinrai/comfy-workflows/".to_string()
+            });
+        let wf_dir_label = self
+            .comfy_workflows_dir
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
+
+        let cur_batch = self.config.comfyui.batch_count.clamp(1, 4);
+        let cur_thumb = self.config.comfyui.thumb_px;
+        let cur_max_mp = self.config.comfyui.max_mp;
+
+        let mut batch_row = div().flex().items_center().gap_1();
+        for n in 1u8..=4 {
+            let btn = Button::new(SharedString::from(format!("comfy-batch-{n}")))
+                .xsmall()
+                .label(format!("×{n}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.config.comfyui.batch_count = n;
+                    this.persist_config();
+                    cx.notify();
+                }));
+            batch_row = batch_row.child(if cur_batch == n {
+                btn.primary()
+            } else {
+                btn.outline()
+            });
+        }
+
+        let mut thumb_row = div().flex().items_center().gap_1();
+        for px_val in [224u32, 320, 400, 512] {
+            let btn = Button::new(SharedString::from(format!("comfy-thumb-{px_val}")))
+                .xsmall()
+                .label(format!("{px_val}px"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.config.comfyui.thumb_px = px_val;
+                    this.persist_config();
+                    this.sync_results_views(None, cx);
+                    cx.notify();
+                }));
+            thumb_row = thumb_row.child(if cur_thumb == px_val {
+                btn.primary()
+            } else {
+                btn.outline()
+            });
+        }
+
+        let mut mp_row = div().flex().items_center().gap_1();
+        for mp_val in [1.5f32, 2.0, 3.0, 4.0] {
+            let lbl = format!("{mp_val:.1} MP");
+            let btn = Button::new(SharedString::from(format!("comfy-mp-{mp_val}")))
+                .xsmall()
+                .label(lbl)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.config.comfyui.max_mp = mp_val;
+                    this.persist_config();
+                    cx.notify();
+                }));
+            mp_row = mp_row.child(if (cur_max_mp - mp_val).abs() < 0.05 {
+                btn.primary()
+            } else {
+                btn.outline()
+            });
+        }
+
+        div()
+            .id("jinrai-comfy-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.comfy_modal_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-comfy-panel")
+                    .w(px(560.))
+                    .max_w(px(620.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Paintbrush)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(format!(
+                                                "ComfyUI Settings — {}",
+                                                self.active_session_name()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Button::new("comfy-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.comfy_modal_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Workflows: {wf_dir_label}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(86.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Server URL"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.comfy_url_input)
+                                        .id("comfy-url-input")
+                                        .aria_label("ComfyUI Server URL")
+                                        .small(),
+                                ),
+                            )
+                            .child(
+                                Button::new("comfy-test-btn")
+                                    .outline()
+                                    .small()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .label("Test")
+                                    .tooltip("Ping ComfyUI /system_stats & inspect GPU VRAM")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.test_comfy_connection(cx);
+                                    })),
+                            ),
+                    )
+                    .when(!self.comfy_conn_status.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(self.comfy_conn_status.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(86.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Workflow"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Select::new(&self.comfy_wf_select)
+                                        .small()
+                                        .w_full()
+                                        .placeholder("Select workflow…"),
+                                ),
+                            )
+                            .child(
+                                Button::new("comfy-wf-reload")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.reload_comfy_workflows(cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(wf_summary),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(86.))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Output Dir"),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.comfy_out_input)
+                                        .id("comfy-out-input")
+                                        .aria_label("ComfyUI Output Folder")
+                                        .small(),
+                                ),
+                            )
+                            .child(
+                                Button::new("comfy-out-browse")
+                                    .outline()
+                                    .small()
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .label("Browse…")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse_comfy_output_dir(window, cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Batch:"),
+                                    )
+                                    .child(batch_row),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Max:"),
+                                    )
+                                    .child(mp_row),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Thumb:"),
+                                    )
+                                    .child(thumb_row),
+                            )
+                            .child(
+                                Button::new("comfy-save-close")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(IconName::Check))
+                                    .label("Save")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_comfy_settings(true, cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
     /// Pure, minimal Document Column (1:1 parity with ollama-gui):
     /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6084,6 +7190,15 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleOnline, _, cx| {
                 this.toggle_online(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleComfyModal, _, cx| {
+                this.toggle_comfy_modal(cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
+                this.render_latest_prompt_card("", window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SendDirectComfy, window, cx| {
+                this.send_direct_comfy_from_prompt(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
                 this.open_find_bar(cx);
             }))
@@ -6145,6 +7260,9 @@ impl Render for JinraiApp {
             .when(self.ws_panel_open, |el| {
                 el.child(self.render_workspace_modal(cx))
             })
+            .when(self.comfy_modal_open, |el| {
+                el.child(self.render_comfy_modal(cx))
+            })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
                     div()
@@ -6199,6 +7317,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-t", ToggleThinking, None),
         KeyBinding::new("ctrl-shift-g", ToggleDiffusion, None),
         KeyBinding::new("ctrl-shift-w", ToggleOnline, None),
+        KeyBinding::new("alt-g", ToggleComfyModal, None),
+        KeyBinding::new("alt-enter", SendDirectComfy, None),
+        KeyBinding::new("alt-shift-enter", RenderLatestPrompt, None),
         KeyBinding::new("ctrl-shift-n", NewSession, None),
         KeyBinding::new("ctrl-shift-d", DuplicateSession, None),
         KeyBinding::new("ctrl-shift-backspace", DeleteSession, None),
@@ -7078,6 +8199,135 @@ mod tests {
                     .doc_content
                     .contains("Verified live")
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p5_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let wf_dir = tmp_dir.join("comfy-workflows");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        let sample_wf = r#"{
+            "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+            "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+            "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+            "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+            "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+        }"#;
+        std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+        std::fs::write(wf_dir.join("moss-quality.json"), sample_wf).unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("Art", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(
+                &sess.id,
+                "assistant",
+                "Here is your caption:\n```prompt\nMist rising over pine ridges at dawn\n```",
+                "",
+                "gemma4:latest",
+            )
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app =
+                    JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+                app.comfy_workflows_dir = Some(wf_dir.clone());
+                app.reload_comfy_workflows(cx);
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Open floating ComfyUI Settings modal via top-bar button, toggle batch=2, close via Save
+            window.click("comfy-btn", cx);
+            assert!(window.find("jinrai-comfy-panel").visible());
+            window.click("comfy-batch-2", cx);
+            assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
+            window.click("comfy-save-close", cx);
+            assert!(!app_entity.read(cx).comfy_modal_open);
+
+            // 2. /workflow switches and persists per-session ComfyUI workflow to SQLite
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("/workflow moss-quality", window, cx));
+                app.send_prompt(window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).comfy_active_workflow.as_deref(),
+                Some("moss-quality")
+            );
+            let persisted = app_entity
+                .read(cx)
+                .store
+                .list_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.name == "Art")
+                .unwrap();
+            assert_eq!(persisted.comfy_workflow.as_deref(), Some("moss-quality"));
+
+            // 3. Private-by-default gates block /web, /pic, /comfy, /render when toggles are OFF
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
+                app.send_prompt(window, cx);
+            });
+            assert!(app_entity.read(cx).status_text.contains("Enable Online"));
+            assert!(!app_entity.read(cx).busy);
+
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("/pic snow leopard", window, cx));
+                app.send_prompt(window, cx);
+            });
+            assert!(app_entity.read(cx).status_text.contains("Enable Online"));
+            assert!(!app_entity.read(cx).busy);
+
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("/render 2mp", window, cx));
+                app.send_prompt(window, cx);
+            });
+            assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
+            assert!(!app_entity.read(cx).busy);
+
+            // 4. /copy prefers latest ```prompt card
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("/copy", window, cx));
+                app.send_prompt(window, cx);
+            });
+            assert!(app_entity.read(cx).status_text.contains("prompt card"));
         })
         .unwrap();
 

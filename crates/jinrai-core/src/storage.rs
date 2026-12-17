@@ -19,6 +19,7 @@ pub struct SessionRecord {
     pub online: bool,
     pub images: bool,
     pub comfy_enabled: bool,
+    pub comfy_workflow: Option<String>,
     pub ctx_override: Option<u32>,
     pub temp_override: Option<f32>,
     pub repeat_penalty: Option<f32>,
@@ -149,6 +150,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN ctx_override INTEGER",
             "ALTER TABLE sessions ADD COLUMN temp_override REAL",
             "ALTER TABLE sessions ADD COLUMN repeat_penalty REAL",
+            "ALTER TABLE sessions ADD COLUMN comfy_workflow TEXT",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -158,7 +160,7 @@ impl JinraiStore {
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
-                    ctx_override, temp_override, repeat_penalty,
+                    comfy_workflow, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, updated_at
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
@@ -174,14 +176,15 @@ impl JinraiStore {
                 online: row.get::<_, i64>(6)? != 0,
                 images: row.get::<_, i64>(7)? != 0,
                 comfy_enabled: row.get::<_, i64>(8)? != 0,
-                ctx_override: row.get::<_, Option<i64>>(9)?.map(|v| v as u32),
-                temp_override: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
-                repeat_penalty: row.get::<_, Option<f64>>(11)?.map(|v| v as f32),
-                workspace_dir: row.get(12)?,
-                workspace_mode: row.get(13)?,
-                workspace_pane_open: row.get::<_, i64>(14)? != 0,
-                workspace_active_doc: row.get(15)?,
-                updated_at: row.get(16)?,
+                comfy_workflow: row.get(9)?,
+                ctx_override: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
+                temp_override: row.get::<_, Option<f64>>(11)?.map(|v| v as f32),
+                repeat_penalty: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
+                workspace_dir: row.get(13)?,
+                workspace_mode: row.get(14)?,
+                workspace_pane_open: row.get::<_, i64>(15)? != 0,
+                workspace_active_doc: row.get(16)?,
+                updated_at: row.get(17)?,
             })
         })?;
         let mut out = Vec::new();
@@ -217,6 +220,7 @@ impl JinraiStore {
             online: false,
             images: true,
             comfy_enabled: false,
+            comfy_workflow: None,
             ctx_override: None,
             temp_override: None,
             repeat_penalty: None,
@@ -316,6 +320,9 @@ impl JinraiStore {
             src.images,
             src.comfy_enabled,
         )?;
+        if src.comfy_workflow.is_some() {
+            let _ = self.update_session_comfy_workflow(&dup.id, src.comfy_workflow.as_deref());
+        }
         self.update_session_workspace(
             &dup.id,
             src.workspace_dir.as_deref(),
@@ -372,6 +379,19 @@ impl JinraiStore {
                 Utc::now().to_rfc3339(),
                 session_id,
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_comfy_workflow(
+        &self,
+        session_id: &str,
+        workflow: Option<&str>,
+    ) -> Result<()> {
+        let clean = workflow.map(str::trim).filter(|s| !s.is_empty());
+        self.conn.execute(
+            "UPDATE sessions SET comfy_workflow = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }

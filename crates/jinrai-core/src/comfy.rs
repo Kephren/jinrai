@@ -1,0 +1,1812 @@
+use anyhow::{Context, Result, anyhow};
+use chrono::Local;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+use crate::config::JinraiConfig;
+use crate::prompt_engine::sanitize_session_folder;
+use crate::storage::TurnRecord;
+use crate::thumbs::{default_thumbs_cache_dir, ensure_thumbnail};
+
+pub const DEFAULT_COMFY_URL: &str = "http://127.0.0.1:8188";
+pub const DEFAULT_COMFY_MAX_MP: f64 = 3.0;
+pub const DEFAULT_COMFY_THUMB_PX: u32 = 320;
+pub const MIN_COMFY_THUMB_PX: u32 = 120;
+pub const MAX_COMFY_THUMB_PX: u32 = 1200;
+
+pub const COMFY_DEFAULT_ASPECT_RATIOS: &[&str] = &[
+    "1:1 (Square)",
+    "2:3 (Portrait Photo)",
+    "3:2 (Photo)",
+    "3:4 (Portrait Standard)",
+    "4:3 (Standard)",
+    "9:16 (Portrait Widescreen)",
+    "16:9 (Widescreen)",
+    "21:9 (Ultrawide)",
+];
+
+pub const COMFY_DEFAULT_SAMPLERS: &[&str] = &[
+    "euler",
+    "euler_ancestral",
+    "dpmpp_2m",
+    "dpmpp_2m_sde",
+    "dpmpp_sde",
+    "heun",
+    "uni_pc",
+    "lcm",
+    "res_multistep",
+];
+
+pub const COMFY_DEFAULT_SCHEDULERS: &[&str] = &[
+    "simple",
+    "normal",
+    "karras",
+    "exponential",
+    "sgm_uniform",
+    "beta",
+    "ddim_uniform",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkflowDefaults {
+    pub megapixels: Option<f64>,
+    pub aspect_ratio: Option<String>,
+    pub multiple: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WorkflowInfo {
+    pub sampler_id: Option<String>,
+    pub positive_id: Option<String>,
+    pub positive_field: String,
+    pub negative_id: Option<String>,
+    pub negative_field: String,
+    pub seed_id: Option<String>,
+    pub seed_field: String,
+    pub resolution_id: Option<String>,
+    pub latent_id: Option<String>,
+    pub cache_cleaner_ids: Vec<String>,
+    pub defaults: WorkflowDefaults,
+}
+
+impl WorkflowInfo {
+    pub fn summary_line(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(mp) = self.defaults.megapixels {
+            parts.push(format!("{mp} MP"));
+        }
+        if let Some(ref ar) = self.defaults.aspect_ratio {
+            parts.push(ar.clone());
+        }
+        if let Some(steps) = self.defaults.steps {
+            parts.push(format!("{steps} steps"));
+        }
+        if let Some(cfg) = self.defaults.cfg {
+            parts.push(format!("cfg {cfg}"));
+        }
+        if let Some(ref sampler) = self.defaults.sampler_name {
+            let sched = self
+                .defaults
+                .scheduler
+                .as_deref()
+                .map(|s| format!("/{s}"))
+                .unwrap_or_default();
+            parts.push(format!("{sampler}{sched}"));
+        }
+        let prompt_state = if self.positive_id.is_some() {
+            "prompt: ok"
+        } else {
+            "prompt: missing!"
+        };
+        let body = if parts.is_empty() {
+            "standard".to_string()
+        } else {
+            parts.join(" • ")
+        };
+        format!("{body}  [{prompt_state}]")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComfyWorkflowSummary {
+    pub stem: String,
+    pub file_name: String,
+    pub path: PathBuf,
+    pub info: WorkflowInfo,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ComfyPatchOptions {
+    pub prompt: String,
+    pub negative_prompt: Option<String>,
+    pub seed: Option<u64>,
+    pub megapixels: Option<f64>,
+    pub aspect_ratio: Option<String>,
+    pub max_mp: f64,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
+    pub clean_cache: Option<bool>,
+    pub valid_aspect_ratios: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchedWorkflowMeta {
+    pub seed: u64,
+    pub megapixels: Option<f64>,
+    pub aspect_ratio: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
+    pub clean_cache: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RenderOverrides {
+    pub megapixels: Option<f64>,
+    pub aspect_ratio: Option<String>,
+    pub batch_count: Option<u8>,
+    pub seed: Option<u64>,
+    pub workflow: Option<String>,
+    pub leftover_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComfyServerInfo {
+    pub gpu_summary: String,
+    pub aspect_ratios: Vec<String>,
+    pub samplers: Vec<String>,
+    pub schedulers: Vec<String>,
+}
+
+impl Default for ComfyServerInfo {
+    fn default() -> Self {
+        Self {
+            gpu_summary: String::new(),
+            aspect_ratios: COMFY_DEFAULT_ASPECT_RATIOS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            samplers: COMFY_DEFAULT_SAMPLERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            schedulers: COMFY_DEFAULT_SCHEDULERS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderedImage {
+    pub path: PathBuf,
+    pub thumb_path: PathBuf,
+    pub filename: String,
+    pub width: u32,
+    pub height: u32,
+    pub elapsed_secs: f32,
+    pub seed: u64,
+    pub workflow: String,
+    pub megapixels: Option<f64>,
+    pub aspect_ratio: Option<String>,
+}
+
+pub fn default_comfy_workflows_dir() -> Result<PathBuf> {
+    let dir = JinraiConfig::default_config_dir()?.join("comfy-workflows");
+    std::fs::create_dir_all(&dir)
+        .with_context(|| format!("failed to create ComfyUI workflows dir {}", dir.display()))?;
+    Ok(dir)
+}
+
+pub fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    if trimmed == "~"
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(trimmed)
+}
+
+pub fn list_comfy_workflows(dir: &Path) -> Vec<ComfyWorkflowSummary> {
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("json"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    paths.sort_by(|a, b| {
+        a.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(
+                &b.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_lowercase(),
+            )
+    });
+
+    let mut out = Vec::new();
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(obj) = val.as_object() else {
+            continue;
+        };
+        if obj.is_empty() {
+            continue;
+        }
+        // Skip ComfyUI UI-format exports ({nodes: [...], links: [...]})
+        if obj.get("nodes").and_then(Value::as_array).is_some() && obj.contains_key("links") {
+            continue;
+        }
+        // Require at least one node object with class_type
+        let has_class_type = obj.values().any(|v| {
+            v.as_object()
+                .and_then(|m| m.get("class_type"))
+                .and_then(Value::as_str)
+                .is_some()
+        });
+        if !has_class_type {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let info = inspect_comfy_workflow(&val);
+        out.push(ComfyWorkflowSummary {
+            stem,
+            file_name,
+            path,
+            info,
+        });
+    }
+    out
+}
+
+pub fn resolve_comfy_workflow(
+    workflows: &[ComfyWorkflowSummary],
+    name_or_file: &str,
+) -> Option<ComfyWorkflowSummary> {
+    if workflows.is_empty() {
+        return None;
+    }
+    let req = name_or_file.trim();
+    if req.is_empty() {
+        // Prefer a fast turbo workflow by default if present, else first alphabetically
+        if let Some(turbo) = workflows
+            .iter()
+            .find(|w| w.stem.to_lowercase().contains("turbo"))
+        {
+            return Some(turbo.clone());
+        }
+        return Some(workflows[0].clone());
+    }
+    let req_low = req.to_lowercase();
+    let req_stem = req_low.strip_suffix(".json").unwrap_or(&req_low);
+
+    if let Some(w) = workflows
+        .iter()
+        .find(|w| w.file_name.to_lowercase() == req_low || w.stem.to_lowercase() == req_stem)
+    {
+        return Some(w.clone());
+    }
+
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let norm_req = norm(req_stem);
+    if !norm_req.is_empty() {
+        if let Some(w) = workflows.iter().find(|w| norm(&w.stem) == norm_req) {
+            return Some(w.clone());
+        }
+        if let Some(w) = workflows.iter().find(|w| norm(&w.stem).contains(&norm_req)) {
+            return Some(w.clone());
+        }
+    }
+    None
+}
+
+fn link_target_id(val: Option<&Value>) -> Option<String> {
+    let arr = val?.as_array()?;
+    let first = arr.first()?;
+    if let Some(s) = first.as_str() {
+        Some(s.to_string())
+    } else if let Some(n) = first.as_i64() {
+        Some(n.to_string())
+    } else {
+        first.as_u64().map(|n| n.to_string())
+    }
+}
+
+fn is_link(val: &Value) -> bool {
+    val.is_array()
+}
+
+pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
+    let mut info = WorkflowInfo {
+        positive_field: "text".to_string(),
+        negative_field: "text".to_string(),
+        seed_field: "seed".to_string(),
+        ..Default::default()
+    };
+    let Some(nodes) = workflow.as_object() else {
+        return info;
+    };
+
+    // 1. Locate KSampler (or SamplerCustom)
+    let mut sampler_id: Option<String> = None;
+    for (nid, node) in nodes {
+        let Some(ct) = node.get("class_type").and_then(Value::as_str) else {
+            continue;
+        };
+        if matches!(
+            ct,
+            "KSampler" | "KSamplerAdvanced" | "SamplerCustom" | "SamplerCustomAdvanced"
+        ) {
+            sampler_id = Some(nid.clone());
+            break;
+        }
+    }
+    info.sampler_id = sampler_id.clone();
+
+    if let Some(ref sid) = sampler_id
+        && let Some(s_inputs) = nodes
+            .get(sid)
+            .and_then(|n| n.get("inputs"))
+            .and_then(Value::as_object)
+    {
+        if let Some(steps) = s_inputs.get("steps").and_then(Value::as_u64) {
+            info.defaults.steps = Some(steps as u32);
+        }
+        if let Some(cfg) = s_inputs.get("cfg").and_then(Value::as_f64) {
+            info.defaults.cfg = Some(cfg);
+        }
+        if let Some(sn) = s_inputs.get("sampler_name").and_then(Value::as_str) {
+            info.defaults.sampler_name = Some(sn.to_string());
+        }
+        if let Some(sc) = s_inputs.get("scheduler").and_then(Value::as_str) {
+            info.defaults.scheduler = Some(sc.to_string());
+        }
+
+        // Positive & negative prompt nodes via KSampler links
+        for role in ["positive", "negative"] {
+            if let Some(tid) = link_target_id(s_inputs.get(role))
+                && let Some(tinp) = nodes
+                    .get(&tid)
+                    .and_then(|n| n.get("inputs"))
+                    .and_then(Value::as_object)
+            {
+                for cand in ["text", "prompt", "string", "text_g"] {
+                    if let Some(v) = tinp.get(cand)
+                        && !is_link(v)
+                    {
+                        if role == "positive" {
+                            info.positive_id = Some(tid.clone());
+                            info.positive_field = cand.to_string();
+                        } else {
+                            info.negative_id = Some(tid.clone());
+                            info.negative_field = cand.to_string();
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Seed: follow link or use scalar directly on KSampler
+        for sfld in ["seed", "noise_seed"] {
+            if let Some(sval) = s_inputs.get(sfld) {
+                if let Some(tid) = link_target_id(Some(sval)) {
+                    if let Some(tinp) = nodes
+                        .get(&tid)
+                        .and_then(|n| n.get("inputs"))
+                        .and_then(Value::as_object)
+                    {
+                        for cf in ["seed", "noise_seed", "value"] {
+                            if let Some(v) = tinp.get(cf)
+                                && !is_link(v)
+                            {
+                                info.seed_id = Some(tid.clone());
+                                info.seed_field = cf.to_string();
+                                break;
+                            }
+                        }
+                    }
+                } else if !is_link(sval) {
+                    info.seed_id = Some(sid.clone());
+                    info.seed_field = sfld.to_string();
+                }
+                if info.seed_id.is_some() {
+                    break;
+                }
+            }
+        }
+
+        // Latent & ResolutionSelector via KSampler.latent_image
+        if let Some(lat_id) = link_target_id(s_inputs.get("latent_image"))
+            && let Some(linp) = nodes
+                .get(&lat_id)
+                .and_then(|n| n.get("inputs"))
+                .and_then(Value::as_object)
+        {
+            info.latent_id = Some(lat_id.clone());
+            if let Some(w_link) = link_target_id(linp.get("width")) {
+                if let Some(rinp) = nodes
+                    .get(&w_link)
+                    .and_then(|n| n.get("inputs"))
+                    .and_then(Value::as_object)
+                    && (rinp.contains_key("megapixels") || rinp.contains_key("aspect_ratio"))
+                {
+                    info.resolution_id = Some(w_link);
+                    if let Some(mp) = rinp.get("megapixels").and_then(Value::as_f64) {
+                        info.defaults.megapixels = Some(mp);
+                    }
+                    if let Some(ar) = rinp.get("aspect_ratio").and_then(Value::as_str) {
+                        info.defaults.aspect_ratio = Some(ar.to_string());
+                    }
+                    if let Some(m) = rinp.get("multiple").and_then(Value::as_u64) {
+                        info.defaults.multiple = Some(m as u32);
+                    }
+                }
+            } else if let (Some(w), Some(h)) = (
+                linp.get("width").and_then(Value::as_f64),
+                linp.get("height").and_then(Value::as_f64),
+            ) {
+                let wi = w.round() as u32;
+                let hi = h.round() as u32;
+                info.defaults.width = Some(wi);
+                info.defaults.height = Some(hi);
+                info.defaults.megapixels =
+                    Some(((wi as f64 * hi as f64) / 1_000_000.0 * 100.0).round() / 100.0);
+            }
+        }
+    }
+
+    // Fallback scans if any core node wasn't linked through KSampler
+    if info.resolution_id.is_none() {
+        for (nid, node) in nodes {
+            let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
+                continue;
+            };
+            if inp.contains_key("megapixels") && inp.contains_key("aspect_ratio") {
+                info.resolution_id = Some(nid.clone());
+                if info.defaults.megapixels.is_none() {
+                    info.defaults.megapixels = inp.get("megapixels").and_then(Value::as_f64);
+                }
+                if info.defaults.aspect_ratio.is_none() {
+                    info.defaults.aspect_ratio = inp
+                        .get("aspect_ratio")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+                if info.defaults.multiple.is_none() {
+                    info.defaults.multiple =
+                        inp.get("multiple").and_then(Value::as_u64).map(|v| v as u32);
+                }
+                break;
+            }
+        }
+    }
+
+    if info.seed_id.is_none() {
+        for (nid, node) in nodes {
+            let ct = node
+                .get("class_type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
+                continue;
+            };
+            if ct.contains("seed") || ct.contains("noise") {
+                for cf in ["seed", "noise_seed"] {
+                    if let Some(v) = inp.get(cf)
+                        && !is_link(v)
+                    {
+                        info.seed_id = Some(nid.clone());
+                        info.seed_field = cf.to_string();
+                        break;
+                    }
+                }
+            }
+            if info.seed_id.is_some() {
+                break;
+            }
+        }
+    }
+
+    if info.positive_id.is_none() {
+        for (nid, node) in nodes {
+            let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
+            let title = node
+                .get("_meta")
+                .and_then(|m| m.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
+                continue;
+            };
+            if ct == "CLIPTextEncode" && !title.contains("negative") && inp.contains_key("text") {
+                info.positive_id = Some(nid.clone());
+                info.positive_field = "text".to_string();
+                break;
+            }
+        }
+    }
+
+    // Detect CacheCleaner nodes (or any node with boolean `clean_cache` input)
+    for (nid, node) in nodes {
+        let ct = node.get("class_type").and_then(Value::as_str).unwrap_or("");
+        let Some(inp) = node.get("inputs").and_then(Value::as_object) else {
+            continue;
+        };
+        if ct == "CacheCleaner"
+            || inp
+                .get("clean_cache")
+                .and_then(Value::as_bool)
+                .is_some()
+        {
+            info.cache_cleaner_ids.push(nid.clone());
+        }
+    }
+    info.cache_cleaner_ids.sort();
+
+    info
+}
+
+fn ratio_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(\d+(?:\.\d+)?)\s*[:x/]\s*(\d+(?:\.\d+)?)").unwrap())
+}
+
+pub fn resolve_aspect_ratio_choice(
+    requested: &str,
+    valid_choices: &[String],
+    fallback: Option<&str>,
+) -> String {
+    let default_choices: Vec<String> = if valid_choices.is_empty() {
+        COMFY_DEFAULT_ASPECT_RATIOS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        valid_choices.to_vec()
+    };
+    let default_choice = fallback
+        .and_then(|fb| default_choices.iter().find(|c| c.as_str() == fb))
+        .cloned()
+        .unwrap_or_else(|| default_choices[0].clone());
+
+    let req = requested.trim();
+    if req.is_empty() {
+        return default_choice;
+    }
+    let low = req.to_lowercase();
+    let norm = match low.as_str() {
+        "square" => "1:1",
+        "widescreen" | "landscape" | "wide" => "16:9",
+        "vertical" | "tall" => "9:16",
+        "portrait" => "3:4",
+        "standard" => "4:3",
+        "classic" | "photo" => "3:2",
+        "ultrawide" | "cinema" => "21:9",
+        _ => low.as_str(),
+    };
+
+    if let Some(exact) = default_choices.iter().find(|c| c.to_lowercase() == low) {
+        return exact.clone();
+    }
+
+    if let Some(caps) = ratio_regex().captures(norm) {
+        let rw: f64 = caps[1].parse().unwrap_or(0.0);
+        let rh: f64 = caps[2].parse().unwrap_or(0.0);
+        let ratio_tok = format!("{}:{}", &caps[1], &caps[2]);
+        for choice in &default_choices {
+            let cl = choice.to_lowercase();
+            if cl.starts_with(&ratio_tok) || cl.contains(&format!(" {ratio_tok}")) {
+                return choice.clone();
+            }
+        }
+        // Snap arbitrary ratios (e.g. 4:5 or 16:10) to closest valid option
+        if rw > 0.0 && rh > 0.0 {
+            let target_r = rw / rh;
+            let mut best_choice: Option<String> = None;
+            let mut best_dist = f64::INFINITY;
+            for choice in &default_choices {
+                if let Some(cc) = ratio_regex().captures(choice) {
+                    let cw: f64 = cc[1].parse().unwrap_or(0.0);
+                    let ch: f64 = cc[2].parse().unwrap_or(0.0);
+                    if cw > 0.0 && ch > 0.0 {
+                        let dist = (target_r / (cw / ch)).ln().abs();
+                        if dist < best_dist {
+                            best_dist = dist;
+                            best_choice = Some(choice.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(best) = best_choice {
+                return best;
+            }
+        }
+    }
+
+    if let Some(found) = default_choices
+        .iter()
+        .find(|c| c.to_lowercase().contains(norm))
+    {
+        return found.clone();
+    }
+    default_choice
+}
+
+pub fn compute_dims_from_mp_and_ar(mp: f64, aspect_ratio: &str, multiple: u32) -> (u32, u32) {
+    let (rw, rh) = ratio_regex()
+        .captures(aspect_ratio)
+        .map(|c| {
+            (
+                c[1].parse::<f64>().unwrap_or(1.0),
+                c[2].parse::<f64>().unwrap_or(1.0),
+            )
+        })
+        .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+        .unwrap_or((1.0, 1.0));
+    let total_px = (mp * 1_000_000.0).max((256 * 256) as f64);
+    let raw_w = (total_px * (rw / rh)).sqrt();
+    let raw_h = raw_w * (rh / rw);
+    let step = multiple.max(8) as f64;
+    let w = ((raw_w / step).round() * step).max(256.0) as u32;
+    let h = ((raw_h / step).round() * step).max(256.0) as u32;
+    (w, h)
+}
+
+fn random_50bit_seed() -> u64 {
+    let bytes = *Uuid::new_v4().as_bytes();
+    let raw = u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    (raw & ((1u64 << 50) - 1)).max(1)
+}
+
+pub fn patch_workflow_json(
+    workflow: &Value,
+    opts: &ComfyPatchOptions,
+) -> Result<(Value, PatchedWorkflowMeta)> {
+    let mut patched = workflow.clone();
+    let info = inspect_comfy_workflow(&patched);
+    let nodes = patched
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("ComfyUI workflow JSON must be an object"))?;
+
+    let pos_id = info
+        .positive_id
+        .as_deref()
+        .ok_or_else(|| anyhow!("Could not locate a Positive Prompt node in this ComfyUI workflow."))?;
+    {
+        let pos_inputs = nodes
+            .get_mut(pos_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| anyhow!("Positive prompt node '{pos_id}' is missing inputs"))?;
+        pos_inputs.insert(
+            info.positive_field.clone(),
+            Value::String(opts.prompt.clone()),
+        );
+    }
+
+    if let (Some(neg_text), Some(neg_id)) = (&opts.negative_prompt, info.negative_id.as_deref())
+        && let Some(neg_inputs) = nodes
+            .get_mut(neg_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        neg_inputs.insert(info.negative_field.clone(), Value::String(neg_text.clone()));
+    }
+
+    let used_seed = opts.seed.unwrap_or_else(random_50bit_seed);
+    if let Some(ref seed_id) = info.seed_id
+        && let Some(seed_inputs) = nodes
+            .get_mut(seed_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        seed_inputs.insert(info.seed_field.clone(), Value::from(used_seed));
+    }
+
+    let cap = if opts.max_mp > 0.0 {
+        opts.max_mp.max(0.5)
+    } else {
+        DEFAULT_COMFY_MAX_MP
+    };
+    let mut used_mp = info.defaults.megapixels;
+    let mut used_ar = info.defaults.aspect_ratio.clone();
+    if let Some(req_mp) = opts.megapixels {
+        used_mp = Some((req_mp.clamp(0.25, cap) * 100.0).round() / 100.0);
+    }
+    if let Some(ref req_ar) = opts.aspect_ratio
+        && !req_ar.trim().is_empty()
+    {
+        used_ar = Some(resolve_aspect_ratio_choice(
+            req_ar,
+            &opts.valid_aspect_ratios,
+            info.defaults.aspect_ratio.as_deref(),
+        ));
+    }
+
+    if let Some(ref res_id) = info.resolution_id {
+        if let Some(rinp) = nodes
+            .get_mut(res_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(mp) = used_mp
+                && rinp.contains_key("megapixels")
+            {
+                let v = if (mp.fract()).abs() < 1e-9 {
+                    Value::from(mp.round() as i64)
+                } else {
+                    Value::from(mp)
+                };
+                rinp.insert("megapixels".to_string(), v);
+            }
+            if let Some(ref ar) = used_ar
+                && rinp.contains_key("aspect_ratio")
+            {
+                rinp.insert("aspect_ratio".to_string(), Value::String(ar.clone()));
+            }
+        }
+    } else if let Some(ref lat_id) = info.latent_id
+        && (opts.megapixels.is_some() || opts.aspect_ratio.is_some())
+        && let Some(linp) = nodes
+            .get_mut(lat_id)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        let width_is_scalar = linp.get("width").map(|v| !is_link(v)).unwrap_or(false);
+        let height_is_scalar = linp.get("height").map(|v| !is_link(v)).unwrap_or(false);
+        if width_is_scalar && height_is_scalar {
+            let mp_val = used_mp.unwrap_or(1.0);
+            let ar_val = used_ar.as_deref().unwrap_or("1:1");
+            let mult = info.defaults.multiple.unwrap_or(32);
+            let (w, h) = compute_dims_from_mp_and_ar(mp_val, ar_val, mult);
+            linp.insert("width".to_string(), Value::from(w));
+            linp.insert("height".to_string(), Value::from(h));
+        }
+    }
+
+    let mut used_steps = info.defaults.steps;
+    let mut used_cfg = info.defaults.cfg;
+    let mut used_sampler = info.defaults.sampler_name.clone();
+    let mut used_sched = info.defaults.scheduler.clone();
+
+    if let Some(ref sid) = info.sampler_id
+        && let Some(sinp) = nodes
+            .get_mut(sid)
+            .and_then(|n| n.get_mut("inputs"))
+            .and_then(Value::as_object_mut)
+    {
+        if let Some(st) = opts.steps
+            && sinp.contains_key("steps")
+        {
+            sinp.insert("steps".to_string(), Value::from(st));
+            used_steps = Some(st);
+        }
+        if let Some(c) = opts.cfg
+            && sinp.contains_key("cfg")
+        {
+            sinp.insert("cfg".to_string(), Value::from(c));
+            used_cfg = Some(c);
+        }
+        if let Some(ref sn) = opts.sampler_name
+            && !sn.trim().is_empty()
+            && sinp.contains_key("sampler_name")
+        {
+            sinp.insert("sampler_name".to_string(), Value::String(sn.clone()));
+            used_sampler = Some(sn.clone());
+        }
+        if let Some(ref sc) = opts.scheduler
+            && !sc.trim().is_empty()
+            && sinp.contains_key("scheduler")
+        {
+            sinp.insert("scheduler".to_string(), Value::String(sc.clone()));
+            used_sched = Some(sc.clone());
+        }
+    }
+
+    if let Some(clean) = opts.clean_cache {
+        for cc_id in &info.cache_cleaner_ids {
+            if let Some(cc_inp) = nodes
+                .get_mut(cc_id)
+                .and_then(|n| n.get_mut("inputs"))
+                .and_then(Value::as_object_mut)
+                && cc_inp.contains_key("clean_cache")
+            {
+                cc_inp.insert("clean_cache".to_string(), Value::Bool(clean));
+            }
+        }
+    }
+
+    let meta = PatchedWorkflowMeta {
+        seed: used_seed,
+        megapixels: used_mp,
+        aspect_ratio: used_ar,
+        steps: used_steps,
+        cfg: used_cfg,
+        sampler_name: used_sampler,
+        scheduler: used_sched,
+        clean_cache: opts.clean_cache,
+    };
+    Ok((patched, meta))
+}
+
+pub fn parse_render_overrides(
+    arg_text: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> RenderOverrides {
+    static MP_RE: OnceLock<Regex> = OnceLock::new();
+    static BATCH_RE: OnceLock<Regex> = OnceLock::new();
+    static SEED_RE: OnceLock<Regex> = OnceLock::new();
+    static AR_RE: OnceLock<Regex> = OnceLock::new();
+
+    let mp_re = MP_RE.get_or_init(|| Regex::new(r"^(\d+(?:\.\d+)?)mp$").unwrap());
+    let batch_re =
+        BATCH_RE.get_or_init(|| Regex::new(r"^(?:x([1-4])|([1-4])x|batch[=:]?([1-4]))$").unwrap());
+    let seed_re = SEED_RE.get_or_init(|| Regex::new(r"^seed[=:](\d+)$").unwrap());
+    let ar_re = AR_RE.get_or_init(|| Regex::new(r"^\d+[:/]\d+$").unwrap());
+
+    const AR_WORDS: &[&str] = &[
+        "square",
+        "widescreen",
+        "landscape",
+        "wide",
+        "vertical",
+        "tall",
+        "portrait",
+        "standard",
+        "classic",
+        "photo",
+        "ultrawide",
+        "cinema",
+    ];
+
+    let mut out = RenderOverrides::default();
+    let mut leftover = Vec::new();
+    for tok in arg_text.split_whitespace() {
+        let low = tok.trim_matches(',').to_lowercase();
+        if let Some(c) = mp_re.captures(&low)
+            && let Ok(v) = c[1].parse::<f64>()
+        {
+            out.megapixels = Some(v);
+            continue;
+        }
+        if let Some(c) = batch_re.captures(&low) {
+            let digits = c
+                .get(1)
+                .or_else(|| c.get(2))
+                .or_else(|| c.get(3))
+                .map(|m| m.as_str())
+                .unwrap_or("1");
+            if let Ok(v) = digits.parse::<u8>() {
+                out.batch_count = Some(v);
+                continue;
+            }
+        }
+        if let Some(c) = seed_re.captures(&low)
+            && let Ok(v) = c[1].parse::<u64>()
+        {
+            out.seed = Some(v);
+            continue;
+        }
+        if ar_re.is_match(&low) || AR_WORDS.contains(&low.as_str()) {
+            out.aspect_ratio = Some(low);
+            continue;
+        }
+        if let Some(wf) = resolve_comfy_workflow(workflows, &low) {
+            out.workflow = Some(wf.stem);
+            continue;
+        }
+        leftover.push(tok);
+    }
+    out.leftover_text = leftover.join(" ");
+    out
+}
+
+pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
+    static FENCE_RE: OnceLock<Regex> = OnceLock::new();
+    static LABEL_RE: OnceLock<Regex> = OnceLock::new();
+    let fence_re = FENCE_RE.get_or_init(|| {
+        Regex::new(r"(?i)^```(prompt|image|comfy|comfyui)[ \t]*$").unwrap()
+    });
+    let label_re = LABEL_RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:#{1,6}\s+|\*{1,2})?(?:final\s+|refined\s+|updated\s+|revised\s+|image\s+|comfy(?:ui)?\s+|moss\s+|qwen\s+)?prompt(?:\s+card)?\s*[:*]*\s*$").unwrap()
+    });
+
+    let lines: Vec<&str> = markdown.lines().collect();
+    let n = lines.len();
+    let mut cards = Vec::new();
+    let mut i = 0usize;
+
+    while i < n {
+        let trimmed = lines[i].trim();
+        if fence_re.is_match(trimmed) {
+            i += 1;
+            let mut body = Vec::new();
+            while i < n && !lines[i].trim().starts_with("```") {
+                body.push(lines[i]);
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            let text = body.join("\n").trim().to_string();
+            if !text.is_empty() {
+                cards.push(text);
+            }
+            continue;
+        }
+
+        if label_re.is_match(trimmed) {
+            let mut j = i + 1;
+            while j < n && lines[j].trim().is_empty() {
+                j += 1;
+            }
+            if j < n {
+                let nxt = lines[j].trim();
+                if nxt.starts_with('>') {
+                    let mut bq = Vec::new();
+                    while j < n {
+                        let s = lines[j].trim();
+                        if let Some(rest) = s.strip_prefix('>') {
+                            bq.push(rest.trim_start());
+                            j += 1;
+                        } else if s.is_empty()
+                            && j + 1 < n
+                            && lines[j + 1].trim().starts_with('>')
+                        {
+                            bq.push("");
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let text = bq.join("\n").trim().to_string();
+                    if !text.is_empty() && !text.starts_with("[!") {
+                        cards.push(text);
+                    }
+                    i = j;
+                    continue;
+                }
+                if nxt.starts_with("```") {
+                    let lang = nxt.trim_start_matches('`').trim().to_lowercase();
+                    if lang.is_empty()
+                        || matches!(
+                            lang.as_str(),
+                            "prompt" | "image" | "comfy" | "comfyui" | "text" | "txt" | "md"
+                        )
+                    {
+                        j += 1;
+                        let mut body = Vec::new();
+                        while j < n && !lines[j].trim().starts_with("```") {
+                            body.push(lines[j]);
+                            j += 1;
+                        }
+                        if j < n {
+                            j += 1;
+                        }
+                        let text = body.join("\n").trim().to_string();
+                        if !text.is_empty() {
+                            cards.push(text);
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    cards
+}
+
+pub fn extract_latest_prompt_card(turns: &[TurnRecord]) -> Option<String> {
+    for turn in turns.iter().rev() {
+        if turn.role != "assistant" {
+            continue;
+        }
+        let cards = extract_prompt_cards(&turn.content);
+        if let Some(last) = cards.into_iter().last() {
+            return Some(last);
+        }
+    }
+    None
+}
+
+pub fn build_draw_system_prompt() -> &'static str {
+    "You are crafting a single ready-to-render image generation prompt for the user's private local ComfyUI server. \
+     Write a concise, vivid, natural-language image prompt inside a single fenced ```prompt code block. \
+     Do not include camera jargon spam or negative-prompt boilerplate unless explicitly asked. \
+     Jinrai will automatically render the ```prompt block in ComfyUI right after your reply."
+}
+
+pub fn build_prompt_draft_system_prompt() -> &'static str {
+    "Draft-only mode (ComfyUI rendering is locked OFF for this turn). \
+     Craft or refine the user's image generation prompt and present the final ready-to-render caption inside a single fenced ```prompt code block."
+}
+
+pub fn format_rendered_images_markdown(images: &[RenderedImage], prompt: &str) -> String {
+    let mut out = String::new();
+    for (idx, img) in images.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let abs = img.path.to_string_lossy();
+        let file_uri = format!("file://{abs}");
+        out.push_str(&format!("[![{}]({})]({})\n", img.filename, file_uri, file_uri));
+
+        let mut meta = vec![img.workflow.clone()];
+        if img.width > 0 && img.height > 0 {
+            meta.push(format!("{}×{}", img.width, img.height));
+        }
+        if let Some(ref ar) = img.aspect_ratio {
+            meta.push(ar.clone());
+        }
+        meta.push(format!("seed {}", img.seed));
+        meta.push(format!("{:.1}s", img.elapsed_secs));
+        out.push_str(&format!("*{}*\n", meta.join(" • ")));
+    }
+    let trimmed = prompt.trim();
+    if !trimmed.is_empty() {
+        out.push_str("\n```prompt\n");
+        out.push_str(trimmed);
+        out.push_str("\n```\n");
+    }
+    out
+}
+
+fn extract_comfy_combo_options(spec: Option<&Value>) -> Vec<String> {
+    let Some(arr) = spec.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(first) = arr.first() else {
+        return Vec::new();
+    };
+    if let Some(opts) = first.as_array() {
+        return opts
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some(v.to_string()))
+            })
+            .collect();
+    }
+    if first.as_str() == Some("COMBO")
+        && let Some(opts) = arr
+            .get(1)
+            .and_then(Value::as_object)
+            .and_then(|m| m.get("options"))
+            .and_then(Value::as_array)
+    {
+        return opts
+            .iter()
+            .filter_map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| Some(v.to_string()))
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+pub fn format_comfy_error_payload(raw_body: &str) -> String {
+    let Ok(val) = serde_json::from_str::<Value>(raw_body) else {
+        return raw_body.trim().chars().take(180).collect();
+    };
+    let Some(obj) = val.as_object() else {
+        return raw_body.trim().chars().take(180).collect();
+    };
+    let mut parts = Vec::new();
+    if let Some(node_errs) = obj.get("node_errors").and_then(Value::as_object) {
+        for (nid, nval) in node_errs {
+            let Some(nobj) = nval.as_object() else {
+                continue;
+            };
+            let ct = nobj
+                .get("class_type")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("node {nid}"));
+            if let Some(errs) = nobj.get("errors").and_then(Value::as_array) {
+                for e in errs {
+                    let msg = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let det = e
+                        .get("details")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if det.is_empty() {
+                        parts.push(format!("{ct}: {msg}"));
+                    } else {
+                        parts.push(format!("{ct}: {msg} ({det})"));
+                    }
+                }
+            }
+        }
+    }
+    if !parts.is_empty() {
+        return parts.join("; ").chars().take(240).collect();
+    }
+    if let Some(err) = obj.get("error").and_then(Value::as_object) {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let det = err
+            .get("details")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let combined = if det.is_empty() {
+            msg.to_string()
+        } else {
+            format!("{msg}: {det}")
+        };
+        return combined.chars().take(240).collect();
+    }
+    raw_body.trim().chars().take(200).collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct ComfyClient {
+    base_url: String,
+    http: reqwest::Client,
+}
+
+impl ComfyClient {
+    pub fn new(base_url: impl Into<String>) -> Result<Self> {
+        let base = base_url.into().trim().trim_end_matches('/').to_string();
+        if !base.starts_with("http://") && !base.starts_with("https://") {
+            return Err(anyhow!("ComfyUI URL must start with http:// or https://"));
+        }
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .context("failed to build ComfyUI HTTP client")?;
+        Ok(Self {
+            base_url: base,
+            http,
+        })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub async fn fetch_server_info(&self) -> Result<ComfyServerInfo> {
+        let stats_url = format!("{}/system_stats", self.base_url);
+        let stats: Value = self
+            .http
+            .get(&stats_url)
+            .header("Accept", "application/json")
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .with_context(|| format!("failed to reach ComfyUI at {}", self.base_url))?
+            .error_for_status()
+            .context("ComfyUI /system_stats returned HTTP error")?
+            .json()
+            .await
+            .context("failed to parse ComfyUI /system_stats JSON")?;
+
+        let mut gpu_summary = "Connected".to_string();
+        if let Some(d0) = stats
+            .get("devices")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_object)
+        {
+            let raw_name = d0
+                .get("name")
+                .or_else(|| d0.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("GPU");
+            let dname = raw_name.split(':').next().unwrap_or(raw_name).trim();
+            let vtot = d0.get("vram_total").and_then(Value::as_u64).unwrap_or(0);
+            let vfree = d0.get("vram_free").and_then(Value::as_u64).unwrap_or(0);
+            if vtot > 0 {
+                let gib = 1024.0 * 1024.0 * 1024.0;
+                gpu_summary = format!(
+                    "{dname} ({:.1}/{:.1} GiB free)",
+                    vfree as f64 / gib,
+                    vtot as f64 / gib
+                );
+            } else {
+                gpu_summary = dname.to_string();
+            }
+        }
+
+        let mut out = ComfyServerInfo {
+            gpu_summary,
+            ..Default::default()
+        };
+
+        // Optional live ResolutionSelector aspect ratios
+        if let Ok(resp) = self
+            .http
+            .get(format!("{}/object_info/ResolutionSelector", self.base_url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            && let Ok(oinfo) = resp.json::<Value>().await
+        {
+            let spec = oinfo
+                .get("ResolutionSelector")
+                .and_then(|v| v.get("input"))
+                .and_then(|v| v.get("required"))
+                .and_then(|v| v.get("aspect_ratio"));
+            let opts = extract_comfy_combo_options(spec);
+            if !opts.is_empty() {
+                out.aspect_ratios = opts;
+            }
+        }
+
+        // Optional live KSampler samplers & schedulers
+        if let Ok(resp) = self
+            .http
+            .get(format!("{}/object_info/KSampler", self.base_url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            && let Ok(kinfo) = resp.json::<Value>().await
+        {
+            let req = kinfo
+                .get("KSampler")
+                .and_then(|v| v.get("input"))
+                .and_then(|v| v.get("required"));
+            let s_opts = extract_comfy_combo_options(req.and_then(|r| r.get("sampler_name")));
+            if !s_opts.is_empty() {
+                out.samplers = s_opts;
+            }
+            let sc_opts = extract_comfy_combo_options(req.and_then(|r| r.get("scheduler")));
+            if !sc_opts.is_empty() {
+                out.schedulers = sc_opts;
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub async fn interrupt(&self) {
+        let _ = self
+            .http
+            .post(format!("{}/interrupt", self.base_url))
+            .json(&serde_json::json!({}))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
+    }
+
+    pub async fn run_single_workflow<F>(
+        &self,
+        patched_workflow: &Value,
+        workflow_label: &str,
+        cancel: &AtomicBool,
+        mut on_status: F,
+    ) -> Result<(Vec<u8>, String, f32)>
+    where
+        F: FnMut(String),
+    {
+        let client_id = format!("jinrai-{}", std::process::id());
+        let payload = serde_json::json!({
+            "prompt": patched_workflow,
+            "client_id": client_id,
+        });
+
+        let resp = self
+            .http
+            .post(format!("{}/prompt", self.base_url))
+            .json(&payload)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .with_context(|| format!("failed to POST /prompt to {}", self.base_url))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            let reason = format_comfy_error_payload(&body_text);
+            return Err(anyhow!(
+                "ComfyUI rejected workflow (HTTP {}): {}",
+                status.as_u16(),
+                reason
+            ));
+        }
+
+        let res: Value = serde_json::from_str(&body_text)
+            .context("failed to parse ComfyUI /prompt response JSON")?;
+        if res.get("error").is_some()
+            || res
+                .get("node_errors")
+                .and_then(Value::as_object)
+                .map(|m| !m.is_empty())
+                .unwrap_or(false)
+        {
+            return Err(anyhow!(
+                "ComfyUI workflow error: {}",
+                format_comfy_error_payload(&body_text)
+            ));
+        }
+
+        let prompt_id = res
+            .get("prompt_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("ComfyUI did not return a prompt_id"))?
+            .to_string();
+
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(600);
+        let mut last_emit = Instant::now() - Duration::from_secs(2);
+        let mut history_entry: Option<Value> = None;
+
+        while Instant::now() < deadline {
+            if cancel.load(Ordering::SeqCst) {
+                self.interrupt().await;
+                return Err(anyhow!("ComfyUI generation cancelled"));
+            }
+
+            if let Ok(h_resp) = self
+                .http
+                .get(format!("{}/history/{}", self.base_url, prompt_id))
+                .header("Accept", "application/json")
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await
+                && let Ok(h_json) = h_resp.json::<Value>().await
+                && let Some(entry) = h_json.get(&prompt_id)
+                && entry.is_object()
+            {
+                let st_obj = entry.get("status").and_then(Value::as_object);
+                if st_obj
+                    .and_then(|s| s.get("status_str"))
+                    .and_then(Value::as_str)
+                    == Some("error")
+                {
+                    let msgs = st_obj
+                        .and_then(|s| s.get("messages"))
+                        .map(|m| m.to_string())
+                        .unwrap_or_default();
+                    let short: String = msgs.chars().take(180).collect();
+                    return Err(anyhow!("ComfyUI execution failed: {short}"));
+                }
+                let has_outputs = entry
+                    .get("outputs")
+                    .and_then(Value::as_object)
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false);
+                let completed = st_obj
+                    .and_then(|s| s.get("completed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if has_outputs || completed {
+                    history_entry = Some(entry.clone());
+                    break;
+                }
+            }
+
+            if last_emit.elapsed() >= Duration::from_secs(1) {
+                last_emit = Instant::now();
+                let mut state_txt = "rendering";
+                if let Ok(q_resp) = self
+                    .http
+                    .get(format!("{}/queue", self.base_url))
+                    .timeout(Duration::from_secs(4))
+                    .send()
+                    .await
+                    && let Ok(q_json) = q_resp.json::<Value>().await
+                    && let Some(pending) = q_json.get("queue_pending").and_then(Value::as_array)
+                {
+                    let is_pending = pending.iter().any(|item| {
+                        item.as_array()
+                            .and_then(|a| a.get(1))
+                            .and_then(Value::as_str)
+                            == Some(prompt_id.as_str())
+                    });
+                    if is_pending {
+                        state_txt = "queued";
+                    }
+                }
+                on_status(format!(
+                    "ComfyUI ({workflow_label}): {state_txt}… ({}s)",
+                    started.elapsed().as_secs()
+                ));
+            }
+
+            tokio::time::sleep(Duration::from_millis(550)).await;
+        }
+
+        let entry = history_entry
+            .ok_or_else(|| anyhow!("Timed out waiting for ComfyUI to finish rendering"))?;
+
+        let chosen = pick_output_image(&entry)
+            .ok_or_else(|| anyhow!("ComfyUI finished but produced no output images"))?;
+
+        let mut view_url = reqwest::Url::parse(&format!("{}/view", self.base_url))
+            .context("invalid ComfyUI /view URL")?;
+        view_url
+            .query_pairs_mut()
+            .append_pair("filename", &chosen.filename)
+            .append_pair("subfolder", &chosen.subfolder)
+            .append_pair("type", &chosen.img_type);
+
+        let img_bytes = self
+            .http
+            .get(view_url)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .context("failed to download rendered image from ComfyUI /view")?
+            .error_for_status()
+            .context("ComfyUI /view returned HTTP error")?
+            .bytes()
+            .await
+            .context("failed to read rendered image bytes")?;
+
+        Ok((
+            img_bytes.to_vec(),
+            chosen.filename,
+            started.elapsed().as_secs_f32(),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_batch<F>(
+        &self,
+        workflow_path: &Path,
+        workflow_label: &str,
+        base_opts: &ComfyPatchOptions,
+        batch_count: u8,
+        output_root: &Path,
+        session_name: &str,
+        thumb_px: u32,
+        cancel: &AtomicBool,
+        mut on_status: F,
+    ) -> Result<Vec<RenderedImage>>
+    where
+        F: FnMut(String),
+    {
+        let raw_wf = std::fs::read_to_string(workflow_path)
+            .with_context(|| format!("failed to read workflow {}", workflow_path.display()))?;
+        let workflow_json: Value = serde_json::from_str(&raw_wf)
+            .with_context(|| format!("invalid workflow JSON in {}", workflow_path.display()))?;
+
+        let count = batch_count.clamp(1, 4);
+        let safe_session = sanitize_session_folder(session_name);
+        let session_dir = output_root.join(&safe_session);
+        std::fs::create_dir_all(&session_dir)
+            .with_context(|| format!("failed to create output dir {}", session_dir.display()))?;
+        let thumbs_dir = default_thumbs_cache_dir()?;
+        let clamped_thumb = thumb_px.clamp(MIN_COMFY_THUMB_PX, MAX_COMFY_THUMB_PX);
+
+        let mut results = Vec::new();
+        for idx in 0..count {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut item_opts = base_opts.clone();
+            // Keep explicit seed only on first image if user specified one; randomize subsequent items
+            if idx > 0 {
+                item_opts.seed = None;
+            }
+            // Sequential CacheCleaner optimization: keep models hot in VRAM for items 1..N-1, flush on final item N
+            item_opts.clean_cache = Some(idx + 1 == count);
+
+            let (patched, meta) = patch_workflow_json(&workflow_json, &item_opts)?;
+            let batch_tag = if count > 1 {
+                format!("{workflow_label} {}/{count}", idx + 1)
+            } else {
+                workflow_label.to_string()
+            };
+            on_status(format!("ComfyUI ({batch_tag}): submitting…"));
+
+            let (raw_bytes, _remote_name, elapsed_secs) = self
+                .run_single_workflow(&patched, &batch_tag, cancel, &mut on_status)
+                .await?;
+
+            let ts = Local::now().format("%Y%m%d_%H%M%S");
+            let safe_wf = sanitize_session_folder(workflow_label);
+            let local_filename = format!("{safe_wf}_{ts}_{:02}.png", idx + 1);
+            let local_path = session_dir.join(&local_filename);
+            std::fs::write(&local_path, &raw_bytes)
+                .with_context(|| format!("failed to save {}", local_path.display()))?;
+
+            let (width, height) = image::image_dimensions(&local_path).unwrap_or((0, 0));
+            let thumb_path = ensure_thumbnail(&local_path, &thumbs_dir, clamped_thumb)
+                .unwrap_or_else(|_| local_path.clone());
+
+            results.push(RenderedImage {
+                path: local_path,
+                thumb_path,
+                filename: local_filename,
+                width,
+                height,
+                elapsed_secs,
+                seed: meta.seed,
+                workflow: workflow_label.to_string(),
+                megapixels: meta.megapixels,
+                aspect_ratio: meta.aspect_ratio,
+            });
+        }
+
+        if results.is_empty() && cancel.load(Ordering::SeqCst) {
+            return Err(anyhow!("ComfyUI generation cancelled"));
+        }
+        Ok(results)
+    }
+}
+
+struct ComfyOutputImageRef {
+    filename: String,
+    subfolder: String,
+    img_type: String,
+}
+
+fn pick_output_image(history_entry: &Value) -> Option<ComfyOutputImageRef> {
+    let outputs: &Map<String, Value> = history_entry.get("outputs")?.as_object()?;
+    let mut fallback: Option<ComfyOutputImageRef> = None;
+    for nout in outputs.values() {
+        let Some(imgs) = nout.get("images").and_then(Value::as_array) else {
+            continue;
+        };
+        for im in imgs {
+            let Some(filename) = im.get("filename").and_then(Value::as_str) else {
+                continue;
+            };
+            let subfolder = im
+                .get("subfolder")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let img_type = im
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("output")
+                .to_string();
+            let item = ComfyOutputImageRef {
+                filename: filename.to_string(),
+                subfolder,
+                img_type: img_type.clone(),
+            };
+            if img_type == "output" {
+                return Some(item);
+            }
+            if fallback.is_none() {
+                fallback = Some(item);
+            }
+        }
+    }
+    fallback
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_moss_workflow() -> Value {
+        json!({
+            "9": {
+                "inputs": { "filename_prefix": "moss-turbo", "images": ["18:8", 0] },
+                "class_type": "SaveImage"
+            },
+            "29": {
+                "inputs": { "clean_cache": true, "image_pass": ["18:8", 0] },
+                "class_type": "CacheCleaner"
+            },
+            "30": {
+                "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 },
+                "class_type": "ResolutionSelector"
+            },
+            "174": {
+                "inputs": { "seed": 42 },
+                "class_type": "SeedNode"
+            },
+            "18:4": {
+                "inputs": { "text": "A tree", "clip": ["18:2", 0] },
+                "class_type": "CLIPTextEncode",
+                "_meta": { "title": "Positive Prompt" }
+            },
+            "18:5": {
+                "inputs": { "text": " ", "clip": ["18:2", 0] },
+                "class_type": "CLIPTextEncode",
+                "_meta": { "title": "Negative Prompt" }
+            },
+            "18:6": {
+                "inputs": { "width": ["30", 0], "height": ["30", 1], "batch_size": 1 },
+                "class_type": "EmptyFlux2LatentImage"
+            },
+            "18:7": {
+                "inputs": {
+                    "seed": ["174", 0],
+                    "steps": 4,
+                    "cfg": 1,
+                    "sampler_name": "euler",
+                    "scheduler": "simple",
+                    "positive": ["18:4", 0],
+                    "negative": ["18:5", 0],
+                    "latent_image": ["18:6", 0]
+                },
+                "class_type": "KSampler"
+            }
+        })
+    }
+
+    #[test]
+    fn inspects_and_patches_moss_workflow_with_cache_cleaner() {
+        let wf = sample_moss_workflow();
+        let info = inspect_comfy_workflow(&wf);
+        assert_eq!(info.sampler_id.as_deref(), Some("18:7"));
+        assert_eq!(info.positive_id.as_deref(), Some("18:4"));
+        assert_eq!(info.negative_id.as_deref(), Some("18:5"));
+        assert_eq!(info.seed_id.as_deref(), Some("174"));
+        assert_eq!(info.resolution_id.as_deref(), Some("30"));
+        assert_eq!(info.cache_cleaner_ids, vec!["29".to_string()]);
+        assert_eq!(info.defaults.steps, Some(4));
+
+        let opts = ComfyPatchOptions {
+            prompt: "Golden hour fox in snow".to_string(),
+            seed: Some(987654),
+            megapixels: Some(2.0),
+            aspect_ratio: Some("16:9".to_string()),
+            max_mp: 3.0,
+            clean_cache: Some(false),
+            ..Default::default()
+        };
+        let (patched, meta) = patch_workflow_json(&wf, &opts).unwrap();
+        assert_eq!(patched["18:4"]["inputs"]["text"], "Golden hour fox in snow");
+        assert_eq!(patched["174"]["inputs"]["seed"], 987654);
+        assert_eq!(patched["30"]["inputs"]["megapixels"], 2);
+        assert_eq!(patched["30"]["inputs"]["aspect_ratio"], "16:9 (Widescreen)");
+        assert_eq!(patched["29"]["inputs"]["clean_cache"], false);
+        assert_eq!(meta.seed, 987654);
+        assert_eq!(meta.aspect_ratio.as_deref(), Some("16:9 (Widescreen)"));
+        assert_eq!(meta.clean_cache, Some(false));
+    }
+
+    #[test]
+    fn snaps_arbitrary_aspect_ratios_to_closest_valid_choice() {
+        let valid: Vec<String> = COMFY_DEFAULT_ASPECT_RATIOS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(
+            resolve_aspect_ratio_choice("portrait", &valid, None),
+            "3:4 (Portrait Standard)"
+        );
+        assert_eq!(
+            resolve_aspect_ratio_choice("4:5", &valid, None),
+            "3:4 (Portrait Standard)"
+        );
+        assert_eq!(
+            resolve_aspect_ratio_choice("16:10", &valid, None),
+            "3:2 (Photo)"
+        );
+        assert_eq!(
+            resolve_aspect_ratio_choice("17:9", &valid, None),
+            "16:9 (Widescreen)"
+        );
+    }
+
+    #[test]
+    fn parses_render_overrides_and_workflow_slug() {
+        let workflows = vec![
+            ComfyWorkflowSummary {
+                stem: "moss-turbo".into(),
+                file_name: "moss-turbo.json".into(),
+                path: PathBuf::from("/tmp/moss-turbo.json"),
+                info: WorkflowInfo::default(),
+            },
+            ComfyWorkflowSummary {
+                stem: "moss-quality".into(),
+                file_name: "moss-quality.json".into(),
+                path: PathBuf::from("/tmp/moss-quality.json"),
+                info: WorkflowInfo::default(),
+            },
+        ];
+        let parsed = parse_render_overrides("2mp 16:9 x3 moss-quality seed=777 softer lighting", &workflows);
+        assert_eq!(parsed.megapixels, Some(2.0));
+        assert_eq!(parsed.aspect_ratio.as_deref(), Some("16:9"));
+        assert_eq!(parsed.batch_count, Some(3));
+        assert_eq!(parsed.seed, Some(777));
+        assert_eq!(parsed.workflow.as_deref(), Some("moss-quality"));
+        assert_eq!(parsed.leftover_text, "softer lighting");
+    }
+
+    #[test]
+    fn extracts_latest_prompt_card_from_turns() {
+        let turns = vec![
+            TurnRecord {
+                id: "1".into(),
+                session_id: "s".into(),
+                seq: 1,
+                role: "assistant".into(),
+                content: "Here you go:\n```prompt\nFirst fox\n```".into(),
+                thinking: String::new(),
+                model: "m".into(),
+                created_at: String::new(),
+            },
+            TurnRecord {
+                id: "2".into(),
+                session_id: "s".into(),
+                seq: 2,
+                role: "assistant".into(),
+                content: "Refined version:\n```image\nNeon rainy Kyoto alley at midnight\n```".into(),
+                thinking: String::new(),
+                model: "m".into(),
+                created_at: String::new(),
+            },
+        ];
+        assert_eq!(
+            extract_latest_prompt_card(&turns).as_deref(),
+            Some("Neon rainy Kyoto alley at midnight")
+        );
+    }
+}

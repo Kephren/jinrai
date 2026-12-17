@@ -1,5 +1,7 @@
+pub mod comfy;
 pub mod config;
 pub mod ollama;
+pub mod online;
 pub mod prompt_engine;
 pub mod spell;
 pub mod storage;
@@ -7,6 +9,17 @@ pub mod thumbs;
 pub mod vim;
 pub mod workspace;
 
+pub use comfy::{
+    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
+    ComfyPatchOptions, ComfyServerInfo, ComfyWorkflowSummary, DEFAULT_COMFY_MAX_MP,
+    DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, PatchedWorkflowMeta, RenderOverrides,
+    RenderedImage, WorkflowDefaults, WorkflowInfo, build_draw_system_prompt,
+    build_prompt_draft_system_prompt, compute_dims_from_mp_and_ar, default_comfy_workflows_dir,
+    expand_tilde_path, extract_latest_prompt_card, extract_prompt_cards,
+    format_comfy_error_payload, format_rendered_images_markdown, inspect_comfy_workflow,
+    list_comfy_workflows, parse_render_overrides, patch_workflow_json,
+    resolve_aspect_ratio_choice, resolve_comfy_workflow,
+};
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb,
@@ -15,6 +28,13 @@ pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
     build_compaction_messages,
 };
+pub use online::{
+    OnlineClient, WEB_FETCH_MAX_CHARS, WebSearchResult, WikimediaPhoto, build_search_query,
+    clean_wikimedia_title, extract_readable_html_text, format_web_search_context_for_llm,
+    format_wikimedia_photos_markdown, html_unescape, is_non_public_ip, normalize_ddg_link,
+    parse_commons_imageinfo_json, parse_ddg_lite_html, parse_wikipedia_pageimages_json,
+    validate_public_http_url, wikimedia_basename_key,
+};
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,
     compute_ghost_suggestion, extract_session_vocab, filter_slash_commands,
@@ -22,11 +42,11 @@ pub use prompt_engine::{
     search_prompt_history, suggest_completions,
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
-pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
 };
+pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
     DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
     build_workspace_system_prompt, create_empty_workspace_file, create_workspace_folder,
