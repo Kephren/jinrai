@@ -125,6 +125,70 @@ gpui_kit::actions!(
 );
 
 const AUTO_SYMBOL: &str = "✦";
+const DEFAULT_OLLAMA_CTX: u32 = 4096;
+const DEFAULT_OLLAMA_TEMP: &str = "0.8";
+const DEFAULT_OLLAMA_REP: &str = "1.1";
+
+fn is_auto_dropdown_label(s: &str) -> bool {
+    let t = s.trim();
+    t.is_empty() || t == AUTO_SYMBOL || t.ends_with(AUTO_SYMBOL) || t.eq_ignore_ascii_case("auto")
+}
+
+fn format_default_with_star(val: &str) -> SharedString {
+    SharedString::from(format!("{val} {AUTO_SYMBOL}"))
+}
+
+fn format_float_clean(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let trimmed = s.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn comfy_default_mp_label(wf: Option<&ComfyWorkflowSummary>) -> SharedString {
+    match wf.and_then(|w| w.info.defaults.megapixels) {
+        Some(mp) => format_default_with_star(&format_float_clean(mp)),
+        None => format_default_with_star("1.0"),
+    }
+}
+
+fn comfy_default_ar_label(wf: Option<&ComfyWorkflowSummary>) -> SharedString {
+    match wf.and_then(|w| w.info.defaults.aspect_ratio.as_deref()) {
+        Some(ar) if !ar.trim().is_empty() => format_default_with_star(ar.trim()),
+        _ => format_default_with_star("1:1 (Square)"),
+    }
+}
+
+fn comfy_default_steps_label(wf: Option<&ComfyWorkflowSummary>) -> SharedString {
+    match wf.and_then(|w| w.info.defaults.steps) {
+        Some(steps) => format_default_with_star(&steps.to_string()),
+        None => SharedString::from(AUTO_SYMBOL),
+    }
+}
+
+fn comfy_default_cfg_label(wf: Option<&ComfyWorkflowSummary>) -> SharedString {
+    match wf.and_then(|w| w.info.defaults.cfg) {
+        Some(cfg) => format_default_with_star(&format_float_clean(cfg)),
+        None => SharedString::from(AUTO_SYMBOL),
+    }
+}
+
+fn comfy_default_str_label(val: Option<&str>) -> SharedString {
+    match val.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => format_default_with_star(v),
+        None => SharedString::from(AUTO_SYMBOL),
+    }
+}
+
+const COMFY_MP_PRESETS: &[&str] = &[
+    "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "2.5", "3.0", "4.0",
+];
+const COMFY_STEPS_PRESETS: &[&str] = &["4", "6", "8", "12", "16", "20", "25", "30", "40"];
+const COMFY_CFG_PRESETS: &[&str] = &["1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0", "7.0"];
+
 const CTX_PRESETS: &[Option<u32>] = &[
     None,
     Some(2048),
@@ -158,16 +222,16 @@ const REP_PRESETS: &[Option<f32>] = &[
     Some(1.25),
 ];
 
-fn ctx_to_label(val: Option<u32>) -> SharedString {
+fn ctx_to_label(val: Option<u32>, default_ctx: Option<u32>) -> SharedString {
     match val {
-        None => SharedString::from(AUTO_SYMBOL),
+        None => format_default_with_star(&default_ctx.unwrap_or(DEFAULT_OLLAMA_CTX).to_string()),
         Some(c) => SharedString::from(c.to_string()),
     }
 }
 
 fn parse_ctx_label(s: &str) -> Option<u32> {
     let t = s.trim();
-    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+    if is_auto_dropdown_label(t) {
         None
     } else {
         t.parse::<u32>().ok().filter(|&n| n >= 256)
@@ -176,14 +240,14 @@ fn parse_ctx_label(s: &str) -> Option<u32> {
 
 fn temp_to_label(val: Option<f32>) -> SharedString {
     match val {
-        None => SharedString::from(AUTO_SYMBOL),
+        None => format_default_with_star(DEFAULT_OLLAMA_TEMP),
         Some(t) => SharedString::from(format!("{t:.1}")),
     }
 }
 
 fn parse_temp_label(s: &str) -> Option<f32> {
     let t = s.trim();
-    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+    if is_auto_dropdown_label(t) {
         None
     } else {
         t.parse::<f32>().ok().map(|v| v.clamp(0.0, 2.0))
@@ -192,23 +256,14 @@ fn parse_temp_label(s: &str) -> Option<f32> {
 
 fn rep_to_label(val: Option<f32>) -> SharedString {
     match val {
-        None => SharedString::from(AUTO_SYMBOL),
-        Some(r) => {
-            // Trim trailing zero so 1.0 -> "1.0", 1.1 -> "1.1", 1.15 -> "1.15"
-            let s = format!("{r:.2}");
-            let trimmed = s.trim_end_matches('0');
-            if trimmed.ends_with('.') {
-                SharedString::from(format!("{trimmed}0"))
-            } else {
-                SharedString::from(trimmed.to_string())
-            }
-        }
+        None => format_default_with_star(DEFAULT_OLLAMA_REP),
+        Some(r) => SharedString::from(format_float_clean(f64::from(r))),
     }
 }
 
 fn parse_rep_label(s: &str) -> Option<f32> {
     let t = s.trim();
-    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+    if is_auto_dropdown_label(t) {
         None
     } else {
         t.parse::<f32>().ok().map(|v| v.clamp(0.5, 2.0))
@@ -1073,34 +1128,30 @@ impl JinraiApp {
                 .placeholder("3.0")
                 .default_value(init_max_mp)
         });
-        let mp_items: Vec<SharedString> = [
-            AUTO_SYMBOL,
-            "0.5",
-            "0.75",
-            "1.0",
-            "1.25",
-            "1.5",
-            "2.0",
-            "2.5",
-            "3.0",
-            "4.0",
-        ]
-        .iter()
-        .map(|s| SharedString::from(*s))
-        .collect();
+        let init_wf_summary = resolve_comfy_workflow(
+            &comfy_workflows,
+            comfy_active_workflow.as_deref().unwrap_or(""),
+        );
+        let mut mp_items: Vec<SharedString> =
+            vec![comfy_default_mp_label(init_wf_summary.as_ref())];
+        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| SharedString::from(*s)));
         let mp_idx = config
             .comfyui
             .megapixels
             .and_then(|v| {
                 mp_items
                     .iter()
-                    .position(|s| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .map(|(i, _)| i)
             })
             .unwrap_or(0);
         let comfy_mp_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(mp_items), Some(IndexPath::new(mp_idx)), window, cx)
         });
-        let mut ar_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        let mut ar_items: Vec<SharedString> =
+            vec![comfy_default_ar_label(init_wf_summary.as_ref())];
         ar_items.extend(
             COMFY_DEFAULT_ASPECT_RATIOS
                 .iter()
@@ -1110,7 +1161,7 @@ impl JinraiApp {
             .comfyui
             .aspect_ratio
             .as_deref()
-            .and_then(|cur| ar_items.iter().position(|s| s.as_ref() == cur))
+            .and_then(|cur| ar_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
             .unwrap_or(0);
         let comfy_ar_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(ar_items), Some(IndexPath::new(ar_idx)), window, cx)
@@ -1145,25 +1196,20 @@ impl JinraiApp {
                 cx,
             )
         });
-        let steps_items: Vec<SharedString> = [
-            AUTO_SYMBOL,
-            "4",
-            "6",
-            "8",
-            "12",
-            "16",
-            "20",
-            "25",
-            "30",
-            "40",
-        ]
-        .iter()
-        .map(|s| SharedString::from(*s))
-        .collect();
+        let mut steps_items: Vec<SharedString> =
+            vec![comfy_default_steps_label(init_wf_summary.as_ref())];
+        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| SharedString::from(*s)));
         let steps_idx = config
             .comfyui
             .steps
-            .and_then(|v| steps_items.iter().position(|s| s.parse::<u32>().ok() == Some(v)))
+            .and_then(|v| {
+                steps_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<u32>().ok() == Some(v))
+                    .map(|(i, _)| i)
+            })
             .unwrap_or(0);
         let comfy_steps_select = cx.new(|cx| {
             SelectState::new(
@@ -1173,27 +1219,19 @@ impl JinraiApp {
                 cx,
             )
         });
-        let cfg_items: Vec<SharedString> = [
-            AUTO_SYMBOL,
-            "1.0",
-            "1.5",
-            "2.0",
-            "2.5",
-            "3.0",
-            "4.0",
-            "5.0",
-            "7.0",
-        ]
-        .iter()
-        .map(|s| SharedString::from(*s))
-        .collect();
+        let mut cfg_items: Vec<SharedString> =
+            vec![comfy_default_cfg_label(init_wf_summary.as_ref())];
+        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| SharedString::from(*s)));
         let cfg_idx = config
             .comfyui
             .cfg
             .and_then(|v| {
                 cfg_items
                     .iter()
-                    .position(|s| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .map(|(i, _)| i)
             })
             .unwrap_or(0);
         let comfy_cfg_select = cx.new(|cx| {
@@ -1204,13 +1242,17 @@ impl JinraiApp {
                 cx,
             )
         });
-        let mut sampler_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        let mut sampler_items: Vec<SharedString> = vec![comfy_default_str_label(
+            init_wf_summary
+                .as_ref()
+                .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+        )];
         sampler_items.extend(COMFY_DEFAULT_SAMPLERS.iter().map(|s| SharedString::from(*s)));
         let sampler_idx = config
             .comfyui
             .sampler_name
             .as_deref()
-            .and_then(|cur| sampler_items.iter().position(|s| s.as_ref() == cur))
+            .and_then(|cur| sampler_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
             .unwrap_or(0);
         let comfy_sampler_select = cx.new(|cx| {
             SelectState::new(
@@ -1221,7 +1263,11 @@ impl JinraiApp {
             )
             .searchable(true)
         });
-        let mut sched_items: Vec<SharedString> = vec![SharedString::from(AUTO_SYMBOL)];
+        let mut sched_items: Vec<SharedString> = vec![comfy_default_str_label(
+            init_wf_summary
+                .as_ref()
+                .and_then(|w| w.info.defaults.scheduler.as_deref()),
+        )];
         sched_items.extend(
             COMFY_DEFAULT_SCHEDULERS
                 .iter()
@@ -1231,7 +1277,7 @@ impl JinraiApp {
             .comfyui
             .scheduler
             .as_deref()
-            .and_then(|cur| sched_items.iter().position(|s| s.as_ref() == cur))
+            .and_then(|cur| sched_items.iter().enumerate().skip(1).find(|(_, s)| s.as_ref() == cur).map(|(i, _)| i))
             .unwrap_or(0);
         let comfy_scheduler_select = cx.new(|cx| {
             SelectState::new(
@@ -1315,7 +1361,10 @@ impl JinraiApp {
             SelectState::new(SearchableVec::new(session_items), session_idx, window, cx)
                 .searchable(true)
         });
-        let ctx_items: Vec<SharedString> = CTX_PRESETS.iter().map(|&v| ctx_to_label(v)).collect();
+        let ctx_items: Vec<SharedString> = CTX_PRESETS
+            .iter()
+            .map(|&v| ctx_to_label(v, None))
+            .collect();
         let ctx_idx = CTX_PRESETS
             .iter()
             .position(|&p| p == active.ctx_override)
@@ -1487,7 +1536,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.megapixels = if s == AUTO_SYMBOL {
+                    this.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
@@ -1502,7 +1551,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.aspect_ratio = if s.is_empty() || s == AUTO_SYMBOL {
+                    this.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         Some(s.to_string())
@@ -1542,7 +1591,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.steps = if s == AUTO_SYMBOL {
+                    this.config.comfyui.steps = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         s.parse::<u32>().ok()
@@ -1557,7 +1606,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.cfg = if s == AUTO_SYMBOL {
+                    this.config.comfyui.cfg = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         s.parse::<f32>().ok()
@@ -1572,7 +1621,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.sampler_name = if s.is_empty() || s == AUTO_SYMBOL {
+                    this.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         Some(s.to_string())
@@ -1587,7 +1636,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim();
-                    this.config.comfyui.scheduler = if s.is_empty() || s == AUTO_SYMBOL {
+                    this.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
                         None
                     } else {
                         Some(s.to_string())
@@ -2087,11 +2136,20 @@ impl JinraiApp {
             self.model_select_dirty = false;
         }
         if self.param_selects_dirty {
-            let ctx_lbl = ctx_to_label(self.ctx_override);
+            let ctx_items: Vec<SharedString> = CTX_PRESETS
+                .iter()
+                .map(|&v| ctx_to_label(v, self.running_model_ctx))
+                .collect();
+            let ctx_idx = CTX_PRESETS
+                .iter()
+                .position(|&p| p == self.ctx_override)
+                .unwrap_or(0);
             let temp_lbl = temp_to_label(self.temp_override);
             let rep_lbl = rep_to_label(self.repeat_penalty);
-            self.ctx_select
-                .update(cx, |sel, cx| sel.set_selected_value(&ctx_lbl, window, cx));
+            self.ctx_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(ctx_items), window, cx);
+                sel.set_selected_index(Some(IndexPath::new(ctx_idx)), window, cx);
+            });
             self.temp_select
                 .update(cx, |sel, cx| sel.set_selected_value(&temp_lbl, window, cx));
             self.rep_select
@@ -2126,6 +2184,7 @@ impl JinraiApp {
                     sel.set_selected_value(a, window, cx);
                 }
             });
+            self.sync_comfy_param_selects(window, cx);
             self.comfy_wf_select_dirty = false;
         }
         if self.session_select_dirty {
@@ -2241,7 +2300,10 @@ impl JinraiApp {
                         let vram_gb = (m.size_vram_bytes as f64) / 1_073_741_824.0;
                         let total_gb = (m.size_bytes as f64) / 1_073_741_824.0;
                         app.gpu_pct = Some(pct);
-                        app.running_model_ctx = m.context_length;
+                        if app.running_model_ctx != m.context_length {
+                            app.running_model_ctx = m.context_length;
+                            app.param_selects_dirty = true;
+                        }
                         app.gpu_badge = SharedString::from(format!("GPU {pct}%"));
                         let ctx_part = m
                             .context_length
@@ -2254,7 +2316,10 @@ impl JinraiApp {
                     }
                     _ => {
                         app.gpu_pct = None;
-                        app.running_model_ctx = None;
+                        if app.running_model_ctx.is_some() {
+                            app.running_model_ctx = None;
+                            app.param_selects_dirty = true;
+                        }
                         app.gpu_badge = SharedString::from("GPU --");
                         app.gpu_tooltip = SharedString::from(
                             "No model loaded in Ollama — click to refresh (/api/ps)",
@@ -4745,7 +4810,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_mp_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.megapixels = if s == AUTO_SYMBOL {
+            self.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
                 None
             } else {
                 s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
@@ -4753,7 +4818,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_ar_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.aspect_ratio = if s.is_empty() || s == AUTO_SYMBOL {
+            self.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
                 None
             } else {
                 Some(s.to_string())
@@ -4771,7 +4836,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_steps_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.steps = if s == AUTO_SYMBOL {
+            self.config.comfyui.steps = if is_auto_dropdown_label(s) {
                 None
             } else {
                 s.parse::<u32>().ok()
@@ -4779,7 +4844,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_cfg_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.cfg = if s == AUTO_SYMBOL {
+            self.config.comfyui.cfg = if is_auto_dropdown_label(s) {
                 None
             } else {
                 s.parse::<f32>().ok()
@@ -4787,7 +4852,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_sampler_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.sampler_name = if s.is_empty() || s == AUTO_SYMBOL {
+            self.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
                 None
             } else {
                 Some(s.to_string())
@@ -4795,7 +4860,7 @@ impl JinraiApp {
         }
         if let Some(chosen) = self.comfy_scheduler_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
-            self.config.comfyui.scheduler = if s.is_empty() || s == AUTO_SYMBOL {
+            self.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
                 None
             } else {
                 Some(s.to_string())
@@ -4842,6 +4907,175 @@ impl JinraiApp {
         .detach();
     }
 
+    /// Rebuilds the 6 default-bearing ComfyUI dropdowns so index 0 shows `<workflow default> ✦`
+    /// (e.g. `1.0 ✦`, `4 ✦`, `euler ✦`, `1:1 (Square) ✦`) rather than a bare star.
+    fn sync_comfy_param_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wf = self.active_comfy_workflow_summary();
+
+        let mut mp_items: Vec<SharedString> = vec![comfy_default_mp_label(wf.as_ref())];
+        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let mp_idx = self
+            .config
+            .comfyui
+            .megapixels
+            .and_then(|v| {
+                mp_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_mp_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(mp_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(mp_idx)), window, cx);
+        });
+
+        let mut ar_items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
+        if !self.comfy_server_info.aspect_ratios.is_empty() {
+            ar_items.extend(
+                self.comfy_server_info
+                    .aspect_ratios
+                    .iter()
+                    .cloned()
+                    .map(SharedString::from),
+            );
+        } else {
+            ar_items.extend(
+                COMFY_DEFAULT_ASPECT_RATIOS
+                    .iter()
+                    .map(|s| SharedString::from(*s)),
+            );
+        }
+        let ar_idx = self
+            .config
+            .comfyui
+            .aspect_ratio
+            .as_deref()
+            .and_then(|cur| {
+                ar_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.as_ref() == cur)
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_ar_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(ar_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(ar_idx)), window, cx);
+        });
+
+        let mut steps_items: Vec<SharedString> = vec![comfy_default_steps_label(wf.as_ref())];
+        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let steps_idx = self
+            .config
+            .comfyui
+            .steps
+            .and_then(|v| {
+                steps_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<u32>().ok() == Some(v))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_steps_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(steps_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(steps_idx)), window, cx);
+        });
+
+        let mut cfg_items: Vec<SharedString> = vec![comfy_default_cfg_label(wf.as_ref())];
+        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let cfg_idx = self
+            .config
+            .comfyui
+            .cfg
+            .and_then(|v| {
+                cfg_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_cfg_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(cfg_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(cfg_idx)), window, cx);
+        });
+
+        let mut s_items: Vec<SharedString> = vec![comfy_default_str_label(
+            wf.as_ref()
+                .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+        )];
+        if !self.comfy_server_info.samplers.is_empty() {
+            s_items.extend(
+                self.comfy_server_info
+                    .samplers
+                    .iter()
+                    .cloned()
+                    .map(SharedString::from),
+            );
+        } else {
+            s_items.extend(COMFY_DEFAULT_SAMPLERS.iter().map(|s| SharedString::from(*s)));
+        }
+        let s_idx = self
+            .config
+            .comfyui
+            .sampler_name
+            .as_deref()
+            .and_then(|cur| {
+                s_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.as_ref() == cur)
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_sampler_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(s_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(s_idx)), window, cx);
+        });
+
+        let mut sc_items: Vec<SharedString> = vec![comfy_default_str_label(
+            wf.as_ref()
+                .and_then(|w| w.info.defaults.scheduler.as_deref()),
+        )];
+        if !self.comfy_server_info.schedulers.is_empty() {
+            sc_items.extend(
+                self.comfy_server_info
+                    .schedulers
+                    .iter()
+                    .cloned()
+                    .map(SharedString::from),
+            );
+        } else {
+            sc_items.extend(COMFY_DEFAULT_SCHEDULERS.iter().map(|s| SharedString::from(*s)));
+        }
+        let sc_idx = self
+            .config
+            .comfyui
+            .scheduler
+            .as_deref()
+            .and_then(|cur| {
+                sc_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.as_ref() == cur)
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        self.comfy_scheduler_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(sc_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(sc_idx)), window, cx);
+        });
+    }
+
     fn test_comfy_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.comfy_url_input.read(cx).value().trim().to_string();
         let target = if url.is_empty() {
@@ -4869,71 +5103,8 @@ impl JinraiApp {
                             "Connected • {}",
                             info.gpu_summary
                         ));
-                        // Refresh ComfyUI dropdowns with live options discovered from the server
-                        if !info.aspect_ratios.is_empty() {
-                            let mut ar_items: Vec<SharedString> =
-                                vec![SharedString::from(AUTO_SYMBOL)];
-                            ar_items.extend(
-                                info.aspect_ratios.iter().cloned().map(SharedString::from),
-                            );
-                            let selected_ar = app
-                                .config
-                                .comfyui
-                                .aspect_ratio
-                                .as_deref()
-                                .and_then(|v| ar_items.iter().position(|x| x.as_ref() == v))
-                                .unwrap_or(0);
-                            app.comfy_ar_select.update(cx, |sel, cx| {
-                                sel.set_items(SearchableVec::new(ar_items), window, cx);
-                                sel.set_selected_index(
-                                    Some(IndexPath::new(selected_ar)),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                        if !info.samplers.is_empty() {
-                            let mut s_items: Vec<SharedString> =
-                                vec![SharedString::from(AUTO_SYMBOL)];
-                            s_items.extend(info.samplers.iter().cloned().map(SharedString::from));
-                            let selected_s = app
-                                .config
-                                .comfyui
-                                .sampler_name
-                                .as_deref()
-                                .and_then(|v| s_items.iter().position(|x| x.as_ref() == v))
-                                .unwrap_or(0);
-                            app.comfy_sampler_select.update(cx, |sel, cx| {
-                                sel.set_items(SearchableVec::new(s_items), window, cx);
-                                sel.set_selected_index(
-                                    Some(IndexPath::new(selected_s)),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                        if !info.schedulers.is_empty() {
-                            let mut sc_items: Vec<SharedString> =
-                                vec![SharedString::from(AUTO_SYMBOL)];
-                            sc_items
-                                .extend(info.schedulers.iter().cloned().map(SharedString::from));
-                            let selected_sc = app
-                                .config
-                                .comfyui
-                                .scheduler
-                                .as_deref()
-                                .and_then(|v| sc_items.iter().position(|x| x.as_ref() == v))
-                                .unwrap_or(0);
-                            app.comfy_scheduler_select.update(cx, |sel, cx| {
-                                sel.set_items(SearchableVec::new(sc_items), window, cx);
-                                sel.set_selected_index(
-                                    Some(IndexPath::new(selected_sc)),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
                         app.comfy_server_info = info;
+                        app.sync_comfy_param_selects(window, cx);
                     }
                     Ok(Err(err)) => {
                         app.comfy_conn_status = SharedString::from(format!("Failed: {err}"));
@@ -10692,7 +10863,7 @@ mod tests {
             assert_eq!(saved_sess.temp_override, Some(0.0));
             assert_eq!(saved_sess.repeat_penalty, Some(1.0));
 
-            // Clicking the symbol buttons resets each dropdown to Auto (✦)
+            // Clicking the symbol buttons resets each dropdown to its starred default (`4096 ✦`, `0.8 ✦`, `1.1 ✦`)
             window.click("ctx-auto-btn", cx);
             window.click("temp-auto-btn", cx);
             window.click("rep-auto-btn", cx);
@@ -10707,7 +10878,25 @@ mod tests {
                     .read(cx)
                     .selected_value()
                     .map(|s| s.as_ref()),
-                Some(AUTO_SYMBOL)
+                Some("4096 ✦")
+            );
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .temp_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("0.8 ✦")
+            );
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .rep_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("1.1 ✦")
             );
 
             // 2. Ctrl+L undoable prompt clear
@@ -11334,14 +11523,50 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Open floating ComfyUI Settings modal via top-bar button, update URL/MP/batch via dropdowns, Save
+            // 1. Open floating ComfyUI Settings modal via top-bar button: defaults show `<value> ✦` (not bare `✦`)
             window.click("comfy-btn", cx);
             assert!(window.find("jinrai-comfy-panel").visible());
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .comfy_mp_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("1.0 ✦")
+            );
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .comfy_steps_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("4 ✦")
+            );
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .comfy_cfg_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("1.0 ✦")
+            );
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .comfy_sampler_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("euler ✦")
+            );
             app_entity.update(cx, |app, cx| {
                 app.comfy_url_input.update(cx, |inp, cx| {
                     inp.set_value("http://192.168.1.50:8188", window, cx);
                 });
-                // Select "1.0" MP (index 3 in ["✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
+                // Select explicit "1.0" MP (index 3 in ["1.0 ✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
                 app.comfy_mp_select.update(cx, |sel, cx| {
                     sel.set_selected_index(Some(IndexPath::new(3)), window, cx);
                 });
