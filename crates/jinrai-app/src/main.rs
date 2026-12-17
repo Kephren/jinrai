@@ -3450,11 +3450,38 @@ impl JinraiApp {
         checker.suggest(core, 5)
     }
 
+    fn can_arrow_navigate_history(&self, cx: &App) -> bool {
+        if self.editing_ws_file.is_some() || self.prompt_history.is_empty() {
+            return false;
+        }
+        let val = self.prompt_input.read(cx).value();
+        if val.is_empty() {
+            return true;
+        }
+        if let Some(cur) = self.history_cursor {
+            return self
+                .prompt_history
+                .get(cur)
+                .map(|s| s.as_str() == val.as_ref())
+                .unwrap_or(false);
+        }
+        false
+    }
+
     fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
         let (prompt, cursor) = {
             let ed = self.prompt_input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
+        if let Some(cur) = self.history_cursor
+            && self
+                .prompt_history
+                .get(cur)
+                .map(String::as_str)
+                != Some(prompt.as_str())
+        {
+            self.history_cursor = None;
+        }
         if self.editing_ws_file.is_some() {
             self.slash_matches.clear();
             self.ghost_suggestion = None;
@@ -3623,6 +3650,12 @@ impl JinraiApp {
                 let restored = std::mem::take(&mut self.history_saved_draft);
                 self.set_prompt_text_at_end(restored, false, window, cx);
             }
+            self.on_prompt_changed(cx);
+        } else if self.prompt_input.read(cx).value().is_empty() {
+            self.history_saved_draft.clear();
+            self.history_cursor = Some(0);
+            let text = self.prompt_history[0].clone();
+            self.set_prompt_text_at_end(text, false, window, cx);
             self.on_prompt_changed(cx);
         }
     }
@@ -7798,7 +7831,7 @@ impl JinraiApp {
             .flex_col()
             // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
             // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     this.history_selected_idx =
                         (this.history_selected_idx + 1) % this.history_matches.len();
@@ -7814,9 +7847,12 @@ impl JinraiApp {
                         (this.slash_selected_idx + 1) % this.slash_matches.len();
                     cx.stop_propagation();
                     cx.notify();
+                } else if this.can_arrow_navigate_history(cx) {
+                    this.step_history(false, window, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.history_popup_open && !this.history_matches.is_empty() {
                     let len = this.history_matches.len();
                     this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
@@ -7832,6 +7868,9 @@ impl JinraiApp {
                     this.slash_selected_idx = (this.slash_selected_idx + len - 1) % len;
                     cx.stop_propagation();
                     cx.notify();
+                } else if this.can_arrow_navigate_history(cx) {
+                    this.step_history(true, window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
@@ -11663,8 +11702,58 @@ mod tests {
                     "Please receive".len()
                 );
             }
+
+            // 4. Blank prompt: Arrow Up & Down navigate prompt history until edited!
+            app_entity.update(cx, |app, cx| {
+                app.prompt_history = vec![
+                    "First historical prompt".into(),
+                    "Second historical prompt".into(),
+                ];
+                app.history_cursor = None;
+                app.set_prompt_text_at_end("".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("up", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Second historical prompt"
+            );
+            window.press("up", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "First historical prompt"
+            );
+            window.press("down", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Second historical prompt"
+            );
+            window.press("down", cx);
+            assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+            // Down from blank recalls oldest prompt
+            window.press("down", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "First historical prompt"
+            );
+            // Editing the recalled prompt immediately exits history cycling mode
+            window.input(" edited", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "First historical prompt edited"
+            );
+            assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
+            window.press("up", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "First historical prompt edited"
+            );
         })
         .unwrap();
+        cx.update(|cx| {
+            assert!(app_entity.read(cx).history_cursor.is_none());
+        });
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
