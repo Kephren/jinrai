@@ -33,6 +33,8 @@ pub struct OllamaConfig {
     pub default_url: String,
     pub default_thinking: bool,
     pub default_online: bool,
+    pub auto_compact: bool,
+    pub auto_compact_threshold_pct: u8,
 }
 
 impl Default for OllamaConfig {
@@ -41,6 +43,8 @@ impl Default for OllamaConfig {
             default_url: DEFAULT_OLLAMA_URL.to_string(),
             default_thinking: true,
             default_online: false,
+            auto_compact: false,
+            auto_compact_threshold_pct: 85,
         }
     }
 }

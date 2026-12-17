@@ -588,6 +588,89 @@ impl JinraiStore {
         Ok(count)
     }
 
+    /// Replaces all older turns in `session_id` (keeping the latest `keep_recent` messages)
+    /// with a single compacted summary turn, re-sequencing cleanly and syncing FTS5.
+    /// Returns the number of older messages that were compacted.
+    pub fn compact_session_turns(
+        &self,
+        session_id: &str,
+        keep_recent: usize,
+        summary_text: &str,
+    ) -> Result<usize> {
+        let turns = self.list_turns(session_id)?;
+        if turns.len() <= keep_recent {
+            return Ok(0);
+        }
+        let split_at = turns.len() - keep_recent;
+        let compacted_count = split_at;
+        let recent = &turns[split_at..];
+
+        let summary_content = format!(
+            "**[Compacted Context Summary — {compacted_count} earlier messages]**\n\n{}",
+            summary_text.trim()
+        );
+        let summary_id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<()> {
+            self.conn.execute(
+                "DELETE FROM turns_fts WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM turns WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            self.conn.execute(
+                "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
+                 VALUES (?1, ?2, 0, 'assistant', ?3, '', 'jinrai-compact', ?4)",
+                params![summary_id, session_id, summary_content, now],
+            )?;
+            self.conn.execute(
+                "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, '')",
+                params![summary_id, session_id, summary_content],
+            )?;
+            for (idx, t) in recent.iter().enumerate() {
+                let new_seq = (idx + 1) as i64;
+                self.conn.execute(
+                    "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        t.id,
+                        session_id,
+                        new_seq,
+                        t.role,
+                        t.content,
+                        t.thinking,
+                        t.model,
+                        t.created_at,
+                    ],
+                )?;
+                self.conn.execute(
+                    "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
+                    params![t.id, session_id, t.content, t.thinking],
+                )?;
+            }
+            self.conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?;
+            Ok(())
+        })();
+
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(compacted_count)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
     pub fn search_global(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let q = query.trim();
         if q.is_empty() {
@@ -714,5 +797,50 @@ mod tests {
         store.delete_session(&s.id).unwrap();
         assert!(store.list_sessions().unwrap().is_empty());
         assert!(store.search_global("thunderclap", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn compact_session_turns_replaces_older_and_syncs_fts5() {
+        let dir = std::env::temp_dir().join(format!("jinrai_compact_{}", Uuid::new_v4()));
+        let store = JinraiStore::open(&dir.join("jinrai.db")).unwrap();
+        let s = store
+            .create_session("Compaction", "http://127.0.0.1:11434", "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s.id, "user", "Ancient noise zeppelin", "", "")
+            .unwrap();
+        store
+            .append_turn(&s.id, "assistant", "Old reply", "", "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s.id, "user", "Middle question", "", "")
+            .unwrap();
+        store
+            .append_turn(&s.id, "assistant", "Middle answer", "", "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s.id, "user", "Recent question", "", "")
+            .unwrap();
+        store
+            .append_turn(&s.id, "assistant", "Recent answer", "", "gemma4:latest")
+            .unwrap();
+
+        let compacted = store
+            .compact_session_turns(&s.id, 2, "- Goal: build fast native Rust app.")
+            .unwrap();
+        assert_eq!(compacted, 4);
+
+        let turns = store.list_turns(&s.id).unwrap();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].model, "jinrai-compact");
+        assert!(turns[0].content.contains("4 earlier messages"));
+        assert_eq!(turns[1].content, "Recent question");
+        assert_eq!(turns[2].content, "Recent answer");
+
+        // Old noise removed from FTS5, summary & recent indexed
+        assert!(store.search_global("zeppelin", 10).unwrap().is_empty());
+        assert_eq!(store.search_global("fast native Rust", 10).unwrap().len(), 1);
+        assert_eq!(store.search_global("Recent answer", 10).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

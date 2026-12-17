@@ -239,6 +239,42 @@ impl OllamaClient {
             .collect())
     }
 
+    pub async fn chat_once(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        think: Option<bool>,
+        options: Option<&ChatOptions>,
+    ) -> Result<String> {
+        let url = format!("{}/api/chat", self.base_url);
+        let opt_ref = options.filter(|o| !o.is_empty());
+        let payload = ChatRequest {
+            model,
+            messages,
+            stream: false,
+            think,
+            options: opt_ref,
+        };
+        let resp = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(120))
+            .json(&payload)
+            .send()
+            .await
+            .with_context(|| format!("failed to POST {url}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(anyhow!("Ollama HTTP {status}: {}", body.trim()));
+        }
+        let chunk: RawStreamChunk = resp.json().await.context("invalid /api/chat JSON")?;
+        if let Some(err) = chunk.error {
+            return Err(anyhow!(err));
+        }
+        Ok(chunk.message.map(|m| m.content).unwrap_or_default())
+    }
+
     pub async fn chat_stream(
         &self,
         model: &str,
@@ -358,6 +394,44 @@ pub fn parse_stream_ndjson_line(line: &str) -> Result<Vec<StreamDelta>> {
     Ok(out)
 }
 
+/// Builds a concise prompt asking the local Ollama model to compact older turns
+/// into a dense summary while preserving goals, decisions, constraints, and file paths.
+pub fn build_compaction_messages(older_turns: &[crate::TurnRecord]) -> Vec<ChatMessage> {
+    let mut transcript = String::new();
+    for t in older_turns {
+        let speaker = if t.role == "user" { "User" } else { "Assistant" };
+        transcript.push_str(speaker);
+        transcript.push_str(": ");
+        let body = t.content.trim();
+        if body.len() > 4000 {
+            let mut end = 4000;
+            while !body.is_char_boundary(end) && end > 0 {
+                end -= 1;
+            }
+            transcript.push_str(&body[..end]);
+            transcript.push_str("… [truncated]");
+        } else {
+            transcript.push_str(body);
+        }
+        transcript.push_str("\n\n");
+    }
+
+    vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: "You compact earlier conversation history into a concise, high-signal markdown bullet summary. Preserve: user goals, key decisions, constraints, file paths, parameter choices, and unresolved questions. Omit pleasantries and repetition.".to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: format!(
+                "Summarize these {} earlier messages so the conversation can continue seamlessly:\n\n{}",
+                older_turns.len(),
+                transcript
+            ),
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,5 +474,19 @@ mod tests {
             context_length: Some(32768),
         };
         assert_eq!(ps.gpu_pct(), 95);
+
+        let msgs = build_compaction_messages(&[crate::TurnRecord {
+            id: "1".into(),
+            session_id: "s".into(),
+            seq: 0,
+            role: "user".into(),
+            content: "Plan our Rust migration".into(),
+            thinking: String::new(),
+            model: String::new(),
+            created_at: String::new(),
+        }]);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].role, "system");
+        assert!(msgs[1].content.contains("Plan our Rust migration"));
     }
 }

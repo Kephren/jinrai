@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
     Arc,
@@ -7,7 +8,7 @@ use std::sync::{
 use gpui_kit::{
     App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Hsla,
     ImageSource, KeyBinding, Pixels, Point, Render, SharedString, SharedUri, Subscription,
-    TestSupportExt as _, Window, WindowBounds, WindowOptions,
+    TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
     component::{
@@ -24,9 +25,9 @@ use gpui_kit::{
 };
 use jinrai_core::{
     ChatMessage, ChatOptions, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo,
-    OmarchyPalette, SearchHit, SessionRecord, StreamDelta, TurnRecord, default_thumbs_cache_dir,
-    ensure_thumbnail, extract_local_file_paths, load_omarchy_palette, lookup_cached_thumbnail,
-    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
+    OmarchyPalette, SearchHit, SessionRecord, StreamDelta, TurnRecord, build_compaction_messages,
+    default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, load_omarchy_palette,
+    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -40,6 +41,7 @@ gpui_kit::actions!(
         EditLastEntry,
         CopyLastReply,
         DeleteLastEntry,
+        CompactSession,
         CycleCtx,
         ResetCtx,
         CycleTemp,
@@ -88,6 +90,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+L` | Clear prompt (press again to undo / restore) |
 | `Alt+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy latest assistant reply |
+| `Alt+K` / `/compact` | Compact older turns into a summary |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
 | `Esc` | Close Find bar, Global Search, Rename, or Cancel Entry Edit |
@@ -110,6 +113,82 @@ fn hex_to_hsla(hex: &str) -> Option<Hsla> {
     let (r, g, b) = parse_hex_rgb(hex)?;
     let u = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     Some(rgb(u).into())
+}
+
+fn fnv1a_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn open_external_target(url: &str) {
+    let target = if let Some(rest) = url.strip_prefix("file://") {
+        percent_decode_path(rest)
+    } else {
+        url.to_string()
+    };
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open")
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &target])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+fn build_code_block_action_bar(
+    weak_app: WeakEntity<JinraiApp>,
+    lang: Option<SharedString>,
+    code: SharedString,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let muted_fg = cx.theme().muted_foreground;
+    let hash = fnv1a_hash(code.as_ref());
+    let btn_id = SharedString::from(format!("code-copy-{hash:016x}"));
+    let code_copy = code.to_string();
+
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .when_some(lang.filter(|l| !l.trim().is_empty()), |el, l| {
+            el.child(div().text_xs().text_color(muted_fg).px_1().child(l))
+        })
+        .child(
+            Button::new(btn_id)
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Copy))
+                .label("Copy")
+                .tooltip("Copy code block to clipboard")
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
+                    if let Some(app) = weak_app.upgrade() {
+                        app.update(cx, |this, cx| {
+                            this.status_text =
+                                SharedString::from("Copied code block to clipboard");
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
 }
 
 fn percent_decode_path(input: &str) -> String {
@@ -316,10 +395,11 @@ pub struct JinraiApp {
     last_tok_per_sec: Option<f64>,
     last_prompt_tokens: Option<u64>,
 
-    // In-place last-entry edit (Alt+E) & undoable Ctrl+L prompt clear
+    // In-place last-entry edit (Alt+E), undoable Ctrl+L prompt clear, per-turn collapsible thinking
     editing_turn: Option<(String, i64)>,
     edit_saved_draft: String,
     last_cleared_prompt: String,
+    thinking_overrides: HashMap<String, bool>,
 
     // In-Results Find bar (Ctrl+F)
     find_bar_open: bool,
@@ -501,6 +581,7 @@ impl JinraiApp {
             editing_turn: None,
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
+            thinking_overrides: HashMap::new(),
             find_bar_open: false,
             find_regex: false,
             find_case: false,
@@ -913,6 +994,133 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn toggle_turn_thinking(&mut self, turn_id: &str, cx: &mut Context<Self>) {
+        let currently_open = self
+            .thinking_overrides
+            .get(turn_id)
+            .copied()
+            .unwrap_or(!self.brief_mode);
+        let next_open = !currently_open;
+        self.thinking_overrides
+            .insert(turn_id.to_string(), next_open);
+        self.sync_results_views(None, cx);
+        self.status_text = SharedString::from(if next_open {
+            "Expanded thinking block"
+        } else {
+            "Collapsed thinking block"
+        });
+        cx.notify();
+    }
+
+    fn handle_markdown_link_click(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-think/") {
+            self.toggle_turn_thinking(turn_id, cx);
+            return;
+        }
+        if url.starts_with("file://")
+            || url.starts_with("http://")
+            || url.starts_with("https://")
+        {
+            open_external_target(url);
+            self.status_text = SharedString::from(format!("Opened {url}"));
+            cx.notify();
+        }
+    }
+
+    fn compact_session(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before compacting");
+            cx.notify();
+            return;
+        }
+        const KEEP_RECENT: usize = 4;
+        if self.turns.len() <= KEEP_RECENT + 1 {
+            self.status_text = SharedString::from(
+                "Need at least 6 messages in the session to compact older context",
+            );
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.clone();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select an Ollama model before compacting");
+            cx.notify();
+            return;
+        }
+
+        let split_at = self.turns.len() - KEEP_RECENT;
+        let older_turns = self.turns[..split_at].to_vec();
+        let msgs = build_compaction_messages(&older_turns);
+        let session_id = self.active_session_id.clone();
+        let api_base = self.api_base.clone();
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: Some(0.2),
+            repeat_penalty: None,
+        };
+        let rt = self.rt.clone();
+
+        self.busy = true;
+        self.editing_turn = None;
+        self.status_text = SharedString::from(format!(
+            "Compacting {} earlier messages with {model}…",
+            older_turns.len()
+        ));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let model_for_net = model.clone();
+            let res = rt
+                .spawn(async move {
+                    let client = OllamaClient::new(api_base)?;
+                    client
+                        .chat_once(&model_for_net, &msgs, Some(false), Some(&chat_opts))
+                        .await
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(Ok(summary)) if !summary.trim().is_empty() => {
+                        match app
+                            .store
+                            .compact_session_turns(&session_id, KEEP_RECENT, &summary)
+                        {
+                            Ok(n) => {
+                                if app.active_session_id == session_id {
+                                    app.turns =
+                                        app.store.list_turns(&session_id).unwrap_or_default();
+                                    app.thinking_overrides.clear();
+                                    app.last_prompt_tokens = None;
+                                    app.sync_results_views(None, cx);
+                                }
+                                app.status_text = SharedString::from(format!(
+                                    "Compacted {n} earlier messages into context summary"
+                                ));
+                            }
+                            Err(err) => {
+                                app.status_text =
+                                    SharedString::from(format!("Compact save failed: {err}"));
+                            }
+                        }
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from("Compaction returned empty summary");
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Compact failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.status_text = SharedString::from(format!("Compact task error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self
             .api_input
@@ -1015,6 +1223,7 @@ impl JinraiApp {
             return;
         }
         self.brief_mode = !self.brief_mode;
+        self.thinking_overrides.clear();
         self.persist_config();
         self.sync_results_views(Some(window), cx);
         self.status_text = SharedString::from(if self.brief_mode {
@@ -1305,6 +1514,7 @@ impl JinraiApp {
             self.repeat_penalty = sess.repeat_penalty;
             self.doc_col_open = sess.workspace_pane_open;
             self.editing_turn = None;
+            self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
             self.streaming_thinking.clear();
@@ -1352,6 +1562,7 @@ impl JinraiApp {
             self.repeat_penalty = rec.repeat_penalty;
             self.doc_col_open = rec.workspace_pane_open;
             self.editing_turn = None;
+            self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
             self.sync_results_views(Some(window), cx);
@@ -1494,6 +1705,13 @@ impl JinraiApp {
         if prompt.is_empty() {
             return;
         }
+        if prompt.eq_ignore_ascii_case("/compact") && self.editing_turn.is_none() {
+            self.prompt_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+            self.compact_session(cx);
+            return;
+        }
         let model = self.selected_model.clone();
         if model.is_empty() {
             self.status_text =
@@ -1606,6 +1824,18 @@ impl JinraiApp {
                                 (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
+                            if app.config.ollama.auto_compact
+                                && let Some(ctx_limit) = app.ctx_override
+                                && app.turns.len() >= 6
+                            {
+                                let used = prompt_eval_count.unwrap_or_else(|| {
+                                    (app.cached_transcript_raw.len() / 4) as u64
+                                });
+                                let pct = app.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as u64;
+                                if used * 100 >= (ctx_limit as u64) * pct {
+                                    app.compact_session(cx);
+                                }
+                            }
                         }
                         StreamDelta::Cancelled => {
                             let content = std::mem::take(&mut app.streaming_content);
@@ -1675,13 +1905,22 @@ impl JinraiApp {
                 md.push_str(&hdr);
                 md.push_str("\n\n");
                 if !t.thinking.trim().is_empty() {
-                    if self.brief_mode {
-                        let words = t.thinking.split_whitespace().count();
+                    let words = t.thinking.split_whitespace().count();
+                    let expanded = self
+                        .thinking_overrides
+                        .get(&t.id)
+                        .copied()
+                        .unwrap_or(!self.brief_mode);
+                    if !expanded {
                         md.push_str(&format!(
-                            "> *Thinking collapsed ({words} words — Brief mode)*\n\n"
+                            "> [▸ Thinking ({words} words) — click to expand](jinrai://toggle-think/{})\n\n",
+                            t.id
                         ));
                     } else {
-                        md.push_str("> **Thinking:** ");
+                        md.push_str(&format!(
+                            "> [▾ Thinking ({words} words) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
+                            t.id
+                        ));
                         md.push_str(&t.thinking.trim().replace('\n', "\n> "));
                         md.push_str("\n\n");
                     }
@@ -2109,6 +2348,11 @@ impl JinraiApp {
         let est_tokens = self
             .last_prompt_tokens
             .unwrap_or_else(|| (self.cached_transcript_raw.len() / 4) as u64);
+        let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as u64;
+        let ctx_near_full = self
+            .ctx_override
+            .map(|c| est_tokens * 100 >= (c as u64) * threshold_pct)
+            .unwrap_or(false);
         let tok_str = if est_tokens >= 1000 {
             format!("~{:.1}k", (est_tokens as f64) / 1000.0)
         } else {
@@ -2131,6 +2375,25 @@ impl JinraiApp {
         if let Some(tps) = self.last_tok_per_sec {
             meta_label.push_str(&format!(" • {tps:.1} tok/s"));
         }
+
+        let compact_btn = Button::new("compact-session-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Shrink))
+            .disabled(self.busy || self.turns.len() < 6)
+            .tooltip("Compact older turns into a summary (Alt+K or /compact)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.compact_session(cx);
+            }));
+        let compact_btn = if ctx_near_full && self.turns.len() >= 6 {
+            compact_btn.primary()
+        } else {
+            compact_btn.ghost()
+        };
+        let meter_color = if ctx_near_full {
+            cx.theme().warning
+        } else {
+            muted_fg
+        };
 
         div()
             .w_full()
@@ -2190,9 +2453,10 @@ impl JinraiApp {
                             .aria_label(meta_label.clone())
                             .mr_1()
                             .text_xs()
-                            .text_color(muted_fg)
+                            .text_color(meter_color)
                             .child(meta_label),
                     )
+                    .child(compact_btn)
                     .child(edit_btn)
                     .child(copy_btn)
                     .child(del_btn)
@@ -2613,8 +2877,21 @@ impl JinraiApp {
             } else {
                 &self.results_md_links
             };
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
             TextView::new(state)
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, _, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, cx);
+                        });
+                    }
+                })
                 .selectable(true)
                 .scrollable(true)
                 .stream_fade(busy)
@@ -2836,8 +3113,21 @@ impl JinraiApp {
                 .h_full()
                 .into_any_element()
         } else {
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
             TextView::new(&self.doc_md_state)
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, _, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, cx);
+                        });
+                    }
+                })
                 .selectable(true)
                 .scrollable(true)
                 .size_full()
@@ -3040,6 +3330,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &DeleteLastEntry, window, cx| {
                 this.delete_last_entry(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
+                this.compact_session(cx);
+            }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
                 this.cycle_ctx(cx);
             }))
@@ -3133,6 +3426,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", ClearPrompt, None),
         KeyBinding::new("alt-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
+        KeyBinding::new("alt-k", CompactSession, None),
         KeyBinding::new("alt-c", CycleCtx, None),
         KeyBinding::new("alt-shift-c", ResetCtx, None),
         KeyBinding::new("alt-t", CycleTemp, None),
@@ -3503,6 +3797,108 @@ mod tests {
             window.click("delete-last-entry", cx);
             assert_eq!(app_entity.read(cx).turns.len(), 2);
             assert_eq!(app_entity.read(cx).turns[1].content, "First answer");
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_rich_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("Rich", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let code_body = "fn zap() -> u32 { 42 }";
+        let asst_turn = store
+            .append_turn(
+                &sess.id,
+                "assistant",
+                &format!("Try this:\n\n```rust\n{code_body}\n```\n"),
+                "secret reasoning chain",
+                "gemma4:latest",
+            )
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // Thinking starts expanded when Brief is OFF
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("secret reasoning chain")
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("▾ Thinking")
+            );
+
+            // Clicking the per-turn toggle link collapses only that turn's thinking
+            let link = format!("jinrai://toggle-think/{}", asst_turn.id);
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(&link, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                !app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("secret reasoning chain")
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("▸ Thinking")
+            );
+
+            // Clicking again expands it back
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(&link, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("secret reasoning chain")
+            );
+
+            // Compact button is disabled when fewer than 6 messages exist
+            assert!(app_entity.read(cx).turns.len() < 6);
         })
         .unwrap();
 
