@@ -6878,7 +6878,7 @@ impl JinraiApp {
             )
     }
 
-    fn render_history_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_history_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sess_name = self.active_session_name();
         let mut list = div()
@@ -6959,13 +6959,14 @@ impl JinraiApp {
             }
         }
 
-        div()
+        let ib = self.prompt_input.read(cx).input_bounds();
+        let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
+        let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
+
+        let popup_card = div()
             .id("jinrai-history-popup")
             .test_support()
-            .absolute()
-            .bottom(px(prompt_h + 6.0))
-            .left(px(12.0))
-            .w(px(560.0))
+            .w(px(popup_w))
             .max_w(px(640.0))
             .p_2()
             .gap_1p5()
@@ -7025,7 +7026,16 @@ impl JinraiApp {
                             })),
                     ),
             )
-            .child(list)
+            .child(list);
+
+        deferred(
+            anchored()
+                .position(anchor_pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(popup_card),
+        )
+        .with_priority(10)
     }
 
     fn render_predictive_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7198,7 +7208,7 @@ impl JinraiApp {
         .with_priority(10)
     }
 
-    fn render_slash_popup(&self, prompt_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut rows = div()
             .id("jinrai-slash-list")
@@ -7270,13 +7280,14 @@ impl JinraiApp {
             );
         }
 
-        div()
+        let ib = self.prompt_input.read(cx).input_bounds();
+        let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
+        let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
+
+        let popup_card = div()
             .id("jinrai-slash-popup")
             .test_support()
-            .absolute()
-            .bottom(px(prompt_h + 6.0))
-            .left(px(12.0))
-            .w(px(560.0))
+            .w(px(popup_w))
             .max_w(px(640.0))
             .p_2()
             .gap_1p5()
@@ -7317,7 +7328,16 @@ impl JinraiApp {
                             })),
                     ),
             )
-            .child(rows)
+            .child(rows);
+
+        deferred(
+            anchored()
+                .position(anchor_pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(popup_card),
+        )
+        .with_priority(10)
     }
 
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7968,7 +7988,7 @@ impl JinraiApp {
             )
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
             .when(self.history_popup_open, |el| {
-                el.child(self.render_history_popup(prompt_h, cx))
+                el.child(self.render_history_popup(cx))
             })
             .when(self.predictive_popup_open && !self.history_popup_open, |el| {
                 el.child(self.render_predictive_popup(cx))
@@ -7977,7 +7997,7 @@ impl JinraiApp {
                 !self.history_popup_open
                     && !self.predictive_popup_open
                     && !self.slash_matches.is_empty(),
-                |el| el.child(self.render_slash_popup(prompt_h, cx)),
+                |el| el.child(self.render_slash_popup(cx)),
             )
     }
 
@@ -10623,6 +10643,13 @@ mod tests {
             // 2. Ctrl+R reverse history search popup + click loads match
             window.click("rail-history-btn", cx);
             assert!(window.find("jinrai-history-popup").visible());
+            // History popup sits directly above the prompt textarea itself (not above the outer frame/toggles)
+            let hist_bottom: f32 = window.find("jinrai-history-popup").bounds().bottom().into();
+            let wrap_top: f32 = window.find("jinrai-prompt-wrap").bounds().top().into();
+            assert!(
+                (wrap_top - hist_bottom).abs() <= 10.0,
+                "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
+            );
             app_entity.update(cx, |app, cx| {
                 app.history_search_input
                     .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
@@ -11379,6 +11406,13 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.find("jinrai-history-popup").visible());
+            // History popup sits directly above the prompt textarea itself (not above the outer frame/toggles)
+            let hist_bottom: f32 = window.find("jinrai-history-popup").bounds().bottom().into();
+            let wrap_top: f32 = window.find("jinrai-prompt-wrap").bounds().top().into();
+            assert!(
+                (wrap_top - hist_bottom).abs() <= 10.0,
+                "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
+            );
             assert_eq!(app_entity.read(cx).history_selected_idx, 0);
             assert_eq!(app_entity.read(cx).history_matches.len(), 2);
             window.press("down", cx);
