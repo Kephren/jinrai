@@ -35,9 +35,8 @@ use jinrai_core::{
     ProposedFileWrite, SearchHit, SessionRecord, SlashCommandSpec, StreamDelta, SuggestionSource,
     TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode, WorkspaceFileEntry,
     WorkspaceMode, build_compaction_messages, build_workspace_system_prompt,
-    compute_ghost_suggestion, create_empty_workspace_file, create_workspace_folder,
-    default_thumbs_cache_dir, detect_workspace_write_intent, ensure_thumbnail,
-    extract_file_proposal, extract_local_file_paths, extract_session_vocab, filter_slash_commands,
+    compute_ghost_suggestion, create_empty_workspace_file, default_thumbs_cache_dir,
+    detect_workspace_write_intent, ensure_thumbnail, extract_file_proposal, extract_local_file_paths, extract_session_vocab, filter_slash_commands,
     list_comfy_session_images, list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
     ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command, read_workspace_file,
     resolve_workspace_path, search_prompt_history, suggest_completions, unified_diff,
@@ -775,6 +774,8 @@ pub struct JinraiApp {
     workspace_mode: WorkspaceMode,
     workspace_files: Vec<WorkspaceFileEntry>,
     workspace_active_doc: Option<String>,
+    ws_doc_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    ws_doc_select_dirty: bool,
     ws_panel_open: bool,
     ws_dir_input: Entity<InputState>,
     ws_new_name_input: Entity<InputState>,
@@ -846,7 +847,11 @@ impl JinraiApp {
                 .default_value(init_ws_dir_str)
         });
         let ws_new_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("notes/plan.md or folder name…")
+            InputState::new(window, cx).placeholder("New empty file (e.g. notes/plan.md) — Enter to create…")
+        });
+        let ws_doc_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::<SharedString>::new()), None, window, cx)
+                .searchable(true)
         });
         let workspace_dir = active
             .workspace_dir
@@ -1018,6 +1023,27 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.attach_workspace_from_input(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ws_new_name_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.create_ws_file_from_input(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ws_doc_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let rel = chosen.to_string();
+                    if !rel.is_empty() && this.workspace_active_doc.as_deref() != Some(rel.as_str()) {
+                        this.open_workspace_doc(&rel, Some(window), cx);
+                    }
                 }
             },
         ));
@@ -1193,6 +1219,8 @@ impl JinraiApp {
             workspace_mode,
             workspace_files: Vec::new(),
             workspace_active_doc,
+            ws_doc_select,
+            ws_doc_select_dirty: true,
             ws_panel_open: false,
             ws_dir_input,
             ws_new_name_input,
@@ -1419,6 +1447,21 @@ impl JinraiApp {
             self.rep_select
                 .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
             self.param_selects_dirty = false;
+        }
+        if self.ws_doc_select_dirty {
+            let items: Vec<SharedString> = self
+                .workspace_files
+                .iter()
+                .map(|f| SharedString::from(f.rel.clone()))
+                .collect();
+            let active = self.workspace_active_doc.clone().map(SharedString::from);
+            self.ws_doc_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(items), window, cx);
+                if let Some(a) = &active {
+                    sel.set_selected_value(a, window, cx);
+                }
+            });
+            self.ws_doc_select_dirty = false;
         }
     }
 
@@ -2017,17 +2060,13 @@ impl JinraiApp {
             .as_ref()
             .and_then(|root| list_workspace_files(root, 200).ok())
             .unwrap_or_default();
+        self.ws_doc_select_dirty = true;
     }
 
     fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
+        self.ws_panel_open = !self.ws_panel_open;
         if self.ws_panel_open {
-            self.ws_panel_open = false;
-        } else {
-            self.ws_panel_open = true;
-            self.doc_col_open = true;
             self.refresh_workspace_files();
-            self.persist_active_workspace();
-            self.refresh_predictive_sources();
         }
         cx.notify();
     }
@@ -2170,27 +2209,6 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn create_ws_folder_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.workspace_dir.clone() else {
-            self.status_text = SharedString::from("Attach a Workspace folder first");
-            cx.notify();
-            return;
-        };
-        let name = self.ws_new_name_input.read(cx).value().trim().to_string();
-        match create_workspace_folder(&root, &name) {
-            Ok((_abs, rel)) => {
-                self.ws_new_name_input
-                    .update(cx, |inp, cx| inp.set_value("", window, cx));
-                self.refresh_workspace_files();
-                self.status_text = SharedString::from(format!("Created folder '{rel}'"));
-            }
-            Err(err) => {
-                self.status_text = SharedString::from(format!("Create folder failed: {err}"));
-            }
-        }
-        cx.notify();
-    }
-
     fn create_ws_file_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.workspace_dir.clone() else {
             self.status_text = SharedString::from("Attach a Workspace folder first");
@@ -2226,6 +2244,7 @@ impl JinraiApp {
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
                 self.workspace_active_doc = Some(norm_rel.clone());
+                self.ws_doc_select_dirty = true;
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.doc_content = SharedString::from(content);
                 self.doc_col_open = true;
@@ -3036,7 +3055,10 @@ impl JinraiApp {
             return;
         }
         let mut changed = false;
-        if self.history_popup_open {
+        if self.ws_panel_open {
+            self.ws_panel_open = false;
+            changed = true;
+        } else if self.history_popup_open {
             self.history_popup_open = false;
             changed = true;
         } else if !self.slash_matches.is_empty() {
@@ -4122,9 +4144,10 @@ impl JinraiApp {
             )
     }
 
-    /// Shared Response header bar spanning above Results + Document column:
-    /// Left: Fixed-label Switch toggles (Markdown, Brief, Images)
-    /// Right: Entry/Search/Doc/Compact icons + Context Usage progress bar + GPU % + tok/s
+    /// Shared Response header bar (1:1 minimal parity with ollama-gui):
+    /// Left: Markdown, Brief, Images switches
+    /// Right: Doc (Alt+D), Find (Ctrl+F), Compact (Ctrl+Shift+A), ctx meter + bar, GPU %, tok/s
+    /// (Edit Last = Alt+E, Copy Last = Ctrl+Shift+C, Global Search = Ctrl+Shift+F — shortcuts, not button clutter!)
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
@@ -4135,45 +4158,6 @@ impl JinraiApp {
         let danger = cx.theme().danger;
         let success = cx.theme().success;
         let md_on = self.markdown_formatted;
-        let has_user_turn = self.turns.iter().any(|t| t.role == "user");
-        let has_asst_turn = self
-            .turns
-            .iter()
-            .any(|t| t.role == "assistant" && !t.content.trim().is_empty());
-
-        let edit_btn = Button::new("edit-last-entry")
-            .xsmall()
-            .icon(Icon::new(IconName::Pencil))
-            .disabled(self.busy || !has_user_turn)
-            .tooltip("Edit immediate last entry (Alt+E)")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.start_edit_last_entry(window, cx);
-            }));
-        let edit_btn = if self.editing_turn.is_some() {
-            edit_btn.primary()
-        } else {
-            edit_btn.ghost()
-        };
-
-        let copy_btn = Button::new("copy-last-reply")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Copy))
-            .disabled(!has_asst_turn)
-            .tooltip("Copy latest assistant reply (Ctrl+Shift+C)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.copy_last_reply(cx);
-            }));
-
-        let del_btn = Button::new("delete-last-entry")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Trash))
-            .disabled(self.busy || self.turns.is_empty())
-            .tooltip("Delete last entry from context")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.delete_last_entry(window, cx);
-            }));
 
         let find_btn = Button::new("toggle-find")
             .xsmall()
@@ -4185,20 +4169,7 @@ impl JinraiApp {
         let find_btn = if self.find_bar_open {
             find_btn.primary()
         } else {
-            find_btn.ghost()
-        };
-
-        let global_btn = Button::new("toggle-global-search")
-            .xsmall()
-            .icon(Icon::new(IconName::Globe))
-            .tooltip("Search across all sessions (Ctrl+Shift+F)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_global_search(cx);
-            }));
-        let global_btn = if self.global_search_open {
-            global_btn.primary()
-        } else {
-            global_btn.ghost()
+            find_btn.outline()
         };
 
         let doc_btn = Button::new("toggle-doc")
@@ -4337,12 +4308,8 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(edit_btn)
-                    .child(copy_btn)
-                    .child(del_btn)
                     .child(doc_btn)
                     .child(find_btn)
-                    .child(global_btn)
                     .child(compact_btn)
                     .child(
                         div()
@@ -5101,35 +5068,6 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when_some(
-                                self.ghost_suggestion.clone().filter(|_| {
-                                    !self.history_popup_open && self.slash_matches.is_empty()
-                                }),
-                                |el, ghost| {
-                                    let preview: String =
-                                        ghost.ghost_suffix.chars().take(36).collect();
-                                    let pill_text = format!(
-                                        "Tab ⇥ {} [{}]",
-                                        preview,
-                                        ghost.source.tag()
-                                    );
-                                    let full = ghost.full_text.clone();
-                                    el.child(
-                                        Button::new("jinrai-ghost-pill")
-                                            .ghost()
-                                            .xsmall()
-                                            .label(pill_text)
-                                            .tooltip("Accept inline suggestion (Tab or click)")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.accept_completion_text(
-                                                    full.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                },
-                            )
                             .when(self.editing_turn.is_some(), |el| {
                                 let primary = cx.theme().primary;
                                 el.child(
@@ -5163,7 +5101,7 @@ impl JinraiApp {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap_0p5()
+                            .gap_1()
                             .child({
                                 let btn = Button::new("rail-vim-btn")
                                     .xsmall()
@@ -5205,27 +5143,7 @@ impl JinraiApp {
                                 } else {
                                     btn.ghost()
                                 }
-                            })
-                            .child(
-                                Button::new("rail-predictive-btn")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Sparkles))
-                                    .tooltip("Floating predictive completions at cursor (Ctrl+Space)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_floating_completions(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("rail-clear-btn")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Eraser))
-                                    .tooltip("Clear prompt — press again to undo/restore (Ctrl+L)")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.clear_prompt_undoable(window, cx);
-                                    })),
-                            ),
+                            }),
                     )
                     .child(
                         div()
@@ -5417,13 +5335,14 @@ impl JinraiApp {
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
     }
 
-    fn render_workspace_manager(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Clean floating Workspace Modal (Alt+W / top-bar Workspace button) — never clutters Column 2!
+    fn render_workspace_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let approval_btn = Button::new("ws-mode-approval")
             .xsmall()
             .icon(Icon::new(IconName::ShieldCheck))
             .label("Approval / Diff")
-            .tooltip("Review inline colored diff before writing any LLM edit (Alt+Y / Alt+N)")
+            .tooltip("Review inline diff before writing LLM edits (Alt+Y / Alt+N)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.set_workspace_mode(WorkspaceMode::Approval, cx);
             }));
@@ -5447,28 +5366,28 @@ impl JinraiApp {
             yolo_btn.outline()
         };
 
-        let mut file_rows = div().flex().flex_col().gap_0p5().max_h(px(170.));
+        let mut file_rows = div().flex().flex_col().gap_0p5().max_h(px(240.));
         if self.workspace_dir.is_none() {
             file_rows = file_rows.child(
                 div()
                     .px_2()
-                    .py_1()
+                    .py_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Attach a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
+                    .child("Click Browse… to pick a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
             );
         } else if self.workspace_files.is_empty() {
             file_rows = file_rows.child(
                 div()
                     .px_2()
-                    .py_1()
+                    .py_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Workspace is empty — create a file below or via /new <file.md>."),
+                    .child("Empty workspace — create a file below or via /new <file.md>."),
             );
         } else {
             let active_rel = self.workspace_active_doc.as_deref().unwrap_or("");
-            for (idx, entry) in self.workspace_files.iter().take(20).enumerate() {
+            for (idx, entry) in self.workspace_files.iter().take(24).enumerate() {
                 let rel_open = entry.rel.clone();
                 let rel_tag = entry.rel.clone();
                 let rel_edit = entry.rel.clone();
@@ -5478,6 +5397,7 @@ impl JinraiApp {
                     .w_full()
                     .label(format!("{} (~{} tok)", entry.rel, entry.est_tokens))
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        this.ws_panel_open = false;
                         this.open_workspace_doc(&rel_open, Some(window), cx);
                     }));
                 let open_btn = if is_active {
@@ -5498,6 +5418,7 @@ impl JinraiApp {
                                 .icon(Icon::new(IconName::AtSign))
                                 .tooltip("Tag file into Prompt & preload for LLM edit")
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ws_panel_open = false;
                                     this.tag_workspace_file_into_prompt(&rel_tag, window, cx);
                                 })),
                         )
@@ -5506,8 +5427,9 @@ impl JinraiApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Pull file into Prompt File-Editor mode")
+                                .tooltip("Edit in Prompt (Alt+Shift+E)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ws_panel_open = false;
                                     this.start_edit_ws_file_in_prompt(
                                         Some(rel_edit.clone()),
                                         window,
@@ -5520,128 +5442,171 @@ impl JinraiApp {
         }
 
         div()
-            .id("jinrai-ws-panel")
-            .p_2p5()
-            .gap_2()
+            .id("jinrai-ws-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
             .flex()
-            .flex_col()
-            .bg(theme.title_bar)
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.ws_dir_input)
-                                .id("ws-dir-input")
-                                .aria_label("Workspace folder path")
-                                .xsmall(),
-                        ),
-                    )
-                    .child({
-                        let btn = Button::new("ws-browse-btn")
-                            .xsmall()
-                            .icon(Icon::new(IconName::FolderOpen))
-                            .label("Browse…")
-                            .tooltip("Open native OS folder picker dialog to select a Workspace folder")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.browse_workspace_folder(window, cx);
-                            }));
-                        if self.workspace_dir.is_none() {
-                            btn.primary()
-                        } else {
-                            btn.outline()
-                        }
-                    })
-                    .child(
-                        Button::new("ws-attach-btn")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Check))
-                            .tooltip("Use the typed/pasted folder path as Workspace (or press Enter)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.attach_workspace_from_input(window, cx);
-                            })),
-                    )
-                    .when(self.workspace_dir.is_some(), |el| {
-                        el.child(
-                            Button::new("ws-detach-btn")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::X))
-                                .tooltip("Detach workspace from this session")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.detach_workspace(window, cx);
-                                })),
-                        )
-                    }),
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.ws_panel_open = false;
+                    cx.notify();
+                }),
             )
             .child(
                 div()
+                    .id("jinrai-ws-panel")
+                    .w(px(560.))
+                    .max_w(px(620.))
+                    .p_4()
+                    .gap_3()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .child(approval_btn)
-                            .child(yolo_btn),
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Folder)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(format!(
+                                                "Session Workspace — {}",
+                                                self.active_session_name()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Button::new("ws-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.ws_panel_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} files", self.workspace_files.len())),
-                    ),
-            )
-            .when(self.workspace_dir.is_some(), |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.ws_new_name_input)
-                                    .id("ws-new-name-input")
-                                    .aria_label("New file or folder name")
-                                    .xsmall(),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.ws_dir_input)
+                                        .id("ws-dir-input")
+                                        .aria_label("Workspace folder path")
+                                        .small(),
+                                ),
+                            )
+                            .child({
+                                let btn = Button::new("ws-browse-btn")
+                                    .small()
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .label("Browse…")
+                                    .tooltip("Pick a folder in native OS dialog (includes New Folder)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse_workspace_folder(window, cx);
+                                    }));
+                                if self.workspace_dir.is_none() {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                }
+                            })
+                            .when(self.workspace_dir.is_some(), |el| {
+                                el.child(
+                                    Button::new("ws-detach-btn")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Detach workspace from this session")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.detach_workspace(window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(approval_btn)
+                                    .child(yolo_btn),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} files", self.workspace_files.len())),
                             ),
+                    )
+                    .when(self.workspace_dir.is_some(), |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.ws_new_name_input)
+                                            .id("ws-new-name-input")
+                                            .aria_label("New empty file name")
+                                            .xsmall(),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("ws-new-file-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::FilePlus))
+                                        .label("New File")
+                                        .tooltip("Create new empty file (or press Enter / /new <file.md>)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_ws_file_from_input(window, cx);
+                                        })),
+                                ),
                         )
-                        .child(
-                            Button::new("ws-new-folder-btn")
-                                .outline()
-                                .xsmall()
-                                .icon(Icon::new(IconName::FolderPlus))
-                                .label("Folder")
-                                .tooltip("Create new subfolder inside Workspace")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.create_ws_folder_from_input(window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("ws-new-file-btn")
-                                .outline()
-                                .xsmall()
-                                .icon(Icon::new(IconName::FilePlus))
-                                .label("File")
-                                .tooltip("Create new empty file (defaults to .md)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.create_ws_file_from_input(window, cx);
-                                })),
-                        ),
-                )
-            })
-            .child(file_rows)
-            .test_support()
+                    })
+                    .child(file_rows)
+                    .test_support(),
+            )
     }
 
+    /// Pure, minimal Document Column (1:1 parity with ollama-gui):
+    /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -5698,55 +5663,39 @@ impl JinraiApp {
             .child(
                 div()
                     .h(px(36.))
-                    .px_2p5()
+                    .px_2()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_1()
+                    .gap_1p5()
                     .bg(secondary)
                     .border_b_1()
                     .border_color(border)
-                    .child(
+                    .child(if has_ws && !self.workspace_files.is_empty() {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .when(self.workspace_files.len() > 1, |el| {
-                                el.child(
-                                    Button::new("ws-doc-prev")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ChevronLeft))
-                                        .tooltip("Previous Workspace document (Alt+[)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cycle_workspace_doc(-1, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("ws-doc-next")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ChevronRight))
-                                        .tooltip("Next Workspace document (Alt+])")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cycle_workspace_doc(1, window, cx);
-                                        })),
-                                )
-                            })
                             .child(
-                                Button::new("ws-doc-title-btn")
-                                    .ghost()
+                                Select::new(&self.ws_doc_select)
+                                    .id("ws-doc-select")
                                     .xsmall()
-                                    .icon(Icon::new(IconName::FileText))
-                                    .label(self.doc_title.clone())
-                                    .tooltip("Open canonical file path in default OS editor")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_active_ws_doc_external(cx);
-                                    })),
-                            ),
-                    )
+                                    .placeholder("Select Workspace document…")
+                                    .accessibility_label("Switch Workspace document")
+                                    .menu_width(px(280.)),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .truncate()
+                            .child(self.doc_title.clone())
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex()
@@ -5756,8 +5705,7 @@ impl JinraiApp {
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Pencil))
-                                    .label("Edit")
-                                    .tooltip("Pull file into Prompt editor (Alt+Shift+E)")
+                                    .tooltip("Pull into Prompt editor (Alt+Shift+E)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_edit_ws_file_in_prompt(None, window, cx);
                                     }));
@@ -5766,35 +5714,29 @@ impl JinraiApp {
                                 } else {
                                     edit_btn.outline()
                                 })
-                            })
-                            .child({
-                                let files_btn = Button::new("ws-doc-files-btn")
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Folder))
-                                    .tooltip("Workspace settings & file browser (Alt+W / Alt+F)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_workspace_panel(cx);
-                                    }));
-                                if self.ws_panel_open {
-                                    files_btn.primary()
-                                } else {
-                                    files_btn.ghost()
-                                }
+                                .child(
+                                    Button::new("ws-doc-open-ext-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open canonical file in default OS editor")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_active_ws_doc_external(cx);
+                                        })),
+                                )
                             })
                             .child(
                                 Button::new("close-doc")
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
+                                    .tooltip("Hide Document column (Alt+D)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_doc_column(cx);
                                     })),
                             ),
                     ),
             )
-            .when(self.ws_panel_open, |el| {
-                el.child(self.render_workspace_manager(cx))
-            })
             .when_some(self.pending_ws_approval.clone(), |el, pending| {
                 el.child(
                     div()
@@ -6099,8 +6041,13 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
                 this.toggle_workspace_panel(cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, _, cx| {
-                if !this.ws_panel_open {
+            .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
+                if this.workspace_dir.is_some() && !this.workspace_files.is_empty() {
+                    if !this.doc_col_open {
+                        this.toggle_doc_column(cx);
+                    }
+                    this.ws_doc_select.update(cx, |sel, cx| sel.focus(window, cx));
+                } else if !this.ws_panel_open {
                     this.toggle_workspace_panel(cx);
                 }
             }))
@@ -6195,6 +6142,9 @@ impl Render for JinraiApp {
             })
             .child(self.render_top_bar(cx))
             .child(div().flex_1().min_h_0().w_full().child(main_split))
+            .when(self.ws_panel_open, |el| {
+                el.child(self.render_workspace_modal(cx))
+            })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
                     div()
@@ -6391,8 +6341,8 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).find_match_count, 1);
 
-            // Global FTS5 Search across all sessions + click hit jumps to MOSS!
-            window.click("toggle-global-search", cx);
+            // Global FTS5 Search across all sessions (Ctrl+Shift+F / Find bar's All Sessions)
+            window.click("find-open-global", cx);
             assert!(window.find("jinrai-global-search").visible());
             app_entity.update(cx, |app, cx| {
                 app.global_search_input
@@ -6599,8 +6549,11 @@ mod tests {
                 "My unsent draft"
             );
 
-            // 3. Edit Last Entry preserves draft, shows Cancel button, and restores draft on Cancel
-            window.click("edit-last-entry", cx);
+            // 3. Edit Last Entry (Alt+E) preserves draft, shows Cancel button, and restores draft on Cancel
+            app_entity.update(cx, |app, cx| {
+                app.start_edit_last_entry(window, cx);
+            });
+            window.render_frame(cx);
             assert!(app_entity.read(cx).editing_turn.is_some());
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
@@ -6614,15 +6567,19 @@ mod tests {
                 "My unsent draft"
             );
 
-            // 4. Copy latest assistant reply
-            window.click("copy-last-reply", cx);
+            // 4. Copy latest assistant reply (Ctrl+Shift+C)
+            app_entity.update(cx, |app, cx| {
+                app.copy_last_reply(cx);
+            });
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()),
                 Some("Second answer".to_string())
             );
 
             // 5. Delete last entry pair removes both "Second question" & "Second answer"
-            window.click("delete-last-entry", cx);
+            app_entity.update(cx, |app, cx| {
+                app.delete_last_entry(window, cx);
+            });
             assert_eq!(app_entity.read(cx).turns.len(), 2);
             assert_eq!(app_entity.read(cx).turns[1].content, "First answer");
         })
@@ -6973,8 +6930,10 @@ mod tests {
             assert_eq!(app_entity.read(cx).doc_title.as_ref(), "vim-help.md");
             assert!(app_entity.read(cx).doc_col_open);
 
-            // Floating completions trigger works cleanly
-            window.click("rail-predictive-btn", cx);
+            // Floating completions trigger (Ctrl+Space) works cleanly
+            app_entity.update(cx, |app, cx| {
+                app.open_floating_completions(window, cx);
+            });
         })
         .unwrap();
 
@@ -7021,23 +6980,17 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Open Workspace Manager, attach folder, create subfolder & empty file
+            // 1. Open floating Workspace modal (Alt+W), attach folder, create empty file, and tag into prompt
             window.click("workspace-btn", cx);
             assert!(window.find("jinrai-ws-panel").visible());
             app_entity.update(cx, |app, cx| {
                 app.ws_dir_input.update(cx, |inp, cx| {
                     inp.set_value(ws_root.to_string_lossy().to_string(), window, cx)
                 });
+                app.attach_workspace_from_input(window, cx);
             });
-            window.click("ws-attach-btn", cx);
+            window.render_frame(cx);
             assert!(app_entity.read(cx).workspace_dir.is_some());
-
-            app_entity.update(cx, |app, cx| {
-                app.ws_new_name_input
-                    .update(cx, |inp, cx| inp.set_value("notes", window, cx));
-            });
-            window.click("ws-new-folder-btn", cx);
-            assert!(ws_root.join("notes").is_dir());
 
             app_entity.update(cx, |app, cx| {
                 app.ws_new_name_input
@@ -7049,8 +7002,9 @@ mod tests {
                 app_entity.read(cx).workspace_active_doc.as_deref(),
                 Some("notes/plan.md")
             );
-            // 1-click @ Tag inserts `notes/plan.md` into prompt & preloads it
+            // 1-click @ Tag inserts `notes/plan.md` into prompt, closes modal, and preloads in Column 2
             window.click("ws-file-tag-0", cx);
+            assert!(!app_entity.read(cx).ws_panel_open);
             assert!(
                 app_entity
                     .read(cx)
