@@ -8,11 +8,11 @@ use std::sync::{
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Hsla,
-    ImageSource, KeyBinding, MouseButton, Pixels, Point, Render, SharedString, SharedUri,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
+    App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, SharedUri, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
-    base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
+    base::{Disableable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
@@ -20,7 +20,6 @@ use gpui_kit::{
             CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope, Textarea,
             TextareaState,
         },
-        resizable::resize_handle,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
         text::{TextView, TextViewState},
@@ -324,17 +323,6 @@ enum ResizeKind {
     Sidebar,
     Prompt,
     Doc,
-}
-
-#[derive(Clone)]
-struct ResizeDrag {
-    kind: ResizeKind,
-}
-
-impl Render for ResizeDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
 }
 
 #[derive(Default)]
@@ -4041,6 +4029,8 @@ impl JinraiApp {
                 |el| el.child(self.render_predictive_popup(cx)),
             );
 
+        let prompt_h = self.prompt_height;
+        let editor_h = (prompt_h - 86.0).clamp(60.0, 480.0);
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -4200,11 +4190,17 @@ impl JinraiApp {
                             ),
                     )
                     .child(
-                        div().flex_1().min_w_0().h_full().child(
-                            Editor::new(&self.prompt_input)
-                                .aria_label("Prompt input")
-                                .h_full(),
-                        ),
+                        div()
+                            .id("jinrai-prompt-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(editor_h))
+                            .child(
+                                Editor::new(&self.prompt_input)
+                                    .aria_label("Prompt input")
+                                    .h(px(editor_h)),
+                            )
+                            .test_support(),
                     ),
             )
             .child(
@@ -4283,8 +4279,6 @@ impl JinraiApp {
                     ),
             );
 
-        let prompt_h = self.prompt_height;
-        let weak_prompt_drag = cx.weak_entity();
         div()
             .size_full()
             .flex()
@@ -4293,7 +4287,6 @@ impl JinraiApp {
             .child(
                 div()
                     .id("prompt-resize-bar")
-                    .relative()
                     .w_full()
                     .h(px(8.))
                     .bg(secondary)
@@ -4303,27 +4296,22 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .on_drag(
-                        ResizeDrag {
-                            kind: ResizeKind::Prompt,
-                        },
-                        move |_drag, pos, _, cx| {
-                            if let Some(app) = weak_prompt_drag.upgrade() {
-                                app.update(cx, |this, _| {
-                                    this.active_resize =
-                                        Some((ResizeKind::Prompt, pos, this.prompt_height));
-                                });
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if ev.click_count >= 2 {
+                                this.prompt_height = 184.0;
+                                this.active_resize = None;
+                                this.persist_config();
+                                cx.notify();
+                                return;
                             }
-                            cx.new(|_| ResizeDrag {
-                                kind: ResizeKind::Prompt,
-                            })
-                        },
+                            this.active_resize =
+                                Some((ResizeKind::Prompt, ev.position, this.prompt_height));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
                     )
-                    .on_double_click(cx.listener(|this, _, _, cx| {
-                        this.prompt_height = 184.0;
-                        this.persist_config();
-                        cx.notify();
-                    }))
                     .child(
                         div()
                             .w(px(36.))
@@ -4444,10 +4432,11 @@ impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_bar_selects(window, cx);
         let bg = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
         let sidebar_w = self.sidebar_width;
         let doc_w = self.doc_width;
 
-        let weak_doc_drag = cx.weak_entity();
         let workspace_body = div()
             .size_full()
             .flex()
@@ -4455,30 +4444,40 @@ impl Render for JinraiApp {
             .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
             .when(self.doc_col_open, |el| {
                 el.child(
-                    div().relative().h_full().w(px(6.)).bg(bg).child(
-                        resize_handle("doc-handle", Axis::Horizontal)
-                            .on_drag(
-                                ResizeDrag {
-                                    kind: ResizeKind::Doc,
-                                },
-                                move |_drag, pos, _, cx| {
-                                    if let Some(app) = weak_doc_drag.upgrade() {
-                                        app.update(cx, |this, _| {
-                                            this.active_resize =
-                                                Some((ResizeKind::Doc, *pos, this.doc_width));
-                                        });
-                                    }
-                                    cx.new(|_| ResizeDrag {
-                                        kind: ResizeKind::Doc,
-                                    })
-                                },
-                            )
-                            .on_double_click(cx.listener(|this, _, _, cx| {
-                                this.doc_width = 460.0;
-                                this.persist_config();
+                    div()
+                        .id("doc-resize-bar")
+                        .h_full()
+                        .w(px(6.))
+                        .bg(bg)
+                        .border_l_1()
+                        .border_color(border)
+                        .cursor_col_resize()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                if ev.click_count >= 2 {
+                                    this.doc_width = 460.0;
+                                    this.active_resize = None;
+                                    this.persist_config();
+                                    cx.notify();
+                                    return;
+                                }
+                                this.active_resize =
+                                    Some((ResizeKind::Doc, ev.position, this.doc_width));
+                                cx.stop_propagation();
                                 cx.notify();
-                            })),
-                    ),
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w(px(2.))
+                                .h(px(28.))
+                                .rounded_full()
+                                .bg(muted_fg.opacity(0.35)),
+                        ),
                 )
                 .child(div().w(px(doc_w)).h_full().child(self.render_doc_column(cx)))
             });
@@ -4496,7 +4495,6 @@ impl Render for JinraiApp {
             })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
-        let weak_sidebar_drag = cx.weak_entity();
         let main_split = div()
             .size_full()
             .flex()
@@ -4504,57 +4502,64 @@ impl Render for JinraiApp {
             .when(self.sidebar_open, |el| {
                 el.child(div().w(px(sidebar_w)).h_full().child(self.render_sidebar(cx)))
                     .child(
-                        div().relative().h_full().w(px(6.)).bg(bg).child(
-                            resize_handle("sidebar-handle", Axis::Horizontal)
-                                .on_drag(
-                                    ResizeDrag {
-                                        kind: ResizeKind::Sidebar,
-                                    },
-                                    move |_drag, pos, _, cx| {
-                                        if let Some(app) = weak_sidebar_drag.upgrade() {
-                                            app.update(cx, |this, _| {
-                                                this.active_resize = Some((
-                                                    ResizeKind::Sidebar,
-                                                    *pos,
-                                                    this.sidebar_width,
-                                                ));
-                                            });
-                                        }
-                                        cx.new(|_| ResizeDrag {
-                                            kind: ResizeKind::Sidebar,
-                                        })
-                                    },
-                                )
-                                .on_double_click(cx.listener(|this, _, _, cx| {
-                                    this.sidebar_width = 220.0;
-                                    this.persist_config();
+                        div()
+                            .id("sidebar-resize-bar")
+                            .h_full()
+                            .w(px(6.))
+                            .bg(bg)
+                            .border_r_1()
+                            .border_color(border)
+                            .cursor_col_resize()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.sidebar_width = 220.0;
+                                        this.active_resize = None;
+                                        this.persist_config();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.active_resize = Some((
+                                        ResizeKind::Sidebar,
+                                        ev.position,
+                                        this.sidebar_width,
+                                    ));
+                                    cx.stop_propagation();
                                     cx.notify();
-                                })),
-                        ),
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(muted_fg.opacity(0.35)),
+                            ),
                     )
             })
             .child(right_column);
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .key_context("Jinrai")
-            .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _, cx| {
-                let kind = event.drag(cx).kind;
-                let cur = event.event.position;
-                let (start_pos, start_size) = match this.active_resize {
-                    Some((k, sp, ss)) if k == kind => (sp, ss),
-                    _ => {
-                        let ss = match kind {
-                            ResizeKind::Sidebar => this.sidebar_width,
-                            ResizeKind::Doc => this.doc_width,
-                            ResizeKind::Prompt => this.prompt_height,
-                        };
-                        this.active_resize = Some((kind, cur, ss));
-                        (cur, ss)
-                    }
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let Some((kind, start_pos, start_size)) = this.active_resize else {
+                    return;
                 };
+                if !ev.dragging() {
+                    this.active_resize = None;
+                    this.persist_config();
+                    cx.notify();
+                    return;
+                }
+                let cur = ev.position;
                 match kind {
                     ResizeKind::Sidebar => {
                         let dx: f32 = (cur.x - start_pos.x).into();
@@ -4573,17 +4578,22 @@ impl Render for JinraiApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
                     if this.active_resize.take().is_some() {
                         this.persist_config();
+                        cx.notify();
                     }
                 }),
             )
-            .on_drop::<ResizeDrag>(cx.listener(|this, _, _, _| {
-                if this.active_resize.take().is_some() {
-                    this.persist_config();
-                }
-            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.active_resize.take().is_some() {
+                        this.persist_config();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 this.send_prompt(window, cx);
             }))
@@ -4708,6 +4718,18 @@ impl Render for JinraiApp {
             })
             .child(self.render_top_bar(cx))
             .child(div().flex_1().min_h_0().w_full().child(main_split))
+            .when_some(self.active_resize, |el, (kind, _, _)| {
+                el.child(
+                    div()
+                        .id("resize-capture-overlay")
+                        .absolute()
+                        .inset_0()
+                        .map(|d| match kind {
+                            ResizeKind::Prompt => d.cursor_row_resize(),
+                            ResizeKind::Sidebar | ResizeKind::Doc => d.cursor_col_resize(),
+                        }),
+                )
+            })
     }
 }
 
@@ -5388,8 +5410,58 @@ mod tests {
             window.click("toggle-diffusion", cx);
             assert!(app_entity.read(cx).ghost_suggestion.is_none());
 
-            // 5. Prompt resize bar is visible and EditorState has CompletionProvider wired
-            assert!(window.find("prompt-resize-bar").visible());
+            // 5. Prompt editor is multi-line and dragging prompt-resize-bar resizes it pixel-accurately!
+            let bar_bounds = window.find("prompt-resize-bar").bounds();
+            let wrap_h_before: f32 = window.find("jinrai-prompt-wrap").bounds().size.height.into();
+            assert!(
+                wrap_h_before >= 65.0,
+                "prompt editor collapsed to single line: {wrap_h_before}px"
+            );
+            let h_before = app_entity.read(cx).prompt_height;
+            let start_pt = bar_bounds.center();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: start_pt,
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).active_resize.is_some());
+            let dragged_pt = Point::new(start_pt.x, start_pt.y - px(100.));
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                    position: dragged_pt,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: gpui_kit::Modifiers::default(),
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: dragged_pt,
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).active_resize.is_none());
+            assert!(
+                (app_entity.read(cx).prompt_height - (h_before + 100.0)).abs() < 1.0,
+                "prompt_height did not grow by 100px: before={h_before}, after={}",
+                app_entity.read(cx).prompt_height
+            );
+            let wrap_h_after: f32 = window.find("jinrai-prompt-wrap").bounds().size.height.into();
+            assert!(
+                wrap_h_after > wrap_h_before + 80.0,
+                "prompt editor height did not grow with resize: before={wrap_h_before}, after={wrap_h_after}"
+            );
             assert!(
                 app_entity
                     .read(cx)
