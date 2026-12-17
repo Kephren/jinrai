@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rst", "org", "log", "json", "yaml", "yml", "toml", "csv", "tsv",
@@ -30,6 +32,188 @@ pub struct DiffSummary {
     pub unified: String,
     pub added: usize,
     pub removed: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposedFileWrite {
+    pub rel_path: String,
+    pub new_content: String,
+}
+
+/// Creates a new subfolder safely inside `root` (blocks `..`, absolute paths, hidden folders, symlinks).
+pub fn create_workspace_folder(root: &Path, rel_folder: &str) -> Result<(PathBuf, String)> {
+    let canon_root = root
+        .canonicalize()
+        .with_context(|| format!("workspace root does not exist: {}", root.display()))?;
+    let trimmed = rel_folder.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Err(anyhow!("folder name cannot be empty"));
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(anyhow!("path traversal outside workspace is blocked: {trimmed}"));
+    }
+    if has_hidden_component(rel) {
+        return Err(anyhow!("hidden folders are blocked in workspace: {trimmed}"));
+    }
+    let target = canon_root.join(rel);
+    std::fs::create_dir_all(&target)
+        .with_context(|| format!("failed to create folder {trimmed}"))?;
+    let canon = target.canonicalize()?;
+    if !canon.starts_with(&canon_root) {
+        return Err(anyhow!("folder escapes workspace root: {trimmed}"));
+    }
+    let rel_posix = canon
+        .strip_prefix(&canon_root)?
+        .to_string_lossy()
+        .replace('\\', "/");
+    Ok((canon, rel_posix))
+}
+
+/// Creates a new empty file safely inside `root` (defaults to `.md` if no extension provided).
+/// Fails if the file already exists so existing documents are never silently clobbered.
+pub fn create_empty_workspace_file(root: &Path, rel_path: &str) -> Result<(PathBuf, String)> {
+    let mut name = rel_path.trim().trim_start_matches('/').to_string();
+    if name.is_empty() {
+        return Err(anyhow!("file name cannot be empty"));
+    }
+    if Path::new(&name).extension().is_none() {
+        name.push_str(".md");
+    }
+    let (target, rel_posix) = resolve_workspace_path(root, &name, false)?;
+    if target.exists() {
+        return Err(anyhow!("workspace file already exists: {rel_posix}"));
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&target, "")?;
+    Ok((target, rel_posix))
+}
+
+/// Conflict-free detection of whether a user prompt is asking the LLM to write/edit a Workspace document.
+/// - Immune to image-prompt / ComfyUI crafting chats.
+/// - Implicit section edits ("update the roadmap", "add a bullet") ONLY arm when Column 2 is open with an active doc.
+pub fn detect_workspace_write_intent(
+    prompt: &str,
+    doc_col_open: bool,
+    active_doc: Option<&str>,
+) -> bool {
+    static IMAGE_PROMPT_RE: OnceLock<Regex> = OnceLock::new();
+    static EXPLICIT_RE: OnceLock<Regex> = OnceLock::new();
+    static IMPLICIT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let img_re = IMAGE_PROMPT_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(image\s+prompt|comfyui|prompt\s+card|render\s+this|aspect\s+ratio|same\s+seed|lora|cfg\s+scale|photorealistic|cinematic\s+lighting)\b").unwrap()
+    });
+    if img_re.is_match(prompt) {
+        return false;
+    }
+
+    let explicit_re = EXPLICIT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|replace|rewrite|reword|revise|modify|fix)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv)))"
+        ).unwrap()
+    });
+    if explicit_re.is_match(prompt) {
+        return true;
+    }
+
+    if doc_col_open && active_doc.is_some() {
+        let implicit_re = IMPLICIT_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+(?:the\s+|this\s+|that\s+|all\s+)?(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|item|wording|typo|typos)|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\s+(?:to|into|in|under|at)\b)"
+            ).unwrap()
+        });
+        return implicit_re.is_match(prompt);
+    }
+    false
+}
+
+/// Builds a concise system context message with preloaded active document contents so local Ollama models
+/// respond in a single fast streaming pass without slow multi-turn tool discovery.
+pub fn build_workspace_system_prompt(
+    active_doc_rel: Option<&str>,
+    active_doc_content: Option<&str>,
+    files: &[WorkspaceFileEntry],
+    write_armed: bool,
+) -> String {
+    let mut sys = String::from("You are collaborating with the user inside a local Planning Workspace (Markdown, text, and data files).\n");
+    if !files.is_empty() {
+        let listing = files
+            .iter()
+            .take(30)
+            .map(|f| f.rel.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        sys.push_str(&format!("Workspace files: {listing}\n"));
+    }
+    if let (Some(rel), Some(content)) = (active_doc_rel, active_doc_content) {
+        let capped = if content.len() > 24_000 {
+            let mut end = 24_000;
+            while !content.is_char_boundary(end) && end > 0 {
+                end -= 1;
+            }
+            format!("{}…\n[truncated]", &content[..end])
+        } else {
+            content.to_string()
+        };
+        sys.push_str(&format!(
+            "\nActive document `{rel}` (already preloaded — do not ask to read it):\n```markdown\n{capped}\n```\n"
+        ));
+    }
+    if write_armed {
+        let target_hint = active_doc_rel.unwrap_or("notes.md");
+        sys.push_str(&format!(
+            "\nThe user requested a file update or new file. Reply briefly explaining the change, then output the COMPLETE updated file inside ONE fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nAlways include the complete file content (not a partial diff), and only use relative paths inside the workspace.\n"
+        ));
+    }
+    sys
+}
+
+/// Extracts a ` ```jinrai-file path="..." ` (or ` ```<lang> path="..." `) proposed file write from an LLM reply.
+pub fn extract_file_proposal(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+) -> Option<ProposedFileWrite> {
+    static FENCE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = FENCE_RE.get_or_init(|| {
+        Regex::new(r#"(?m)^```([^\n`]*)\r?\n([\s\S]*?)^```\s*$"#).unwrap()
+    });
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let path_re = PATH_RE
+        .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+
+    for cap in re.captures_iter(reply) {
+        let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
+        if let Some(pm) = path_re.captures(info) {
+            let rel = pm
+                .get(1)
+                .or_else(|| pm.get(2))
+                .or_else(|| pm.get(3))
+                .map(|m| m.as_str().trim())
+                .unwrap_or("");
+            if !rel.is_empty() {
+                return Some(ProposedFileWrite {
+                    rel_path: rel.to_string(),
+                    new_content: body.to_string(),
+                });
+            }
+        } else if info.starts_with("jinrai-file")
+            && let Some(rel) = fallback_active_doc
+        {
+            return Some(ProposedFileWrite {
+                rel_path: rel.to_string(),
+                new_content: body.to_string(),
+            });
+        }
+    }
+    None
 }
 
 fn is_allowed_extension(path: &Path) -> bool {
@@ -279,5 +463,33 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(backups.len(), 1);
+    }
+
+    #[test]
+    fn folder_empty_file_intent_and_proposal_extraction() {
+        let dir = TempDir::new().unwrap();
+        let (_, folder_rel) = create_workspace_folder(dir.path(), "plans/q4").unwrap();
+        assert_eq!(folder_rel, "plans/q4");
+        assert!(create_workspace_folder(dir.path(), "../bad").is_err());
+
+        let (_, file_rel) = create_empty_workspace_file(dir.path(), "plans/q4/launch").unwrap();
+        assert_eq!(file_rel, "plans/q4/launch.md");
+        // Refuses to overwrite existing file
+        assert!(create_empty_workspace_file(dir.path(), "plans/q4/launch.md").is_err());
+
+        // Write intent routing & ComfyUI conflict immunity
+        assert!(detect_workspace_write_intent("Save this summary to notes.md", false, None));
+        assert!(detect_workspace_write_intent("Update the roadmap section", true, Some("roadmap.md")));
+        assert!(!detect_workspace_write_intent("Update the roadmap section", false, Some("roadmap.md")));
+        assert!(!detect_workspace_write_intent(
+            "Update the image prompt lighting for comfyui with 16:9 aspect ratio",
+            true,
+            Some("roadmap.md")
+        ));
+
+        let reply = "Updated the roadmap!\n\n```jinrai-file path=\"plans/q4/launch.md\"\n# Launch\n- Done\n```\n";
+        let prop = extract_file_proposal(reply, None).unwrap();
+        assert_eq!(prop.rel_path, "plans/q4/launch.md");
+        assert_eq!(prop.new_content, "# Launch\n- Done\n");
     }
 }

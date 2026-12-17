@@ -28,6 +28,8 @@ pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
 };
 pub use workspace::{
-    DiffSummary, WorkspaceFileEntry, WorkspaceMode, list_workspace_files, read_workspace_file,
-    resolve_workspace_path, unified_diff, write_workspace_file,
+    DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
+    build_workspace_system_prompt, create_empty_workspace_file, create_workspace_folder,
+    detect_workspace_write_intent, extract_file_proposal, list_workspace_files,
+    read_workspace_file, resolve_workspace_path, unified_diff, write_workspace_file,
 };

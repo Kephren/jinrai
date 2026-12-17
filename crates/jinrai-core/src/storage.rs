@@ -455,6 +455,19 @@ impl JinraiStore {
         Ok(())
     }
 
+    pub fn update_session_workspace_mode(&self, session_id: &str, mode: &str) -> Result<()> {
+        let norm = if mode.eq_ignore_ascii_case("yolo") {
+            "yolo"
+        } else {
+            "approval"
+        };
+        self.conn.execute(
+            "UPDATE sessions SET workspace_mode = ?1, updated_at = ?2 WHERE id = ?3",
+            params![norm, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn list_turns(&self, session_id: &str) -> Result<Vec<TurnRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, session_id, seq, role, content, thinking, model, created_at

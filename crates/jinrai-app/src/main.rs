@@ -29,14 +29,18 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, ChatOptions, CompletionItem, JinraiConfig, JinraiSpellChecker, JinraiStore,
-    OllamaClient, OllamaModelInfo, OmarchyPalette, PredictiveContext, SearchHit, SessionRecord,
-    SlashCommandSpec, StreamDelta, SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect,
-    VimEngine, VimExAction, VimMode, build_compaction_messages, compute_ghost_suggestion,
-    default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, extract_session_vocab,
-    filter_slash_commands, list_comfy_session_images, list_workspace_files, load_omarchy_palette,
-    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command,
-    resolve_workspace_path, search_prompt_history, suggest_completions,
+    ChatMessage, ChatOptions, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
+    JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, PredictiveContext,
+    ProposedFileWrite, SearchHit, SessionRecord, SlashCommandSpec, StreamDelta, SuggestionSource,
+    TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode, WorkspaceFileEntry,
+    WorkspaceMode, build_compaction_messages, build_workspace_system_prompt,
+    compute_ghost_suggestion, create_empty_workspace_file, create_workspace_folder,
+    default_thumbs_cache_dir, detect_workspace_write_intent, ensure_thumbnail,
+    extract_file_proposal, extract_local_file_paths, extract_session_vocab, filter_slash_commands,
+    list_comfy_session_images, list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
+    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command, read_workspace_file,
+    resolve_workspace_path, search_prompt_history, suggest_completions, unified_diff,
+    write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -60,6 +64,13 @@ gpui_kit::actions!(
         ResetRepeat,
         ToggleSidebar,
         ToggleDocColumn,
+        ToggleWorkspacePanel,
+        OpenWorkspaceFiles,
+        CycleWorkspaceDocPrev,
+        CycleWorkspaceDocNext,
+        EditActiveWorkspaceDoc,
+        ApproveWorkspaceEdit,
+        RejectWorkspaceEdit,
         ToggleMarkdownMode,
         ToggleBriefMode,
         ToggleImagesMode,
@@ -207,6 +218,10 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Alt+D` | Toggle Document column |
+| `Alt+W` / `Alt+F` | Workspace Manager & file switcher |
+| `Alt+[` / `Alt+]` | Cycle previous / next Workspace document |
+| `Alt+Shift+E` | Edit active Workspace file in Prompt (live preview, `Ctrl+Enter` commits, `Ctrl+L` discards) |
+| `Alt+Y` / `Alt+N` | Approve / Reject inline Workspace diff |
 | `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
 | `Alt+C` / `Alt+Shift+C` | Cycle / Reset Context size (`Ctx`) |
 | `Alt+T` / `Alt+Shift+T` | Cycle / Reset Temperature (`Temp`) |
@@ -324,6 +339,13 @@ enum ResizeKind {
     Sidebar,
     Prompt,
     Doc,
+}
+
+#[derive(Clone)]
+struct PendingWsApproval {
+    rel_path: String,
+    new_content: String,
+    diff: DiffSummary,
 }
 
 #[derive(Default)]
@@ -747,6 +769,18 @@ pub struct JinraiApp {
     doc_width: f32,
     prompt_height: f32,
 
+    // Phase 4: Per-session Planning Workspace, Inline Approval/Diff & Prompt File-Editor mode
+    workspace_dir: Option<PathBuf>,
+    workspace_mode: WorkspaceMode,
+    workspace_files: Vec<WorkspaceFileEntry>,
+    workspace_active_doc: Option<String>,
+    ws_panel_open: bool,
+    ws_dir_input: Entity<InputState>,
+    ws_new_name_input: Entity<InputState>,
+    pending_ws_approval: Option<PendingWsApproval>,
+    editing_ws_file: Option<String>,
+    ws_edit_saved_draft: String,
+
     thumbs_dir: Option<PathBuf>,
     cached_transcript_raw: String,
     doc_title: SharedString,
@@ -804,6 +838,27 @@ impl JinraiApp {
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
         });
+        let init_ws_dir_str = active.workspace_dir.clone().unwrap_or_default();
+        let ws_dir_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/Documents/planning-workspace")
+                .default_value(init_ws_dir_str)
+        });
+        let ws_new_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("notes/plan.md or folder name…")
+        });
+        let workspace_dir = active
+            .workspace_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let workspace_mode = if active.workspace_mode.eq_ignore_ascii_case("yolo") {
+            WorkspaceMode::Yolo
+        } else {
+            WorkspaceMode::Approval
+        };
+        let workspace_active_doc = active.workspace_active_doc.clone();
         let mut prompt_history = store
             .list_prompt_history(&active_session_id, 200)
             .unwrap_or_default();
@@ -954,6 +1009,15 @@ impl JinraiApp {
                 InputEvent::Change => this.recompute_history_matches(cx),
                 InputEvent::PressEnter { .. } => this.accept_selected_history(window, cx),
                 _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ws_dir_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.attach_workspace_from_input(window, cx);
+                }
             },
         ));
         subs.push(cx.subscribe(
@@ -1124,6 +1188,16 @@ impl JinraiApp {
             sidebar_width,
             doc_width,
             prompt_height,
+            workspace_dir,
+            workspace_mode,
+            workspace_files: Vec::new(),
+            workspace_active_doc,
+            ws_panel_open: false,
+            ws_dir_input,
+            ws_new_name_input,
+            pending_ws_approval: None,
+            editing_ws_file: None,
+            ws_edit_saved_draft: String::new(),
             thumbs_dir,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
@@ -1131,6 +1205,10 @@ impl JinraiApp {
             _subscriptions: subs,
         };
 
+        app.refresh_workspace_files();
+        if let Some(rel) = app.workspace_active_doc.clone() {
+            app.open_workspace_doc(&rel, Some(window), cx);
+        }
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
         if auto_fetch_models {
@@ -1550,6 +1628,11 @@ impl JinraiApp {
     }
 
     fn clear_prompt_undoable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Ctrl+L acts as `:q!` force-discard when editing a Workspace file in Prompt
+        if self.editing_ws_file.is_some() {
+            self.cancel_edit_ws_file(window, cx);
+            return;
+        }
         let cur = self.prompt_input.read(cx).value().to_string();
         if !cur.trim().is_empty() {
             self.last_cleared_prompt = cur;
@@ -1889,6 +1972,486 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn expand_user_path(raw: &str) -> PathBuf {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            return PathBuf::from(home).join(rest);
+        }
+        if trimmed == "~"
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            return PathBuf::from(home);
+        }
+        PathBuf::from(trimmed)
+    }
+
+    fn persist_active_workspace(&mut self) {
+        let dir_str = self
+            .workspace_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let active_doc = self.workspace_active_doc.clone();
+        let _ = self.store.update_session_workspace(
+            &self.active_session_id,
+            dir_str.as_deref(),
+            self.doc_col_open,
+            active_doc.as_deref(),
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_dir = dir_str;
+            s.workspace_pane_open = self.doc_col_open;
+            s.workspace_active_doc = active_doc;
+        }
+    }
+
+    fn refresh_workspace_files(&mut self) {
+        self.workspace_files = self
+            .workspace_dir
+            .as_ref()
+            .and_then(|root| list_workspace_files(root, 200).ok())
+            .unwrap_or_default();
+    }
+
+    fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
+        if self.ws_panel_open {
+            self.ws_panel_open = false;
+        } else {
+            self.ws_panel_open = true;
+            self.doc_col_open = true;
+            self.refresh_workspace_files();
+            self.persist_active_workspace();
+            self.refresh_predictive_sources();
+        }
+        cx.notify();
+    }
+
+    fn attach_workspace_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.ws_dir_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.status_text = SharedString::from("Enter a folder path to attach as Workspace");
+            cx.notify();
+            return;
+        }
+        let path = Self::expand_user_path(&raw);
+        if !path.exists()
+            && let Err(err) = std::fs::create_dir_all(&path)
+        {
+            self.status_text = SharedString::from(format!("Could not create folder: {err}"));
+            cx.notify();
+            return;
+        }
+        match path.canonicalize() {
+            Ok(canon) if canon.is_dir() => {
+                let canon_str = canon.to_string_lossy().to_string();
+                self.workspace_dir = Some(canon);
+                self.doc_col_open = true;
+                self.ws_dir_input.update(cx, |inp, cx| {
+                    inp.set_value(canon_str.clone(), window, cx);
+                });
+                self.refresh_workspace_files();
+                if let Some(first) = self.workspace_files.first().map(|f| f.rel.clone()) {
+                    self.open_workspace_doc(&first, Some(window), cx);
+                } else {
+                    self.workspace_active_doc = None;
+                    self.persist_active_workspace();
+                }
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Attached workspace: {} ({} files)",
+                    canon_str,
+                    self.workspace_files.len()
+                ));
+            }
+            Ok(_) => {
+                self.status_text = SharedString::from("Workspace path must be a folder");
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Invalid workspace path: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn detach_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_dir = None;
+        self.workspace_files.clear();
+        self.workspace_active_doc = None;
+        self.pending_ws_approval = None;
+        self.editing_ws_file = None;
+        self.ws_dir_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        self.persist_active_workspace();
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from("Detached session workspace");
+        cx.notify();
+    }
+
+    fn set_workspace_mode(&mut self, mode: WorkspaceMode, cx: &mut Context<Self>) {
+        self.workspace_mode = mode;
+        let mode_str = match mode {
+            WorkspaceMode::Approval => "approval",
+            WorkspaceMode::Yolo => "yolo",
+        };
+        let _ = self
+            .store
+            .update_session_workspace_mode(&self.active_session_id, mode_str);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_mode = mode_str.to_string();
+        }
+        self.status_text = SharedString::from(match mode {
+            WorkspaceMode::Approval => "Workspace mode: Approval / Diff (review every LLM edit)",
+            WorkspaceMode::Yolo => "Workspace mode: YOLO (direct writes with rolling backups)",
+        });
+        cx.notify();
+    }
+
+    fn create_ws_folder_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first");
+            cx.notify();
+            return;
+        };
+        let name = self.ws_new_name_input.read(cx).value().trim().to_string();
+        match create_workspace_folder(&root, &name) {
+            Ok((_abs, rel)) => {
+                self.ws_new_name_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.refresh_workspace_files();
+                self.status_text = SharedString::from(format!("Created folder '{rel}'"));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Create folder failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn create_ws_file_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first");
+            cx.notify();
+            return;
+        };
+        let name = self.ws_new_name_input.read(cx).value().trim().to_string();
+        match create_empty_workspace_file(&root, &name) {
+            Ok((_abs, rel)) => {
+                self.ws_new_name_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.refresh_workspace_files();
+                self.open_workspace_doc(&rel, Some(window), cx);
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!("Created empty file '{rel}'"));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Create file failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_workspace_doc(
+        &mut self,
+        rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        match read_workspace_file(&root, rel) {
+            Ok((norm_rel, content)) => {
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.doc_content = SharedString::from(content);
+                self.doc_col_open = true;
+                self.pending_ws_approval = None;
+                self.persist_active_workspace();
+                self.sync_doc_views(window, cx);
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot read '{rel}': {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn cycle_workspace_doc(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_files.is_empty() {
+            self.refresh_workspace_files();
+        }
+        if self.workspace_files.is_empty() {
+            self.status_text = SharedString::from("No files in active Workspace");
+            cx.notify();
+            return;
+        }
+        let len = self.workspace_files.len() as isize;
+        let cur = self
+            .workspace_active_doc
+            .as_deref()
+            .and_then(|a| self.workspace_files.iter().position(|f| f.rel == a))
+            .map(|i| i as isize)
+            .unwrap_or(0);
+        let next = ((cur + delta) % len + len) % len;
+        let rel = self.workspace_files[next as usize].rel.clone();
+        self.open_workspace_doc(&rel, Some(window), cx);
+    }
+
+    fn open_active_ws_doc_external(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let target_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+        let Some(rel) = target_rel else {
+            return;
+        };
+        if let Ok((abs, _)) = resolve_workspace_path(&root, &rel, false) {
+            open_external_target(&format!("file://{}", abs.display()));
+            self.status_text = SharedString::from(format!("Opened {}", abs.display()));
+            cx.notify();
+        }
+    }
+
+    fn start_edit_ws_file_in_prompt(
+        &mut self,
+        rel_opt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first (Alt+W)");
+            cx.notify();
+            return;
+        };
+        let rel = rel_opt
+            .or_else(|| self.workspace_active_doc.clone())
+            .or_else(|| self.workspace_files.first().map(|f| f.rel.clone()));
+        let Some(rel) = rel else {
+            self.status_text = SharedString::from("No Workspace file to edit — create one first");
+            cx.notify();
+            return;
+        };
+        match read_workspace_file(&root, &rel) {
+            Ok((norm_rel, content)) => {
+                if self.editing_ws_file.is_none() {
+                    self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                }
+                self.editing_turn = None;
+                self.pending_ws_approval = None;
+                self.ws_panel_open = false;
+                self.editing_ws_file = Some(norm_rel.clone());
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_col_open = true;
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.doc_content = SharedString::from(content.clone());
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(content, window, cx);
+                });
+                self.persist_active_workspace();
+                self.sync_doc_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Editing {norm_rel} — Ctrl+Enter commits • Ctrl+L discards • Vim :w / :wq"
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Edit failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn save_ws_file_from_prompt(
+        &mut self,
+        close_after: bool,
+        discuss: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.editing_ws_file.clone() else {
+            return;
+        };
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let new_content = self.prompt_input.read(cx).value().to_string();
+        match write_workspace_file(&root, &rel, &new_content, true) {
+            Ok((norm_rel, diff)) => {
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.doc_content = SharedString::from(new_content);
+                self.sync_doc_views(Some(window), cx);
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                if close_after {
+                    self.editing_ws_file = None;
+                    let next_prompt = if discuss {
+                        format!("Let's discuss {norm_rel}: ")
+                    } else {
+                        std::mem::take(&mut self.ws_edit_saved_draft)
+                    };
+                    self.ws_edit_saved_draft.clear();
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(next_prompt, window, cx);
+                    });
+                    self.status_text = SharedString::from(format!(
+                        "Committed {norm_rel} (+{} / -{})",
+                        diff.added, diff.removed
+                    ));
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "Saved {norm_rel} (+{} / -{}) — still editing",
+                        diff.added, diff.removed
+                    ));
+                }
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Save failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn cancel_edit_ws_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.editing_ws_file.take() else {
+            return;
+        };
+        let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(restored, window, cx);
+        });
+        // Reload original on-disk content back into Column 2
+        self.open_workspace_doc(&rel, Some(window), cx);
+        self.status_text = SharedString::from(format!("Discarded unsaved edits to {rel}"));
+        cx.notify();
+    }
+
+    fn propose_or_apply_ws_write(
+        &mut self,
+        proposal: ProposedFileWrite,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let (target, norm_rel) = match resolve_workspace_path(&root, &proposal.rel_path, false) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Blocked workspace write: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+        let old_content = if target.is_file() {
+            std::fs::read_to_string(&target).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
+
+        match self.workspace_mode {
+            WorkspaceMode::Yolo => match write_workspace_file(&root, &norm_rel, &proposal.new_content, true) {
+                Ok((written_rel, d)) => {
+                    self.workspace_active_doc = Some(written_rel.clone());
+                    self.doc_col_open = true;
+                    self.doc_title = SharedString::from(written_rel.clone());
+                    self.doc_content = SharedString::from(proposal.new_content);
+                    self.sync_doc_views(None, cx);
+                    self.refresh_workspace_files();
+                    self.persist_active_workspace();
+                    self.refresh_predictive_sources();
+                    self.status_text = SharedString::from(format!(
+                        "YOLO saved {written_rel} (+{} / -{})",
+                        d.added, d.removed
+                    ));
+                }
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("YOLO write failed: {err}"));
+                }
+            },
+            WorkspaceMode::Approval => {
+                let diff_md = format!(
+                    "### Proposed edit to `{norm_rel}` (+{} / -{})\n\n```diff\n{}\n```\n",
+                    diff.added,
+                    diff.removed,
+                    if diff.unified.trim().is_empty() {
+                        "(no line changes)".to_string()
+                    } else {
+                        diff.unified.clone()
+                    }
+                );
+                self.pending_ws_approval = Some(PendingWsApproval {
+                    rel_path: norm_rel.clone(),
+                    new_content: proposal.new_content,
+                    diff,
+                });
+                self.doc_col_open = true;
+                self.ws_panel_open = false;
+                self.doc_title = SharedString::from(format!("Diff: {norm_rel}"));
+                self.doc_content = SharedString::from(diff_md);
+                self.sync_doc_views(None, cx);
+                self.status_text = SharedString::from(format!(
+                    "Review diff for {norm_rel} — Alt+Y Approve • Alt+N Reject"
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn resolve_pending_ws_approval(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(req) = self.pending_ws_approval.take() else {
+            return;
+        };
+        if !approve {
+            if let Some(active) = self.workspace_active_doc.clone() {
+                self.open_workspace_doc(&active, None, cx);
+            }
+            self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        match write_workspace_file(&root, &req.rel_path, &req.new_content, true) {
+            Ok((norm_rel, d)) => {
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.doc_content = SharedString::from(req.new_content);
+                self.sync_doc_views(None, cx);
+                self.refresh_workspace_files();
+                self.persist_active_workspace();
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Approved & saved {norm_rel} (+{} / -{}) — back to chat",
+                    d.added, d.removed
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Write failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     /// Rebuilds the gated predictive sources:
     /// - Workspace docs ONLY when Document column is open and workspace_dir is attached
     /// - ComfyUI images ONLY when Diffusion is enabled
@@ -1963,6 +2526,14 @@ impl JinraiApp {
 
     fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
         let prompt = self.prompt_input.read(cx).value().to_string();
+        if self.editing_ws_file.is_some() {
+            self.slash_matches.clear();
+            self.ghost_suggestion = None;
+            self.doc_content = SharedString::from(prompt);
+            self.sync_doc_views(None, cx);
+            cx.notify();
+            return;
+        }
         self.slash_matches = filter_slash_commands(&prompt);
         self.slash_selected_idx = 0;
 
@@ -2232,11 +2803,19 @@ impl JinraiApp {
                     self.show_vim_help_doc(window, cx);
                 }
                 VimEffect::ExAction(act) => match act {
-                    VimExAction::SendOrSave { .. } => {
-                        self.send_prompt(window, cx);
+                    VimExAction::SendOrSave { close_after } => {
+                        if self.editing_ws_file.is_some() {
+                            self.save_ws_file_from_prompt(close_after, false, window, cx);
+                        } else {
+                            self.send_prompt(window, cx);
+                        }
                     }
                     VimExAction::ClearOrQuit { .. } => {
-                        self.clear_prompt_undoable(window, cx);
+                        if self.editing_ws_file.is_some() {
+                            self.cancel_edit_ws_file(window, cx);
+                        } else {
+                            self.clear_prompt_undoable(window, cx);
+                        }
                     }
                     VimExAction::SetSpell(on) => {
                         if self.spell_enabled != on {
@@ -2515,6 +3094,28 @@ impl JinraiApp {
             self.temp_override = sess.temp_override;
             self.repeat_penalty = sess.repeat_penalty;
             self.doc_col_open = sess.workspace_pane_open;
+            self.workspace_dir = sess
+                .workspace_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            self.workspace_mode = if sess.workspace_mode.eq_ignore_ascii_case("yolo") {
+                WorkspaceMode::Yolo
+            } else {
+                WorkspaceMode::Approval
+            };
+            self.workspace_active_doc = sess.workspace_active_doc.clone();
+            self.ws_dir_input.update(cx, |inp, cx| {
+                inp.set_value(sess.workspace_dir.clone().unwrap_or_default(), window, cx);
+            });
+            self.ws_panel_open = false;
+            self.pending_ws_approval = None;
+            self.editing_ws_file = None;
+            self.refresh_workspace_files();
+            if let Some(rel) = self.workspace_active_doc.clone() {
+                self.open_workspace_doc(&rel, Some(window), cx);
+            }
             self.editing_turn = None;
             self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
@@ -2710,7 +3311,12 @@ impl JinraiApp {
         if self.busy {
             return;
         }
-        let prompt = self.prompt_input.read(cx).value().trim().to_string();
+        // In Prompt File-Editor mode, Ctrl+Enter / Commit saves to disk and returns to chat!
+        if self.editing_ws_file.is_some() {
+            self.save_ws_file_from_prompt(true, false, window, cx);
+            return;
+        }
+        let mut prompt = self.prompt_input.read(cx).value().trim().to_string();
         if prompt.is_empty() {
             return;
         }
@@ -2719,6 +3325,7 @@ impl JinraiApp {
         self.history_cursor = None;
         self.ghost_suggestion = None;
 
+        let mut force_ws_write = false;
         if self.editing_turn.is_none()
             && let Some((spec, arg)) = parse_slash_command(&prompt)
         {
@@ -2735,17 +3342,97 @@ impl JinraiApp {
                     return;
                 }
                 "/ws" => {
-                    self.toggle_doc_column(cx);
+                    self.toggle_workspace_panel(cx);
                     return;
                 }
-                "/open" => {
-                    let ws_dir = self
-                        .sessions
+                "/new" => {
+                    if let Some(root) = self.workspace_dir.clone() {
+                        match create_empty_workspace_file(&root, &arg) {
+                            Ok((_abs, rel)) => {
+                                self.refresh_workspace_files();
+                                self.open_workspace_doc(&rel, Some(window), cx);
+                                self.refresh_predictive_sources();
+                                self.status_text =
+                                    SharedString::from(format!("Created empty file '{rel}'"));
+                            }
+                            Err(err) => {
+                                self.status_text =
+                                    SharedString::from(format!("Create file failed: {err}"));
+                            }
+                        }
+                    } else {
+                        self.status_text =
+                            SharedString::from("Attach a Workspace folder first (Alt+W)");
+                    }
+                    cx.notify();
+                    return;
+                }
+                "/edit" => {
+                    let rel = (!arg.is_empty()).then_some(arg);
+                    self.start_edit_ws_file_in_prompt(rel, window, cx);
+                    return;
+                }
+                "/read" => {
+                    if !arg.is_empty() {
+                        self.open_workspace_doc(&arg, Some(window), cx);
+                        prompt = format!("Let's review and discuss `{arg}`.");
+                    } else {
+                        self.status_text = SharedString::from("Usage: /read <file.md>");
+                        cx.notify();
+                        return;
+                    }
+                }
+                "/save" => {
+                    if self.workspace_dir.is_none() {
+                        self.status_text =
+                            SharedString::from("Attach a Workspace folder first (Alt+W)");
+                        cx.notify();
+                        return;
+                    }
+                    let target = if !arg.is_empty() {
+                        arg
+                    } else if let Some(active) = self.workspace_active_doc.clone() {
+                        active
+                    } else {
+                        "notes.md".to_string()
+                    };
+                    if let Some(last_asst) = self
+                        .turns
                         .iter()
-                        .find(|s| s.id == self.active_session_id)
-                        .and_then(|s| s.workspace_dir.as_deref())
-                        .map(PathBuf::from);
-                    if let (Some(root), false) = (ws_dir, arg.is_empty()) {
+                        .rev()
+                        .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
+                    {
+                        self.propose_or_apply_ws_write(
+                            ProposedFileWrite {
+                                rel_path: target,
+                                new_content: last_asst.content.clone(),
+                            },
+                            cx,
+                        );
+                    } else {
+                        self.status_text =
+                            SharedString::from("No assistant reply to save yet");
+                        cx.notify();
+                    }
+                    return;
+                }
+                "/write" => {
+                    if self.workspace_dir.is_none() {
+                        self.status_text =
+                            SharedString::from("Attach a Workspace folder first (Alt+W)");
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /write <describe the change>");
+                        cx.notify();
+                        return;
+                    }
+                    force_ws_write = true;
+                    prompt = arg;
+                }
+                "/open" => {
+                    if let (Some(root), false) = (self.workspace_dir.clone(), arg.is_empty()) {
                         match resolve_workspace_path(&root, &arg, false) {
                             Ok((abs, _rel)) => {
                                 open_external_target(&format!("file://{}", abs.display()));
@@ -2771,14 +3458,6 @@ impl JinraiApp {
                 }
                 "/spell" => {
                     self.toggle_spellcheck(cx);
-                    return;
-                }
-                "/write" | "/new" | "/read" | "/edit" | "/save" => {
-                    self.status_text = SharedString::from(format!(
-                        "{} command recognized — Workspace file operations wire up in Phase 4",
-                        spec.cmd
-                    ));
-                    cx.notify();
                     return;
                 }
                 "/render" | "/comfy" | "/draw" | "/prompt" | "/pic" | "/web" | "/workflow" => {
@@ -2818,14 +3497,35 @@ impl JinraiApp {
             self.turns.push(turn);
         }
 
-        let messages: Vec<ChatMessage> = self
-            .turns
-            .iter()
-            .map(|t| ChatMessage {
-                role: t.role.clone(),
-                content: t.content.clone(),
-            })
-            .collect();
+        let ws_write_armed = self.workspace_dir.is_some()
+            && (force_ws_write
+                || detect_workspace_write_intent(
+                    &prompt,
+                    self.doc_col_open,
+                    self.workspace_active_doc.as_deref(),
+                ));
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 1);
+        if let Some(root) = &self.workspace_dir {
+            let active_content = self
+                .workspace_active_doc
+                .as_deref()
+                .and_then(|rel| read_workspace_file(root, rel).ok())
+                .map(|(_, c)| c);
+            let sys_prompt = build_workspace_system_prompt(
+                self.workspace_active_doc.as_deref(),
+                active_content.as_deref(),
+                &self.workspace_files,
+                ws_write_armed,
+            );
+            messages.push(ChatMessage {
+                role: "system".to_string(),
+                content: sys_prompt,
+            });
+        }
+        messages.extend(self.turns.iter().map(|t| ChatMessage {
+            role: t.role.clone(),
+            content: t.content.clone(),
+        }));
 
         let think_flag = self.thinking_enabled;
         let chat_opts = ChatOptions {
@@ -2907,6 +3607,15 @@ impl JinraiApp {
                                 (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
+                            if ws_write_armed
+                                && app.workspace_dir.is_some()
+                                && let Some(proposal) = extract_file_proposal(
+                                    &content,
+                                    app.workspace_active_doc.as_deref(),
+                                )
+                            {
+                                app.propose_or_apply_ws_write(proposal, cx);
+                            }
                             if app.config.ollama.auto_compact
                                 && let Some(ctx_limit) = app.ctx_override
                                 && app.turns.len() >= 6
@@ -3168,16 +3877,21 @@ impl JinraiApp {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        Button::new("workspace-btn")
-                            .outline()
+                    .child({
+                        let btn = Button::new("workspace-btn")
                             .small()
                             .icon(Icon::new(IconName::Folder))
                             .label("Workspace")
+                            .tooltip("Open Planning Workspace settings & files (Alt+W)")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_doc_column(cx);
-                            })),
-                    ),
+                                this.toggle_workspace_panel(cx);
+                            }));
+                        if self.workspace_dir.is_some() {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    }),
             )
             .child(
                 Button::new("brand-shortcuts")
@@ -4203,7 +4917,12 @@ impl JinraiApp {
 
         let prompt_h = self.prompt_height;
         let vim_bar_h = if self.vim_enabled { 24.0 } else { 0.0 };
-        let editor_h = (prompt_h - 86.0 - vim_bar_h).clamp(56.0, 480.0);
+        let ws_edit_bar_h = if self.editing_ws_file.is_some() {
+            28.0
+        } else {
+            0.0
+        };
+        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h).clamp(56.0, 480.0);
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -4211,6 +4930,76 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .bg(secondary)
+            .when_some(self.editing_ws_file.clone(), |el, rel| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                el.child(
+                    div()
+                        .id("jinrai-ws-edit-bar")
+                        .w_full()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(primary)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new("ws-edit-open-ext")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label(format!("Editing {rel}"))
+                                .tooltip("Open full canonical file path in default OS editor")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_active_ws_doc_external(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("ws-edit-save-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Save))
+                                        .label("Save")
+                                        .tooltip("Save to disk without exiting (:w)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_ws_file_from_prompt(
+                                                false, false, window, cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-edit-discuss-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Commit & Discuss")
+                                        .tooltip("Commit to disk and return to chat referencing this file")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_ws_file_from_prompt(true, true, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-edit-cancel-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Discard unsaved edits & exit (Ctrl+L / :q!)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_edit_ws_file(window, cx);
+                                        })),
+                                ),
+                        )
+                        .test_support(),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -4499,19 +5288,25 @@ impl JinraiApp {
                                     .primary()
                                     .small()
                                     .disabled(busy)
-                                    .icon(Icon::new(if self.editing_turn.is_some() {
+                                    .icon(Icon::new(if self.editing_ws_file.is_some() {
+                                        IconName::Save
+                                    } else if self.editing_turn.is_some() {
                                         IconName::Check
                                     } else if self.online_enabled {
                                         IconName::Globe
                                     } else {
                                         IconName::Send
                                     }))
-                                    .label(if self.editing_turn.is_some() {
+                                    .label(if self.editing_ws_file.is_some() {
+                                        "Commit"
+                                    } else if self.editing_turn.is_some() {
                                         "Update"
                                     } else {
                                         "Send"
                                     })
-                                    .tooltip(if self.editing_turn.is_some() {
+                                    .tooltip(if self.editing_ws_file.is_some() {
+                                        "Commit file changes to disk & return to chat (Ctrl+Enter)"
+                                    } else if self.editing_turn.is_some() {
                                         "Update entry in place and re-run (Ctrl+Enter)"
                                     } else {
                                         "Send prompt (Ctrl+Enter)"
@@ -4568,11 +5363,217 @@ impl JinraiApp {
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
     }
 
-    fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_workspace_manager(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let approval_btn = Button::new("ws-mode-approval")
+            .xsmall()
+            .icon(Icon::new(IconName::ShieldCheck))
+            .label("Approval / Diff")
+            .tooltip("Review inline colored diff before writing any LLM edit (Alt+Y / Alt+N)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.set_workspace_mode(WorkspaceMode::Approval, cx);
+            }));
+        let approval_btn = if self.workspace_mode == WorkspaceMode::Approval {
+            approval_btn.primary()
+        } else {
+            approval_btn.outline()
+        };
+
+        let yolo_btn = Button::new("ws-mode-yolo")
+            .xsmall()
+            .icon(Icon::new(IconName::Flame))
+            .label("YOLO")
+            .tooltip("Write LLM edits directly to disk with rolling .jinrai-backups/")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.set_workspace_mode(WorkspaceMode::Yolo, cx);
+            }));
+        let yolo_btn = if self.workspace_mode == WorkspaceMode::Yolo {
+            yolo_btn.primary()
+        } else {
+            yolo_btn.outline()
+        };
+
+        let mut file_rows = div().flex().flex_col().gap_0p5().max_h(px(170.));
+        if self.workspace_dir.is_none() {
+            file_rows = file_rows.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Attach a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
+            );
+        } else if self.workspace_files.is_empty() {
+            file_rows = file_rows.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Workspace is empty — create a file below or via /new <file.md>."),
+            );
+        } else {
+            let active_rel = self.workspace_active_doc.as_deref().unwrap_or("");
+            for (idx, entry) in self.workspace_files.iter().take(20).enumerate() {
+                let rel_open = entry.rel.clone();
+                let rel_edit = entry.rel.clone();
+                let is_active = entry.rel == active_rel;
+                let open_btn = Button::new(SharedString::from(format!("ws-file-open-{idx}")))
+                    .xsmall()
+                    .w_full()
+                    .label(format!("{} (~{} tok)", entry.rel, entry.est_tokens))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_workspace_doc(&rel_open, Some(window), cx);
+                    }));
+                let open_btn = if is_active {
+                    open_btn.primary()
+                } else {
+                    open_btn.ghost()
+                };
+                file_rows = file_rows.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(open_btn))
+                        .child(
+                            Button::new(SharedString::from(format!("ws-file-edit-{idx}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Pencil))
+                                .tooltip("Edit in Prompt editor")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.start_edit_ws_file_in_prompt(
+                                        Some(rel_edit.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("jinrai-ws-panel")
+            .p_2p5()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.ws_dir_input)
+                                .id("ws-dir-input")
+                                .aria_label("Workspace folder path")
+                                .xsmall(),
+                        ),
+                    )
+                    .child(
+                        Button::new("ws-attach-btn")
+                            .primary()
+                            .xsmall()
+                            .label("Attach")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.attach_workspace_from_input(window, cx);
+                            })),
+                    )
+                    .when(self.workspace_dir.is_some(), |el| {
+                        el.child(
+                            Button::new("ws-detach-btn")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Detach workspace from this session")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.detach_workspace(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(approval_btn)
+                            .child(yolo_btn),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} files", self.workspace_files.len())),
+                    ),
+            )
+            .when(self.workspace_dir.is_some(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.ws_new_name_input)
+                                    .id("ws-new-name-input")
+                                    .aria_label("New file or folder name")
+                                    .xsmall(),
+                            ),
+                        )
+                        .child(
+                            Button::new("ws-new-folder-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::FolderPlus))
+                                .label("Folder")
+                                .tooltip("Create new subfolder inside Workspace")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_ws_folder_from_input(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("ws-new-file-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::FilePlus))
+                                .label("File")
+                                .tooltip("Create new empty file (defaults to .md)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_ws_file_from_input(window, cx);
+                                })),
+                        ),
+                )
+            })
+            .child(file_rows)
+            .test_support()
+    }
+
+    fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let title_bar = cx.theme().title_bar;
+        let border = cx.theme().border;
+        let primary = cx.theme().primary;
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
         let stats = self.doc_stats_label();
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
+        let has_ws = self.workspace_dir.is_some();
+        let has_active_ws_doc = has_ws && self.workspace_active_doc.is_some();
 
         let doc_view = if !self.markdown_formatted {
             Textarea::new(&self.doc_raw_state)
@@ -4610,47 +5611,164 @@ impl JinraiApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme.background)
+            .bg(bg)
             .border_l_1()
-            .border_color(theme.border)
+            .border_color(border)
             .child(
                 div()
                     .h(px(36.))
-                    .px_3()
+                    .px_2p5()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(theme.secondary)
+                    .gap_1()
+                    .bg(secondary)
                     .border_b_1()
-                    .border_color(theme.border)
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(self.workspace_files.len() > 1, |el| {
+                                el.child(
+                                    Button::new("ws-doc-prev")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ChevronLeft))
+                                        .tooltip("Previous Workspace document (Alt+[)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cycle_workspace_doc(-1, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-doc-next")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ChevronRight))
+                                        .tooltip("Next Workspace document (Alt+])")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cycle_workspace_doc(1, window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("ws-doc-title-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::FileText))
+                                    .label(self.doc_title.clone())
+                                    .tooltip("Open canonical file path in default OS editor")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_active_ws_doc_external(cx);
+                                    })),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                Icon::new(IconName::FileText)
+                            .gap_1()
+                            .when(has_active_ws_doc, |el| {
+                                let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
-                                    .text_color(theme.primary),
-                            )
+                                    .icon(Icon::new(IconName::Pencil))
+                                    .label("Edit")
+                                    .tooltip("Pull file into Prompt editor (Alt+Shift+E)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                                    }));
+                                el.child(if self.editing_ws_file.is_some() {
+                                    edit_btn.primary()
+                                } else {
+                                    edit_btn.outline()
+                                })
+                            })
+                            .child({
+                                let files_btn = Button::new("ws-doc-files-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Folder))
+                                    .tooltip("Workspace settings & file browser (Alt+W / Alt+F)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_workspace_panel(cx);
+                                    }));
+                                if self.ws_panel_open {
+                                    files_btn.primary()
+                                } else {
+                                    files_btn.ghost()
+                                }
+                            })
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(theme.foreground)
-                                    .child(self.doc_title.clone()),
+                                Button::new("close-doc")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_doc_column(cx);
+                                    })),
                             ),
-                    )
-                    .child(
-                        Button::new("close-doc")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::X))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_doc_column(cx);
-                            })),
                     ),
             )
+            .when(self.ws_panel_open, |el| {
+                el.child(self.render_workspace_manager(cx))
+            })
+            .when_some(self.pending_ws_approval.clone(), |el, pending| {
+                el.child(
+                    div()
+                        .id("jinrai-ws-approval-bar")
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(title_bar)
+                        .border_b_1()
+                        .border_color(primary)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(format!(
+                                    "Proposed edit: {} (+{} / -{})",
+                                    pending.rel_path, pending.diff.added, pending.diff.removed
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("ws-reject-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Reject")
+                                        .tooltip("Reject proposed workspace edit (Alt+N)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.resolve_pending_ws_approval(false, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-approve-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Approve")
+                                        .tooltip("Approve & write to disk (Alt+Y)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.resolve_pending_ws_approval(true, cx);
+                                        })),
+                                ),
+                        )
+                        .test_support(),
+                )
+            })
             .child(div().flex_1().min_h_0().p_4().child(doc_view))
             .child(
                 div()
@@ -4659,15 +5777,26 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .bg(theme.secondary)
+                    .bg(secondary)
                     .border_t_1()
-                    .border_color(theme.border)
+                    .border_color(border)
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted_fg)
                             .child(stats),
-                    ),
+                    )
+                    .when(has_ws, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(match self.workspace_mode {
+                                    WorkspaceMode::Approval => "Approval / Diff",
+                                    WorkspaceMode::Yolo => "YOLO",
+                                }),
+                        )
+                    }),
             )
     }
 }
@@ -4886,6 +6015,29 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
                 this.toggle_doc_column(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
+                this.toggle_workspace_panel(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, _, cx| {
+                if !this.ws_panel_open {
+                    this.toggle_workspace_panel(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CycleWorkspaceDocPrev, window, cx| {
+                this.cycle_workspace_doc(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleWorkspaceDocNext, window, cx| {
+                this.cycle_workspace_doc(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
+                this.start_edit_ws_file_in_prompt(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, _, cx| {
+                this.resolve_pending_ws_approval(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, _, cx| {
+                this.resolve_pending_ws_approval(false, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
                 this.toggle_markdown(window, cx);
             }))
@@ -5003,6 +6155,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
+        KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
+        KeyBinding::new("alt-f", OpenWorkspaceFiles, None),
+        KeyBinding::new("alt-[", CycleWorkspaceDocPrev, None),
+        KeyBinding::new("alt-]", CycleWorkspaceDocNext, None),
+        KeyBinding::new("alt-shift-e", EditActiveWorkspaceDoc, None),
+        KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
+        KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
         KeyBinding::new("ctrl-m", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-shift-h", ToggleBriefMode, None),
         KeyBinding::new("ctrl-shift-i", ToggleImagesMode, None),
@@ -5735,6 +6894,145 @@ mod tests {
 
             // Floating completions trigger works cleanly
             window.click("rail-predictive-btn", cx);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p4_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let ws_root = tmp_dir.join("planning");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        store
+            .create_session("Plan", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Open Workspace Manager, attach folder, create subfolder & empty file
+            window.click("workspace-btn", cx);
+            assert!(window.find("jinrai-ws-panel").visible());
+            app_entity.update(cx, |app, cx| {
+                app.ws_dir_input.update(cx, |inp, cx| {
+                    inp.set_value(ws_root.to_string_lossy().to_string(), window, cx)
+                });
+            });
+            window.click("ws-attach-btn", cx);
+            assert!(app_entity.read(cx).workspace_dir.is_some());
+
+            app_entity.update(cx, |app, cx| {
+                app.ws_new_name_input
+                    .update(cx, |inp, cx| inp.set_value("notes", window, cx));
+            });
+            window.click("ws-new-folder-btn", cx);
+            assert!(ws_root.join("notes").is_dir());
+
+            app_entity.update(cx, |app, cx| {
+                app.ws_new_name_input
+                    .update(cx, |inp, cx| inp.set_value("notes/plan", window, cx));
+            });
+            window.click("ws-new-file-btn", cx);
+            assert!(ws_root.join("notes/plan.md").is_file());
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("notes/plan.md")
+            );
+
+            // 2. Inline Approval / Diff workflow -> Approve writes to disk & returns to formatted doc
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "notes/plan.md".into(),
+                        new_content: "# Plan\n- Ship Phase 4\n".into(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-ws-approval-bar").visible());
+            assert!(app_entity.read(cx).doc_content.contains("```diff"));
+            window.click("ws-approve-btn", cx);
+            assert!(app_entity.read(cx).pending_ws_approval.is_none());
+            assert_eq!(
+                std::fs::read_to_string(ws_root.join("notes/plan.md")).unwrap(),
+                "# Plan\n- Ship Phase 4\n"
+            );
+
+            // 3. Prompt File-Editor mode: live preview, Save (:w), Commit (Ctrl+Enter), and Ctrl+L discard
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("My chat draft", window, cx));
+            });
+            window.click("ws-doc-edit-btn", cx);
+            assert!(window.find("jinrai-ws-edit-bar").visible());
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value("# Plan\n- Ship Phase 4\n- Verified live\n", window, cx)
+                });
+                app.on_prompt_changed(cx);
+            });
+            assert!(app_entity.read(cx).doc_content.contains("Verified live"));
+            // Save without exiting (:w)
+            window.click("ws-edit-save-btn", cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_some());
+            assert!(
+                std::fs::read_to_string(ws_root.join("notes/plan.md"))
+                    .unwrap()
+                    .contains("Verified live")
+            );
+            // Commit & exit via Commit button (restores saved chat draft!)
+            window.click("send-btn", cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "My chat draft"
+            );
+
+            // Ctrl+L force-discards unsaved edits back to disk content
+            window.click("ws-doc-edit-btn", cx);
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |ed, cx| ed.set_value("GARBAGE", window, cx));
+                app.clear_prompt_undoable(window, cx);
+            });
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_content
+                    .contains("Verified live")
+            );
         })
         .unwrap();
 
