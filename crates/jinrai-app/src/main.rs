@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use gpui_kit::{
     App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, SharedUri,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
+    MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render,
+    SharedString, SharedUri, Subscription, Task, TestSupportExt as _, WeakEntity, Window,
+    WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -2028,6 +2029,59 @@ impl JinraiApp {
             self.persist_active_workspace();
             self.refresh_predictive_sources();
         }
+        cx.notify();
+    }
+
+    fn browse_workspace_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Select Planning Workspace Folder")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(chosen) = paths.into_iter().next()
+            {
+                let chosen_str = chosen.to_string_lossy().to_string();
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.ws_dir_input.update(cx, |inp, cx| {
+                        inp.set_value(chosen_str, window, cx);
+                    });
+                    app.attach_workspace_from_input(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn tag_workspace_file_into_prompt(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_workspace_doc(rel, Some(window), cx);
+        let cur = self.prompt_input.read(cx).value().to_string();
+        let tag = format!("`{rel}`");
+        if !cur.contains(&tag) {
+            let next = if cur.is_empty() {
+                format!("{tag} ")
+            } else if cur.ends_with(char::is_whitespace) {
+                format!("{cur}{tag} ")
+            } else {
+                format!("{cur} {tag} ")
+            };
+            let end = next.len();
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(next, window, cx);
+                ed.set_selections(vec![(end..end, false)], cx);
+            });
+            self.on_prompt_changed(cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Tagged {rel} in prompt & preloaded in Document column"
+        ));
         cx.notify();
     }
 
@@ -5416,6 +5470,7 @@ impl JinraiApp {
             let active_rel = self.workspace_active_doc.as_deref().unwrap_or("");
             for (idx, entry) in self.workspace_files.iter().take(20).enumerate() {
                 let rel_open = entry.rel.clone();
+                let rel_tag = entry.rel.clone();
                 let rel_edit = entry.rel.clone();
                 let is_active = entry.rel == active_rel;
                 let open_btn = Button::new(SharedString::from(format!("ws-file-open-{idx}")))
@@ -5437,11 +5492,21 @@ impl JinraiApp {
                         .gap_1()
                         .child(div().flex_1().min_w_0().child(open_btn))
                         .child(
+                            Button::new(SharedString::from(format!("ws-file-tag-{idx}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::AtSign))
+                                .tooltip("Tag file into Prompt & preload for LLM edit")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.tag_workspace_file_into_prompt(&rel_tag, window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new(SharedString::from(format!("ws-file-edit-{idx}")))
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Edit in Prompt editor")
+                                .tooltip("Pull file into Prompt File-Editor mode")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.start_edit_ws_file_in_prompt(
                                         Some(rel_edit.clone()),
@@ -5475,6 +5540,17 @@ impl JinraiApp {
                                 .aria_label("Workspace folder path")
                                 .xsmall(),
                         ),
+                    )
+                    .child(
+                        Button::new("ws-browse-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .label("Browse…")
+                            .tooltip("Open native OS folder picker dialog")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_workspace_folder(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("ws-attach-btn")
@@ -6967,6 +7043,16 @@ mod tests {
             assert_eq!(
                 app_entity.read(cx).workspace_active_doc.as_deref(),
                 Some("notes/plan.md")
+            );
+            // 1-click @ Tag inserts `notes/plan.md` into prompt & preloads it
+            window.click("ws-file-tag-0", cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .contains("`notes/plan.md`")
             );
 
             // 2. Inline Approval / Diff workflow -> Approve writes to disk & returns to formatted doc
