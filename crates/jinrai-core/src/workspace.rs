@@ -126,7 +126,7 @@ pub fn detect_workspace_write_intent(
     if doc_col_open && active_doc.is_some() {
         let implicit_re = IMPLICIT_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+(?:the\s+|this\s+|that\s+|all\s+)?(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|item|wording|typo|typos)|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\s+(?:to|into|in|under|at)\b)"
+                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+[^.!?\n]{0,80}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|item|wording|typo|typos|doc|document|file)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\b|(?:update|change|replace|rename|rewrite|reword)\s+[^\n]{1,100}?\s+(?:to|with|into)\s+\S)"
             ).unwrap()
         });
         return implicit_re.is_match(prompt);
@@ -200,16 +200,42 @@ pub fn build_workspace_system_prompt(
     if write_armed {
         let target_hint = active_doc_rel.unwrap_or("notes.md");
         sys.push_str(&format!(
-            "\nThe user requested a file update or new file. Reply briefly explaining the change, then output the COMPLETE updated file inside ONE fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nAlways include the complete file content (not a partial diff), and only use relative paths inside the workspace.\n"
+            "\nThe user requested a file update or new file. Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output the COMPLETE updated file inside ONE fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nAlways include the complete file content (not a partial diff), and only use relative paths inside the workspace.\n"
+        ));
+    } else if let Some(target_hint) = active_doc_rel {
+        sys.push_str(&format!(
+            "\nIf the user asks you to edit `{target_hint}`, never claim you edited it via a tool—output the COMPLETE updated file inside a fenced block formatted ` ```jinrai-file path=\"{target_hint}\" ` so Jinrai can show the Approval/Diff bar and update the Document pane.\n"
         ));
     }
     sys
 }
 
-/// Extracts a ` ```jinrai-file path="..." ` (or ` ```<lang> path="..." `) proposed file write from an LLM reply.
+/// Extracts a proposed file write from an LLM reply.
+/// Supports ` ```jinrai-file path="..." `, ` ```jinrai-file:foo.md `, ` ```jinrai-file foo.md `,
+/// and ` ```<lang> path="..." `.
 pub fn extract_file_proposal(
     reply: &str,
     fallback_active_doc: Option<&str>,
+) -> Option<ProposedFileWrite> {
+    extract_file_proposal_inner(reply, fallback_active_doc, false)
+}
+
+/// Like [`extract_file_proposal`], and when `allow_lang_fallback` is `true` (i.e. a workspace
+/// write was explicitly armed for an active document) also accepts a single full-document fenced
+/// block matching the active document's language (e.g. ` ```markdown `) if the model omitted
+/// the `jinrai-file` tag.
+pub fn extract_file_proposal_with_fallback(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+    allow_lang_fallback: bool,
+) -> Option<ProposedFileWrite> {
+    extract_file_proposal_inner(reply, fallback_active_doc, allow_lang_fallback)
+}
+
+fn extract_file_proposal_inner(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+    allow_lang_fallback: bool,
 ) -> Option<ProposedFileWrite> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     let re = FENCE_RE.get_or_init(|| {
@@ -218,6 +244,8 @@ pub fn extract_file_proposal(
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     let path_re = PATH_RE
         .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+
+    let mut fallback_cand: Option<ProposedFileWrite> = None;
 
     for cap in re.captures_iter(reply) {
         let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
@@ -235,16 +263,53 @@ pub fn extract_file_proposal(
                     new_content: body.to_string(),
                 });
             }
-        } else if info.starts_with("jinrai-file")
-            && let Some(rel) = fallback_active_doc
+        } else if let Some(rest) = info.strip_prefix("jinrai-file") {
+            let rest_trimmed = rest.trim().trim_start_matches(':').trim().trim_matches('"').trim_matches('\'');
+            let rel = if !rest_trimmed.is_empty() {
+                Some(rest_trimmed)
+            } else {
+                fallback_active_doc
+            };
+            if let Some(rel) = rel {
+                return Some(ProposedFileWrite {
+                    rel_path: rel.to_string(),
+                    new_content: body.to_string(),
+                });
+            }
+        } else if allow_lang_fallback
+            && fallback_cand.is_none()
+            && !body.trim().is_empty()
+            && let Some(active_rel) = fallback_active_doc
         {
-            return Some(ProposedFileWrite {
-                rel_path: rel.to_string(),
-                new_content: body.to_string(),
-            });
+            let lang = info
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let ext = Path::new(active_rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            let matches_ext = matches!(
+                (ext.as_str(), lang.as_str()),
+                ("md" | "markdown", "" | "md" | "markdown")
+                    | ("txt", "" | "txt" | "text")
+                    | ("json", "json")
+                    | ("yaml" | "yml", "yaml" | "yml")
+                    | ("toml", "toml")
+                    | ("csv" | "tsv", "csv" | "tsv")
+                    | ("xml", "xml")
+            );
+            if matches_ext {
+                fallback_cand = Some(ProposedFileWrite {
+                    rel_path: active_rel.to_string(),
+                    new_content: body.to_string(),
+                });
+            }
         }
     }
-    None
+    fallback_cand
 }
 
 fn is_allowed_extension(path: &Path) -> bool {
@@ -511,6 +576,21 @@ mod tests {
         // Write intent routing & ComfyUI conflict immunity
         assert!(detect_workspace_write_intent("Save this summary to notes.md", false, None));
         assert!(detect_workspace_write_intent("Update the roadmap section", true, Some("roadmap.md")));
+        assert!(detect_workspace_write_intent(
+            "Update Super Main Heading to Main Heading",
+            true,
+            Some("test.md")
+        ));
+        assert!(detect_workspace_write_intent(
+            "Update the Main Heading title to Project Overview",
+            true,
+            Some("test.md")
+        ));
+        assert!(detect_workspace_write_intent(
+            "Change Alpha to Beta",
+            true,
+            Some("test.md")
+        ));
         assert!(!detect_workspace_write_intent("Update the roadmap section", false, Some("roadmap.md")));
         assert!(!detect_workspace_write_intent(
             "Update the image prompt lighting for comfyui with 16:9 aspect ratio",
@@ -522,5 +602,17 @@ mod tests {
         let prop = extract_file_proposal(reply, None).unwrap();
         assert_eq!(prop.rel_path, "plans/q4/launch.md");
         assert_eq!(prop.new_content, "# Launch\n- Done\n");
+
+        // Also supports colon shorthand & armed markdown fallback when model omits `jinrai-file`
+        let colon_reply = "```jinrai-file:test.md\n# Main Heading\n```\n";
+        let prop2 = extract_file_proposal(colon_reply, None).unwrap();
+        assert_eq!(prop2.rel_path, "test.md");
+        assert_eq!(prop2.new_content, "# Main Heading\n");
+
+        let md_fallback = "Updated the heading:\n\n```markdown\n# Main Heading\nBody\n```\n";
+        assert!(extract_file_proposal(md_fallback, Some("test.md")).is_none());
+        let prop3 = extract_file_proposal_with_fallback(md_fallback, Some("test.md"), true).unwrap();
+        assert_eq!(prop3.rel_path, "test.md");
+        assert_eq!(prop3.new_content, "# Main Heading\nBody\n");
     }
 }

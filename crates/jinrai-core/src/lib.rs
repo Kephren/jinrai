@@ -56,7 +56,8 @@ pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
     DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
     build_workspace_system_prompt, create_empty_workspace_file, create_workspace_folder,
-    detect_workspace_write_intent, extract_file_proposal, find_mentioned_workspace_file,
+    detect_workspace_write_intent, extract_file_proposal, extract_file_proposal_with_fallback,
+    find_mentioned_workspace_file,
     list_workspace_files, read_workspace_file, resolve_workspace_path, unified_diff,
     write_workspace_file,
 };

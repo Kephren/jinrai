@@ -46,7 +46,8 @@ use jinrai_core::{
     build_prompt_draft_system_prompt, build_workspace_system_prompt, compute_ghost_suggestion,
     create_empty_workspace_file, default_comfy_workflows_dir, default_thumbs_cache_dir,
     detect_natural_render_intent, detect_workspace_write_intent, discover_user_skills,
-    ensure_thumbnail, expand_tilde_path, extract_file_proposal, extract_latest_prompt_card,
+    ensure_thumbnail, expand_tilde_path, extract_file_proposal,
+    extract_file_proposal_with_fallback, extract_latest_prompt_card,
     extract_local_file_paths, extract_prompt_cards, extract_session_turn_images,
     extract_session_vocab, filter_slash_commands, find_mentioned_workspace_file,
     format_rendered_images_markdown, format_web_search_context_for_llm,
@@ -6454,16 +6455,18 @@ impl JinraiApp {
                                 (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
-                            if ws_write_armed
-                                && app.workspace_dir.is_some()
-                                && let Some(proposal) = extract_file_proposal(
-                                    &content,
-                                    target_ws_doc
-                                        .as_deref()
-                                        .or(app.workspace_active_doc.as_deref()),
-                                )
-                            {
-                                app.propose_or_apply_ws_write(proposal, cx);
+                            if app.workspace_dir.is_some() {
+                                let fallback_doc = target_ws_doc
+                                    .as_deref()
+                                    .or(app.workspace_active_doc.as_deref());
+                                let proposal = if ws_write_armed {
+                                    extract_file_proposal_with_fallback(&content, fallback_doc, true)
+                                } else {
+                                    extract_file_proposal(&content, fallback_doc)
+                                };
+                                if let Some(proposal) = proposal {
+                                    app.propose_or_apply_ws_write(proposal, cx);
+                                }
                             }
                             if auto_render_after_draw && app.diffusion_enabled {
                                 let render_prompt = extract_prompt_cards(&content)
@@ -6641,12 +6644,12 @@ impl JinraiApp {
                         .unwrap_or(!self.brief_mode);
                     if !expanded {
                         md.push_str(&format!(
-                            "> [▸ Thinking ({words} words) — click to expand](jinrai://toggle-think/{})\n\n",
+                            "> [+ Thinking ({words} words) — click to expand](jinrai://toggle-think/{})\n\n",
                             t.id
                         ));
                     } else {
                         md.push_str(&format!(
-                            "> [▾ Thinking ({words} words) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
+                            "> [- Thinking ({words} words) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
                             t.id
                         ));
                         md.push_str(&t.thinking.trim().replace('\n', "\n> "));
@@ -11748,7 +11751,7 @@ mod tests {
                 app_entity
                     .read(cx)
                     .cached_transcript_raw
-                    .contains("▾ Thinking")
+                    .contains("- Thinking")
             );
 
             // Clicking the per-turn toggle link collapses only that turn's thinking
@@ -11767,7 +11770,7 @@ mod tests {
                 app_entity
                     .read(cx)
                     .cached_transcript_raw
-                    .contains("▸ Thinking")
+                    .contains("+ Thinking")
             );
 
             // Clicking again expands it back
