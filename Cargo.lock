@@ -4045,6 +4045,7 @@ dependencies = [
  "chrono",
  "directories",
  "futures-util",
+ "image",
  "reqwest",
  "rusqlite",
  "serde",

@@ -1,6 +1,7 @@
 pub mod config;
 pub mod ollama;
 pub mod storage;
+pub mod thumbs;
 pub mod workspace;
 
 pub use config::{
@@ -9,6 +10,9 @@ pub use config::{
 };
 pub use ollama::{ChatMessage, OllamaClient, OllamaModelInfo, StreamDelta};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
+pub use thumbs::{
+    default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
+};
 pub use workspace::{
     DiffSummary, WorkspaceFileEntry, WorkspaceMode, list_workspace_files, read_workspace_file,
     resolve_workspace_path, unified_diff, write_workspace_file,

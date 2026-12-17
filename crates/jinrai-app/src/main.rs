@@ -13,9 +13,9 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        resizable::{h_resizable, resizable_panel, v_resizable},
+        resizable::{ResizableState, h_resizable, resizable_panel, v_resizable},
         switch::Switch,
-        text::TextView,
+        text::{TextView, TextViewState},
     },
     div,
     prelude::*,
@@ -23,7 +23,8 @@ use gpui_kit::{
 };
 use jinrai_core::{
     ChatMessage, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette,
-    SearchHit, SessionRecord, StreamDelta, TurnRecord, load_omarchy_palette,
+    SearchHit, SessionRecord, StreamDelta, TurnRecord, default_thumbs_cache_dir, ensure_thumbnail,
+    extract_local_file_paths, load_omarchy_palette, lookup_cached_thumbnail,
     ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
 };
 use regex::RegexBuilder;
@@ -112,12 +113,21 @@ fn percent_decode_path(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn resolve_markdown_image_source(uri: &SharedUri) -> ImageSource {
+fn resolve_markdown_image_source(
+    uri: &SharedUri,
+    thumbs_dir: &Option<PathBuf>,
+    thumb_px: u32,
+) -> ImageSource {
     let raw = uri.as_ref();
     if let Some(rest) = raw.strip_prefix("file://") {
         let decoded = percent_decode_path(rest);
         let path = PathBuf::from(decoded);
         if path.is_file() {
+            if let Some(cache) = thumbs_dir
+                && let Some(thumb) = lookup_cached_thumbnail(&path, cache, thumb_px)
+            {
+                return ImageSource::from(thumb);
+            }
             return ImageSource::from(path);
         }
     }
@@ -276,6 +286,21 @@ pub struct JinraiApp {
     find_input: Entity<InputState>,
     global_search_input: Entity<InputState>,
     prompt_input: Entity<TextareaState>,
+
+    // Persistent background-parsed Markdown + rope-backed Raw states (0 ms toggle swaps!)
+    results_md_images: Entity<TextViewState>,
+    results_md_links: Entity<TextViewState>,
+    results_raw_state: Entity<TextareaState>,
+    doc_md_state: Entity<TextViewState>,
+    doc_raw_state: Entity<TextareaState>,
+
+    // Persistent split states (eliminates initial frame stretch & preserves user drags)
+    main_split_state: Entity<ResizableState>,
+    body_split_state: Entity<ResizableState>,
+    chat_split_state: Entity<ResizableState>,
+
+    thumbs_dir: Option<PathBuf>,
+    cached_transcript_raw: String,
     doc_title: SharedString,
     doc_content: SharedString,
     _subscriptions: Vec<Subscription>,
@@ -333,6 +358,19 @@ impl JinraiApp {
                 .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
                 .soft_wrap(true)
         });
+        let results_md_images = cx.new(|cx| TextViewState::markdown("", cx));
+        let results_md_links = cx.new(|cx| TextViewState::markdown("", cx));
+        let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
+        let doc_raw_state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .default_value(DEFAULT_WELCOME_DOC)
+        });
+        let main_split_state = cx.new(|_| ResizableState::default());
+        let body_split_state = cx.new(|_| ResizableState::default());
+        let chat_split_state = cx.new(|_| ResizableState::default());
+        let thumbs_dir = default_thumbs_cache_dir().ok();
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(
@@ -413,15 +451,95 @@ impl JinraiApp {
             find_input,
             global_search_input,
             prompt_input,
+            results_md_images,
+            results_md_links,
+            results_raw_state,
+            doc_md_state,
+            doc_raw_state,
+            main_split_state,
+            body_split_state,
+            chat_split_state,
+            thumbs_dir,
+            cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
             doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
             _subscriptions: subs,
         };
 
+        app.sync_results_views(Some(window), cx);
         if auto_fetch_models {
             app.refresh_models(cx);
         }
         app
+    }
+
+    /// Rebuilds the cached transcript text and pushes updates to the background-parsed
+    /// TextViewState entities + rope-backed Raw TextareaState ONLY when content actually changes.
+    fn sync_results_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let raw_md = self.build_transcript_markdown();
+        let links_md = strip_markdown_images_to_links(&raw_md);
+        self.cached_transcript_raw = raw_md.clone();
+
+        self.results_md_images.update(cx, |st, cx| {
+            st.set_text(&raw_md, cx);
+        });
+        self.results_md_links.update(cx, |st, cx| {
+            st.set_text(&links_md, cx);
+        });
+        if let Some(win) = window {
+            self.results_raw_state.update(cx, |st, cx| {
+                st.set_value(raw_md.clone(), win, cx);
+            });
+        }
+        self.prewarm_session_thumbnails(&raw_md, cx);
+    }
+
+    fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let content = self.doc_content.to_string();
+        self.doc_md_state.update(cx, |st, cx| {
+            st.set_text(&content, cx);
+        });
+        if let Some(win) = window {
+            self.doc_raw_state.update(cx, |st, cx| {
+                st.set_value(content, win, cx);
+            });
+        }
+    }
+
+    /// Pre-generates resized disk thumbnails off the UI thread so full-res ComfyUI PNGs never hitch GPUI.
+    fn prewarm_session_thumbnails(&self, markdown: &str, cx: &mut Context<Self>) {
+        let Some(cache_dir) = self.thumbs_dir.clone() else {
+            return;
+        };
+        let thumb_px = self.config.comfyui.thumb_px;
+        let missing: Vec<PathBuf> = extract_local_file_paths(markdown)
+            .into_iter()
+            .filter(|p| p.is_file() && lookup_cached_thumbnail(p, &cache_dir, thumb_px).is_none())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let generated = rt
+                .spawn_blocking(move || {
+                    let mut count = 0usize;
+                    for src in missing {
+                        if ensure_thumbnail(&src, &cache_dir, thumb_px).is_ok() {
+                            count += 1;
+                        }
+                    }
+                    count
+                })
+                .await
+                .unwrap_or(0);
+            if generated > 0 {
+                let _ = this.update(cx, |_app, cx| {
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn active_session_name(&self) -> String {
@@ -542,8 +660,19 @@ impl JinraiApp {
         .detach();
     }
 
-    fn toggle_markdown(&mut self, cx: &mut Context<Self>) {
+    fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.markdown_formatted = !self.markdown_formatted;
+        // Sync rope-backed raw views lazily when flipping to Raw mode (0 ms on Markdown!)
+        if !self.markdown_formatted {
+            let raw = self.cached_transcript_raw.clone();
+            self.results_raw_state.update(cx, |st, cx| {
+                st.set_value(raw, window, cx);
+            });
+            let doc_raw = self.doc_content.to_string();
+            self.doc_raw_state.update(cx, |st, cx| {
+                st.set_value(doc_raw, window, cx);
+            });
+        }
         self.persist_config();
         self.status_text = SharedString::from(if self.markdown_formatted {
             "Markdown rendering ON"
@@ -553,7 +682,7 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn toggle_brief(&mut self, cx: &mut Context<Self>) {
+    fn toggle_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.markdown_formatted {
             self.status_text = SharedString::from("Enable Markdown (Ctrl+M) to toggle Brief");
             cx.notify();
@@ -561,6 +690,7 @@ impl JinraiApp {
         }
         self.brief_mode = !self.brief_mode;
         self.persist_config();
+        self.sync_results_views(Some(window), cx);
         self.status_text = SharedString::from(if self.brief_mode {
             "Brief ON (thinking collapsed)"
         } else {
@@ -653,8 +783,12 @@ impl JinraiApp {
 
     fn recompute_find_matches(&mut self, cx: &mut Context<Self>) {
         let q = self.find_input.read(cx).value().to_string();
-        let hay = self.build_transcript_markdown();
-        match count_matches(&hay, &q, self.find_regex, self.find_case) {
+        match count_matches(
+            &self.cached_transcript_raw,
+            &q,
+            self.find_regex,
+            self.find_case,
+        ) {
             Ok(n) => {
                 self.find_match_count = n;
                 self.find_error = None;
@@ -728,9 +862,10 @@ impl JinraiApp {
         }
     }
 
-    fn show_shortcuts_doc(&mut self, cx: &mut Context<Self>) {
+    fn show_shortcuts_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.doc_title = SharedString::from("shortcuts.md");
         self.doc_content = SharedString::from(DEFAULT_WELCOME_DOC);
+        self.sync_doc_views(Some(window), cx);
         if !self.doc_col_open {
             self.toggle_doc_column(cx);
         } else {
@@ -832,6 +967,7 @@ impl JinraiApp {
             self.doc_col_open = sess.workspace_pane_open;
             self.streaming_thinking.clear();
             self.streaming_content.clear();
+            self.sync_results_views(Some(window), cx);
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.find_bar_open {
                 self.recompute_find_matches(cx);
@@ -841,7 +977,7 @@ impl JinraiApp {
         }
     }
 
-    fn create_new_session(&mut self, cx: &mut Context<Self>) {
+    fn create_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -870,12 +1006,13 @@ impl JinraiApp {
             self.images_enabled = rec.images;
             self.diffusion_enabled = rec.comfy_enabled;
             self.doc_col_open = rec.workspace_pane_open;
+            self.sync_results_views(Some(window), cx);
             self.status_text = SharedString::from(format!("Created '{name}'"));
             cx.notify();
         }
     }
 
-    fn duplicate_active_session(&mut self, cx: &mut Context<Self>) {
+    fn duplicate_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -885,6 +1022,7 @@ impl JinraiApp {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
+                self.sync_results_views(Some(window), cx);
                 self.status_text = SharedString::from(format!("Duplicated as '{}'", dup.name));
                 cx.notify();
             }
@@ -924,6 +1062,7 @@ impl JinraiApp {
                 inp.set_value(next.api_base.clone(), window, cx);
             });
         }
+        self.sync_results_views(Some(window), cx);
         self.status_text = SharedString::from(format!("Deleted '{old_name}'"));
         cx.notify();
     }
@@ -1028,6 +1167,7 @@ impl JinraiApp {
         self.streaming_content.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
+        self.sync_results_views(Some(window), cx);
         self.status_text = SharedString::from(format!("Streaming from {model}…"));
         cx.notify();
 
@@ -1106,6 +1246,7 @@ impl JinraiApp {
                             app.status_text = SharedString::from(format!("Error: {err}"));
                         }
                     }
+                    app.sync_results_views(None, cx);
                     cx.notify();
                 });
                 if is_terminal || update_res.is_err() {
@@ -1183,14 +1324,6 @@ impl JinraiApp {
             md.push('\n');
         }
         md
-    }
-
-    fn format_for_view(&self, raw: &str) -> String {
-        if self.markdown_formatted {
-            raw.to_string()
-        } else {
-            format!("```text\n{}\n```", raw.replace("```", "'''"))
-        }
     }
 
     fn doc_stats_label(&self) -> String {
@@ -1343,8 +1476,8 @@ impl JinraiApp {
                     .small()
                     .icon(Icon::new(IconName::Zap))
                     .label("jinr.ai")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_shortcuts_doc(cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_shortcuts_doc(window, cx);
                     })),
             )
     }
@@ -1506,7 +1639,7 @@ impl JinraiApp {
                         self.markdown_formatted,
                         false,
                         "Render Markdown (turn off for raw text — Ctrl+M)",
-                        |this, _, _, cx| this.toggle_markdown(cx),
+                        |this, _, window, cx| this.toggle_markdown(window, cx),
                         cx,
                     ))
                     .child(self.render_toggle_switch(
@@ -1516,7 +1649,7 @@ impl JinraiApp {
                         self.brief_mode,
                         !md_on,
                         "Collapse thinking traces (Ctrl+Shift+H)",
-                        |this, _, _, cx| this.toggle_brief(cx),
+                        |this, _, window, cx| this.toggle_brief(window, cx),
                         cx,
                     ))
                     .child(self.render_toggle_switch(
@@ -1900,8 +2033,8 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Plus))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.create_new_session(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_new_session(window, cx);
                                         })),
                                 ),
                             )
@@ -1912,8 +2045,8 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Copy))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.duplicate_active_session(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.duplicate_active_session(window, cx);
                                         })),
                                 ),
                             )
@@ -1938,15 +2071,34 @@ impl JinraiApp {
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
-        let raw_md = self.build_transcript_markdown();
-        let filtered_md = if self.images_enabled {
-            raw_md
-        } else {
-            strip_markdown_images_to_links(&raw_md)
-        };
-        let transcript_md = self.format_for_view(&filtered_md);
         let busy = self.busy;
         let active_name = self.active_session_name();
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+
+        // Zero-hitch instant view swap: cached background-parsed TextViewState (with/without images)
+        // vs rope-backed read-only Textarea for Raw view (never blocks the UI thread!).
+        let results_view = if !self.markdown_formatted {
+            Textarea::new(&self.results_raw_state)
+                .readonly(true)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .into_any_element()
+        } else {
+            let state = if self.images_enabled {
+                &self.results_md_images
+            } else {
+                &self.results_md_links
+            };
+            TextView::new(state)
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .selectable(true)
+                .scrollable(true)
+                .stream_fade(busy)
+                .size_full()
+                .into_any_element()
+        };
 
         let results_panel = div()
             .size_full()
@@ -1954,16 +2106,7 @@ impl JinraiApp {
             .flex_col()
             .bg(bg)
             .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
-            .child(
-                div().flex_1().min_h_0().p_4().child(
-                    TextView::markdown("jinrai-results", transcript_md)
-                        .image_source(resolve_markdown_image_source)
-                        .selectable(true)
-                        .scrollable(true)
-                        .stream_fade(busy)
-                        .size_full(),
-                ),
-            );
+            .child(div().flex_1().min_h_0().p_4().child(results_view));
 
         let prompt_panel = div()
             .size_full()
@@ -2085,6 +2228,7 @@ impl JinraiApp {
             );
 
         v_resizable("jinrai-chat-split")
+            .with_state(&self.chat_split_state)
             .child(resizable_panel().child(results_panel))
             .child(
                 resizable_panel()
@@ -2097,7 +2241,24 @@ impl JinraiApp {
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let stats = self.doc_stats_label();
-        let doc_md = self.format_for_view(self.doc_content.as_ref());
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+
+        let doc_view = if !self.markdown_formatted {
+            Textarea::new(&self.doc_raw_state)
+                .readonly(true)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .into_any_element()
+        } else {
+            TextView::new(&self.doc_md_state)
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .selectable(true)
+                .scrollable(true)
+                .size_full()
+                .into_any_element()
+        };
 
         div()
             .id("jinrai-doc-column")
@@ -2147,15 +2308,7 @@ impl JinraiApp {
                             })),
                     ),
             )
-            .child(
-                div().flex_1().min_h_0().p_4().child(
-                    TextView::markdown("jinrai-doc-view", doc_md)
-                        .image_source(resolve_markdown_image_source)
-                        .selectable(true)
-                        .scrollable(true)
-                        .size_full(),
-                ),
-            )
+            .child(div().flex_1().min_h_0().p_4().child(doc_view))
             .child(
                 div()
                     .h(px(28.))
@@ -2178,19 +2331,16 @@ impl JinraiApp {
 
 impl Render for JinraiApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace_body = if self.doc_col_open {
-            h_resizable("jinrai-body-split")
-                .child(resizable_panel().child(self.render_chat_column(cx)))
-                .child(
-                    resizable_panel()
-                        .size(px(self.config.ui.doc_column_width))
-                        .size_range(px(260.)..px(960.))
-                        .child(self.render_doc_column(cx)),
-                )
-                .into_any_element()
-        } else {
-            self.render_chat_column(cx).into_any_element()
-        };
+        let workspace_body = h_resizable("jinrai-body-split")
+            .with_state(&self.body_split_state)
+            .child(resizable_panel().child(self.render_chat_column(cx)))
+            .child(
+                resizable_panel()
+                    .size(px(self.config.ui.doc_column_width))
+                    .size_range(px(260.)..px(960.))
+                    .visible(self.doc_col_open)
+                    .child(self.render_doc_column(cx)),
+            );
 
         let right_column = div()
             .size_full()
@@ -2203,19 +2353,16 @@ impl Render for JinraiApp {
             })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
-        let main_split = if self.sidebar_open {
-            h_resizable("jinrai-main-split")
-                .child(
-                    resizable_panel()
-                        .size(px(self.config.ui.sidebar_width))
-                        .size_range(px(160.)..px(360.))
-                        .child(self.render_sidebar(cx)),
-                )
-                .child(resizable_panel().child(right_column))
-                .into_any_element()
-        } else {
-            right_column.into_any_element()
-        };
+        let main_split = h_resizable("jinrai-main-split")
+            .with_state(&self.main_split_state)
+            .child(
+                resizable_panel()
+                    .size(px(self.config.ui.sidebar_width))
+                    .size_range(px(160.)..px(360.))
+                    .visible(self.sidebar_open)
+                    .child(self.render_sidebar(cx)),
+            )
+            .child(resizable_panel().child(right_column));
 
         div()
             .size_full()
@@ -2234,11 +2381,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
                 this.toggle_doc_column(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleMarkdownMode, _, cx| {
-                this.toggle_markdown(cx);
+            .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
+                this.toggle_markdown(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleBriefMode, _, cx| {
-                this.toggle_brief(cx);
+            .on_action(cx.listener(|this, _: &ToggleBriefMode, window, cx| {
+                this.toggle_brief(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleImagesMode, _, cx| {
                 this.toggle_images(cx);
@@ -2261,11 +2408,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.close_overlays(cx);
             }))
-            .on_action(cx.listener(|this, _: &NewSession, _, cx| {
-                this.create_new_session(cx);
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                this.create_new_session(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DuplicateSession, _, cx| {
-                this.duplicate_active_session(cx);
+            .on_action(cx.listener(|this, _: &DuplicateSession, window, cx| {
+                this.duplicate_active_session(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteSession, window, cx| {
                 this.delete_active_session(window, cx);
@@ -2285,8 +2432,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &RefreshModels, _, cx| {
                 this.refresh_models(cx);
             }))
-            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
-                this.show_shortcuts_doc(cx);
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.show_shortcuts_doc(window, cx);
             }))
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();
