@@ -3,7 +3,6 @@ use chrono::Utc;
 use directories::ProjectDirs;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -526,98 +525,6 @@ impl JinraiStore {
         }
         Ok(out)
     }
-
-    /// Non-destructively imports sessions & messages from a legacy `~/.ollama_gui.json` file.
-    /// Existing sessions with the same name are skipped so re-importing is idempotent.
-    pub fn import_ollama_gui_json(&self, path: &Path) -> Result<usize> {
-        let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("could not read {}", path.display()))?;
-        let parsed: LegacyOllamaGuiConfig =
-            serde_json::from_str(&raw).context("invalid legacy ollama_gui.json structure")?;
-        let default_api = parsed
-            .api_base
-            .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
-
-        let mut names: Vec<String> = if !parsed.session_order.is_empty() {
-            parsed.session_order.clone()
-        } else {
-            parsed.sessions.keys().cloned().collect()
-        };
-        for k in parsed.sessions.keys() {
-            if !names.contains(k) {
-                names.push(k.clone());
-            }
-        }
-
-        let mut imported = 0usize;
-        for name in names {
-            let exists: Option<String> = self
-                .conn
-                .query_row("SELECT id FROM sessions WHERE name = ?1", params![name], |r| r.get(0))
-                .optional()?;
-            if exists.is_some() {
-                continue;
-            }
-            let api = parsed
-                .session_apis
-                .get(&name)
-                .cloned()
-                .unwrap_or_else(|| default_api.clone());
-            let model = parsed
-                .session_models
-                .get(&name)
-                .cloned()
-                .unwrap_or_default();
-            let sess = self.create_session(&name, &api, &model)?;
-            if let Some(ws) = parsed.session_workspaces.get(&name)
-                && let Some(dir) = ws.get("dir").and_then(|v| v.as_str())
-                && !dir.is_empty()
-            {
-                let pane_open = ws.get("pane_open").and_then(|v| v.as_bool()).unwrap_or(false);
-                let active_doc = ws.get("active_doc").and_then(|v| v.as_str());
-                self.update_session_workspace(&sess.id, Some(dir), pane_open, active_doc)?;
-            }
-            if let Some(msgs) = parsed.session_messages.get(&name) {
-                for m in msgs {
-                    if !m.content.trim().is_empty() {
-                        self.append_turn(&sess.id, &m.role, &m.content, "", &model)?;
-                    }
-                }
-            } else if let Some(transcript) = parsed.sessions.get(&name)
-                && !transcript.trim().is_empty()
-            {
-                self.append_turn(&sess.id, "assistant", transcript, "", &model)?;
-            }
-            imported += 1;
-        }
-        Ok(imported)
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyOllamaGuiConfig {
-    #[serde(default)]
-    api_base: Option<String>,
-    #[serde(default)]
-    sessions: HashMap<String, String>,
-    #[serde(default)]
-    session_order: Vec<String>,
-    #[serde(default)]
-    session_apis: HashMap<String, String>,
-    #[serde(default)]
-    session_models: HashMap<String, String>,
-    #[serde(default)]
-    session_messages: HashMap<String, Vec<LegacyMsg>>,
-    #[serde(default)]
-    session_workspaces: HashMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LegacyMsg {
-    #[serde(default)]
-    role: String,
-    #[serde(default)]
-    content: String,
 }
 
 #[cfg(test)]
@@ -691,39 +598,5 @@ mod tests {
         store.delete_session(&s.id).unwrap();
         assert!(store.list_sessions().unwrap().is_empty());
         assert!(store.search_global("thunderclap", 10).unwrap().is_empty());
-    }
-
-    #[test]
-    fn imports_legacy_ollama_gui_json_idempotently() {
-        let dir = TempDir::new().unwrap();
-        let legacy_path = dir.path().join("ollama_gui.json");
-        std::fs::write(
-            &legacy_path,
-            r#"{
-                "api_base": "http://localhost:11434",
-                "session_order": ["Alpha", "Beta"],
-                "sessions": {"Alpha": "raw transcript", "Beta": "fallback text"},
-                "session_models": {"Alpha": "gemma4:e4b"},
-                "session_messages": {
-                    "Alpha": [
-                        {"role": "user", "content": "Hello Jinrai"},
-                        {"role": "assistant", "content": "Ready at lightning speed"}
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
-
-        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
-        let count1 = store.import_ollama_gui_json(&legacy_path).unwrap();
-        assert_eq!(count1, 2);
-        let count2 = store.import_ollama_gui_json(&legacy_path).unwrap();
-        assert_eq!(count2, 0);
-
-        let sessions = store.list_sessions().unwrap();
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].name, "Alpha");
-        assert_eq!(sessions[0].model, "gemma4:e4b");
-        assert_eq!(store.list_turns(&sessions[0].id).unwrap().len(), 2);
     }
 }

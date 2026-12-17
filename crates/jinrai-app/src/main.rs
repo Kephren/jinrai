@@ -5,8 +5,8 @@ use std::sync::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, Hsla, KeyBinding, Render, SharedString, TestSupportExt as _,
-    Window, WindowBounds, WindowOptions,
+    App, AppContext, Context, Entity, Hsla, ImageSource, KeyBinding, Render, SharedString,
+    SharedUri, TestSupportExt as _, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
@@ -80,6 +80,80 @@ fn hex_to_hsla(hex: &str) -> Option<Hsla> {
     let (r, g, b) = parse_hex_rgb(hex)?;
     let u = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
     Some(rgb(u).into())
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push(((h << 4) | l) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn resolve_markdown_image_source(uri: &SharedUri) -> ImageSource {
+    let raw = uri.as_ref();
+    if let Some(rest) = raw.strip_prefix("file://") {
+        let decoded = percent_decode_path(rest);
+        let path = PathBuf::from(decoded);
+        if path.is_file() {
+            return ImageSource::from(path);
+        }
+    }
+    ImageSource::from(uri.clone())
+}
+
+fn strip_markdown_images_to_links(md: &str) -> String {
+    // Converts `[![alt](img_url)](link_url)` or `![alt](img_url)` into `[alt](url)` when Images is OFF
+    let mut out = String::with_capacity(md.len());
+    let bytes = md.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if md[i..].starts_with("[![")
+            && let Some(alt_end) = md[i + 3..].find("](")
+        {
+            let alt = &md[i + 3..i + 3 + alt_end];
+            let after_alt = i + 3 + alt_end + 2;
+            if let Some(url_end) = md[after_alt..].find(")](") {
+                let after_mid = after_alt + url_end + 3;
+                if let Some(link_end) = md[after_mid..].find(')') {
+                    let link_url = &md[after_mid..after_mid + link_end];
+                    out.push_str(&format!("[Image: {alt}]({link_url})"));
+                    i = after_mid + link_end + 1;
+                    continue;
+                }
+            }
+        }
+        if md[i..].starts_with("![")
+            && let Some(alt_end) = md[i + 2..].find("](")
+        {
+            let alt = &md[i + 2..i + 2 + alt_end];
+            let after_alt = i + 2 + alt_end + 2;
+            if let Some(url_end) = md[after_alt..].find(')') {
+                let url = &md[after_alt..after_alt + url_end];
+                out.push_str(&format!("[Image: {alt}]({url})"));
+                i = after_alt + url_end + 1;
+                continue;
+            }
+        }
+        let ch = md[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn apply_omarchy_palette(palette: &OmarchyPalette, window: Option<&mut Window>, cx: &mut App) {
@@ -1387,7 +1461,13 @@ impl JinraiApp {
 
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let transcript_md = self.format_for_view(&self.build_transcript_markdown());
+        let raw_md = self.build_transcript_markdown();
+        let filtered_md = if self.images_enabled {
+            raw_md
+        } else {
+            strip_markdown_images_to_links(&raw_md)
+        };
+        let transcript_md = self.format_for_view(&filtered_md);
         let busy = self.busy;
         let active_name = self.active_session_name();
 
@@ -1432,6 +1512,7 @@ impl JinraiApp {
 
         let results_panel = div().size_full().p_4().bg(theme.background).child(
             TextView::markdown("jinrai-results", transcript_md)
+                .image_source(resolve_markdown_image_source)
                 .selectable(true)
                 .scrollable(true)
                 .stream_fade(busy)
