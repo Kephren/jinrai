@@ -1,8 +1,10 @@
 pub mod config;
 pub mod ollama;
 pub mod prompt_engine;
+pub mod spell;
 pub mod storage;
 pub mod thumbs;
+pub mod vim;
 pub mod workspace;
 
 pub use config::{
@@ -19,6 +21,8 @@ pub use prompt_engine::{
     list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions,
 };
+pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
+pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,

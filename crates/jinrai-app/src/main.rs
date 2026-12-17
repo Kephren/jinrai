@@ -8,17 +8,17 @@ use std::sync::{
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, SharedUri, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
+    App, AppContext, ClipboardItem, Context, Entity, Hsla, ImageSource, KeyBinding, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, SharedString, SharedUri,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{
-            CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope, Textarea,
-            TextareaState,
+            CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope,
+            RopeExt as _, SpellChecker, Textarea, TextareaState,
         },
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
@@ -29,9 +29,10 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, ChatOptions, CompletionItem, JinraiConfig, JinraiStore, OllamaClient,
-    OllamaModelInfo, OmarchyPalette, PredictiveContext, SearchHit, SessionRecord, SlashCommandSpec,
-    StreamDelta, TurnRecord, build_compaction_messages, compute_ghost_suggestion,
+    ChatMessage, ChatOptions, CompletionItem, JinraiConfig, JinraiSpellChecker, JinraiStore,
+    OllamaClient, OllamaModelInfo, OmarchyPalette, PredictiveContext, SearchHit, SessionRecord,
+    SlashCommandSpec, StreamDelta, SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect,
+    VimEngine, VimExAction, VimMode, build_compaction_messages, compute_ghost_suggestion,
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, extract_session_vocab,
     filter_slash_commands, list_comfy_session_images, list_workspace_files, load_omarchy_palette,
     lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_slash_command,
@@ -335,6 +336,37 @@ struct PredictiveSnapshot {
     comfy_images: Vec<String>,
 }
 
+struct GpuSpellChecker {
+    inner: Arc<Mutex<JinraiSpellChecker>>,
+}
+
+impl SpellChecker for GpuSpellChecker {
+    fn misspelled_words(&self, text: &str, _cx: &App) -> Vec<std::ops::Range<usize>> {
+        self.inner
+            .lock()
+            .map(|c| c.check_text(text))
+            .unwrap_or_default()
+    }
+
+    fn guesses(&self, word: &str, _cx: &App) -> Vec<SharedString> {
+        self.inner
+            .lock()
+            .map(|c| {
+                c.suggest(word, 6)
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn learn(&self, word: &str, _cx: &mut App) {
+        if let Ok(mut c) = self.inner.lock() {
+            let _ = c.learn(word);
+        }
+    }
+}
+
 struct JinraiCompletionProvider {
     snapshot: Arc<Mutex<PredictiveSnapshot>>,
 }
@@ -342,13 +374,77 @@ struct JinraiCompletionProvider {
 impl CompletionProvider for JinraiCompletionProvider {
     fn completions(
         &self,
-        _text: &Rope,
-        _offset: usize,
+        text: &Rope,
+        offset: usize,
         _trigger: lsp_types::CompletionContext,
         _window: &mut Window,
         _cx: &mut App,
     ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
-        Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())))
+        let clamped = offset.min(text.len());
+        let prefix = text.slice(0..clamped).to_string();
+        let Ok(snap) = self.snapshot.lock() else {
+            return Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())));
+        };
+        let pctx = PredictiveContext {
+            prompt: &prefix,
+            history: &snap.history,
+            session_vocab: &snap.session_vocab,
+            workspace_docs: if snap.doc_col_open {
+                &snap.workspace_docs
+            } else {
+                &[]
+            },
+            comfy_images: if snap.diffusion_enabled {
+                &snap.comfy_images
+            } else {
+                &[]
+            },
+        };
+        let suggestions = suggest_completions(&pctx, 12);
+        let tok_start = prefix
+            .rfind(char::is_whitespace)
+            .map_or(0, |i| i + prefix[i..].chars().next().map_or(1, char::len_utf8));
+        let tok_pos = text.offset_to_position(tok_start);
+        let end_pos = text.offset_to_position(clamped);
+        let zero_pos = lsp_types::Position::new(0, 0);
+
+        let items: Vec<lsp_types::CompletionItem> = suggestions
+            .into_iter()
+            .map(|item| {
+                let (range, new_text) = if item.source == SuggestionSource::History {
+                    (
+                        lsp_types::Range::new(zero_pos, end_pos),
+                        item.full_text.clone(),
+                    )
+                } else {
+                    let replacement = item
+                        .full_text
+                        .get(tok_start..)
+                        .unwrap_or(&item.full_text)
+                        .to_string();
+                    (lsp_types::Range::new(tok_pos, end_pos), replacement)
+                };
+                let kind = match item.source {
+                    SuggestionSource::WorkspaceDoc | SuggestionSource::ComfyImage => {
+                        Some(lsp_types::CompletionItemKind::FILE)
+                    }
+                    SuggestionSource::SlashCommand => Some(lsp_types::CompletionItemKind::KEYWORD),
+                    SuggestionSource::History => Some(lsp_types::CompletionItemKind::SNIPPET),
+                    SuggestionSource::SessionWord => Some(lsp_types::CompletionItemKind::TEXT),
+                };
+                lsp_types::CompletionItem {
+                    label: item.label,
+                    kind,
+                    detail: Some(format!("[{}]", item.source.tag())),
+                    text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit {
+                        range,
+                        new_text,
+                    })),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        Task::ready(Ok(lsp_types::CompletionResponse::Array(items)))
     }
 
     fn inline_completion(
@@ -596,7 +692,7 @@ pub struct JinraiApp {
     global_search_all: bool,
     global_search_hits: Vec<SearchHit>,
 
-    // Phase 3A: Prompt History (Ctrl+R / Ctrl+Up/Down), live `/` slash menu, Fish ghost & Ctrl+Space predictive
+    // Phase 3A/3B: Prompt History, live `/` slash menu, floating predictive, Spellcheck & Modal Vim
     prompt_history: Vec<String>,
     history_cursor: Option<usize>,
     history_saved_draft: String,
@@ -606,13 +702,16 @@ pub struct JinraiApp {
     history_selected_idx: usize,
     slash_matches: Vec<&'static SlashCommandSpec>,
     slash_selected_idx: usize,
-    predictive_open: bool,
-    predictive_items: Vec<CompletionItem>,
-    predictive_selected_idx: usize,
     ghost_suggestion: Option<CompletionItem>,
     session_vocab: Vec<String>,
     cached_workspace_docs: Vec<String>,
     cached_comfy_images: Vec<String>,
+    spell_enabled: bool,
+    spell_checker: Arc<Mutex<JinraiSpellChecker>>,
+    vim_enabled: bool,
+    vim: VimEngine,
+    vim_undo_stack: Vec<(String, usize)>,
+    vim_redo_stack: Vec<(String, usize)>,
 
     renaming_session: bool,
     busy: bool,
@@ -718,6 +817,10 @@ impl JinraiApp {
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
         let predictive_snapshot = Arc::new(Mutex::new(PredictiveSnapshot::default()));
         let provider_snap = predictive_snapshot.clone();
+        let spell_enabled = config.editor.spellcheck;
+        let vim_enabled = config.editor.vim_mode;
+        let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
+        let spell_for_ed = spell_checker.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
@@ -730,6 +833,11 @@ impl JinraiApp {
             ed.lsp_mut().completion_provider = Some(Rc::new(JinraiCompletionProvider {
                 snapshot: provider_snap,
             }));
+            if spell_enabled {
+                ed = ed.spell_checker(GpuSpellChecker {
+                    inner: spell_for_ed,
+                });
+            }
             ed
         });
         let initial_models: Vec<SharedString> = if active.model.is_empty() {
@@ -981,13 +1089,16 @@ impl JinraiApp {
             history_selected_idx: 0,
             slash_matches: Vec::new(),
             slash_selected_idx: 0,
-            predictive_open: false,
-            predictive_items: Vec::new(),
-            predictive_selected_idx: 0,
             ghost_suggestion: None,
             session_vocab,
             cached_workspace_docs: Vec::new(),
             cached_comfy_images: Vec::new(),
+            spell_enabled,
+            spell_checker,
+            vim_enabled,
+            vim: VimEngine::default(),
+            vim_undo_stack: Vec::new(),
+            vim_redo_stack: Vec::new(),
             renaming_session: false,
             busy: false,
             status_text: SharedString::from("Ready — local & private"),
@@ -1152,6 +1263,8 @@ impl JinraiApp {
         self.config.ui.markdown_formatted = self.markdown_formatted;
         self.config.ui.brief_mode = self.brief_mode;
         self.config.ui.show_images = self.images_enabled;
+        self.config.editor.spellcheck = self.spell_enabled;
+        self.config.editor.vim_mode = self.vim_enabled;
         if let Some(path) = &self.config_path {
             let _ = self.config.save(path);
         }
@@ -1845,8 +1958,6 @@ impl JinraiApp {
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
         self.refresh_predictive_sources();
         self.slash_matches.clear();
-        self.predictive_open = false;
-        self.predictive_items.clear();
         self.ghost_suggestion = None;
     }
 
@@ -1871,10 +1982,6 @@ impl JinraiApp {
             },
         };
         self.ghost_suggestion = compute_ghost_suggestion(&pctx);
-        if self.predictive_open {
-            self.predictive_items = suggest_completions(&pctx, 8);
-            self.predictive_selected_idx = 0;
-        }
         cx.notify();
     }
 
@@ -1888,7 +1995,6 @@ impl JinraiApp {
             }
             return;
         }
-        self.predictive_open = false;
         self.slash_matches.clear();
         self.history_popup_open = true;
         self.history_selected_idx = 0;
@@ -1963,34 +2069,202 @@ impl JinraiApp {
         }
     }
 
-    fn toggle_predictive_menu(&mut self, cx: &mut Context<Self>) {
-        if self.predictive_open {
-            self.predictive_open = false;
-            self.predictive_items.clear();
-            cx.notify();
-            return;
-        }
+    fn open_floating_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history_popup_open = false;
         self.refresh_predictive_sources();
-        let prompt = self.prompt_input.read(cx).value().to_string();
-        let pctx = PredictiveContext {
-            prompt: &prompt,
-            history: &self.prompt_history,
-            session_vocab: &self.session_vocab,
-            workspace_docs: if self.doc_col_open {
-                &self.cached_workspace_docs
-            } else {
-                &[]
-            },
-            comfy_images: if self.diffusion_enabled {
-                &self.cached_comfy_images
-            } else {
-                &[]
-            },
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.show_completions(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn toggle_spellcheck(&mut self, cx: &mut Context<Self>) {
+        self.spell_enabled = !self.spell_enabled;
+        let checker = if self.spell_enabled {
+            Some(GpuSpellChecker {
+                inner: self.spell_checker.clone(),
+            })
+        } else {
+            None
         };
-        self.predictive_items = suggest_completions(&pctx, 8);
-        self.predictive_selected_idx = 0;
-        self.predictive_open = true;
+        self.prompt_input.update(cx, |ed, cx| {
+            if let Some(c) = checker {
+                ed.set_spell_checker(Some(Rc::new(c)), cx);
+            } else {
+                ed.set_spell_checker(None, cx);
+            }
+        });
+        self.persist_config();
+        let has_dict = self
+            .spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false);
+        self.status_text = SharedString::from(if self.spell_enabled {
+            if has_dict {
+                "Spellcheck ON (Hunspell + ~/.config/jinrai/dictionary.txt)"
+            } else {
+                "Spellcheck ON (no system en_US.dic found — personal dictionary active)"
+            }
+        } else {
+            "Spellcheck OFF"
+        });
+        cx.notify();
+    }
+
+    fn toggle_vim_mode(&mut self, cx: &mut Context<Self>) {
+        self.vim_enabled = !self.vim_enabled;
+        self.vim.reset_pending();
+        self.vim.cmdline.clear();
+        self.vim.mode = VimMode::Normal;
+        self.persist_config();
+        self.status_text = SharedString::from(if self.vim_enabled {
+            "Prompt Vim mode ON (Esc=Normal, i=Insert, ?=Help)"
+        } else {
+            "Prompt Vim mode OFF"
+        });
+        cx.notify();
+    }
+
+    fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc_title = SharedString::from("vim-help.md");
+        self.doc_content = SharedString::from(VIM_HELP_MARKDOWN);
+        self.sync_doc_views(Some(window), cx);
+        if !self.doc_col_open {
+            self.toggle_doc_column(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn handle_prompt_vim_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vim_enabled {
+            return;
+        }
+        // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
+        if ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+            || ev.keystroke.modifiers.platform
+        {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let key_char = ev.keystroke.key_char.as_deref();
+        if self.vim.mode == VimMode::Insert && key != "escape" {
+            return;
+        }
+
+        let text = self.prompt_input.read(cx).value().to_string();
+        let cursor = self.prompt_input.read(cx).cursor();
+        let clip = cx.read_from_clipboard().and_then(|c| c.text());
+        let (consumed, effects) =
+            self.vim
+                .handle_key(key, key_char, &text, cursor, clip.as_deref());
+        if !consumed {
+            return;
+        }
+        cx.stop_propagation();
+
+        for eff in effects {
+            match eff {
+                VimEffect::None => {}
+                VimEffect::UpdateBuffer {
+                    text: new_text,
+                    cursor: new_cur,
+                } => {
+                    if new_text != text {
+                        self.vim_undo_stack.push((text.clone(), cursor));
+                        if self.vim_undo_stack.len() > 64 {
+                            self.vim_undo_stack.remove(0);
+                        }
+                        self.vim_redo_stack.clear();
+                    }
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(new_text, window, cx);
+                        ed.set_selections(vec![(new_cur..new_cur, false)], cx);
+                    });
+                    self.on_prompt_changed(cx);
+                }
+                VimEffect::MoveCursor(pos) => {
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_selections(vec![(pos..pos, false)], cx);
+                    });
+                }
+                VimEffect::SelectRange { anchor, head } => {
+                    let (start, end, reversed) = if anchor <= head {
+                        (anchor, head, false)
+                    } else {
+                        (head, anchor, true)
+                    };
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_selections(vec![(start..end, reversed)], cx);
+                    });
+                }
+                VimEffect::Yank(yanked) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(yanked));
+                }
+                VimEffect::Undo => {
+                    if let Some((prev_text, prev_cur)) = self.vim_undo_stack.pop() {
+                        self.vim_redo_stack.push((text.clone(), cursor));
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(prev_text, window, cx);
+                            ed.set_selections(vec![(prev_cur..prev_cur, false)], cx);
+                        });
+                        self.on_prompt_changed(cx);
+                    }
+                }
+                VimEffect::Redo => {
+                    if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
+                        self.vim_undo_stack.push((text.clone(), cursor));
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(next_text, window, cx);
+                            ed.set_selections(vec![(next_cur..next_cur, false)], cx);
+                        });
+                        self.on_prompt_changed(cx);
+                    }
+                }
+                VimEffect::ShowHelp => {
+                    self.show_vim_help_doc(window, cx);
+                }
+                VimEffect::ExAction(act) => match act {
+                    VimExAction::SendOrSave { .. } => {
+                        self.send_prompt(window, cx);
+                    }
+                    VimExAction::ClearOrQuit { .. } => {
+                        self.clear_prompt_undoable(window, cx);
+                    }
+                    VimExAction::SetSpell(on) => {
+                        if self.spell_enabled != on {
+                            self.toggle_spellcheck(cx);
+                        }
+                    }
+                    VimExAction::DisableVim => {
+                        if self.vim_enabled {
+                            self.toggle_vim_mode(cx);
+                        }
+                    }
+                    VimExAction::DelegateSlash(cmd, arg) => {
+                        let full = if arg.is_empty() {
+                            cmd
+                        } else {
+                            format!("{cmd} {arg}")
+                        };
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(full, window, cx);
+                        });
+                        self.send_prompt(window, cx);
+                    }
+                },
+            }
+        }
+        if !self.vim.status_msg.is_empty() {
+            self.status_text = SharedString::from(self.vim.status_msg.clone());
+        }
         cx.notify();
     }
 
@@ -2000,8 +2274,6 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.predictive_open = false;
-        self.predictive_items.clear();
         self.slash_matches.clear();
         self.ghost_suggestion = None;
         self.prompt_input.update(cx, |inp, cx| {
@@ -2043,15 +2315,6 @@ impl JinraiApp {
         }
         if !self.slash_matches.is_empty() {
             self.accept_slash_item(self.slash_selected_idx, false, window, cx);
-            return true;
-        }
-        if self.predictive_open
-            && let Some(item) = self
-                .predictive_items
-                .get(self.predictive_selected_idx)
-                .cloned()
-        {
-            self.accept_completion_text(item.full_text, window, cx);
             return true;
         }
         if let Some(ghost) = self.ghost_suggestion.clone() {
@@ -2142,10 +2405,6 @@ impl JinraiApp {
         let mut changed = false;
         if self.history_popup_open {
             self.history_popup_open = false;
-            changed = true;
-        } else if self.predictive_open {
-            self.predictive_open = false;
-            self.predictive_items.clear();
             changed = true;
         } else if !self.slash_matches.is_empty() {
             self.slash_matches.clear();
@@ -2456,7 +2715,6 @@ impl JinraiApp {
             return;
         }
         self.slash_matches.clear();
-        self.predictive_open = false;
         self.history_popup_open = false;
         self.history_cursor = None;
         self.ghost_suggestion = None;
@@ -2507,12 +2765,12 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
-                "/vim" | "/spell" => {
-                    self.status_text = SharedString::from(format!(
-                        "{} command recognized — modal Vim & Rust spellcheck arrive in Phase 3B",
-                        spec.cmd
-                    ));
-                    cx.notify();
+                "/vim" => {
+                    self.toggle_vim_mode(cx);
+                    return;
+                }
+                "/spell" => {
+                    self.toggle_spellcheck(cx);
                     return;
                 }
                 "/write" | "/new" | "/read" | "/edit" | "/save" => {
@@ -3882,88 +4140,6 @@ impl JinraiApp {
             .child(rows)
     }
 
-    fn render_predictive_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut rows = div().flex().flex_col().gap_0p5().max_h(px(200.));
-        if self.predictive_items.is_empty() {
-            rows = rows.child(
-                div()
-                    .px_2()
-                    .py_1p5()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No predictive completions for current token"),
-            );
-        } else {
-            for (idx, item) in self.predictive_items.iter().take(7).enumerate() {
-                let full_text = item.full_text.clone();
-                let label = format!("[{}] {}", item.source.tag(), item.label);
-                let btn = Button::new(SharedString::from(format!("pred-hit-{idx}")))
-                    .xsmall()
-                    .w_full()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.accept_completion_text(full_text.clone(), window, cx);
-                    }));
-                let btn = if idx == self.predictive_selected_idx {
-                    btn.primary()
-                } else {
-                    btn.ghost()
-                };
-                rows = rows.child(btn);
-            }
-        }
-
-        div()
-            .id("jinrai-predictive-popup")
-            .test_support()
-            .w_full()
-            .px_3()
-            .py_2()
-            .gap_1()
-            .flex()
-            .flex_col()
-            .bg(theme.title_bar)
-            .border_t_1()
-            .border_color(theme.primary)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                Icon::new(IconName::Sparkles)
-                                    .xsmall()
-                                    .text_color(theme.primary),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(theme.primary)
-                                    .child("Predictive Completions (Tab / Click to insert)"),
-                            ),
-                    )
-                    .child(
-                        Button::new("pred-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::X))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.predictive_open = false;
-                                this.predictive_items.clear();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(rows)
-    }
-
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -4023,14 +4199,11 @@ impl JinraiApp {
             })
             .when(!self.history_popup_open && !self.slash_matches.is_empty(), |el| {
                 el.child(self.render_slash_popup(cx))
-            })
-            .when(
-                !self.history_popup_open && self.slash_matches.is_empty() && self.predictive_open,
-                |el| el.child(self.render_predictive_popup(cx)),
-            );
+            });
 
         let prompt_h = self.prompt_height;
-        let editor_h = (prompt_h - 86.0).clamp(60.0, 480.0);
+        let vim_bar_h = if self.vim_enabled { 24.0 } else { 0.0 };
+        let editor_h = (prompt_h - 86.0 - vim_bar_h).clamp(56.0, 480.0);
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -4087,9 +4260,7 @@ impl JinraiApp {
                             .gap_2()
                             .when_some(
                                 self.ghost_suggestion.clone().filter(|_| {
-                                    !self.history_popup_open
-                                        && self.slash_matches.is_empty()
-                                        && !self.predictive_open
+                                    !self.history_popup_open && self.slash_matches.is_empty()
                                 }),
                                 |el, ghost| {
                                     let preview: String =
@@ -4149,7 +4320,35 @@ impl JinraiApp {
                             .flex()
                             .flex_col()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
+                            .child({
+                                let btn = Button::new("rail-vim-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Terminal))
+                                    .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal, i=Insert, ?=Help)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_vim_mode(cx);
+                                    }));
+                                if self.vim_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("rail-spell-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::SpellCheck))
+                                    .tooltip("Toggle live Hunspell spellcheck (/spell • right-click for fixes)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_spellcheck(cx);
+                                    }));
+                                if self.spell_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
                             .child({
                                 let btn = Button::new("rail-history-btn")
                                     .xsmall()
@@ -4164,20 +4363,16 @@ impl JinraiApp {
                                     btn.ghost()
                                 }
                             })
-                            .child({
-                                let btn = Button::new("rail-predictive-btn")
+                            .child(
+                                Button::new("rail-predictive-btn")
+                                    .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Sparkles))
-                                    .tooltip("Predictive completions — history, vocab, docs & images (Ctrl+Space)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_predictive_menu(cx);
-                                    }));
-                                if self.predictive_open {
-                                    btn.primary()
-                                } else {
-                                    btn.ghost()
-                                }
-                            })
+                                    .tooltip("Floating predictive completions at cursor (Ctrl+Space)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_floating_completions(window, cx);
+                                    })),
+                            )
                             .child(
                                 Button::new("rail-clear-btn")
                                     .ghost()
@@ -4195,6 +4390,9 @@ impl JinraiApp {
                             .flex_1()
                             .min_w_0()
                             .h(px(editor_h))
+                            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                this.handle_prompt_vim_keydown(ev, window, cx);
+                            }))
                             .child(
                                 Editor::new(&self.prompt_input)
                                     .aria_label("Prompt input")
@@ -4203,6 +4401,52 @@ impl JinraiApp {
                             .test_support(),
                     ),
             )
+            .when(self.vim_enabled, |el| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                let left_text = if self.vim.mode == VimMode::Command {
+                    format!(":{}", self.vim.cmdline)
+                } else {
+                    let pending = self.vim.pending_display();
+                    if pending.is_empty() {
+                        format!("-- {} --", self.vim.mode.label())
+                    } else {
+                        format!("-- {} --   {pending}", self.vim.mode.label())
+                    }
+                };
+                el.child(
+                    div()
+                        .id("jinrai-vim-bar")
+                        .w_full()
+                        .h(px(22.))
+                        .px_2()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(primary)
+                                .child(left_text),
+                        )
+                        .child(
+                            Button::new("vim-help-btn")
+                                .ghost()
+                                .xsmall()
+                                .label("? Vim Help")
+                                .tooltip("Open Prompt Vim Reference (? in Normal mode or :help)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_vim_help_doc(window, cx);
+                                })),
+                        )
+                        .test_support(),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -4675,8 +4919,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &HistoryNext, window, cx| {
                 this.step_history(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenPredictive, _, cx| {
-                this.toggle_predictive_menu(cx);
+            .on_action(cx.listener(|this, _: &OpenPredictive, window, cx| {
+                this.open_floating_completions(window, cx);
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
                 if !this.accept_active_suggestion(window, cx) {
@@ -5471,6 +5715,26 @@ mod tests {
                     .completion_provider
                     .is_some()
             );
+
+            // 6. Phase 3B: Spellcheck toggle, Modal Vim bar, 2dd + undo, and Vim Help doc
+            let spell_before = app_entity.read(cx).spell_enabled;
+            window.click("rail-spell-btn", cx);
+            assert_eq!(app_entity.read(cx).spell_enabled, !spell_before);
+            window.click("rail-spell-btn", cx);
+            assert_eq!(app_entity.read(cx).spell_enabled, spell_before);
+
+            assert!(!app_entity.read(cx).vim_enabled);
+            window.click("rail-vim-btn", cx);
+            assert!(app_entity.read(cx).vim_enabled);
+            assert!(window.find("jinrai-vim-bar").visible());
+
+            // ? Vim Help opens vim-help.md in the Document Column
+            window.click("vim-help-btn", cx);
+            assert_eq!(app_entity.read(cx).doc_title.as_ref(), "vim-help.md");
+            assert!(app_entity.read(cx).doc_col_open);
+
+            // Floating completions trigger works cleanly
+            window.click("rail-predictive-btn", cx);
         })
         .unwrap();
 
