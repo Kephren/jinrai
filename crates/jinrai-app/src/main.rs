@@ -3651,12 +3651,6 @@ impl JinraiApp {
                 self.set_prompt_text_at_end(restored, false, window, cx);
             }
             self.on_prompt_changed(cx);
-        } else if self.prompt_input.read(cx).value().is_empty() {
-            self.history_saved_draft.clear();
-            self.history_cursor = Some(0);
-            let text = self.prompt_history[0].clone();
-            self.set_prompt_text_at_end(text, false, window, cx);
-            self.on_prompt_changed(cx);
         }
     }
 
@@ -7847,7 +7841,7 @@ impl JinraiApp {
                         (this.slash_selected_idx + 1) % this.slash_matches.len();
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.can_arrow_navigate_history(cx) {
+                } else if this.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
                     this.step_history(false, window, cx);
                     cx.stop_propagation();
                 }
@@ -11731,23 +11725,26 @@ mod tests {
             );
             window.press("down", cx);
             assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
-            // Down from blank recalls oldest prompt
+            // Down from blank does nothing (only Up starts history navigation)
             window.press("down", cx);
+            assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+            assert!(app_entity.read(cx).history_cursor.is_none());
+            // Up starts history again; editing the recalled prompt exits history cycling mode
+            window.press("up", cx);
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
-                "First historical prompt"
+                "Second historical prompt"
             );
-            // Editing the recalled prompt immediately exits history cycling mode
             window.input(" edited", cx);
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
-                "First historical prompt edited"
+                "Second historical prompt edited"
             );
             assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
             window.press("up", cx);
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
-                "First historical prompt edited"
+                "Second historical prompt edited"
             );
         })
         .unwrap();
