@@ -6,7 +6,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla,
@@ -1039,6 +1039,9 @@ pub struct JinraiApp {
 
     streaming_thinking: String,
     streaming_content: String,
+    thinking_started_at: Option<Instant>,
+    thinking_finished_elapsed: Option<Duration>,
+    thinking_tick: usize,
     cancel_flag: Option<Arc<AtomicBool>>,
 
     api_input: Entity<InputState>,
@@ -1770,6 +1773,9 @@ impl JinraiApp {
             status_text: SharedString::from("Ready — local & private"),
             streaming_thinking: String::new(),
             streaming_content: String::new(),
+            thinking_started_at: None,
+            thinking_finished_elapsed: None,
+            thinking_tick: 0,
             cancel_flag: None,
             api_input,
             rename_input,
@@ -6410,6 +6416,9 @@ impl JinraiApp {
         self.busy = true;
         self.streaming_thinking.clear();
         self.streaming_content.clear();
+        self.thinking_started_at = Some(Instant::now());
+        self.thinking_finished_elapsed = None;
+        self.thinking_tick = 0;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.sync_results_views(Some(window), cx);
@@ -6423,6 +6432,33 @@ impl JinraiApp {
             format!("Streaming from {model}…")
         });
         cx.notify();
+
+        // Lightweight 200ms UI pulse while thinking is in progress so the looping indicator and
+        // elapsed timer stay alive smoothly even during pauses between model tokens.
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            if !app.busy || !app.streaming_content.is_empty() {
+                                return false;
+                            }
+                            app.thinking_tick = app.thinking_tick.wrapping_add(1);
+                            app.sync_results_views(None, cx);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let api_base = self.api_base.clone();
@@ -6506,8 +6542,20 @@ impl JinraiApp {
                 );
                 let update_res = this.update(cx, |app, cx| {
                     match delta {
-                        StreamDelta::Thinking(t) => app.streaming_thinking.push_str(&t),
-                        StreamDelta::Content(c) => app.streaming_content.push_str(&c),
+                        StreamDelta::Thinking(t) => {
+                            if app.thinking_started_at.is_none() {
+                                app.thinking_started_at = Some(Instant::now());
+                            }
+                            app.streaming_thinking.push_str(&t);
+                        }
+                        StreamDelta::Content(c) => {
+                            if app.thinking_finished_elapsed.is_none()
+                                && let Some(started) = app.thinking_started_at
+                            {
+                                app.thinking_finished_elapsed = Some(started.elapsed());
+                            }
+                            app.streaming_content.push_str(&c);
+                        }
                         StreamDelta::Done {
                             prompt_eval_count,
                             eval_count,
@@ -6540,6 +6588,8 @@ impl JinraiApp {
                                 }
                             }
                             app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
                             app.cancel_flag = None;
                             app.last_tok_per_sec = tok_per_sec;
                             app.last_prompt_tokens = prompt_eval_count;
@@ -6637,6 +6687,8 @@ impl JinraiApp {
                                 }
                             }
                             app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
                             app.cancel_flag = None;
                             app.status_text = SharedString::from("Generation stopped");
                         }
@@ -6645,6 +6697,8 @@ impl JinraiApp {
                             app.streaming_content.clear();
                             app.in_place_streaming_turn_id = None;
                             app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
                             app.cancel_flag = None;
                             app.status_text = SharedString::from(format!("Error: {err}"));
                         }
@@ -6663,8 +6717,22 @@ impl JinraiApp {
         .detach();
     }
 
+    fn format_streaming_thinking_banner(&self) -> String {
+        const FRAMES: &[&str] = &["|", "/", "-", "\\"];
+        if let Some(done_dur) = self.thinking_finished_elapsed {
+            return format!("> *Thought for {:.1}s*\n\n", done_dur.as_secs_f32());
+        }
+        let secs = self
+            .thinking_started_at
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
+        let frame = FRAMES[self.thinking_tick % FRAMES.len()];
+        format!("> `[{frame}]` *Thinking — {secs:.1}s*\n\n")
+    }
+
     fn build_transcript_markdown(&self) -> String {
         if self.turns.is_empty()
+            && !self.busy
             && self.streaming_content.is_empty()
             && self.streaming_thinking.is_empty()
         {
@@ -6704,12 +6772,18 @@ impl JinraiApp {
                         self.selected_model.as_str()
                     };
                     md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
-                    if !self.streaming_thinking.trim().is_empty() {
-                        if self.brief_mode {
-                            let words = self.streaming_thinking.split_whitespace().count();
-                            md.push_str(&format!("> *Thinking… ({words} words)*\n\n"));
+                    if !self.streaming_thinking.trim().is_empty()
+                        || (self.thinking_enabled && self.streaming_content.is_empty())
+                    {
+                        if self.brief_mode || self.streaming_thinking.trim().is_empty() {
+                            md.push_str(&self.format_streaming_thinking_banner());
                         } else {
-                            md.push_str("> **Thinking:** ");
+                            let secs = self
+                                .thinking_finished_elapsed
+                                .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
+                                .map(|d| d.as_secs_f32())
+                                .unwrap_or(0.0);
+                            md.push_str(&format!("> **Thinking** *({secs:.1}s)*: "));
                             md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
                             md.push_str("\n\n");
                         }
@@ -6733,6 +6807,7 @@ impl JinraiApp {
                 md.push_str(&format!("`[{mlabel}]`\n\n"));
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
+                    let est_toks = (t.thinking.len() / 4).max(1);
                     let expanded = self
                         .thinking_overrides
                         .get(&t.id)
@@ -6740,12 +6815,12 @@ impl JinraiApp {
                         .unwrap_or(!self.brief_mode);
                     if !expanded {
                         md.push_str(&format!(
-                            "> [+ Thinking ({words} words) — click to expand](jinrai://toggle-think/{})\n\n",
+                            "> [+ Thinking ({words} words • ~{est_toks} tok) — click to expand](jinrai://toggle-think/{})\n\n",
                             t.id
                         ));
                     } else {
                         md.push_str(&format!(
-                            "> [- Thinking ({words} words) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
+                            "> [- Thinking ({words} words • ~{est_toks} tok) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
                             t.id
                         ));
                         md.push_str(&t.thinking.trim().replace('\n', "\n> "));
@@ -6760,7 +6835,9 @@ impl JinraiApp {
 
         if self.busy
             && streaming_in_place_id.is_none()
-            && (!self.streaming_thinking.is_empty() || !self.streaming_content.is_empty())
+            && (self.thinking_enabled
+                || !self.streaming_thinking.is_empty()
+                || !self.streaming_content.is_empty())
         {
             let mlabel = if self.selected_model.is_empty() {
                 "assistant"
@@ -6768,12 +6845,18 @@ impl JinraiApp {
                 self.selected_model.as_str()
             };
             md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
-            if !self.streaming_thinking.trim().is_empty() {
-                if self.brief_mode {
-                    let words = self.streaming_thinking.split_whitespace().count();
-                    md.push_str(&format!("> *Thinking… ({words} words)*\n\n"));
+            if !self.streaming_thinking.trim().is_empty()
+                || (self.thinking_enabled && self.streaming_content.is_empty())
+            {
+                if self.brief_mode || self.streaming_thinking.trim().is_empty() {
+                    md.push_str(&self.format_streaming_thinking_banner());
                 } else {
-                    md.push_str("> **Thinking:** ");
+                    let secs = self
+                        .thinking_finished_elapsed
+                        .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
+                        .map(|d| d.as_secs_f32())
+                        .unwrap_or(0.0);
+                    md.push_str(&format!("> **Thinking** *({secs:.1}s)*: "));
                     md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
                     md.push_str("\n\n");
                 }
@@ -6843,7 +6926,7 @@ impl JinraiApp {
             .child(div().text_xs().text_color(text_color).child(label))
     }
 
-    /// Top bar: [Sidebar] API: [entry] [Save API] [Theme] [ComfyUI] ... ⚡ jinr.ai
+    /// Top bar: [Sidebar] API: [entry] [Save API] [Theme] [ComfyUI] [Skills] ... ⚡ jinr.ai
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
@@ -6920,6 +7003,21 @@ impl JinraiApp {
                                 this.toggle_comfy_modal(cx);
                             }));
                         if self.comfy_modal_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
+                    .child({
+                        let btn = Button::new("skills-btn")
+                            .small()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .label("Skills")
+                            .tooltip("Open Skills Manager (Alt+K)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_skills_modal(cx);
+                            }));
+                        if self.skills_modal_open {
                             btn.primary()
                         } else {
                             btn.outline()
@@ -11987,7 +12085,7 @@ mod tests {
                     .contains("+ Thinking")
             );
 
-            // Clicking again expands it back
+            // Clicking again expands it back (completed entry shows word + token count)
             app_entity.update(cx, |app, cx| {
                 app.handle_markdown_link_click(&link, window, cx);
             });
@@ -11998,6 +12096,32 @@ mod tests {
                     .cached_transcript_raw
                     .contains("secret reasoning chain")
             );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_transcript_raw
+                    .contains("tok)")
+            );
+
+            // While actively processing in Brief mode, show looping spinner + elapsed seconds (not word count!)
+            app_entity.update(cx, |app, cx| {
+                app.brief_mode = true;
+                app.busy = true;
+                app.streaming_thinking = "Evaluating options deeply".into();
+                app.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
+                app.thinking_tick = 1;
+                app.sync_results_views(Some(window), cx);
+            });
+            window.render_frame(cx);
+            let live_md = app_entity.read(cx).cached_transcript_raw.clone();
+            assert!(live_md.contains("`[/]` *Thinking — "), "live_md={live_md}");
+            assert!(!live_md.contains("*Thinking… (3 words)*"));
+
+            // Top-bar Skills button opens Skills Manager modal cleanly
+            window.click("skills-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).skills_modal_open);
+            assert!(window.find("jinrai-skills-panel").visible());
 
             // Compact button is disabled when fewer than 6 messages exist
             assert!(app_entity.read(cx).turns.len() < 6);
