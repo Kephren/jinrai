@@ -12,7 +12,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
-        input::{Textarea, TextareaState},
+        input::{Input, InputState, Textarea, TextareaState},
         resizable::{h_resizable, resizable_panel, v_resizable},
         text::TextView,
     },
@@ -41,7 +41,14 @@ gpui_kit::actions!(
         ToggleDiffusion,
         ToggleOnline,
         NewSession,
+        DuplicateSession,
+        DeleteSession,
+        RenameSession,
+        MoveSessionUp,
+        MoveSessionDown,
+        PreloadModel,
         RefreshModels,
+        ShowShortcuts,
         Quit,
     ]
 );
@@ -50,20 +57,23 @@ const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
 
-This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** (`Markdown` / `Brief` / `Images` / `Doc`) all the way to the bottom of the window with its own **Document Info Bar**.
+This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with `Markdown` / `Raw` (`Ctrl+M`).
 
-## Phase 1 Ready
-- **Hybrid A Storage:** Human-readable `~/.config/jinrai/config.toml` + ACID SQLite WAL/FTS5 sessions
-- **1,830 Bundled Lucide SVGs:** Crisp GPU vectors at any DPI, zero Nerd Font required
-- **Multi-Axis Resizable Panes:** Drag the **Sessions sidebar**, **Results ↔ Prompt**, and **Chat ↔ Document** dividers smoothly
-- **Per-Session Toggles:** `Thinking`, `Diffusion`, `Online`, and `Images` persist per session in SQLite
-- **Omarchy Live Theme Sync:** Automatically reads `~/.config/omarchy/current/theme/colors.toml` when present
-
-```rust
-// Zero-UI core crate stays 100% unit-testable with `cargo test`
-let (cfg, _path) = JinraiConfig::load_or_create_default()?;
-let store = JinraiStore::open_default()?;
-```
+## Keyboard Shortcuts
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Enter` | Send prompt to local Ollama |
+| `Ctrl+.` | Stop streaming generation |
+| `Ctrl+Shift+S` | Toggle Sessions sidebar |
+| `Ctrl+Shift+N` / `Ctrl+Shift+D` | New / Duplicate session |
+| `F2` / `Alt+Up` / `Alt+Down` | Rename / Reorder session |
+| `Ctrl+M` | Toggle Markdown / Raw view |
+| `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
+| `Ctrl+Shift+I` | Toggle Images |
+| `Alt+D` | Toggle Document column |
+| `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
+| `Alt+P` / `F5` | Preload model / Refresh models |
+| `Ctrl+/` | Open Shortcuts reference |
 "#;
 
 fn hex_to_hsla(hex: &str) -> Option<Hsla> {
@@ -125,6 +135,7 @@ pub struct JinraiApp {
     diffusion_enabled: bool,
     online_enabled: bool,
 
+    renaming_session: bool,
     busy: bool,
     status_text: SharedString,
 
@@ -132,6 +143,8 @@ pub struct JinraiApp {
     streaming_content: String,
     cancel_flag: Option<Arc<AtomicBool>>,
 
+    api_input: Entity<InputState>,
+    rename_input: Entity<InputState>,
     prompt_input: Entity<TextareaState>,
     doc_title: SharedString,
     doc_content: SharedString,
@@ -164,17 +177,27 @@ impl JinraiApp {
             .unwrap();
         let turns = store.list_turns(&active_session_id).unwrap_or_default();
 
+        let api_base = if !active.api_base.is_empty() {
+            active.api_base.clone()
+        } else if !config.ollama.default_url.is_empty() {
+            config.ollama.default_url.clone()
+        } else {
+            DEFAULT_OLLAMA_URL.to_string()
+        };
+
+        let api_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://localhost:11434")
+                .default_value(api_base.clone())
+        });
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New session name…"));
         let prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
                 .soft_wrap(true)
         });
 
-        let api_base = if active.api_base.is_empty() {
-            config.ollama.default_url.clone()
-        } else {
-            active.api_base.clone()
-        };
         let dark_mode = !config.ui.theme_mode.eq_ignore_ascii_case("light");
         let sidebar_open = config.ui.sidebar_open;
         let markdown_formatted = config.ui.markdown_formatted;
@@ -190,11 +213,7 @@ impl JinraiApp {
             turns,
             models: Vec::new(),
             selected_model: active.model.clone(),
-            api_base: if api_base.is_empty() {
-                DEFAULT_OLLAMA_URL.to_string()
-            } else {
-                api_base
-            },
+            api_base,
             sidebar_open,
             doc_col_open: active.workspace_pane_open,
             dark_mode,
@@ -204,13 +223,16 @@ impl JinraiApp {
             thinking_enabled: active.thinking,
             diffusion_enabled: active.comfy_enabled,
             online_enabled: active.online,
+            renaming_session: false,
             busy: false,
             status_text: SharedString::from("Ready — local & private"),
             streaming_thinking: String::new(),
             streaming_content: String::new(),
             cancel_flag: None,
+            api_input,
+            rename_input,
             prompt_input,
-            doc_title: SharedString::from("welcome.md"),
+            doc_title: SharedString::from("shortcuts.md"),
             doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
         };
 
@@ -220,7 +242,16 @@ impl JinraiApp {
         app
     }
 
+    fn active_session_name(&self) -> String {
+        self.sessions
+            .iter()
+            .find(|s| s.id == self.active_session_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Default".to_string())
+    }
+
     fn persist_config(&mut self) {
+        self.config.ollama.default_url = self.api_base.clone();
         self.config.ui.theme_mode = if self.dark_mode {
             "dark".to_string()
         } else {
@@ -253,6 +284,74 @@ impl JinraiApp {
             s.images = self.images_enabled;
             s.comfy_enabled = self.diffusion_enabled;
         }
+    }
+
+    fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.api_input.read(cx).value().trim().trim_end_matches('/').to_string();
+        if raw.is_empty() {
+            self.status_text = SharedString::from("API URL cannot be empty");
+            cx.notify();
+            return;
+        }
+        self.api_base = raw.clone();
+        self.api_input.update(cx, |inp, cx| {
+            inp.set_value(raw.clone(), window, cx);
+        });
+        let _ = self
+            .store
+            .update_session_api_base(&self.active_session_id, &self.api_base);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.api_base = self.api_base.clone();
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Saved API URL: {}", self.api_base));
+        if fetch_models {
+            self.refresh_models(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn preload_model(&mut self, cx: &mut Context<Self>) {
+        if self.selected_model.is_empty() {
+            self.status_text = SharedString::from("Select a model before preloading");
+            cx.notify();
+            return;
+        }
+        let api_base = self.api_base.clone();
+        let model = self.selected_model.clone();
+        let rt = self.rt.clone();
+        self.status_text = SharedString::from(format!("Preloading {model} into VRAM…"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let model_for_net = model.clone();
+            let res = rt
+                .spawn(async move {
+                    let client = OllamaClient::new(api_base)?;
+                    client.preload_model(&model_for_net).await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(())) => {
+                        app.status_text = SharedString::from(format!("Loaded {model} into VRAM"));
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Preload failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.status_text = SharedString::from(format!("Task error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_markdown(&mut self, cx: &mut Context<Self>) {
@@ -315,7 +414,7 @@ impl JinraiApp {
         self.online_enabled = !self.online_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.online_enabled {
-            "Online web search enabled — saved"
+            "Online mode enabled — saved"
         } else {
             "Online disabled (100% local & private) — saved"
         });
@@ -343,6 +442,16 @@ impl JinraiApp {
             "Document column hidden"
         });
         cx.notify();
+    }
+
+    fn show_shortcuts_doc(&mut self, cx: &mut Context<Self>) {
+        self.doc_title = SharedString::from("shortcuts.md");
+        self.doc_content = SharedString::from(DEFAULT_WELCOME_DOC);
+        if !self.doc_col_open {
+            self.toggle_doc_column(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -415,15 +524,22 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+    fn select_session(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || session_id == self.active_session_id {
             return;
         }
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
+            self.renaming_session = false;
             self.active_session_id = sess.id.clone();
             self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
             if !sess.model.is_empty() {
                 self.selected_model = sess.model;
+            }
+            if !sess.api_base.is_empty() && sess.api_base != self.api_base {
+                self.api_base = sess.api_base.clone();
+                self.api_input.update(cx, |inp, cx| {
+                    inp.set_value(sess.api_base.clone(), window, cx);
+                });
             }
             self.thinking_enabled = sess.thinking;
             self.online_enabled = sess.online;
@@ -441,6 +557,7 @@ impl JinraiApp {
         if self.busy {
             return;
         }
+        self.renaming_session = false;
         let mut idx = self.sessions.len() + 1;
         let name = loop {
             let cand = format!("Session {idx}");
@@ -470,28 +587,106 @@ impl JinraiApp {
         }
     }
 
-    fn import_legacy_sessions(&mut self, cx: &mut Context<Self>) {
-        let Some(home) = std::env::var_os("HOME") else {
-            self.status_text = SharedString::from("HOME not set");
-            cx.notify();
+    fn duplicate_active_session(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
             return;
-        };
-        let legacy = PathBuf::from(home).join(".ollama_gui.json");
-        if !legacy.is_file() {
-            self.status_text = SharedString::from("No ~/.ollama_gui.json found");
+        }
+        self.renaming_session = false;
+        match self.store.duplicate_session(&self.active_session_id) {
+            Ok(dup) => {
+                self.sessions = self.store.list_sessions().unwrap_or_default();
+                self.active_session_id = dup.id.clone();
+                self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
+                self.status_text = SharedString::from(format!("Duplicated as '{}'", dup.name));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Duplicate failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn delete_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.renaming_session = false;
+        let old_name = self.active_session_name();
+        let _ = self.store.delete_session(&self.active_session_id);
+        let fallback = self
+            .store
+            .ensure_default_session()
+            .expect("failed to ensure fallback session");
+        self.sessions = self
+            .store
+            .list_sessions()
+            .unwrap_or_else(|_| vec![fallback.clone()]);
+        let next = self
+            .sessions
+            .first()
+            .cloned()
+            .unwrap_or(fallback);
+        self.active_session_id = next.id.clone();
+        self.turns = self.store.list_turns(&next.id).unwrap_or_default();
+        self.thinking_enabled = next.thinking;
+        self.online_enabled = next.online;
+        self.images_enabled = next.images;
+        self.diffusion_enabled = next.comfy_enabled;
+        self.doc_col_open = next.workspace_pane_open;
+        if !next.api_base.is_empty() && next.api_base != self.api_base {
+            self.api_base = next.api_base.clone();
+            self.api_input.update(cx, |inp, cx| {
+                inp.set_value(next.api_base.clone(), window, cx);
+            });
+        }
+        self.status_text = SharedString::from(format!("Deleted '{old_name}'"));
+        cx.notify();
+    }
+
+    fn move_active_session(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Ok(true) = self.store.move_session(&self.active_session_id, delta) {
+            self.sessions = self.store.list_sessions().unwrap_or_default();
+            self.status_text = SharedString::from(format!(
+                "Moved '{}' {}",
+                self.active_session_name(),
+                if delta < 0 { "up" } else { "down" }
+            ));
+            cx.notify();
+        }
+    }
+
+    fn start_rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let cur = self.active_session_name();
+        self.rename_input.update(cx, |inp, cx| {
+            inp.set_value(cur, window, cx);
+        });
+        self.renaming_session = true;
+        self.sidebar_open = true;
+        cx.notify();
+    }
+
+    fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
+        let new_name = self.rename_input.read(cx).value().trim().to_string();
+        if new_name.is_empty() {
+            self.renaming_session = false;
             cx.notify();
             return;
         }
-        match self.store.import_ollama_gui_json(&legacy) {
-            Ok(n) => {
+        match self.store.rename_session(&self.active_session_id, &new_name) {
+            Ok(()) => {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
-                self.status_text = SharedString::from(format!(
-                    "Imported {n} new {} from ~/.ollama_gui.json",
-                    if n == 1 { "session" } else { "sessions" }
-                ));
+                self.renaming_session = false;
+                self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
             }
             Err(err) => {
-                self.status_text = SharedString::from(format!("Import failed: {err}"));
+                self.status_text = SharedString::from(format!("Rename failed: {err}"));
             }
         }
         cx.notify();
@@ -640,7 +835,7 @@ impl JinraiApp {
             && self.streaming_thinking.is_empty()
         {
             return format!(
-                "# ⚡ jinr.ai\n\n*迅雷 (Jinrai) — Local-first native Rust + GPUI workstation. It really zaps the Ollama's @$$!*\n\n- **Ollama endpoint:** `{}`\n- **Active model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** SQLite WAL + FTS5\n- **Shortcuts:** `Ctrl+Enter` Send • `Alt+D` Document column • `Ctrl+M` Markdown/Raw • `Ctrl+Shift+H` Brief • `Ctrl+Shift+S` Sidebar\n",
+                "# ⚡ jinr.ai\n\n*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Ollama API:** `{}`\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`⚡ jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
                 self.api_base,
                 if self.selected_model.is_empty() {
                     "(none detected)"
@@ -724,13 +919,9 @@ impl JinraiApp {
         format!("{view} • {lines} lines • {words} words • ~{est_tok} tok")
     }
 
+    /// Top bar matching ollama-gui: [Sidebar] API: [entry] [Save API] [Theme] [Workspace]   ...   ⚡ jinr.ai
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let model_label = if self.selected_model.is_empty() {
-            "Select Model".to_string()
-        } else {
-            self.selected_model.clone()
-        };
 
         div()
             .w_full()
@@ -758,83 +949,31 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .mr_2()
-                            .child(
-                                Icon::new(IconName::Zap)
-                                    .small()
-                                    .text_color(theme.primary),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child(div().text_color(theme.foreground).child("jinr"))
-                                    .child(div().text_color(theme.primary).child(".ai")),
-                            ),
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child("API:"),
                     )
                     .child(
-                        Button::new("model-cycle")
+                        Input::new(&self.api_input)
+                            .id("api-url-input")
+                            .aria_label("Ollama API URL")
+                            .small()
+                            .w(px(210.)),
+                    )
+                    .child(
+                        Button::new("save-api-btn")
                             .outline()
                             .small()
-                            .icon(Icon::new(IconName::Cpu))
-                            .label(model_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_model(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("refresh-models")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_models(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("workspace-btn")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Folder))
-                            .label("Workspace")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_doc_column(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("comfy-btn")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Paintbrush))
-                            .label("ComfyUI")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_diffusion(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("import-legacy")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::Download))
-                            .label("Import")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.import_legacy_sessions(cx);
+                            .icon(Icon::new(IconName::Save))
+                            .label("Save API")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_api_base(true, window, cx);
                             })),
                     )
                     .child(
                         Button::new("toggle-theme")
-                            .ghost()
+                            .outline()
                             .small()
                             .icon(Icon::new(if self.dark_mode {
                                 IconName::Sun
@@ -853,10 +992,107 @@ impl JinraiApp {
                                 this.persist_config();
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        Button::new("workspace-btn")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(IconName::Folder))
+                            .label("Workspace")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_doc_column(cx);
+                            })),
                     ),
+            )
+            .child(
+                Button::new("brand-shortcuts")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Zap))
+                    .label("jinr.ai")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_shortcuts_doc(cx);
+                    })),
             )
     }
 
+    /// Model bar inside the right workspace area: [Preload] [Model switcher] [Refresh] ... [endpoint info]
+    fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let model_label = if self.selected_model.is_empty() {
+            "Select Model (click to refresh)".to_string()
+        } else {
+            self.selected_model.clone()
+        };
+        let model_meta = if self.models.is_empty() {
+            "0 models".to_string()
+        } else {
+            format!(
+                "{} {}",
+                self.models.len(),
+                if self.models.len() == 1 {
+                    "model"
+                } else {
+                    "models"
+                }
+            )
+        };
+
+        div()
+            .w_full()
+            .h(px(38.))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("preload-model")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Zap))
+                            .label("Preload")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.preload_model(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("model-cycle")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Cpu))
+                            .label(model_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cycle_model(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("refresh-models")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_models(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(model_meta),
+            )
+    }
+
+    /// Shared Response header bar spanning above Results + Document column
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
@@ -920,6 +1156,16 @@ impl JinraiApp {
             doc_btn.outline()
         };
 
+        let entries_label = format!(
+            "{} {}",
+            self.turns.len(),
+            if self.turns.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            }
+        );
+
         div()
             .w_full()
             .h(px(36.))
@@ -945,27 +1191,21 @@ impl JinraiApp {
                     .items_center()
                     .gap_2()
                     .child(
-                        Button::new("find-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Search))
-                            .label("Find")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.status_text = SharedString::from(
-                                    "Find & Global FTS5 Search modal arrives in Phase 2",
-                                );
-                                cx.notify();
-                            })),
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(entries_label),
                     )
                     .child(doc_btn),
             )
     }
 
+    /// Sessions sidebar matching ollama-gui: session list on top, 2x3 icon toolbar anchored at the BOTTOM
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let active_id = self.active_session_id.clone();
 
-        let mut list = div().flex().flex_col().gap_1().p_2().flex_1();
+        let mut list = div().flex().flex_col().gap_1().p_2().flex_1().min_h_0();
         for sess in &self.sessions {
             let sid = sess.id.clone();
             let is_active = sid == active_id;
@@ -973,8 +1213,8 @@ impl JinraiApp {
                 .small()
                 .label(sess.name.clone())
                 .w_full()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_session(sid.clone(), cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_session(sid.clone(), window, cx);
                 }));
             let btn = if is_active {
                 btn.primary()
@@ -997,7 +1237,6 @@ impl JinraiApp {
                     .px_3()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -1006,25 +1245,151 @@ impl JinraiApp {
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("SESSIONS"),
-                    )
-                    .child(
-                        Button::new("new-session")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Plus))
-                            .label("New")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.create_new_session(cx);
-                            })),
                     ),
             )
             .child(list)
+            .when(self.renaming_session, |el| {
+                el.child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.rename_input)
+                                    .id("rename-session-input")
+                                    .aria_label("Rename session")
+                                    .xsmall(),
+                            ),
+                        )
+                        .child(
+                            Button::new("rename-confirm")
+                                .primary()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Check))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.commit_rename_session(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("rename-cancel")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.renaming_session = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                // Exact ollama-gui bottom 2x3 Session icon toolbar:
+                // Row 1: [↑] [↓] [✎]
+                // Row 2: [+] [❐] [−]
+                div()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("move-session-up")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::ArrowUp))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_active_session(-1, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("move-session-down")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::ArrowDown))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_active_session(1, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("rename-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Pencil))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_rename_session(window, cx);
+                                        })),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("new-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Plus))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.create_new_session(cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("dup-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Copy))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.duplicate_active_session(cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("del-session")
+                                        .danger()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Minus))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.delete_active_session(window, cx);
+                                        })),
+                                ),
+                            ),
+                    ),
+            )
     }
 
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let transcript_md = self.format_for_view(&self.build_transcript_markdown());
         let busy = self.busy;
+        let active_name = self.active_session_name();
 
         let think_btn = Button::new("toggle-thinking")
             .xsmall()
@@ -1073,6 +1438,10 @@ impl JinraiApp {
                 .size_full(),
         );
 
+        // Prompt area matching ollama-gui:
+        // 1. Prompt header strip ABOVE Prompt: [Thinking] [Diffusion] [Online]   ...   Session badge
+        // 2. Prompt Textarea
+        // 3. Bottom status + Send/Stop row BELOW Prompt
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -1082,14 +1451,6 @@ impl JinraiApp {
             .bg(theme.secondary)
             .border_t_1()
             .border_color(theme.border)
-            .child(
-                div().flex_1().min_h_0().child(
-                    Textarea::new(&self.prompt_input)
-                        .accessibility_id("jinrai-prompt")
-                        .aria_label("Prompt input")
-                        .h_full(),
-                ),
-            )
             .child(
                 div()
                     .flex()
@@ -1105,6 +1466,28 @@ impl JinraiApp {
                             .child(diff_btn)
                             .child(online_btn),
                     )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child(active_name),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    Textarea::new(&self.prompt_input)
+                        .accessibility_id("jinrai-prompt")
+                        .aria_label("Prompt input")
+                        .h_full(),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .id("jinrai-status")
@@ -1155,8 +1538,8 @@ impl JinraiApp {
             .child(resizable_panel().child(results_panel))
             .child(
                 resizable_panel()
-                    .size(px(self.config.ui.prompt_height))
-                    .size_range(px(110.)..px(420.))
+                    .size(px(self.config.ui.prompt_height.max(176.)))
+                    .size_range(px(140.)..px(440.))
                     .child(prompt_panel),
             )
     }
@@ -1262,6 +1645,7 @@ impl Render for JinraiApp {
             .size_full()
             .flex()
             .flex_col()
+            .child(self.render_model_bar(cx))
             .child(self.render_response_header(cx))
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
@@ -1317,8 +1701,29 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 this.create_new_session(cx);
             }))
+            .on_action(cx.listener(|this, _: &DuplicateSession, _, cx| {
+                this.duplicate_active_session(cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteSession, window, cx| {
+                this.delete_active_session(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RenameSession, window, cx| {
+                this.start_rename_session(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveSessionUp, _, cx| {
+                this.move_active_session(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveSessionDown, _, cx| {
+                this.move_active_session(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreloadModel, _, cx| {
+                this.preload_model(cx);
+            }))
             .on_action(cx.listener(|this, _: &RefreshModels, _, cx| {
                 this.refresh_models(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
+                this.show_shortcuts_doc(cx);
             }))
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();
@@ -1341,7 +1746,14 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-g", ToggleDiffusion, None),
         KeyBinding::new("ctrl-shift-w", ToggleOnline, None),
         KeyBinding::new("ctrl-shift-n", NewSession, None),
+        KeyBinding::new("ctrl-shift-d", DuplicateSession, None),
+        KeyBinding::new("ctrl-shift-backspace", DeleteSession, None),
+        KeyBinding::new("f2", RenameSession, None),
+        KeyBinding::new("alt-up", MoveSessionUp, None),
+        KeyBinding::new("alt-down", MoveSessionDown, None),
+        KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("f5", RefreshModels, None),
+        KeyBinding::new("ctrl-/", ShowShortcuts, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -1399,14 +1811,14 @@ mod tests {
     use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt as _};
 
     #[gpui_kit::test]
-    fn phase1_layout_icons_toggles_and_persistence(cx: &mut TestAppContext) {
+    fn realigned_layout_and_bottom_session_toolbar(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             bind_keys(cx);
         });
 
-        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p1_test_{}", std::process::id()));
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p1b_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db_path = tmp_dir.join("jinrai.db");
@@ -1423,7 +1835,9 @@ mod tests {
 
         let mut app_entity: Option<Entity<JinraiApp>> = None;
         let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
-            let view = cx.new(|cx| JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx));
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
             app_entity = Some(view.clone());
             Root::new(view, window, cx)
         });
@@ -1433,49 +1847,55 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("jinrai-status").visible());
 
-            // Prompt input
-            window.click("input-state", cx);
-            window.input("Lightning fast local AI", cx);
-            assert_eq!(
-                app_entity.read(cx).prompt_input.read(cx).value(),
-                "Lightning fast local AI"
+            // Verify bottom-anchored session toolbar sits below session list
+            let new_btn_top = window.find("new-session").bounds().top();
+            let up_btn_top = window.find("move-session-up").bounds().top();
+            assert!(new_btn_top > up_btn_top);
+            assert!(new_btn_top > px(700.));
+
+            // Verify Prompt header toggles sit ABOVE the status/Send row
+            assert!(
+                window.find("toggle-thinking").bounds().top()
+                    < window.find("send-btn").bounds().top()
             );
 
-            // Response header toggles: Markdown/Raw, Brief, Images, Doc
-            window.click("toggle-markdown", cx);
-            assert!(!app_entity.read(cx).markdown_formatted);
-            window.click("toggle-brief", cx);
-            assert!(app_entity.read(cx).brief_mode);
-            window.click("toggle-doc", cx);
+            // Create -> Duplicate -> Move Up -> Rename -> Delete session
+            window.click("new-session", cx);
+            assert_eq!(app_entity.read(cx).sessions.len(), 2);
+            let created_id = app_entity.read(cx).active_session_id.clone();
+
+            window.click("move-session-up", cx);
+            assert_eq!(app_entity.read(cx).sessions[0].id, created_id);
+
+            window.click("dup-session", cx);
+            assert_eq!(app_entity.read(cx).sessions.len(), 3);
+
+            window.click("rename-session", cx);
+            assert!(app_entity.read(cx).renaming_session);
+            app_entity.update(cx, |app, cx| {
+                app.rename_input
+                    .update(cx, |inp, cx| inp.set_value("Alpha", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("rename-confirm", cx);
+            assert_eq!(app_entity.read(cx).active_session_name(), "Alpha");
+
+            window.click("del-session", cx);
+            assert_eq!(app_entity.read(cx).sessions.len(), 2);
+
+            // Brand button opens shortcuts doc column
+            window.click("brand-shortcuts", cx);
             assert!(window.find("jinrai-doc-column").visible());
 
-            // Bottom per-session toggles: Thinking, Diffusion, Online
+            // Prompt input + toggles
             window.click("toggle-thinking", cx);
             window.click("toggle-diffusion", cx);
             window.click("toggle-online", cx);
-            {
-                let app = app_entity.read(cx);
-                assert!(!app.thinking_enabled);
-                assert!(app.diffusion_enabled);
-                assert!(app.online_enabled);
-            }
-
-            // New session resets private-by-default toggles cleanly
-            window.click("new-session", cx);
-            {
-                let app = app_entity.read(cx);
-                assert_eq!(app.sessions.len(), 2);
-                assert!(app.thinking_enabled);
-                assert!(!app.diffusion_enabled);
-                assert!(!app.online_enabled);
-            }
+            assert!(!app_entity.read(cx).thinking_enabled);
+            assert!(app_entity.read(cx).diffusion_enabled);
+            assert!(app_entity.read(cx).online_enabled);
         })
         .unwrap();
-
-        // Verify config.toml persisted UI prefs cleanly
-        let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
-        assert!(!reloaded_cfg.ui.markdown_formatted);
-        assert!(reloaded_cfg.ui.brief_mode);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

@@ -242,6 +242,77 @@ impl JinraiStore {
         Ok(())
     }
 
+    pub fn update_session_api_base(&self, session_id: &str, api_base: &str) -> Result<()> {
+        let clean = api_base.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return Err(anyhow!("API URL cannot be empty"));
+        }
+        self.conn.execute(
+            "UPDATE sessions SET api_base = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn duplicate_session(&self, session_id: &str) -> Result<SessionRecord> {
+        let sessions = self.list_sessions()?;
+        let src = sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .ok_or_else(|| anyhow!("session not found"))?
+            .clone();
+        let mut suffix = 2usize;
+        let new_name = loop {
+            let cand = format!("{} ({suffix})", src.name);
+            if !sessions.iter().any(|s| s.name.eq_ignore_ascii_case(&cand)) {
+                break cand;
+            }
+            suffix += 1;
+        };
+        let dup = self.create_session(&new_name, &src.api_base, &src.model)?;
+        self.update_session_toggles(
+            &dup.id,
+            src.thinking,
+            src.online,
+            src.images,
+            src.comfy_enabled,
+        )?;
+        self.update_session_workspace(
+            &dup.id,
+            src.workspace_dir.as_deref(),
+            src.workspace_pane_open,
+            src.workspace_active_doc.as_deref(),
+        )?;
+        for t in self.list_turns(&src.id)? {
+            self.append_turn(&dup.id, &t.role, &t.content, &t.thinking, &t.model)?;
+        }
+        let refreshed = self
+            .list_sessions()?
+            .into_iter()
+            .find(|s| s.id == dup.id)
+            .unwrap_or(dup);
+        Ok(refreshed)
+    }
+
+    pub fn move_session(&self, session_id: &str, delta: i32) -> Result<bool> {
+        let mut sessions = self.list_sessions()?;
+        let Some(idx) = sessions.iter().position(|s| s.id == session_id) else {
+            return Ok(false);
+        };
+        let target = idx as i32 + delta;
+        if target < 0 || target >= sessions.len() as i32 {
+            return Ok(false);
+        }
+        sessions.swap(idx, target as usize);
+        for (i, s) in sessions.iter().enumerate() {
+            self.conn.execute(
+                "UPDATE sessions SET sort_order = ?1 WHERE id = ?2",
+                params![i as i64, s.id],
+            )?;
+        }
+        Ok(true)
+    }
+
     pub fn update_session_toggles(
         &self,
         session_id: &str,
@@ -603,6 +674,20 @@ mod tests {
         assert!(!reloaded[0].images);
         assert!(reloaded[0].comfy_enabled);
 
+        store
+            .update_session_api_base(&s.id, "http://192.168.1.50:11434/")
+            .unwrap();
+        let dup = store.duplicate_session(&s.id).unwrap();
+        assert_eq!(dup.name, "Roadmap (2)");
+        assert_eq!(dup.api_base, "http://192.168.1.50:11434");
+        assert_eq!(store.list_turns(&dup.id).unwrap().len(), 2);
+
+        assert!(store.move_session(&dup.id, -1).unwrap());
+        let ordered = store.list_sessions().unwrap();
+        assert_eq!(ordered[0].id, dup.id);
+        assert_eq!(ordered[1].id, s.id);
+
+        store.delete_session(&dup.id).unwrap();
         store.delete_session(&s.id).unwrap();
         assert!(store.list_sessions().unwrap().is_empty());
         assert!(store.search_global("thunderclap", 10).unwrap().is_empty());

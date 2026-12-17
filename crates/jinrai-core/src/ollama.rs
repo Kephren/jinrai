@@ -137,6 +137,25 @@ impl OllamaClient {
         Ok(out)
     }
 
+    pub async fn preload_model(&self, model: &str) -> Result<()> {
+        let url = format!("{}/api/generate", self.base_url);
+        let body = serde_json::json!({
+            "model": model,
+            "prompt": "",
+            "stream": false,
+        });
+        self.http
+            .post(&url)
+            .timeout(Duration::from_secs(60))
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("failed to preload model '{model}' at {}", self.base_url))?
+            .error_for_status()
+            .with_context(|| format!("Ollama preload error for '{model}'"))?;
+        Ok(())
+    }
+
     pub async fn chat_stream(
         &self,
         model: &str,
