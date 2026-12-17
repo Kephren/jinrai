@@ -6938,7 +6938,6 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(doc_btn)
                     .child(find_btn)
                     .child(compact_btn)
                     .child(
@@ -6973,7 +6972,8 @@ impl JinraiApp {
                                 .text_color(primary)
                                 .child(format!("{tps:.1} tok/s")),
                         )
-                    }),
+                    })
+                    .child(doc_btn),
             )
     }
 
