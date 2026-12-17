@@ -6860,14 +6860,14 @@ impl JinraiApp {
     fn format_streaming_thinking_banner(&self) -> String {
         const FRAMES: &[&str] = &["|", "/", "-", "\\"];
         if let Some(done_dur) = self.thinking_finished_elapsed {
-            return format!("> *Thought for {:.1}s*\n\n", done_dur.as_secs_f32());
+            return format!("> *Thought for {}s*\n\n", done_dur.as_secs());
         }
         let secs = self
             .thinking_started_at
-            .map(|t| t.elapsed().as_secs_f32())
-            .unwrap_or(0.0);
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
         let frame = FRAMES[self.thinking_tick % FRAMES.len()];
-        format!("> `[{frame}]` *Thinking — {secs:.1}s*\n\n")
+        format!("> `[{frame}]` *Thinking — {secs}s*\n\n")
     }
 
     fn build_transcript_markdown(&self) -> String {
@@ -6921,9 +6921,9 @@ impl JinraiApp {
                             let secs = self
                                 .thinking_finished_elapsed
                                 .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
-                                .map(|d| d.as_secs_f32())
-                                .unwrap_or(0.0);
-                            md.push_str(&format!("> **Thinking** *({secs:.1}s)*: "));
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            md.push_str(&format!("> **Thinking** *({secs}s)*: "));
                             md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
                             md.push_str("\n\n");
                         }
@@ -6994,9 +6994,9 @@ impl JinraiApp {
                     let secs = self
                         .thinking_finished_elapsed
                         .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
-                        .map(|d| d.as_secs_f32())
-                        .unwrap_or(0.0);
-                    md.push_str(&format!("> **Thinking** *({secs:.1}s)*: "));
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    md.push_str(&format!("> **Thinking** *({secs}s)*: "));
                     md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
                     md.push_str("\n\n");
                 }
@@ -12328,7 +12328,7 @@ mod tests {
             });
             window.render_frame(cx);
             let live_md = app_entity.read(cx).cached_transcript_raw.clone();
-            assert!(live_md.contains("`[/]` *Thinking — "), "live_md={live_md}");
+            assert!(live_md.contains("`[/]` *Thinking — 2s*"), "live_md={live_md}");
             assert!(!live_md.contains("*Thinking… (3 words)*"));
 
             // Top-bar Skills button opens Skills Manager modal cleanly
