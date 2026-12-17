@@ -32,6 +32,7 @@ pub struct SessionRecord {
     pub sidebar_width: Option<f32>,
     pub doc_width: Option<f32>,
     pub prompt_height: Option<f32>,
+    pub last_accessed_at: i64,
     pub updated_at: String,
 }
 
@@ -161,9 +162,17 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN sidebar_width REAL",
             "ALTER TABLE sessions ADD COLUMN doc_width REAL",
             "ALTER TABLE sessions ADD COLUMN prompt_height REAL",
+            "ALTER TABLE sessions ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = self.conn.execute(alter, []);
         }
+        // Backfill legacy rows (where last_accessed_at == 0) from their updated_at timestamp if available
+        let _ = self.conn.execute(
+            "UPDATE sessions
+             SET last_accessed_at = CAST(strftime('%s', substr(updated_at, 1, 19)) AS INTEGER) * 1000
+             WHERE last_accessed_at = 0 AND updated_at IS NOT NULL AND length(updated_at) >= 19",
+            [],
+        );
         Ok(())
     }
 
@@ -172,7 +181,7 @@ impl JinraiStore {
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
-                    sidebar_open, sidebar_width, doc_width, prompt_height, updated_at
+                    sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -205,7 +214,8 @@ impl JinraiStore {
                 sidebar_width: row.get::<_, Option<f64>>(19)?.map(|v| v as f32),
                 doc_width: row.get::<_, Option<f64>>(20)?.map(|v| v as f32),
                 prompt_height: row.get::<_, Option<f64>>(21)?.map(|v| v as f32),
-                updated_at: row.get(22)?,
+                last_accessed_at: row.get(22)?,
+                updated_at: row.get(23)?,
             })
         })?;
         let mut out = Vec::new();
@@ -254,13 +264,14 @@ impl JinraiStore {
             sidebar_width: None,
             doc_width: None,
             prompt_height: None,
+            last_accessed_at: 0,
             updated_at: Utc::now().to_rfc3339(),
         };
         self.conn.execute(
             "INSERT INTO sessions
              (id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
-              workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+              workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, last_accessed_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 rec.id,
                 rec.name,
@@ -275,10 +286,27 @@ impl JinraiStore {
                 rec.workspace_mode,
                 i64::from(rec.workspace_pane_open),
                 rec.workspace_active_doc,
+                rec.last_accessed_at,
                 rec.updated_at,
             ],
         )?;
         Ok(rec)
+    }
+
+    /// Stamps `session_id` with a strictly monotonic UTC millisecond `last_accessed_at`
+    /// so sorting by Last Accessed and reopening the last active session on launch are exact.
+    pub fn touch_session_accessed(&self, session_id: &str) -> Result<i64> {
+        let max_prev: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(last_accessed_at), 0) FROM sessions",
+            [],
+            |r| r.get(0),
+        )?;
+        let ts = Utc::now().timestamp_millis().max(max_prev + 1);
+        self.conn.execute(
+            "UPDATE sessions SET last_accessed_at = ?1 WHERE id = ?2",
+            params![ts, session_id],
+        )?;
+        Ok(ts)
     }
 
     pub fn update_session_model(&self, session_id: &str, model: &str) -> Result<()> {

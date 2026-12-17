@@ -64,6 +64,10 @@ pub struct UiConfig {
     pub markdown_formatted: bool,
     pub brief_mode: bool,
     pub show_images: bool,
+    /// Session sidebar sort field: `"recent"` (last accessed), `"name"`, or `"manual"`
+    pub session_sort: String,
+    /// Sort direction: `false` = descending (default for Recent), `true` = ascending
+    pub session_sort_asc: bool,
 }
 
 impl Default for UiConfig {
@@ -79,6 +83,8 @@ impl Default for UiConfig {
             markdown_formatted: true,
             brief_mode: false,
             show_images: true,
+            session_sort: "recent".to_string(),
+            session_sort_asc: false,
         }
     }
 }

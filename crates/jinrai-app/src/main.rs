@@ -875,6 +875,57 @@ fn merge_session_prompt_history(turns: &[TurnRecord], db_history: &[String]) -> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionSortBy {
+    Recent,
+    Name,
+    Manual,
+}
+
+impl SessionSortBy {
+    fn from_config_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "name" => Self::Name,
+            "manual" => Self::Manual,
+            _ => Self::Recent,
+        }
+    }
+
+    fn as_config_str(self) -> &'static str {
+        match self {
+            Self::Recent => "recent",
+            Self::Name => "name",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+fn sort_sessions_vec(sessions: &mut [SessionRecord], by: SessionSortBy, asc: bool) {
+    match by {
+        SessionSortBy::Recent => sessions.sort_by(|a, b| {
+            let ord = a
+                .last_accessed_at
+                .cmp(&b.last_accessed_at)
+                .then_with(|| a.updated_at.cmp(&b.updated_at))
+                .then_with(|| b.sort_order.cmp(&a.sort_order));
+            if asc { ord } else { ord.reverse() }
+        }),
+        SessionSortBy::Name => sessions.sort_by(|a, b| {
+            let ord = a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.name.cmp(&b.name));
+            if asc { ord } else { ord.reverse() }
+        }),
+        SessionSortBy::Manual => sessions.sort_by(|a, b| {
+            a.sort_order
+                .cmp(&b.sort_order)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpModalKind {
     Shortcuts,
     Vim,
@@ -944,6 +995,8 @@ pub struct JinraiApp {
     config_path: Option<PathBuf>,
     store: JinraiStore,
     sessions: Vec<SessionRecord>,
+    session_sort_by: SessionSortBy,
+    session_sort_asc: bool,
     active_session_id: String,
     turns: Vec<TurnRecord>,
     models: Vec<OllamaModelInfo>,
@@ -1128,13 +1181,23 @@ impl JinraiApp {
         let default_sess = store
             .ensure_default_session()
             .expect("failed to initialize default Jinrai session");
-        let sessions = store
+        let mut sessions = store
             .list_sessions()
             .unwrap_or_else(|_| vec![default_sess.clone()]);
+        let session_sort_by = SessionSortBy::from_config_str(&config.ui.session_sort);
+        let session_sort_asc = config.ui.session_sort_asc;
+        // Always open the most recently accessed session on launch (falling back to sort_order ASC
+        // when no session has been explicitly accessed yet).
         let active_session_id = sessions
-            .first()
+            .iter()
+            .max_by(|a, b| {
+                a.last_accessed_at
+                    .cmp(&b.last_accessed_at)
+                    .then_with(|| b.sort_order.cmp(&a.sort_order))
+            })
             .map(|s| s.id.clone())
             .unwrap_or(default_sess.id);
+        sort_sessions_vec(&mut sessions, session_sort_by, session_sort_asc);
         let active = sessions
             .iter()
             .find(|s| s.id == active_session_id)
@@ -1432,11 +1495,12 @@ impl JinraiApp {
                 }
             },
         ));
-        subs.push(cx.subscribe(
+        subs.push(cx.subscribe_in(
             &rename_input,
-            |this, _, ev: &InputEvent, cx| {
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.commit_rename_session(cx);
+                    this.commit_rename_session(window, cx);
                 }
             },
         ));
@@ -1695,6 +1759,8 @@ impl JinraiApp {
             config_path,
             store,
             sessions,
+            session_sort_by,
+            session_sort_asc,
             active_session_id,
             turns,
             models: Vec::new(),
@@ -1842,6 +1908,7 @@ impl JinraiApp {
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
         app.results_scroll.scroll_to_bottom();
+        app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
         if auto_fetch_models {
             app.refresh_models(cx);
             app.refresh_gpu_telemetry(cx);
@@ -4930,6 +4997,44 @@ impl JinraiApp {
         .detach();
     }
 
+    fn reload_sessions_sorted(&mut self) {
+        self.sessions = self.store.list_sessions().unwrap_or_default();
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
+    }
+
+    fn toggle_session_sort(&mut self, field: SessionSortBy, cx: &mut Context<Self>) {
+        if self.session_sort_by == field {
+            self.session_sort_asc = !self.session_sort_asc;
+        } else {
+            self.session_sort_by = field;
+            self.session_sort_asc = match field {
+                SessionSortBy::Name => true,
+                SessionSortBy::Recent => false,
+                SessionSortBy::Manual => true,
+            };
+        }
+        self.config.ui.session_sort = self.session_sort_by.as_config_str().to_string();
+        self.config.ui.session_sort_asc = self.session_sort_asc;
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
+        self.persist_config();
+        let dir = if self.session_sort_asc { "ascending" } else { "descending" };
+        let label = match self.session_sort_by {
+            SessionSortBy::Recent => format!("Sessions sorted by Last Accessed ({dir})"),
+            SessionSortBy::Name => format!("Sessions sorted by Name ({dir})"),
+            SessionSortBy::Manual => "Sessions sorted manually".to_string(),
+        };
+        self.status_text = SharedString::from(label);
+        cx.notify();
+    }
+
     fn select_session(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || session_id == self.active_session_id {
             return;
@@ -4937,6 +5042,16 @@ impl JinraiApp {
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
             self.renaming_session = false;
             self.active_session_id = sess.id.clone();
+            if let Ok(ts) = self.store.touch_session_accessed(&sess.id) {
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sess.id) {
+                    s.last_accessed_at = ts;
+                }
+                sort_sessions_vec(
+                    &mut self.sessions,
+                    self.session_sort_by,
+                    self.session_sort_asc,
+                );
+            }
             self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
             if !sess.model.is_empty() {
                 self.selected_model = sess.model.clone();
@@ -5000,6 +5115,7 @@ impl JinraiApp {
             self.sync_results_views(Some(window), cx);
             self.results_autoscroll = true;
             self.results_scroll.scroll_to_bottom();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.find_bar_open {
                 self.recompute_find_matches(cx);
@@ -5030,7 +5146,8 @@ impl JinraiApp {
             .store
             .create_session(&name, &self.api_base, &self.selected_model)
         {
-            self.sessions = self.store.list_sessions().unwrap_or_default();
+            let _ = self.store.touch_session_accessed(&rec.id);
+            self.reload_sessions_sorted();
             self.active_session_id = rec.id.clone();
             self.turns.clear();
             self.thinking_enabled = rec.thinking;
@@ -5060,7 +5177,8 @@ impl JinraiApp {
         self.renaming_session = false;
         match self.store.duplicate_session(&self.active_session_id) {
             Ok(dup) => {
-                self.sessions = self.store.list_sessions().unwrap_or_default();
+                let _ = self.store.touch_session_accessed(&dup.id);
+                self.reload_sessions_sorted();
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
                 self.ctx_override = dup.ctx_override;
@@ -5117,7 +5235,13 @@ impl JinraiApp {
             .store
             .list_sessions()
             .unwrap_or_else(|_| vec![fallback.clone()]);
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
         let next = self.sessions.first().cloned().unwrap_or(fallback);
+        let _ = self.store.touch_session_accessed(&next.id);
         self.active_session_id = next.id.clone();
         self.turns = self.store.list_turns(&next.id).unwrap_or_default();
         self.thinking_enabled = next.thinking;
@@ -5149,7 +5273,10 @@ impl JinraiApp {
             return;
         }
         if let Ok(true) = self.store.move_session(&self.active_session_id, delta) {
-            self.sessions = self.store.list_sessions().unwrap_or_default();
+            self.session_sort_by = SessionSortBy::Manual;
+            self.config.ui.session_sort = "manual".to_string();
+            self.persist_config();
+            self.reload_sessions_sorted();
             self.status_text = SharedString::from(format!(
                 "Moved '{}' {}",
                 self.active_session_name(),
@@ -5164,19 +5291,21 @@ impl JinraiApp {
             return;
         }
         let cur = self.active_session_name();
-        self.rename_input.update(cx, |inp, cx| {
-            inp.set_value(cur, window, cx);
-        });
         self.renaming_session = true;
         self.sidebar_open = true;
+        self.rename_input.update(cx, |inp, cx| {
+            inp.set_value(cur, window, cx);
+            inp.focus(window, cx);
+        });
         self.persist_session_layout();
         cx.notify();
     }
 
-    fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
+    fn commit_rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let new_name = self.rename_input.read(cx).value().trim().to_string();
         if new_name.is_empty() {
             self.renaming_session = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             cx.notify();
             return;
         }
@@ -5185,8 +5314,9 @@ impl JinraiApp {
             .rename_session(&self.active_session_id, &new_name)
         {
             Ok(()) => {
-                self.sessions = self.store.list_sessions().unwrap_or_default();
+                self.reload_sessions_sorted();
                 self.renaming_session = false;
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                 self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
             }
             Err(err) => {
@@ -6414,6 +6544,16 @@ impl JinraiApp {
             repeat_penalty: self.repeat_penalty,
         };
         self.busy = true;
+        if let Ok(ts) = self.store.touch_session_accessed(&session_id) {
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.last_accessed_at = ts;
+            }
+            sort_sessions_vec(
+                &mut self.sessions,
+                self.session_sort_by,
+                self.session_sort_asc,
+            );
+        }
         self.streaming_thinking.clear();
         self.streaming_content.clear();
         self.thinking_started_at = Some(Instant::now());
@@ -7966,23 +8106,123 @@ impl JinraiApp {
         let theme = cx.theme();
         let active_id = self.active_session_id.clone();
 
+        let sort_name_btn = {
+            let icon = if self.session_sort_by == SessionSortBy::Name && !self.session_sort_asc {
+                IconName::ArrowUpZA
+            } else {
+                IconName::ArrowDownAZ
+            };
+            let tip = if self.session_sort_by == SessionSortBy::Name {
+                if self.session_sort_asc {
+                    "Sorted by Name (A→Z) — click for Z→A"
+                } else {
+                    "Sorted by Name (Z→A) — click for A→Z"
+                }
+            } else {
+                "Sort sessions by Name (A→Z)"
+            };
+            let btn = Button::new("session-sort-name-btn")
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_session_sort(SessionSortBy::Name, cx);
+                }));
+            if self.session_sort_by == SessionSortBy::Name {
+                btn.primary()
+            } else {
+                btn.ghost()
+            }
+        };
+
+        let sort_recent_btn = {
+            let icon = if self.session_sort_by == SessionSortBy::Recent && self.session_sort_asc {
+                IconName::ClockArrowUp
+            } else {
+                IconName::ClockArrowDown
+            };
+            let tip = if self.session_sort_by == SessionSortBy::Recent {
+                if self.session_sort_asc {
+                    "Sorted by Last Accessed (oldest first) — click for newest first"
+                } else {
+                    "Sorted by Last Accessed (newest first) — click for oldest first"
+                }
+            } else {
+                "Sort sessions by Last Accessed (newest first)"
+            };
+            let btn = Button::new("session-sort-recent-btn")
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_session_sort(SessionSortBy::Recent, cx);
+                }));
+            if self.session_sort_by == SessionSortBy::Recent {
+                btn.primary()
+            } else {
+                btn.ghost()
+            }
+        };
+
         let mut list = div().flex().flex_col().gap_1().p_2().flex_1().min_h_0();
         for sess in &self.sessions {
             let sid = sess.id.clone();
             let is_active = sid == active_id;
-            let btn = Button::new(SharedString::from(format!("sess-{sid}")))
-                .small()
-                .label(sess.name.clone())
-                .w_full()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_session(sid.clone(), window, cx);
-                }));
-            let btn = if is_active {
-                btn.primary()
+            if is_active && self.renaming_session {
+                list = list.child(
+                    div()
+                        .id("inline-rename-row")
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.rename_input)
+                                    .id("rename-session-input")
+                                    .aria_label("Rename session")
+                                    .xsmall(),
+                            ),
+                        )
+                        .child(
+                            Button::new("rename-confirm")
+                                .primary()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Check))
+                                .tooltip("Save session name (Enter)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.commit_rename_session(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("rename-cancel")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Cancel rename (Esc)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.renaming_session = false;
+                                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        ),
+                );
             } else {
-                btn.ghost()
-            };
-            list = list.child(btn);
+                let btn = Button::new(SharedString::from(format!("sess-{sid}")))
+                    .small()
+                    .label(sess.name.clone())
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_session(sid.clone(), window, cx);
+                    }));
+                let btn = if is_active {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                };
+                list = list.child(btn);
+            }
         }
 
         div()
@@ -7998,6 +8238,8 @@ impl JinraiApp {
                     .px_3()
                     .flex()
                     .items_center()
+                    .justify_between()
+                    .gap_1()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
@@ -8006,48 +8248,17 @@ impl JinraiApp {
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("SESSIONS"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(sort_name_btn)
+                            .child(sort_recent_btn),
                     ),
             )
             .child(list)
-            .when(self.renaming_session, |el| {
-                el.child(
-                    div()
-                        .px_2()
-                        .py_2()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.rename_input)
-                                    .id("rename-session-input")
-                                    .aria_label("Rename session")
-                                    .xsmall(),
-                            ),
-                        )
-                        .child(
-                            Button::new("rename-confirm")
-                                .primary()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Check))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_rename_session(cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("rename-cancel")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::X))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.renaming_session = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .child(
                 div()
                     .p_2()
@@ -11251,6 +11462,9 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 } else if this.global_search_open {
                     this.accept_selected_global_search(window, cx);
+                    cx.stop_propagation();
+                } else if this.renaming_session {
+                    this.commit_rename_session(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -14474,6 +14688,195 @@ mod tests {
             assert!(window.try_find("scroll-to-bottom-btn").is_none());
         })
         .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn sessions_sort_last_accessed_reopen_and_inline_rename(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_sess_sort_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let zeta = store
+            .create_session("Zeta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let alpha = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let middle = store
+            .create_session("Middle", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg.clone(),
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Sort by Name Asc -> Alpha, Middle, Zeta; click again -> Name Desc -> Zeta, Middle, Alpha
+            window.click("session-sort-name-btn", cx);
+            window.render_frame(cx);
+            let names_asc: Vec<String> = app_entity
+                .read(cx)
+                .sessions
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            assert_eq!(names_asc, vec!["Alpha", "Middle", "Zeta"]);
+
+            window.click("session-sort-name-btn", cx);
+            window.render_frame(cx);
+            let names_desc: Vec<String> = app_entity
+                .read(cx)
+                .sessions
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            assert_eq!(names_desc, vec!["Zeta", "Middle", "Alpha"]);
+
+            // 2. Access Middle, then Alpha -> Last Accessed Desc puts Alpha first, Middle second!
+            app_entity.update(cx, |app, cx| {
+                app.select_session(middle.id.clone(), window, cx);
+                app.select_session(alpha.id.clone(), window, cx);
+            });
+            window.click("session-sort-recent-btn", cx);
+            window.render_frame(cx);
+            let recent_desc: Vec<String> = app_entity
+                .read(cx)
+                .sessions
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            assert_eq!(recent_desc[0], "Alpha");
+            assert_eq!(recent_desc[1], "Middle");
+            assert_eq!(recent_desc[2], "Zeta");
+
+            // Toggle Last Accessed Asc -> Zeta (oldest), Middle, Alpha (newest)
+            window.click("session-sort-recent-btn", cx);
+            window.render_frame(cx);
+            let recent_asc: Vec<String> = app_entity
+                .read(cx)
+                .sessions
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            assert_eq!(recent_asc[0], "Zeta");
+            assert_eq!(recent_asc[2], "Alpha");
+
+            // 3. Inline rename via F2: replaces the active session row in place, steals focus, commits on Enter!
+            // First select Middle (so Middle becomes the last-accessed session before we reopen!)
+            app_entity.update(cx, |app, cx| {
+                app.select_session(middle.id.clone(), window, cx);
+            });
+            window.render_frame(cx);
+            let sess_btn_top: f32 = window
+                .find(SharedString::from(format!("sess-{}", middle.id)))
+                .bounds()
+                .origin
+                .y
+                .into();
+            window.press("f2", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).renaming_session);
+            let inline_top: f32 = window.find("inline-rename-row").bounds().origin.y.into();
+            assert!(
+                (inline_top - sess_btn_top).abs() < 6.0,
+                "inline rename must appear in the exact same row as the session name: btn_y={sess_btn_top} inline_y={inline_top}"
+            );
+            assert!(
+                gpui_kit::Focusable::focus_handle(
+                    app_entity.read(cx).rename_input.read(cx),
+                    cx
+                )
+                .is_focused(window)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.rename_input
+                    .update(cx, |inp, cx| inp.set_value("RenamedMid", window, cx));
+            });
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).renaming_session);
+            assert_eq!(app_entity.read(cx).active_session_name(), "RenamedMid");
+
+            // Also works by clicking the Pencil edit button (`rename-session`)
+            window.click("rename-session", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).renaming_session);
+            assert!(window.find("inline-rename-row").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).renaming_session);
+
+            // Switch sidebar sort to Name Asc so "Alpha" is first in sidebar, while "RenamedMid" was last accessed
+            window.click("session-sort-name-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).sessions[0].name, "Alpha");
+            let _ = zeta.id;
+        })
+        .unwrap();
+
+        // 4. Reopening Jinrai on the same DB MUST open "RenamedMid" (last accessed!) even though sidebar is sorted A→Z!
+        let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let reloaded_store = JinraiStore::open(&db_path).unwrap();
+        let mut reopened_entity: Option<Entity<JinraiApp>> = None;
+        let _w2 = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt,
+                    reloaded_cfg,
+                    Some(cfg_path.clone()),
+                    reloaded_store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            reopened_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let reopened = reopened_entity.unwrap();
+        reopened.read_with(cx, |app, _| {
+            assert_eq!(
+                app.active_session_id, middle.id,
+                "App launch must open the last accessed session!"
+            );
+            assert_eq!(app.session_sort_by, SessionSortBy::Name);
+            assert!(app.session_sort_asc);
+            assert_eq!(app.sessions[0].name, "Alpha");
+        });
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
