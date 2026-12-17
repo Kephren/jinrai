@@ -348,6 +348,7 @@ fn build_code_block_action_bar(
                                 this.render_in_comfy(
                                     code_render.clone(),
                                     RenderOverrides::default(),
+                                    None,
                                     cx,
                                 );
                             });
@@ -2300,9 +2301,23 @@ impl JinraiApp {
             self.vim.mode = VimMode::Insert;
             self.sync_vim_cursor(cx);
         }
-        self.status_text = SharedString::from(format!(
-            "Editing Entry #{entry_num} in place — Ctrl+Enter updates & re-runs, Esc cancels"
-        ));
+        let is_comfy_entry = parse_slash_command(&target.content)
+            .map(|(s, _)| matches!(s.cmd, "/comfy" | "/render"))
+            .unwrap_or(false)
+            || self
+                .turns
+                .iter()
+                .position(|t| t.id == target.id)
+                .and_then(|idx| self.turns.get(idx + 1))
+                .map(|next| next.role == "assistant" && next.model.starts_with("ComfyUI"))
+                .unwrap_or(false);
+        self.status_text = SharedString::from(if is_comfy_entry {
+            format!(
+                "Editing ComfyUI Entry #{entry_num} — Ctrl+Enter re-renders directly in ComfyUI, Esc cancels"
+            )
+        } else {
+            format!("Editing Entry #{entry_num} in place — Ctrl+Enter updates & re-runs, Esc cancels")
+        });
         cx.notify();
     }
 
@@ -4932,6 +4947,7 @@ impl JinraiApp {
         &mut self,
         prompt_text: String,
         overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         if self.busy {
@@ -4993,8 +5009,14 @@ impl JinraiApp {
         self.cancel_flag = Some(cancel.clone());
         self.busy = true;
         self.status_text = SharedString::from(format!(
-            "ComfyUI ({}): queuing {} image(s)…",
-            wf.stem, batch_count
+            "ComfyUI ({}): {} {} image(s)…",
+            wf.stem,
+            if in_place_user_turn_id.is_some() {
+                "re-rendering"
+            } else {
+                "queuing"
+            },
+            batch_count
         ));
         cx.notify();
 
@@ -5044,17 +5066,36 @@ impl JinraiApp {
                         let count = images.len();
                         let md = format_rendered_images_markdown(&images, &clean_prompt);
                         let model_tag = format!("ComfyUI ({wf_label})");
-                        if let Ok(turn) =
-                            app.store
-                                .append_turn(&session_id, "assistant", &md, "", &model_tag)
-                        {
+                        let was_in_place = in_place_user_turn_id.is_some();
+                        if let Some(ref uid) = in_place_user_turn_id {
+                            let _ = app.store.replace_assistant_reply_for_user_turn(
+                                &session_id,
+                                uid,
+                                &md,
+                                "",
+                                &model_tag,
+                            );
+                            app.turns = app
+                                .store
+                                .list_turns(&session_id)
+                                .unwrap_or_default();
+                        } else if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                        ) {
                             app.turns.push(turn);
                         }
                         app.refresh_predictive_sources();
                         app.sync_results_views(None, cx);
-                        app.results_scroll.scroll_to_bottom();
+                        if !was_in_place {
+                            app.results_scroll.scroll_to_bottom();
+                        }
                         app.status_text = SharedString::from(format!(
-                            "ComfyUI ({wf_label}): rendered {count} {}",
+                            "ComfyUI ({wf_label}): {} {count} {}",
+                            if was_in_place { "updated" } else { "rendered" },
                             if count == 1 { "image" } else { "images" }
                         ));
                     }
@@ -5077,6 +5118,7 @@ impl JinraiApp {
     fn render_latest_prompt_card(
         &mut self,
         arg_text: &str,
+        in_place_user_turn_id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -5088,7 +5130,7 @@ impl JinraiApp {
             return;
         }
         let overrides = parse_render_overrides(arg_text, &self.comfy_workflows);
-        if !overrides.leftover_text.is_empty() {
+        if !overrides.leftover_text.is_empty() && in_place_user_turn_id.is_none() {
             // Natural-language tweak instructions route through Ollama /draw
             let tweak = overrides.leftover_text.clone();
             self.prompt_input.update(cx, |inp, cx| {
@@ -5097,7 +5139,19 @@ impl JinraiApp {
             self.send_prompt(window, cx);
             return;
         }
-        let Some(card) = extract_latest_prompt_card(&self.turns) else {
+        let search_slice: &[TurnRecord] = if let Some(ref uid) = in_place_user_turn_id {
+            let cut = self
+                .turns
+                .iter()
+                .position(|t| &t.id == uid)
+                .unwrap_or(self.turns.len());
+            &self.turns[..cut]
+        } else {
+            &self.turns
+        };
+        let Some(card) = extract_latest_prompt_card(search_slice)
+            .or_else(|| extract_latest_prompt_card(&self.turns))
+        else {
             self.status_text = SharedString::from(
                 "No ```prompt card found in this session — use /draw <idea> or /comfy <prompt>",
             );
@@ -5110,11 +5164,15 @@ impl JinraiApp {
         } else {
             format!("/render {}", arg_text.trim())
         };
-        if let Ok(turn) = self.store.append_turn(&session_id, "user", &label, "", "") {
+        if let Some(ref uid) = in_place_user_turn_id {
+            let _ = self.store.update_turn_content(uid, &label);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+            self.sync_results_views(Some(window), cx);
+        } else if let Ok(turn) = self.store.append_turn(&session_id, "user", &label, "", "") {
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
         }
-        self.render_in_comfy(card, overrides, cx);
+        self.render_in_comfy(card, overrides, in_place_user_turn_id, cx);
     }
 
     fn send_direct_comfy_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5128,27 +5186,56 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let text = self.prompt_input.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        let raw = self.prompt_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
             return;
         }
+        let (stored_user, clean_prompt) =
+            if let Some((spec, arg)) = parse_slash_command(&raw) && spec.cmd == "/comfy" {
+                if arg.is_empty() {
+                    self.status_text = SharedString::from("Usage: /comfy <exact image prompt>");
+                    cx.notify();
+                    return;
+                }
+                (format!("/comfy {arg}"), arg)
+            } else if self.editing_turn.is_some() {
+                (raw.clone(), raw)
+            } else {
+                (format!("/comfy {raw}"), raw)
+            };
         self.prompt_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
         let session_id = self.active_session_id.clone();
-        let _ = self.store.push_prompt_history(&session_id, &text);
-        self.prompt_history.push(text.clone());
-        if let Ok(turn) = self
-            .store
-            .append_turn(&session_id, "user", &format!("/comfy {text}"), "", "")
-        {
-            self.turns.push(turn);
+        let _ = self.store.push_prompt_history(&session_id, &clean_prompt);
+        self.prompt_history.push(clean_prompt.clone());
+        let edit_target = self.editing_turn.take();
+        let in_place_uid = if let Some((edit_tid, _, _)) = edit_target {
+            self.edit_saved_draft.clear();
+            let _ = self.store.update_turn_content(&edit_tid, &stored_user);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
             self.sync_results_views(Some(window), cx);
-        }
-        self.render_in_comfy(text, RenderOverrides::default(), cx);
+            Some(edit_tid)
+        } else {
+            if let Ok(turn) = self
+                .store
+                .append_turn(&session_id, "user", &stored_user, "", "")
+            {
+                self.turns.push(turn);
+                self.sync_results_views(Some(window), cx);
+            }
+            None
+        };
+        self.render_in_comfy(clean_prompt, RenderOverrides::default(), in_place_uid, cx);
     }
 
-    fn run_pic_lookup(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_pic_lookup(
+        &mut self,
+        query: String,
+        in_place_user_turn_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -5165,9 +5252,14 @@ impl JinraiApp {
             return;
         }
         let session_id = self.active_session_id.clone();
-        if let Ok(turn) = self
+        let stored_user = format!("/pic {clean}");
+        if let Some(ref uid) = in_place_user_turn_id {
+            let _ = self.store.update_turn_content(uid, &stored_user);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+            self.sync_results_views(Some(window), cx);
+        } else if let Ok(turn) = self
             .store
-            .append_turn(&session_id, "user", &format!("/pic {clean}"), "", "")
+            .append_turn(&session_id, "user", &stored_user, "", "")
         {
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
@@ -5191,7 +5283,19 @@ impl JinraiApp {
                     Ok(Ok(photos)) => {
                         let count = photos.len();
                         let md = format_wikimedia_photos_markdown(&query, &photos);
-                        if let Ok(turn) = app.store.append_turn(
+                        if let Some(ref uid) = in_place_user_turn_id {
+                            let _ = app.store.replace_assistant_reply_for_user_turn(
+                                &session_id,
+                                uid,
+                                &md,
+                                "",
+                                "Wikimedia",
+                            );
+                            app.turns = app
+                                .store
+                                .list_turns(&session_id)
+                                .unwrap_or_default();
+                        } else if let Ok(turn) = app.store.append_turn(
                             &session_id,
                             "assistant",
                             &md,
@@ -5245,158 +5349,28 @@ impl JinraiApp {
         let mut web_search_query: Option<String> = None;
         let mut lock_online_off_for_turn = false;
 
-        if self.editing_turn.is_none()
-            && let Some((spec, arg)) = parse_slash_command(&prompt)
-        {
-            self.prompt_input.update(cx, |input, cx| {
-                input.set_value("", window, cx);
+        // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
+        // re-execute directly through their original engine instead of being sent to Ollama LLM!
+        let existing_edit_reply_model: Option<String> = self
+            .editing_turn
+            .as_ref()
+            .and_then(|(edit_tid, _, _)| {
+                self.turns
+                    .iter()
+                    .position(|t| &t.id == edit_tid)
+                    .and_then(|idx| self.turns.get(idx + 1))
+                    .filter(|next| next.role == "assistant")
+                    .map(|next| next.model.clone())
             });
+        let was_direct_comfy = existing_edit_reply_model
+            .as_deref()
+            .map(|m| m.starts_with("ComfyUI"))
+            .unwrap_or(false);
+        let was_wikimedia = existing_edit_reply_model.as_deref() == Some("Wikimedia");
+
+        if let Some((spec, arg)) = parse_slash_command(&prompt) {
+            let is_editing = self.editing_turn.is_some();
             match spec.cmd {
-                "/compact" => {
-                    self.compact_session(cx);
-                    return;
-                }
-                "/copy" => {
-                    self.copy_last_reply(cx);
-                    return;
-                }
-                "/ws" => {
-                    self.toggle_workspace_panel(cx);
-                    return;
-                }
-                "/new" => {
-                    if let Some(root) = self.workspace_dir.clone() {
-                        match create_empty_workspace_file(&root, &arg) {
-                            Ok((_abs, rel)) => {
-                                self.refresh_workspace_files();
-                                self.open_workspace_doc(&rel, Some(window), cx);
-                                self.refresh_predictive_sources();
-                                self.status_text =
-                                    SharedString::from(format!("Created empty file '{rel}'"));
-                            }
-                            Err(err) => {
-                                self.status_text =
-                                    SharedString::from(format!("Create file failed: {err}"));
-                            }
-                        }
-                    } else {
-                        self.status_text =
-                            SharedString::from("Attach a Workspace folder first (Alt+W)");
-                    }
-                    cx.notify();
-                    return;
-                }
-                "/edit" => {
-                    let rel = (!arg.is_empty()).then_some(arg);
-                    self.start_edit_ws_file_in_prompt(rel, window, cx);
-                    return;
-                }
-                "/read" => {
-                    if !arg.is_empty() {
-                        self.open_workspace_doc(&arg, Some(window), cx);
-                        prompt = format!("Let's review and discuss `{arg}`.");
-                        lock_online_off_for_turn = true;
-                    } else {
-                        self.status_text = SharedString::from("Usage: /read <file.md>");
-                        cx.notify();
-                        return;
-                    }
-                }
-                "/save" => {
-                    if self.workspace_dir.is_none() {
-                        self.status_text =
-                            SharedString::from("Attach a Workspace folder first (Alt+W)");
-                        cx.notify();
-                        return;
-                    }
-                    let target = if !arg.is_empty() {
-                        arg
-                    } else if let Some(active) = self.workspace_active_doc.clone() {
-                        active
-                    } else {
-                        "notes.md".to_string()
-                    };
-                    if let Some(last_asst) = self
-                        .turns
-                        .iter()
-                        .rev()
-                        .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
-                    {
-                        self.propose_or_apply_ws_write(
-                            ProposedFileWrite {
-                                rel_path: target,
-                                new_content: last_asst.content.clone(),
-                            },
-                            cx,
-                        );
-                    } else {
-                        self.status_text =
-                            SharedString::from("No assistant reply to save yet");
-                        cx.notify();
-                    }
-                    return;
-                }
-                "/write" => {
-                    if self.workspace_dir.is_none() {
-                        self.status_text =
-                            SharedString::from("Attach a Workspace folder first (Alt+W)");
-                        cx.notify();
-                        return;
-                    }
-                    if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /write <describe the change>");
-                        cx.notify();
-                        return;
-                    }
-                    force_ws_write = true;
-                    lock_online_off_for_turn = true;
-                    prompt = arg;
-                }
-                "/open" => {
-                    if let (Some(root), false) = (self.workspace_dir.clone(), arg.is_empty()) {
-                        match resolve_workspace_path(&root, &arg, false) {
-                            Ok((abs, _rel)) => {
-                                open_external_target(&format!("file://{}", abs.display()));
-                                self.status_text =
-                                    SharedString::from(format!("Opened {}", abs.display()));
-                            }
-                            Err(err) => {
-                                self.status_text =
-                                    SharedString::from(format!("Cannot open '{arg}': {err}"));
-                            }
-                        }
-                    } else {
-                        self.status_text = SharedString::from(
-                            "Attach a Workspace folder & pass a filename: /open <file>",
-                        );
-                    }
-                    cx.notify();
-                    return;
-                }
-                "/vim" => {
-                    self.toggle_vim_mode(cx);
-                    return;
-                }
-                "/spell" => {
-                    self.toggle_spellcheck(cx);
-                    return;
-                }
-                "/workflow" => {
-                    if arg.is_empty() {
-                        let names: Vec<&str> =
-                            self.comfy_workflows.iter().map(|w| w.stem.as_str()).collect();
-                        let active = self.comfy_active_workflow.as_deref().unwrap_or("(none)");
-                        self.status_text = SharedString::from(if names.is_empty() {
-                            "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows".to_string()
-                        } else {
-                            format!("Active workflow: {active} • Available: {}", names.join(", "))
-                        });
-                        cx.notify();
-                    } else {
-                        self.set_session_comfy_workflow(&arg, cx);
-                    }
-                    return;
-                }
                 "/comfy" => {
                     if !self.diffusion_enabled {
                         self.status_text = SharedString::from(
@@ -5410,19 +5384,70 @@ impl JinraiApp {
                         cx.notify();
                         return;
                     }
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
                     let session_id = self.active_session_id.clone();
-                    if let Ok(turn) =
-                        self.store
-                            .append_turn(&session_id, "user", &format!("/comfy {arg}"), "", "")
-                    {
-                        self.turns.push(turn);
+                    let stored_user = format!("/comfy {arg}");
+                    let _ = self.store.push_prompt_history(&session_id, &stored_user);
+                    self.prompt_history.push(stored_user.clone());
+                    let in_place_uid = if let Some((edit_tid, _, _)) = self.editing_turn.take() {
+                        self.edit_saved_draft.clear();
+                        let _ = self.store.update_turn_content(&edit_tid, &stored_user);
+                        self.turns = self.store.list_turns(&session_id).unwrap_or_default();
                         self.sync_results_views(Some(window), cx);
-                    }
-                    self.render_in_comfy(arg, RenderOverrides::default(), cx);
+                        Some(edit_tid)
+                    } else {
+                        if let Ok(turn) =
+                            self.store
+                                .append_turn(&session_id, "user", &stored_user, "", "")
+                        {
+                            self.turns.push(turn);
+                            self.sync_results_views(Some(window), cx);
+                        }
+                        None
+                    };
+                    self.render_in_comfy(arg, RenderOverrides::default(), in_place_uid, cx);
                     return;
                 }
                 "/render" => {
-                    self.render_latest_prompt_card(&arg, window, cx);
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to render in ComfyUI",
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                        self.edit_saved_draft.clear();
+                        id
+                    });
+                    self.render_latest_prompt_card(&arg, in_place_uid, window, cx);
+                    return;
+                }
+                "/pic" => {
+                    if !self.online_enabled {
+                        self.status_text =
+                            SharedString::from("Enable Online (Ctrl+Shift+W) first to use /pic");
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /pic <subject>");
+                        cx.notify();
+                        return;
+                    }
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                        self.edit_saved_draft.clear();
+                        id
+                    });
+                    self.run_pic_lookup(arg, in_place_uid, window, cx);
                     return;
                 }
                 "/draw" => {
@@ -5453,10 +5478,6 @@ impl JinraiApp {
                     extra_system_prompt = Some(build_prompt_draft_system_prompt().to_string());
                     prompt = arg;
                 }
-                "/pic" => {
-                    self.run_pic_lookup(arg, window, cx);
-                    return;
-                }
                 "/web" => {
                     if !self.online_enabled {
                         self.status_text =
@@ -5472,8 +5493,210 @@ impl JinraiApp {
                     web_search_query = Some(arg.clone());
                     prompt = arg;
                 }
+                "/write" => {
+                    if self.workspace_dir.is_none() {
+                        self.status_text =
+                            SharedString::from("Attach a Workspace folder first (Alt+W)");
+                        cx.notify();
+                        return;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /write <describe the change>");
+                        cx.notify();
+                        return;
+                    }
+                    force_ws_write = true;
+                    lock_online_off_for_turn = true;
+                    prompt = arg;
+                }
+                _ if !is_editing => {
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                    match spec.cmd {
+                        "/compact" => {
+                            self.compact_session(cx);
+                            return;
+                        }
+                        "/copy" => {
+                            self.copy_last_reply(cx);
+                            return;
+                        }
+                        "/ws" => {
+                            self.toggle_workspace_panel(cx);
+                            return;
+                        }
+                        "/new" => {
+                            if let Some(root) = self.workspace_dir.clone() {
+                                match create_empty_workspace_file(&root, &arg) {
+                                    Ok((_abs, rel)) => {
+                                        self.refresh_workspace_files();
+                                        self.open_workspace_doc(&rel, Some(window), cx);
+                                        self.refresh_predictive_sources();
+                                        self.status_text =
+                                            SharedString::from(format!("Created empty file '{rel}'"));
+                                    }
+                                    Err(err) => {
+                                        self.status_text =
+                                            SharedString::from(format!("Create file failed: {err}"));
+                                    }
+                                }
+                            } else {
+                                self.status_text =
+                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        "/edit" => {
+                            let rel = (!arg.is_empty()).then_some(arg);
+                            self.start_edit_ws_file_in_prompt(rel, window, cx);
+                            return;
+                        }
+                        "/read" => {
+                            if !arg.is_empty() {
+                                self.open_workspace_doc(&arg, Some(window), cx);
+                                prompt = format!("Let's review and discuss `{arg}`.");
+                                lock_online_off_for_turn = true;
+                            } else {
+                                self.status_text = SharedString::from("Usage: /read <file.md>");
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        "/save" => {
+                            if self.workspace_dir.is_none() {
+                                self.status_text =
+                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
+                                cx.notify();
+                                return;
+                            }
+                            let target = if !arg.is_empty() {
+                                arg
+                            } else if let Some(active) = self.workspace_active_doc.clone() {
+                                active
+                            } else {
+                                "notes.md".to_string()
+                            };
+                            if let Some(last_asst) = self
+                                .turns
+                                .iter()
+                                .rev()
+                                .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
+                            {
+                                self.propose_or_apply_ws_write(
+                                    ProposedFileWrite {
+                                        rel_path: target,
+                                        new_content: last_asst.content.clone(),
+                                    },
+                                    cx,
+                                );
+                            } else {
+                                self.status_text =
+                                    SharedString::from("No assistant reply to save yet");
+                                cx.notify();
+                            }
+                            return;
+                        }
+                        "/open" => {
+                            if let (Some(root), false) = (self.workspace_dir.clone(), arg.is_empty()) {
+                                match resolve_workspace_path(&root, &arg, false) {
+                                    Ok((abs, _rel)) => {
+                                        open_external_target(&format!("file://{}", abs.display()));
+                                        self.status_text =
+                                            SharedString::from(format!("Opened {}", abs.display()));
+                                    }
+                                    Err(err) => {
+                                        self.status_text =
+                                            SharedString::from(format!("Cannot open '{arg}': {err}"));
+                                    }
+                                }
+                            } else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder & pass a filename: /open <file>",
+                                );
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        "/vim" => {
+                            self.toggle_vim_mode(cx);
+                            return;
+                        }
+                        "/spell" => {
+                            self.toggle_spellcheck(cx);
+                            return;
+                        }
+                        "/workflow" => {
+                            if arg.is_empty() {
+                                let names: Vec<&str> = self
+                                    .comfy_workflows
+                                    .iter()
+                                    .map(|w| w.stem.as_str())
+                                    .collect();
+                                let active =
+                                    self.comfy_active_workflow.as_deref().unwrap_or("(none)");
+                                self.status_text = SharedString::from(if names.is_empty() {
+                                    "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows"
+                                        .to_string()
+                                } else {
+                                    format!(
+                                        "Active workflow: {active} • Available: {}",
+                                        names.join(", ")
+                                    )
+                                });
+                                cx.notify();
+                            } else {
+                                self.set_session_comfy_workflow(&arg, cx);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 _ => {}
             }
+        } else if self.editing_turn.is_some() && was_direct_comfy {
+            // Re-executing an edited ComfyUI entry (including raw-text ComfyUI entries) goes straight back
+            // to ComfyUI and updates that specific render in place without touching the LLM!
+            if !self.diffusion_enabled {
+                self.status_text = SharedString::from(
+                    "Enable Diffusion (Ctrl+Shift+G) first to re-render ComfyUI entry",
+                );
+                cx.notify();
+                return;
+            }
+            self.prompt_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+            let session_id = self.active_session_id.clone();
+            let _ = self.store.push_prompt_history(&session_id, &prompt);
+            self.prompt_history.push(prompt.clone());
+            if let Some((edit_tid, _, _)) = self.editing_turn.take() {
+                self.edit_saved_draft.clear();
+                let _ = self.store.update_turn_content(&edit_tid, &prompt);
+                self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                self.sync_results_views(Some(window), cx);
+                self.render_in_comfy(prompt, RenderOverrides::default(), Some(edit_tid), cx);
+            }
+            return;
+        } else if self.editing_turn.is_some() && was_wikimedia {
+            if !self.online_enabled {
+                self.status_text = SharedString::from(
+                    "Enable Online (Ctrl+Shift+W) first to re-run photo lookup",
+                );
+                cx.notify();
+                return;
+            }
+            self.prompt_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+            let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                self.edit_saved_draft.clear();
+                id
+            });
+            self.run_pic_lookup(prompt, in_place_uid, window, cx);
+            return;
         }
         let model = self.selected_model.clone();
         if model.is_empty() {
@@ -5758,10 +5981,21 @@ impl JinraiApp {
                                     .unwrap_or_else(|| prompt.clone());
                                 if !render_prompt.is_empty() {
                                     app.sync_results_views(None, cx);
-                                    app.results_scroll.scroll_to_bottom();
+                                    if splice_tid.is_none() {
+                                        app.results_scroll.scroll_to_bottom();
+                                    }
+                                    // If this was an in-place edit of an LLM-assisted draw turn whose LLM reply
+                                    // is followed by a ComfyUI turn, pass the LLM reply ID so replace_assistant_reply_for_user_turn
+                                    // updates that ComfyUI turn in place right after the LLM reply!
+                                    let comfy_splice_anchor = splice_tid.as_deref().and_then(|uid| {
+                                        let u_idx = app.turns.iter().position(|t| t.id == uid)?;
+                                        let llm_reply = app.turns.get(u_idx + 1)?;
+                                        (llm_reply.role == "assistant").then(|| llm_reply.id.clone())
+                                    });
                                     app.render_in_comfy(
                                         render_prompt,
                                         draw_render_overrides.clone(),
+                                        comfy_splice_anchor,
                                         cx,
                                     );
                                     return;
@@ -9898,7 +10132,7 @@ impl Render for JinraiApp {
                 this.toggle_comfy_modal(cx);
             }))
             .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
-                this.render_latest_prompt_card("", window, cx);
+                this.render_latest_prompt_card("", None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SendDirectComfy, window, cx| {
                 this.send_direct_comfy_from_prompt(window, cx);
@@ -11812,6 +12046,171 @@ mod tests {
         cx.update(|cx| {
             assert!(app_entity.read(cx).history_cursor.is_none());
         });
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_edit_reexec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let wf_dir = tmp_dir.join("comfy-workflows");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        let sample_wf = r#"{
+            "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+            "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+            "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+            "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+            "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+        }"#;
+        std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("MOSS", DEFAULT_OLLAMA_URL, "")
+            .unwrap();
+        // Entry #1: raw-text ComfyUI render (like migrated MOSS turns)
+        let u1 = store
+            .append_turn(&sess.id, "user", "Wide shot of a misty cedar lake", "", "")
+            .unwrap();
+        store
+            .append_turn(
+                &sess.id,
+                "assistant",
+                "![old1](file:///tmp/old1.png)",
+                "",
+                "ComfyUI (moss-turbo)",
+            )
+            .unwrap();
+        // Entry #2: /comfy direct command
+        let u2 = store
+            .append_turn(&sess.id, "user", "/comfy Red maple leaves in rain", "", "")
+            .unwrap();
+        store
+            .append_turn(
+                &sess.id,
+                "assistant",
+                "![old2](file:///tmp/old2.png)",
+                "",
+                "ComfyUI (moss-turbo)",
+            )
+            .unwrap();
+        // Entry #3: trailing turn to verify in-place updates never touch later turns
+        store
+            .append_turn(&sess.id, "user", "Later chat prompt", "", "")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "assistant", "Later chat reply", "", "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app =
+                    JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+                app.comfy_workflows_dir = Some(wf_dir.clone());
+                app.reload_comfy_workflows(cx);
+                app.config.comfyui.url = "http://127.0.0.1:1".into(); // unreachable fast-fail
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Edit Entry #1 (raw-text ComfyUI entry): recognized as ComfyUI, blocked when Diffusion is OFF
+            app_entity.update(cx, |app, cx| {
+                app.start_edit_turn_by_id(&u1.id, window, cx);
+            });
+            assert!(app_entity.read(cx).status_text.contains("ComfyUI Entry #1"));
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("Wide shot of a golden autumn lake".into(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            // Must NOT route to Ollama — Diffusion gate triggers and preserves editing_turn!
+            assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
+            assert!(app_entity.read(cx).editing_turn.is_some());
+            assert_eq!(app_entity.read(cx).turns.len(), 6);
+
+            // 2. Enable Diffusion & re-run Entry #1 with Ctrl+Enter (send_prompt) even with empty Ollama model!
+            app_entity.update(cx, |app, cx| {
+                app.diffusion_enabled = true;
+                app.send_prompt(window, cx);
+            });
+            // User turn #1 updated IN PLACE (still 6 turns, no duplicate appended!), routed straight to ComfyUI
+            assert!(app_entity.read(cx).editing_turn.is_none());
+            assert_eq!(app_entity.read(cx).turns.len(), 6);
+            assert_eq!(
+                app_entity.read(cx).turns[0].content,
+                "Wide shot of a golden autumn lake"
+            );
+            assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+            assert_eq!(app_entity.read(cx).turns[4].content, "Later chat prompt");
+
+            // Cancel busy state from unreachable test ComfyUI port so we can test Entry #2 (/comfy)
+            app_entity.update(cx, |app, cx| {
+                app.stop_generation(cx);
+                app.busy = false;
+            });
+
+            // 3. Edit Entry #2 (/comfy ...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
+            app_entity.update(cx, |app, cx| {
+                app.start_edit_turn_by_id(&u2.id, window, cx);
+                app.set_prompt_text_at_end(
+                    "/comfy Crimson maple leaves on wet stone".into(),
+                    true,
+                    window,
+                    cx,
+                );
+                app.send_prompt(window, cx);
+            });
+            assert!(app_entity.read(cx).editing_turn.is_none());
+            assert_eq!(app_entity.read(cx).turns.len(), 6);
+            assert_eq!(
+                app_entity.read(cx).turns[2].content,
+                "/comfy Crimson maple leaves on wet stone"
+            );
+            assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+
+            // Verify in-place replacement of ComfyUI assistant turn preserves Entry #1 and Entry #3 intact
+            app_entity.update(cx, |app, _cx| {
+                let sid = app.active_session_id.clone();
+                app.store
+                    .replace_assistant_reply_for_user_turn(
+                        &sid,
+                        &u2.id,
+                        "![new2](file:///tmp/new2.png)",
+                        "",
+                        "ComfyUI (moss-turbo)",
+                    )
+                    .unwrap();
+                app.turns = app.store.list_turns(&sid).unwrap();
+            });
+            assert_eq!(app_entity.read(cx).turns.len(), 6);
+            assert_eq!(app_entity.read(cx).turns[1].content, "![old1](file:///tmp/old1.png)");
+            assert_eq!(app_entity.read(cx).turns[3].content, "![new2](file:///tmp/new2.png)");
+            assert_eq!(app_entity.read(cx).turns[5].content, "Later chat reply");
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
