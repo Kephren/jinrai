@@ -178,7 +178,7 @@ pub fn search_prompt_history(history: &[String], query: &str, limit: usize) -> V
         .collect()
 }
 
-/// Source tag for predictive completions so the UI can display crisp `[spell]`/`[hist]`/`[doc]`/`[img]`/`[word]` badges.
+/// Source tag for predictive completions so the UI can display crisp `[spell]`/`[hist]`/`[doc]`/`[img]`/`[word]`/`[dict]` badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionSource {
     Spelling,
@@ -186,6 +186,7 @@ pub enum SuggestionSource {
     WorkspaceDoc,
     ComfyImage,
     SessionWord,
+    Dictionary,
     SlashCommand,
 }
 
@@ -197,6 +198,7 @@ impl SuggestionSource {
             Self::WorkspaceDoc => "doc",
             Self::ComfyImage => "img",
             Self::SessionWord => "word",
+            Self::Dictionary => "dict",
             Self::SlashCommand => "cmd",
         }
     }
@@ -227,6 +229,8 @@ pub struct PredictiveContext<'a> {
     pub comfy_images: &'a [String],
     /// Spelling corrections for the active word at `cursor` (when spellcheck flags it).
     pub spell_suggestions: &'a [String],
+    /// Prefix completions from the full English + personal + tech dictionary (`JinraiSpellChecker::complete_prefix`).
+    pub dict_completions: &'a [String],
 }
 
 /// Extracts frequency-ranked vocabulary tokens (>= 3 chars) from session turns & prompt history.
@@ -524,32 +528,70 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
     let typed_low = typed_tok.to_lowercase();
     let prompt_low = prompt.to_lowercase();
 
-    // 2. Spelling corrections for the active word under/before cursor (shown first so typos fix in 1 tap!)
-    if !full_tok.is_empty() && !ctx.spell_suggestions.is_empty() {
-        // Preserve leading/trailing punctuation around the misspelled alphabetic core (e.g. "(recieve," -> "(receive,")
-        let lead_punct_len = full_tok
-            .find(|c: char| c.is_alphabetic())
-            .unwrap_or(0);
-        let core_and_trail = &full_tok[lead_punct_len..];
-        let trail_punct_start = core_and_trail
-            .rfind(|c: char| c.is_alphabetic() || c == '\'' || c == '’')
-            .map(|i| i + core_and_trail[i..].chars().next().map_or(1, char::len_utf8))
-            .unwrap_or(core_and_trail.len());
-        let lead_punct = &full_tok[..lead_punct_len];
-        let trail_punct = &core_and_trail[trail_punct_start..];
+    // Preserve leading/trailing punctuation around alphabetic words (e.g. `(wonderfu` -> `(wonderful`, `recieve,` -> `receive,`)
+    let lead_punct_len = full_tok
+        .find(|c: char| c.is_alphanumeric() || c == '@' || c == '/')
+        .unwrap_or(full_tok.len());
+    let core_and_trail = &full_tok[lead_punct_len..];
+    let trail_punct_start = core_and_trail
+        .rfind(|c: char| c.is_alphanumeric() || c == '\'' || c == '’')
+        .map(|i| i + core_and_trail[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(core_and_trail.len());
+    let lead_punct = &full_tok[..lead_punct_len];
+    let trail_punct = &core_and_trail[trail_punct_start..];
+    let core_typed = if cursor > word_start + lead_punct_len {
+        prompt[word_start + lead_punct_len..cursor]
+            .trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
+    } else {
+        ""
+    };
+    let core_typed_low = core_typed.to_lowercase();
 
-        for sugg in ctx.spell_suggestions.iter().take(5) {
-            let replaced = format!("{lead_punct}{sugg}{trail_punct}");
-            let full_text = format!("{before_tok}{replaced}{after_tok}");
-            let cur_after = word_start + lead_punct.len() + sugg.len() + trail_punct.len();
-            if seen_full.insert(full_text.clone()) {
-                results.push(CompletionItem {
-                    label: sugg.clone(),
-                    full_text,
-                    cursor_after: cur_after,
-                    ghost_suffix: String::new(),
-                    source: SuggestionSource::Spelling,
-                });
+    let push_word_item = |results: &mut Vec<CompletionItem>,
+                          seen_full: &mut HashSet<String>,
+                          word: &str,
+                          source: SuggestionSource,
+                          allow_ghost: bool| {
+        let replaced = format!("{lead_punct}{word}{trail_punct}");
+        let full_text = format!("{before_tok}{replaced}{after_tok}");
+        // Place caret right after the completed word (before any trailing punctuation like `,` or `.`)
+        let cur_after = word_start + lead_punct.len() + word.len();
+        let w_low = word.to_lowercase();
+        let ghost_suffix = if allow_ghost
+            && at_end
+            && trail_punct.is_empty()
+            && !core_typed_low.is_empty()
+            && w_low.starts_with(&core_typed_low)
+            && word.len() > core_typed.len()
+        {
+            word[core_typed.len()..].to_string()
+        } else {
+            String::new()
+        };
+        if seen_full.insert(full_text.clone()) {
+            results.push(CompletionItem {
+                label: word.to_string(),
+                full_text,
+                cursor_after: cur_after,
+                ghost_suffix,
+                source,
+            });
+        }
+    };
+
+    // 2. High-confidence typo fixes (e.g. `teh` -> `the`, `recieve` -> `receive`, or any typo with no prefix match)
+    let mut deferred_spell: Vec<&String> = Vec::new();
+    if !full_tok.is_empty() && !ctx.spell_suggestions.is_empty() {
+        for sugg in ctx.spell_suggestions.iter().take(6) {
+            let s_low = sugg.to_lowercase();
+            let is_top_typo = ctx.dict_completions.is_empty()
+                || (!core_typed_low.is_empty()
+                    && crate::spell::damerau_levenshtein(&core_typed_low, &s_low) == 1
+                    && s_low.chars().count() <= core_typed_low.chars().count());
+            if is_top_typo {
+                push_word_item(&mut results, &mut seen_full, sugg, SuggestionSource::Spelling, false);
+            } else {
+                deferred_spell.push(sugg);
             }
         }
     }
@@ -691,28 +733,46 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
     }
 
     // 6. Session vocabulary word completions (strictly prefix-filtered by typed chars >= 1)
-    if !typed_tok.is_empty() && !has_at_prefix {
+    if !core_typed.is_empty() && !has_at_prefix {
         for word in ctx.session_vocab {
             let w_low = word.to_lowercase();
-            if word.len() > typed_tok.len() && w_low.starts_with(&typed_low) {
-                let full_text = format!("{before_tok}{word}{after_tok}");
-                let cur_after = word_start + word.len();
-                let ghost_suffix = if at_end && typed_tok.len() >= 2 {
-                    word[typed_tok.len()..].to_string()
-                } else {
-                    String::new()
-                };
-                if seen_full.insert(full_text.clone()) {
-                    results.push(CompletionItem {
-                        label: word.clone(),
-                        full_text,
-                        cursor_after: cur_after,
-                        ghost_suffix,
-                        source: SuggestionSource::SessionWord,
-                    });
-                }
+            if word.len() > core_typed.len() && w_low.starts_with(&core_typed_low) {
+                push_word_item(
+                    &mut results,
+                    &mut seen_full,
+                    word,
+                    SuggestionSource::SessionWord,
+                    core_typed.len() >= 2,
+                );
             }
         }
+    }
+
+    // 7. Full Hunspell + personal + tech dictionary prefix completions (`wonderfu` -> `wonderful`, `wonderfully`)
+    if !core_typed.is_empty() && !has_at_prefix && !ctx.dict_completions.is_empty() {
+        for word in ctx.dict_completions {
+            if word.eq_ignore_ascii_case(core_typed) {
+                continue;
+            }
+            push_word_item(
+                &mut results,
+                &mut seen_full,
+                word,
+                SuggestionSource::Dictionary,
+                core_typed.chars().count() >= 3,
+            );
+        }
+    }
+
+    // 8. Remaining spelling corrections (deduplicated against exact prefix completions)
+    for sugg in deferred_spell {
+        push_word_item(
+            &mut results,
+            &mut seen_full,
+            sugg,
+            SuggestionSource::Spelling,
+            false,
+        );
     }
 
     results.truncate(limit);
@@ -785,6 +845,7 @@ mod tests {
             workspace_docs: &docs,
             comfy_images: &imgs,
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         let ghost = compute_ghost_suggestion(&open_ctx).unwrap();
         assert_eq!(ghost.source, SuggestionSource::WorkspaceDoc);
@@ -801,6 +862,7 @@ mod tests {
             workspace_docs: &docs,
             comfy_images: &imgs,
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         assert!(suggest_completions(&empty_ctx, 10).is_empty());
 
@@ -812,6 +874,7 @@ mod tests {
             workspace_docs: &docs,
             comfy_images: &imgs,
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         assert!(suggest_completions(&trailing_space_ctx, 10).is_empty());
 
@@ -825,12 +888,31 @@ mod tests {
             workspace_docs: &docs,
             comfy_images: &imgs,
             spell_suggestions: &spell_suggs,
+            dict_completions: &[],
         };
         let spell_items = suggest_completions(&spell_ctx, 10);
         assert_eq!(spell_items[0].source, SuggestionSource::Spelling);
         assert_eq!(spell_items[0].label, "receive");
         assert_eq!(spell_items[0].full_text, "Please receive this soon");
         assert_eq!(spell_items[0].cursor_after, "Please receive".len());
+
+        // Dictionary prefix completion preserves leading punctuation & gives Fish ghost suffix
+        let dict_wonder = vec!["wonderful".to_string(), "wonderfully".to_string()];
+        let wonder_ctx = PredictiveContext {
+            prompt: "What a (wonderfu",
+            cursor: None,
+            history: &history,
+            session_vocab: &vocab,
+            workspace_docs: &[],
+            comfy_images: &[],
+            spell_suggestions: &[],
+            dict_completions: &dict_wonder,
+        };
+        let wonder_ghost = compute_ghost_suggestion(&wonder_ctx).unwrap();
+        assert_eq!(wonder_ghost.source, SuggestionSource::Dictionary);
+        assert_eq!(wonder_ghost.label, "wonderful");
+        assert_eq!(wonder_ghost.full_text, "What a (wonderful");
+        assert_eq!(wonder_ghost.ghost_suffix, "l");
 
         // Doc column closed -> roadmap.md disappears immediately
         let closed_ctx = PredictiveContext {
@@ -841,6 +923,7 @@ mod tests {
             workspace_docs: &[],
             comfy_images: &[],
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         assert!(compute_ghost_suggestion(&closed_ctx).is_none());
 
@@ -853,6 +936,7 @@ mod tests {
             workspace_docs: &[],
             comfy_images: &imgs,
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         assert_eq!(
             compute_ghost_suggestion(&img_ctx).unwrap().source,
@@ -867,6 +951,7 @@ mod tests {
             workspace_docs: &[],
             comfy_images: &[],
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         assert!(compute_ghost_suggestion(&img_off_ctx).is_none());
 
@@ -879,6 +964,7 @@ mod tests {
             workspace_docs: &[],
             comfy_images: &[],
             spell_suggestions: &[],
+            dict_completions: &[],
         };
         let hist_ghost = compute_ghost_suggestion(&hist_ctx).unwrap();
         assert_eq!(hist_ghost.source, SuggestionSource::History);

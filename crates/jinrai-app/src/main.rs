@@ -514,6 +514,7 @@ impl SpellChecker for GpuSpellChecker {
 
 struct JinraiCompletionProvider {
     snapshot: Arc<Mutex<PredictiveSnapshot>>,
+    spell_checker: Arc<Mutex<JinraiSpellChecker>>,
 }
 
 impl CompletionProvider for JinraiCompletionProvider {
@@ -546,6 +547,26 @@ impl CompletionProvider for JinraiCompletionProvider {
         let Ok(snap) = self.snapshot.lock() else {
             return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
         };
+        let dict_suggs = {
+            let (ws, _, raw_tok) = token_at_cursor(&prompt, offset);
+            let typed = &prompt[ws..offset];
+            let core = typed.trim_start_matches(|c: char| !c.is_alphabetic());
+            if !raw_tok.starts_with('/')
+                && !raw_tok.starts_with('@')
+                && !raw_tok.contains('/')
+                && !raw_tok.contains('_')
+                && !raw_tok.contains('.')
+                && core.chars().count() >= 3
+                && core.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '’')
+            {
+                self.spell_checker
+                    .lock()
+                    .map(|c| c.complete_prefix(core, 6))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        };
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(offset),
@@ -562,6 +583,7 @@ impl CompletionProvider for JinraiCompletionProvider {
                 &[]
             },
             spell_suggestions: &[],
+            dict_completions: &dict_suggs,
         };
         let items = compute_ghost_suggestion(&pctx)
             .map(|g| {
@@ -1306,6 +1328,7 @@ impl JinraiApp {
         let vim_enabled = config.editor.vim_mode;
         let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
         let spell_for_ed = spell_checker.clone();
+        let spell_for_comp = spell_checker.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
@@ -1317,6 +1340,7 @@ impl JinraiApp {
                 .indent_with_tab(false);
             ed.lsp_mut().completion_provider = Some(Rc::new(JinraiCompletionProvider {
                 snapshot: provider_snap,
+                spell_checker: spell_for_comp,
             }));
             if spell_enabled {
                 ed = ed.spell_checker(GpuSpellChecker {
@@ -3335,8 +3359,48 @@ impl JinraiApp {
         len > 0 && ed.cursor() >= len && ed.selected_range().is_empty()
     }
 
-    fn spell_suggestions_for_cursor(&self, prompt: &str, cursor: usize) -> Vec<String> {
-        if !self.spell_enabled {
+    fn dict_completions_for_cursor(
+        &self,
+        prompt: &str,
+        cursor: usize,
+        limit: usize,
+    ) -> Vec<String> {
+        let (ws, _, raw_tok) = token_at_cursor(prompt, cursor);
+        if raw_tok.is_empty()
+            || raw_tok.starts_with('/')
+            || raw_tok.starts_with('@')
+            || raw_tok.contains("://")
+            || raw_tok.contains('/')
+            || raw_tok.contains('_')
+        {
+            return Vec::new();
+        }
+        let cur = cursor.min(prompt.len());
+        if cur <= ws {
+            return Vec::new();
+        }
+        let typed = &prompt[ws..cur];
+        let core = typed.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2
+            || core
+                .chars()
+                .any(|c| !(c.is_alphabetic() || c == '\'' || c == '’'))
+        {
+            return Vec::new();
+        }
+        self.spell_checker
+            .lock()
+            .map(|c| c.complete_prefix(core, limit))
+            .unwrap_or_default()
+    }
+
+    fn spell_suggestions_for_cursor(
+        &self,
+        prompt: &str,
+        cursor: usize,
+        include_when_disabled: bool,
+    ) -> Vec<String> {
+        if !self.spell_enabled && !include_when_disabled {
             return Vec::new();
         }
         let (_, _, raw_tok) = token_at_cursor(prompt, cursor);
@@ -3370,7 +3434,7 @@ impl JinraiApp {
         if !checker.has_dictionary() || checker.is_word_correct(core) {
             return Vec::new();
         }
-        checker.suggest(core, 5)
+        checker.suggest(core, 6)
     }
 
     fn can_arrow_navigate_history(&self, cx: &App) -> bool {
@@ -3417,10 +3481,11 @@ impl JinraiApp {
         self.slash_selected_idx = 0;
 
         let spell_suggs = if self.predictive_popup_open {
-            self.spell_suggestions_for_cursor(&prompt, cursor)
+            self.spell_suggestions_for_cursor(&prompt, cursor, true)
         } else {
             Vec::new()
         };
+        let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
@@ -3437,6 +3502,7 @@ impl JinraiApp {
                 &[]
             },
             spell_suggestions: &spell_suggs,
+            dict_completions: &dict_suggs,
         };
         self.ghost_suggestion = if cursor >= prompt.len() {
             compute_ghost_suggestion(&pctx)
@@ -3585,7 +3651,8 @@ impl JinraiApp {
             let ed = self.prompt_input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor);
+        let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor, true);
+        let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
@@ -3602,6 +3669,7 @@ impl JinraiApp {
                 &[]
             },
             spell_suggestions: &spell_suggs,
+            dict_completions: &dict_suggs,
         };
         let items = suggest_completions(&pctx, 10);
         if items.is_empty() {
@@ -7943,7 +8011,7 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(240.))
+            .max_h(px(300.))
             .overflow_y_scroll();
         for (idx, item) in self.predictive_items.iter().enumerate() {
             let selected = idx == self.predictive_selected_idx;
@@ -8481,6 +8549,17 @@ impl JinraiApp {
                             .min_w_0()
                             .h(px(editor_h))
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                let ks = &ev.keystroke;
+                                if ks.modifiers.control
+                                    && !ks.modifiers.alt
+                                    && !ks.modifiers.platform
+                                    && !ks.modifiers.shift
+                                    && (ks.key == "space" || ks.key == " ")
+                                {
+                                    this.open_floating_completions(window, cx);
+                                    cx.stop_propagation();
+                                    return;
+                                }
                                 if this.handle_predictive_keydown(ev, window, cx) {
                                     return;
                                 }
@@ -10634,6 +10713,16 @@ impl Render for JinraiApp {
             .flex_col()
             .key_context("Jinrai")
             .track_focus(&self.root_focus_handle)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.predictive_popup_open {
+                        this.predictive_popup_open = false;
+                        this.predictive_items.clear();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let Some((kind, start_pos, start_size)) = this.active_resize else {
                     return;
@@ -11697,7 +11786,14 @@ mod tests {
             );
             // Closing Doc column immediately removes roadmap.md from ghost suggestions!
             window.click("toggle-doc", cx);
-            assert!(app_entity.read(cx).ghost_suggestion.is_none());
+            assert_ne!(
+                app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .map(|g| g.source),
+                Some(SuggestionSource::WorkspaceDoc)
+            );
 
             // ComfyUI image appears when Diffusion is ON, disappears immediately when OFF
             app_entity.update(cx, |app, cx| {
@@ -13415,6 +13511,138 @@ mod tests {
             assert_eq!(
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
                 "done"
+            );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_dict_pred_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        let has_dict = app_entity.read_with(cx, |app, _| {
+            app.spell_checker
+                .lock()
+                .map(|c| c.has_dictionary())
+                .unwrap_or(false)
+        });
+        if !has_dict {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return;
+        }
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Real Ctrl+Space on "This is a wonderfu" -> picks up "wonderful" from full Hunspell dict!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("This is a wonderfu".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-space", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).predictive_popup_open);
+            assert!(window.find("jinrai-predictive-popup").visible());
+            assert_eq!(
+                app_entity.read(cx).predictive_items[0].label,
+                "wonderful"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).predictive_popup_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "This is a wonderful"
+            );
+
+            // 2. Leading punctuation + Title Case: "What a (Wonderfu" -> Ctrl+Space -> "What a (Wonderful"
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("What a (Wonderfu".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-space", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).predictive_popup_open);
+            assert_eq!(
+                app_entity.read(cx).predictive_items[0].label,
+                "Wonderful"
+            );
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "What a (Wonderful"
+            );
+
+            // 3. Fish inline ghost text on "wonderfu" + Right arrow completes "wonderful" directly!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("wonderfu".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("right", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "wonderful"
+            );
+
+            // 4. Mid-sentence completion & even with red-underline spellcheck toggled OFF
+            app_entity.update(cx, |app, cx| {
+                app.spell_enabled = false;
+                app.set_prompt_text_at("A wonderfu day".into(), "A wonderfu".len(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-space", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).predictive_popup_open);
+            assert_eq!(
+                app_entity.read(cx).predictive_items[0].label,
+                "wonderful"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "A wonderful day"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).cursor(),
+                "A wonderful".len()
             );
         })
         .unwrap();

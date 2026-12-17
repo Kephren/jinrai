@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -142,7 +142,7 @@ fn find_hunspell_dict_pair() -> Option<(PathBuf, PathBuf)> {
         PathBuf::from("/opt/homebrew/share/hunspell"),
         PathBuf::from("/usr/local/share/hunspell"),
     ]);
-    let names = ["en_US", "en_US-large", "en_GB"];
+    let names = ["en_US-large", "en_US", "en_GB"];
     for dir in dirs {
         for name in names {
             let aff = dir.join(format!("{name}.aff"));
@@ -155,9 +155,341 @@ fn find_hunspell_dict_pair() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-/// Pure-Rust Hunspell spellchecker with personal `~/.config/jinrai/dictionary.txt` support.
+#[derive(Debug, Clone)]
+enum CondToken {
+    Any,
+    Literal(char),
+    Class { negated: bool, chars: Vec<char> },
+}
+
+impl CondToken {
+    fn matches(&self, ch: char) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Literal(c) => *c == ch,
+            Self::Class { negated, chars } => {
+                let hit = chars.contains(&ch);
+                if *negated { !hit } else { hit }
+            }
+        }
+    }
+}
+
+fn parse_cond(cond: &str) -> Vec<CondToken> {
+    if cond == "." {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut chars = cond.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '.' {
+            out.push(CondToken::Any);
+        } else if ch == '[' {
+            let negated = matches!(chars.peek(), Some('^'));
+            if negated {
+                chars.next();
+            }
+            let mut set = Vec::new();
+            for c in chars.by_ref() {
+                if c == ']' {
+                    break;
+                }
+                set.push(c);
+            }
+            out.push(CondToken::Class {
+                negated,
+                chars: set,
+            });
+        } else {
+            out.push(CondToken::Literal(ch));
+        }
+    }
+    out
+}
+
+fn matches_suffix_cond(word: &str, cond: &[CondToken]) -> bool {
+    if cond.is_empty() {
+        return true;
+    }
+    let mut w_chars = word.chars().rev();
+    for tok in cond.iter().rev() {
+        let Some(c) = w_chars.next() else {
+            return false;
+        };
+        if !tok.matches(c) {
+            return false;
+        }
+    }
+    true
+}
+
+fn matches_prefix_cond(word: &str, cond: &[CondToken]) -> bool {
+    if cond.is_empty() {
+        return true;
+    }
+    let mut w_chars = word.chars();
+    for tok in cond {
+        let Some(c) = w_chars.next() else {
+            return false;
+        };
+        if !tok.matches(c) {
+            return false;
+        }
+    }
+    true
+}
+
+#[derive(Debug, Clone)]
+struct AffixRule {
+    strip: String,
+    add: String,
+    cond: Vec<CondToken>,
+}
+
+#[derive(Debug, Clone)]
+struct AffixGroup {
+    cross: bool,
+    rules: Vec<AffixRule>,
+}
+
+/// Parses Hunspell `PFX`/`SFX` rules from an `.aff` file and expands `.dic` stems into a sorted,
+/// deduplicated lowercase English vocabulary for O(log N) prefix autocomplete (~180k+ words).
+fn build_hunspell_vocab(
+    aff_text: Option<&str>,
+    dic_text: Option<&str>,
+    personal: &HashSet<String>,
+    whitelist: &HashSet<&'static str>,
+) -> Vec<String> {
+    let mut pfx_groups: HashMap<char, AffixGroup> = HashMap::new();
+    let mut sfx_groups: HashMap<char, AffixGroup> = HashMap::new();
+    let mut only_in_compound: Option<char> = None;
+
+    if let Some(aff) = aff_text {
+        for raw_line in aff.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 && parts[0] == "ONLYINCOMPOUND" {
+                only_in_compound = parts[1].chars().next();
+                continue;
+            }
+            if parts.len() == 4 && (parts[0] == "PFX" || parts[0] == "SFX") {
+                if let Some(flag) = parts[1].chars().next() {
+                    let cross = parts[2] == "Y";
+                    let map = if parts[0] == "PFX" {
+                        &mut pfx_groups
+                    } else {
+                        &mut sfx_groups
+                    };
+                    map.entry(flag).or_insert_with(|| AffixGroup {
+                        cross,
+                        rules: Vec::new(),
+                    });
+                }
+            } else if parts.len() >= 5 && (parts[0] == "PFX" || parts[0] == "SFX") {
+                let Some(flag) = parts[1].chars().next() else {
+                    continue;
+                };
+                let strip = if parts[2] == "0" {
+                    String::new()
+                } else {
+                    parts[2].to_string()
+                };
+                let add_raw = parts[3].split('/').next().unwrap_or("");
+                // Skip possessives / contractions like `'s` so autocomplete stays clean.
+                if add_raw.contains('\'') || add_raw.contains('’') {
+                    continue;
+                }
+                let add = if add_raw == "0" {
+                    String::new()
+                } else {
+                    add_raw.to_string()
+                };
+                let cond = parse_cond(parts[4]);
+                let map = if parts[0] == "PFX" {
+                    &mut pfx_groups
+                } else {
+                    &mut sfx_groups
+                };
+                if let Some(group) = map.get_mut(&flag) {
+                    group.rules.push(AffixRule { strip, add, cond });
+                }
+            }
+        }
+    }
+
+    let mut words: HashSet<String> = HashSet::with_capacity(160_000);
+
+    if let Some(dic) = dic_text {
+        for (idx, raw_line) in dic.lines().enumerate() {
+            let line = raw_line.trim();
+            if line.is_empty() || (idx == 0 && line.chars().all(|c| c.is_ascii_digit())) {
+                continue;
+            }
+            // Strip morphological comments (after tab/space) before splitting flags
+            let head = line.split_whitespace().next().unwrap_or("");
+            let (stem, flags_str) = match head.split_once('/') {
+                Some((s, f)) => (s, f),
+                None => (head, ""),
+            };
+            if let Some(oic) = only_in_compound
+                && flags_str.contains(oic)
+            {
+                continue;
+            }
+            // Keep lowercase alphabetic stems >= 2 chars (avoiding proper nouns / digits / abbreviations)
+            if stem.len() < 2
+                || !stem.chars().all(|c| c.is_ascii_lowercase())
+            {
+                continue;
+            }
+            words.insert(stem.to_string());
+
+            if flags_str.is_empty() {
+                continue;
+            }
+
+            let mut prefixed_cross: Vec<String> = Vec::new();
+            for flag in flags_str.chars() {
+                if let Some(group) = pfx_groups.get(&flag) {
+                    for rule in &group.rules {
+                        if matches_prefix_cond(stem, &rule.cond)
+                            && let Some(rest) = stem.strip_prefix(&rule.strip)
+                        {
+                            let cand = format!("{}{}", rule.add, rest);
+                            if cand.len() >= 2 && cand.chars().all(|c| c.is_ascii_lowercase()) {
+                                if group.cross {
+                                    prefixed_cross.push(cand.clone());
+                                }
+                                words.insert(cand);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for flag in flags_str.chars() {
+                if let Some(group) = sfx_groups.get(&flag) {
+                    for rule in &group.rules {
+                        if matches_suffix_cond(stem, &rule.cond)
+                            && let Some(base) = stem.strip_suffix(&rule.strip)
+                        {
+                            let cand = format!("{}{}", base, rule.add);
+                            if cand.len() >= 2 && cand.chars().all(|c| c.is_ascii_lowercase()) {
+                                words.insert(cand);
+                            }
+                        }
+                        if group.cross {
+                            for pword in &prefixed_cross {
+                                if matches_suffix_cond(pword, &rule.cond)
+                                    && let Some(base) = pword.strip_suffix(&rule.strip)
+                                {
+                                    let cand = format!("{}{}", base, rule.add);
+                                    if cand.len() >= 2
+                                        && cand.chars().all(|c| c.is_ascii_lowercase())
+                                    {
+                                        words.insert(cand);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // Fallback plain wordlists when system Hunspell isn't installed
+        for fallback in ["/usr/share/dict/words", "/usr/share/dict/cracklib-small"] {
+            if let Ok(content) = std::fs::read_to_string(fallback) {
+                for line in content.lines() {
+                    let w = line.trim();
+                    if w.len() >= 2 && w.chars().all(|c| c.is_ascii_lowercase()) {
+                        words.insert(w.to_string());
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    for &w in whitelist {
+        if w.len() >= 2 {
+            words.insert(w.to_lowercase());
+        }
+    }
+    for w in personal {
+        if w.len() >= 2 {
+            words.insert(w.to_lowercase());
+        }
+    }
+
+    let mut sorted: Vec<String> = words.into_iter().collect();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// Optimal String Alignment (Damerau-Levenshtein) edit distance for typo suggestion re-ranking.
+pub fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let m = a.len();
+    let n = b.len();
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate().take(m + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate().take(n + 1) {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut val = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                val = val.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = val;
+        }
+    }
+    dp[m][n]
+}
+
+fn match_prefix_case(prefix: &str, word: &str) -> String {
+    let is_all_upper = prefix.chars().count() >= 2
+        && prefix.chars().all(|c| !c.is_alphabetic() || c.is_uppercase());
+    if is_all_upper {
+        return word.to_uppercase();
+    }
+    let is_title = prefix.chars().next().is_some_and(char::is_uppercase);
+    if is_title {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            let mut out = String::with_capacity(word.len());
+            for up in first.to_uppercase() {
+                out.push(up);
+            }
+            out.push_str(chars.as_str());
+            return out;
+        }
+    }
+    word.to_string()
+}
+
+/// Pure-Rust Hunspell spellchecker with personal `~/.config/jinrai/dictionary.txt` support
+/// and an O(log N) binary-searched prefix vocabulary expanded from Hunspell `.dic`/`.aff`.
 pub struct JinraiSpellChecker {
     dict: Option<spellbook::Dictionary>,
+    vocab_sorted: Vec<String>,
     personal: HashSet<String>,
     whitelist: HashSet<&'static str>,
     personal_path: Option<PathBuf>,
@@ -166,16 +498,31 @@ pub struct JinraiSpellChecker {
 impl JinraiSpellChecker {
     pub fn load_default() -> Self {
         let personal_path = default_personal_dictionary_path().ok();
-        let dict = find_hunspell_dict_pair().and_then(|(aff_p, dic_p)| {
+        let loaded = find_hunspell_dict_pair().and_then(|(aff_p, dic_p)| {
             let aff = std::fs::read_to_string(&aff_p).ok()?;
             let dic = std::fs::read_to_string(&dic_p).ok()?;
-            spellbook::Dictionary::new(&aff, &dic).ok()
+            let dict = spellbook::Dictionary::new(&aff, &dic).ok()?;
+            Some((dict, aff, dic))
         });
-        Self::from_parts(dict, personal_path)
+        match loaded {
+            Some((dict, aff, dic)) => {
+                Self::from_parts_with_raw(Some(dict), Some(&aff), Some(&dic), personal_path)
+            }
+            None => Self::from_parts_with_raw(None, None, None, personal_path),
+        }
     }
 
     pub fn from_parts(
         dict: Option<spellbook::Dictionary>,
+        personal_path: Option<PathBuf>,
+    ) -> Self {
+        Self::from_parts_with_raw(dict, None, None, personal_path)
+    }
+
+    pub fn from_parts_with_raw(
+        dict: Option<spellbook::Dictionary>,
+        aff_text: Option<&str>,
+        dic_text: Option<&str>,
         personal_path: Option<PathBuf>,
     ) -> Self {
         let mut personal = HashSet::new();
@@ -190,8 +537,10 @@ impl JinraiSpellChecker {
             }
         }
         let whitelist: HashSet<&'static str> = TECH_WHITELIST.iter().copied().collect();
+        let vocab_sorted = build_hunspell_vocab(aff_text, dic_text, &personal, &whitelist);
         Self {
             dict,
+            vocab_sorted,
             personal,
             whitelist,
             personal_path,
@@ -200,6 +549,38 @@ impl JinraiSpellChecker {
 
     pub fn has_dictionary(&self) -> bool {
         self.dict.is_some()
+    }
+
+    pub fn vocab_len(&self) -> usize {
+        self.vocab_sorted.len()
+    }
+
+    /// O(log N) prefix autocomplete over the full expanded Hunspell + personal + tech dictionary.
+    /// Ranks shortest completions first and preserves caller casing (`Wonderfu` -> `Wonderful`).
+    pub fn complete_prefix(&self, prefix: &str, limit: usize) -> Vec<String> {
+        if prefix.len() < 2 || limit == 0 || self.vocab_sorted.is_empty() {
+            return Vec::new();
+        }
+        let low = prefix.to_lowercase();
+        let pos = self
+            .vocab_sorted
+            .partition_point(|w| w.as_str() < low.as_str());
+        let scan_cap = self.vocab_sorted.len().min(pos + 600);
+        let mut hits: Vec<&str> = Vec::new();
+        for w in &self.vocab_sorted[pos..scan_cap] {
+            if !w.starts_with(&low) {
+                break;
+            }
+            if w.as_str() == low.as_str() {
+                continue;
+            }
+            hits.push(w.as_str());
+        }
+        hits.sort_by_key(|w| (w.len(), *w));
+        hits.into_iter()
+            .take(limit)
+            .map(|w| match_prefix_case(prefix, w))
+            .collect()
     }
 
     pub fn is_word_correct(&self, word: &str) -> bool {
@@ -307,10 +688,34 @@ impl JinraiSpellChecker {
         let Some(dict) = &self.dict else {
             return Vec::new();
         };
-        let mut suggestions = Vec::new();
-        dict.suggest(word, &mut suggestions);
-        suggestions.truncate(limit);
-        suggestions
+        let mut raw = Vec::new();
+        dict.suggest(word, &mut raw);
+        let low = word.to_lowercase();
+        let mut ranked: Vec<(u8, usize, usize, usize, String)> = raw
+            .into_iter()
+            .enumerate()
+            .map(|(orig_idx, s)| {
+                let s_low = s.to_lowercase();
+                let split_penalty = u8::from(s.contains(' ') || s.contains('-'));
+                let dl = damerau_levenshtein(&low, &s_low);
+                let len_diff = low.chars().count().abs_diff(s_low.chars().count());
+                (split_penalty, dl, len_diff, orig_idx, s)
+            })
+            .collect();
+        ranked.sort_by_key(|(sp, dl, ld, idx, _)| (*sp, *dl, *ld, *idx));
+        let mut seen = HashSet::new();
+        ranked
+            .into_iter()
+            .filter_map(|(_, _, _, _, s)| {
+                let matched = match_prefix_case(word, &s);
+                if seen.insert(matched.to_lowercase()) {
+                    Some(matched)
+                } else {
+                    None
+                }
+            })
+            .take(limit)
+            .collect()
     }
 
     pub fn learn(&mut self, word: &str) -> Result<()> {
@@ -319,8 +724,13 @@ impl JinraiSpellChecker {
             return Ok(());
         }
         let low = w.to_lowercase();
-        if !self.personal.insert(low) {
+        if !self.personal.insert(low.clone()) {
             return Ok(());
+        }
+        if low.len() >= 2
+            && let Err(pos) = self.vocab_sorted.binary_search(&low)
+        {
+            self.vocab_sorted.insert(pos, low);
         }
         if let Some(path) = &self.personal_path {
             save_personal_dictionary(path, &self.personal)?;
@@ -353,25 +763,64 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let personal_path = dir.join("dictionary.txt");
 
-        let mut checker = JinraiSpellChecker::from_parts(
-            find_hunspell_dict_pair().and_then(|(a, d)| {
-                let aff = std::fs::read_to_string(a).ok()?;
-                let dic = std::fs::read_to_string(d).ok()?;
-                spellbook::Dictionary::new(&aff, &dic).ok()
-            }),
-            Some(personal_path.clone()),
-        );
+        let loaded = find_hunspell_dict_pair().and_then(|(a, d)| {
+            let aff = std::fs::read_to_string(a).ok()?;
+            let dic = std::fs::read_to_string(d).ok()?;
+            let dict = spellbook::Dictionary::new(&aff, &dic).ok()?;
+            Some((dict, aff, dic))
+        });
+        let mut checker = match loaded {
+            Some((dict, aff, dic)) => JinraiSpellChecker::from_parts_with_raw(
+                Some(dict),
+                Some(&aff),
+                Some(&dic),
+                Some(personal_path.clone()),
+            ),
+            None => JinraiSpellChecker::from_parts(None, Some(personal_path.clone())),
+        };
 
         if checker.has_dictionary() {
+            assert!(
+                checker.vocab_len() > 50_000,
+                "expected expanded Hunspell prefix vocab > 50k words, got {}",
+                checker.vocab_len()
+            );
+
+            // Prefix completion over full Hunspell dictionary (including affixed forms like wonderfully!)
+            let wonder = checker.complete_prefix("wonderfu", 6);
+            assert!(
+                wonder.first().map(String::as_str) == Some("wonderful"),
+                "expected 'wonderful' #1 for 'wonderfu', got {wonder:?}"
+            );
+            assert!(
+                wonder.iter().any(|w| w == "wonderfully"),
+                "expected affixed form 'wonderfully' in {wonder:?}"
+            );
+            assert_eq!(
+                checker.complete_prefix("Wonderfu", 1),
+                vec!["Wonderful".to_string()]
+            );
+            assert_eq!(
+                checker.complete_prefix("WONDERFU", 1),
+                vec!["WONDERFUL".to_string()]
+            );
+
             let text = "Ollama VRAM camelCase /compact teh recieve https://jinr.ai";
             let bad = checker.check_text(text);
             let bad_words: Vec<&str> = bad.iter().map(|r| &text[r.clone()]).collect();
             assert_eq!(bad_words, vec!["teh", "recieve"]);
 
             let suggs = checker.suggest("recieve", 5);
-            assert!(
-                suggs.iter().any(|s| s == "receive"),
-                "expected 'receive' in suggestions: {suggs:?}"
+            assert_eq!(
+                suggs.first().map(String::as_str),
+                Some("receive"),
+                "expected 'receive' #1 in DL-ranked suggestions: {suggs:?}"
+            );
+            let teh_suggs = checker.suggest("teh", 5);
+            assert_eq!(
+                teh_suggs.first().map(String::as_str),
+                Some("the"),
+                "expected 'the' #1 for 'teh': {teh_suggs:?}"
             );
 
             checker.learn("teh").unwrap();
