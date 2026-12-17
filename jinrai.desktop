@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Jinrai
+Comment=Local-first native Rust + GPUI AI workstation (jinr.ai)
+Exec=jinrai
+Icon=jinrai
+StartupWMClass=jinrai
+Terminal=false
+Type=Application
+Categories=Utility;Office;Development;
+Keywords=jinrai;jinr.ai;ollama;ai;llm;chat;comfyui;
