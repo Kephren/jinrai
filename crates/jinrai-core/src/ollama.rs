@@ -1,0 +1,284 @@
+use anyhow::{Context, Result, anyhow};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub const DEFAULT_OLLAMA_URL: &str = "http://localhost:11434";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OllamaModelInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    pub parameter_size: Option<String>,
+    pub quantization_level: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamDelta {
+    Thinking(String),
+    Content(String),
+    Done {
+        prompt_eval_count: Option<u64>,
+        eval_count: Option<u64>,
+    },
+    Cancelled,
+    Error(String),
+}
+
+#[derive(Debug, Deserialize)]
+struct TagsResponse {
+    #[serde(default)]
+    models: Vec<RawTagModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawTagModel {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    details: Option<RawModelDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModelDetails {
+    parameter_size: Option<String>,
+    quantization_level: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawStreamChunk {
+    #[serde(default)]
+    message: Option<RawStreamMessage>,
+    #[serde(default)]
+    done: bool,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    prompt_eval_count: Option<u64>,
+    #[serde(default)]
+    eval_count: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawStreamMessage {
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    thinking: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct OllamaClient {
+    base_url: String,
+    http: reqwest::Client,
+}
+
+impl OllamaClient {
+    pub fn new(base_url: impl Into<String>) -> Result<Self> {
+        let base_url = base_url.into().trim().trim_end_matches('/').to_string();
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .context("failed to build HTTP client")?;
+        Ok(Self { base_url, http })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<OllamaModelInfo>> {
+        let url = format!("{}/api/tags", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .with_context(|| format!("could not connect to Ollama at {}", self.base_url))?
+            .error_for_status()
+            .with_context(|| format!("Ollama returned error from {url}"))?;
+        let parsed: TagsResponse = resp.json().await.context("invalid /api/tags JSON")?;
+        let mut out: Vec<OllamaModelInfo> = parsed
+            .models
+            .into_iter()
+            .map(|m| OllamaModelInfo {
+                name: m.name,
+                size_bytes: m.size,
+                parameter_size: m.details.as_ref().and_then(|d| d.parameter_size.clone()),
+                quantization_level: m
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.quantization_level.clone()),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        Ok(out)
+    }
+
+    pub async fn chat_stream(
+        &self,
+        model: &str,
+        messages: &[ChatMessage],
+        think: Option<bool>,
+        cancel: Arc<AtomicBool>,
+        tx: mpsc::UnboundedSender<StreamDelta>,
+    ) -> Result<()> {
+        let url = format!("{}/api/chat", self.base_url);
+        let payload = ChatRequest {
+            model,
+            messages,
+            stream: true,
+            think,
+        };
+        let resp = self
+            .http
+            .post(&url)
+            .json(&payload)
+            .send()
+            .await
+            .with_context(|| format!("failed to POST {url}"))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let msg = format!("Ollama HTTP {status}: {}", body.trim());
+            let _ = tx.send(StreamDelta::Error(msg.clone()));
+            return Err(anyhow!(msg));
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut sent_done = false;
+
+        while let Some(chunk_res) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return Ok(());
+            }
+            let bytes = match chunk_res {
+                Ok(b) => b,
+                Err(err) => {
+                    let msg = format!("stream read error: {err}");
+                    let _ = tx.send(StreamDelta::Error(msg.clone()));
+                    return Err(anyhow!(msg));
+                }
+            };
+            buf.push_str(&String::from_utf8_lossy(&bytes));
+
+            while let Some(nl_idx) = buf.find('\n') {
+                let line = buf[..nl_idx].trim().to_string();
+                buf.drain(..=nl_idx);
+                if line.is_empty() {
+                    continue;
+                }
+                for delta in parse_stream_ndjson_line(&line)? {
+                    if matches!(delta, StreamDelta::Done { .. }) {
+                        sent_done = true;
+                    }
+                    let _ = tx.send(delta);
+                }
+            }
+        }
+
+        let tail = buf.trim();
+        if !tail.is_empty() {
+            for delta in parse_stream_ndjson_line(tail)? {
+                if matches!(delta, StreamDelta::Done { .. }) {
+                    sent_done = true;
+                }
+                let _ = tx.send(delta);
+            }
+        }
+        if !sent_done {
+            let _ = tx.send(StreamDelta::Done {
+                prompt_eval_count: None,
+                eval_count: None,
+            });
+        }
+        Ok(())
+    }
+}
+
+pub fn parse_stream_ndjson_line(line: &str) -> Result<Vec<StreamDelta>> {
+    let chunk: RawStreamChunk =
+        serde_json::from_str(line).with_context(|| format!("malformed NDJSON line: {line}"))?;
+    if let Some(err) = chunk.error {
+        return Ok(vec![StreamDelta::Error(err)]);
+    }
+    let mut out = Vec::new();
+    if let Some(msg) = chunk.message {
+        if let Some(t) = msg.thinking
+            && !t.is_empty()
+        {
+            out.push(StreamDelta::Thinking(t));
+        }
+        if !msg.content.is_empty() {
+            out.push(StreamDelta::Content(msg.content));
+        }
+    }
+    if chunk.done {
+        out.push(StreamDelta::Done {
+            prompt_eval_count: chunk.prompt_eval_count,
+            eval_count: chunk.eval_count,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_thinking_and_content_ndjson() {
+        let line = r#"{"message":{"role":"assistant","thinking":"plan first","content":"Hello!"},"done":false}"#;
+        let deltas = parse_stream_ndjson_line(line).unwrap();
+        assert_eq!(
+            deltas,
+            vec![
+                StreamDelta::Thinking("plan first".into()),
+                StreamDelta::Content("Hello!".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_done_metrics_and_error() {
+        let done_line = r#"{"done":true,"prompt_eval_count":42,"eval_count":128}"#;
+        assert_eq!(
+            parse_stream_ndjson_line(done_line).unwrap(),
+            vec![StreamDelta::Done {
+                prompt_eval_count: Some(42),
+                eval_count: Some(128),
+            }]
+        );
+
+        let err_line = r#"{"error":"model not found"}"#;
+        assert_eq!(
+            parse_stream_ndjson_line(err_line).unwrap(),
+            vec![StreamDelta::Error("model not found".into())]
+        );
+    }
+}

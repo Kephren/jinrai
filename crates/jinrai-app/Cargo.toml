@@ -1,0 +1,30 @@
+[package]
+name = "jinrai-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native cross-platform GPUI desktop workstation for Jinrai (jinr.ai)"
+
+[[bin]]
+name = "jinrai"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+gpui-kit = { version = "1.0.0", features = [
+    "component",
+    "assets",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-diff",
+    "tree-sitter-rust",
+    "tree-sitter-python",
+    "tree-sitter-bash",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+] }
+jinrai-core = { path = "../jinrai-core" }
+tokio.workspace = true
+
+[dev-dependencies]
+gpui-kit = { version = "1.0.0", features = ["test-support", "component", "assets"] }
