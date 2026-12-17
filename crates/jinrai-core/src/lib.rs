@@ -8,7 +8,7 @@ pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb,
 };
-pub use ollama::{ChatMessage, OllamaClient, OllamaModelInfo, StreamDelta};
+pub use ollama::{ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,

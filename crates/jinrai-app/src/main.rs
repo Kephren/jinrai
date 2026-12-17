@@ -5,9 +5,9 @@ use std::sync::{
 };
 
 use gpui_kit::{
-    App, AppContext, Axis, Context, DragMoveEvent, Empty, Entity, Hsla, ImageSource, KeyBinding,
-    Pixels, Point, Render, SharedString, SharedUri, Subscription, TestSupportExt as _, Window,
-    WindowBounds, WindowOptions,
+    App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Hsla,
+    ImageSource, KeyBinding, Pixels, Point, Render, SharedString, SharedUri, Subscription,
+    TestSupportExt as _, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
     component::{
@@ -23,9 +23,9 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    ChatMessage, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette,
-    SearchHit, SessionRecord, StreamDelta, TurnRecord, default_thumbs_cache_dir, ensure_thumbnail,
-    extract_local_file_paths, load_omarchy_palette, lookup_cached_thumbnail,
+    ChatMessage, ChatOptions, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo,
+    OmarchyPalette, SearchHit, SessionRecord, StreamDelta, TurnRecord, default_thumbs_cache_dir,
+    ensure_thumbnail, extract_local_file_paths, load_omarchy_palette, lookup_cached_thumbnail,
     ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
 };
 use regex::RegexBuilder;
@@ -36,6 +36,16 @@ gpui_kit::actions!(
     [
         SendPrompt,
         StopGeneration,
+        ClearPrompt,
+        EditLastEntry,
+        CopyLastReply,
+        DeleteLastEntry,
+        CycleCtx,
+        ResetCtx,
+        CycleTemp,
+        ResetTemp,
+        CycleRepeat,
+        ResetRepeat,
         ToggleSidebar,
         ToggleDocColumn,
         ToggleMarkdownMode,
@@ -60,6 +70,10 @@ gpui_kit::actions!(
     ]
 );
 
+const CTX_PRESETS: &[Option<u32>] = &[None, Some(4096), Some(8192), Some(16384), Some(32768), Some(65536)];
+const TEMP_PRESETS: &[Option<f32>] = &[None, Some(0.2), Some(0.5), Some(0.7), Some(1.0)];
+const REP_PRESETS: &[Option<f32>] = &[None, Some(1.05), Some(1.15), Some(1.25)];
+
 const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
@@ -69,11 +83,14 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 ## Keyboard Shortcuts
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send prompt to local Ollama |
+| `Ctrl+Enter` | Send prompt (or Update & re-run while editing) |
 | `Ctrl+.` | Stop streaming generation |
+| `Ctrl+L` | Clear prompt (press again to undo / restore) |
+| `Alt+E` | Edit immediate last user entry in place |
+| `Ctrl+Shift+C` | Copy latest assistant reply |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
-| `Esc` | Close Find bar, Global Search, or Rename |
+| `Esc` | Close Find bar, Global Search, Rename, or Cancel Entry Edit |
 | `Ctrl+Shift+S` | Toggle Sessions sidebar |
 | `Ctrl+Shift+N` / `Ctrl+Shift+D` | New / Duplicate session |
 | `F2` / `Alt+Up` / `Alt+Down` | Rename / Reorder session |
@@ -82,7 +99,10 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Alt+D` | Toggle Document column |
 | `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
-| `Alt+P` / `F5` | Preload model / Refresh models |
+| `Alt+C` / `Alt+Shift+C` | Cycle / Reset Context size (`Ctx`) |
+| `Alt+T` / `Alt+Shift+T` | Cycle / Reset Temperature (`Temp`) |
+| `Alt+R` / `Alt+Shift+R` | Cycle / Reset Repeat penalty (`Rep`) |
+| `Alt+P` / `F5` | Preload model / Refresh models & GPU VRAM |
 | `Ctrl+/` | Open Shortcuts reference |
 "#;
 
@@ -288,6 +308,19 @@ pub struct JinraiApp {
     diffusion_enabled: bool,
     online_enabled: bool,
 
+    // Per-session model parameter overrides & live telemetry
+    ctx_override: Option<u32>,
+    temp_override: Option<f32>,
+    repeat_penalty: Option<f32>,
+    gpu_badge: SharedString,
+    last_tok_per_sec: Option<f64>,
+    last_prompt_tokens: Option<u64>,
+
+    // In-place last-entry edit (Alt+E) & undoable Ctrl+L prompt clear
+    editing_turn: Option<(String, i64)>,
+    edit_saved_draft: String,
+    last_cleared_prompt: String,
+
     // In-Results Find bar (Ctrl+F)
     find_bar_open: bool,
     find_regex: bool,
@@ -459,6 +492,15 @@ impl JinraiApp {
             thinking_enabled: active.thinking,
             diffusion_enabled: active.comfy_enabled,
             online_enabled: active.online,
+            ctx_override: active.ctx_override,
+            temp_override: active.temp_override,
+            repeat_penalty: active.repeat_penalty,
+            gpu_badge: SharedString::from("GPU --"),
+            last_tok_per_sec: None,
+            last_prompt_tokens: None,
+            editing_turn: None,
+            edit_saved_draft: String::new(),
+            last_cleared_prompt: String::new(),
             find_bar_open: false,
             find_regex: false,
             find_case: false,
@@ -500,6 +542,7 @@ impl JinraiApp {
         app.sync_results_views(Some(window), cx);
         if auto_fetch_models {
             app.refresh_models(cx);
+            app.refresh_gpu_telemetry(cx);
         }
         app
     }
@@ -652,6 +695,224 @@ impl JinraiApp {
         }
     }
 
+    fn persist_model_params(&mut self) {
+        let _ = self.store.update_session_model_params(
+            &self.active_session_id,
+            self.ctx_override,
+            self.temp_override,
+            self.repeat_penalty,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.ctx_override = self.ctx_override;
+            s.temp_override = self.temp_override;
+            s.repeat_penalty = self.repeat_penalty;
+        }
+    }
+
+    fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
+        let cur = CTX_PRESETS
+            .iter()
+            .position(|&p| p == self.ctx_override)
+            .unwrap_or(0);
+        self.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.ctx_override {
+            Some(c) => format!("Context size: {c} — saved"),
+            None => "Context size: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+    fn reset_ctx(&mut self, cx: &mut Context<Self>) {
+        self.ctx_override = None;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Context size reset to Auto (✦)");
+        cx.notify();
+    }
+
+    fn cycle_temp(&mut self, cx: &mut Context<Self>) {
+        let cur = TEMP_PRESETS
+            .iter()
+            .position(|&p| match (p, self.temp_override) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        self.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.temp_override {
+            Some(t) => format!("Temperature: {t:.1} — saved"),
+            None => "Temperature: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+    fn reset_temp(&mut self, cx: &mut Context<Self>) {
+        self.temp_override = None;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Temperature reset to Auto (✦)");
+        cx.notify();
+    }
+
+    fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        let cur = REP_PRESETS
+            .iter()
+            .position(|&p| match (p, self.repeat_penalty) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        self.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.repeat_penalty {
+            Some(r) => format!("Repeat penalty: {r:.2} — saved"),
+            None => "Repeat penalty: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+    fn reset_repeat(&mut self, cx: &mut Context<Self>) {
+        self.repeat_penalty = None;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Repeat penalty reset to Auto (✦)");
+        cx.notify();
+    }
+
+    fn refresh_gpu_telemetry(&mut self, cx: &mut Context<Self>) {
+        let api_base = self.api_base.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let client = OllamaClient::new(api_base)?;
+                    client.list_running_models().await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(running)) if !running.is_empty() => {
+                        let m = &running[0];
+                        let pct = m.gpu_pct();
+                        let vram_gb = (m.size_vram_bytes as f64) / 1_073_741_824.0;
+                        app.gpu_badge =
+                            SharedString::from(format!("GPU {pct}% ({vram_gb:.1}G)"));
+                    }
+                    _ => {
+                        app.gpu_badge = SharedString::from("GPU --");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before editing");
+            cx.notify();
+            return;
+        }
+        let Some(last_user) = self.turns.iter().rev().find(|t| t.role == "user").cloned() else {
+            self.status_text = SharedString::from("No user entry to edit in this session");
+            cx.notify();
+            return;
+        };
+        if self.editing_turn.is_none() {
+            self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        }
+        self.editing_turn = Some((last_user.id.clone(), last_user.seq));
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(last_user.content.clone(), window, cx);
+        });
+        self.status_text = SharedString::from(
+            "Editing last entry — Ctrl+Enter updates & re-runs, Esc cancels",
+        );
+        cx.notify();
+    }
+
+    fn cancel_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_turn.is_none() {
+            return;
+        }
+        self.editing_turn = None;
+        let restored = std::mem::take(&mut self.edit_saved_draft);
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(restored, window, cx);
+        });
+        self.status_text = SharedString::from("Entry edit cancelled");
+        cx.notify();
+    }
+
+    fn delete_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting");
+            cx.notify();
+            return;
+        }
+        self.editing_turn = None;
+        match self.store.delete_last_entry_pair(&self.active_session_id) {
+            Ok(0) => {
+                self.status_text = SharedString::from("No entries to delete");
+            }
+            Ok(n) => {
+                self.turns = self
+                    .store
+                    .list_turns(&self.active_session_id)
+                    .unwrap_or_default();
+                self.sync_results_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Deleted last entry ({n} {}) — removed from context",
+                    if n == 1 { "message" } else { "messages" }
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Delete failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
+        let Some(last_asst) = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
+        else {
+            self.status_text = SharedString::from("No assistant reply to copy");
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(last_asst.content.clone()));
+        self.status_text = SharedString::from("Copied latest reply to clipboard");
+        cx.notify();
+    }
+
+    fn clear_prompt_undoable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.prompt_input.read(cx).value().to_string();
+        if !cur.trim().is_empty() {
+            self.last_cleared_prompt = cur;
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.status_text = SharedString::from("Prompt cleared (Ctrl+L again to restore)");
+        } else if !self.last_cleared_prompt.is_empty() {
+            let restored = std::mem::take(&mut self.last_cleared_prompt);
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value(restored, window, cx);
+            });
+            self.status_text = SharedString::from("Restored cleared prompt");
+        }
+        cx.notify();
+    }
+
     fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self
             .api_input
@@ -696,6 +957,7 @@ impl JinraiApp {
         }
         let api_base = self.api_base.clone();
         let model = self.selected_model.clone();
+        let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
         self.status_text = SharedString::from(format!("Preloading {model} into VRAM…"));
         cx.notify();
@@ -705,13 +967,14 @@ impl JinraiApp {
             let res = rt
                 .spawn(async move {
                     let client = OllamaClient::new(api_base)?;
-                    client.preload_model(&model_for_net).await
+                    client.preload_model(&model_for_net, ctx_override).await
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(Ok(())) => {
                         app.status_text = SharedString::from(format!("Loaded {model} into VRAM"));
+                        app.refresh_gpu_telemetry(cx);
                     }
                     Ok(Err(err)) => {
                         app.status_text = SharedString::from(format!("Preload failed: {err}"));
@@ -913,7 +1176,11 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn close_overlays(&mut self, cx: &mut Context<Self>) {
+    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_turn.is_some() {
+            self.cancel_edit_last_entry(window, cx);
+            return;
+        }
         let mut changed = false;
         if self.global_search_open {
             self.global_search_open = false;
@@ -974,6 +1241,7 @@ impl JinraiApp {
                                 .update_session_model(&app.active_session_id, &app.selected_model);
                         }
                         app.models = models;
+                        app.refresh_gpu_telemetry(cx);
                         app.status_text = SharedString::from(format!(
                             "Ollama ready • {count} {}",
                             if count == 1 { "model" } else { "models" }
@@ -1032,7 +1300,13 @@ impl JinraiApp {
             self.online_enabled = sess.online;
             self.images_enabled = sess.images;
             self.diffusion_enabled = sess.comfy_enabled;
+            self.ctx_override = sess.ctx_override;
+            self.temp_override = sess.temp_override;
+            self.repeat_penalty = sess.repeat_penalty;
             self.doc_col_open = sess.workspace_pane_open;
+            self.editing_turn = None;
+            self.last_tok_per_sec = None;
+            self.last_prompt_tokens = None;
             self.streaming_thinking.clear();
             self.streaming_content.clear();
             self.sync_results_views(Some(window), cx);
@@ -1073,7 +1347,13 @@ impl JinraiApp {
             self.online_enabled = rec.online;
             self.images_enabled = rec.images;
             self.diffusion_enabled = rec.comfy_enabled;
+            self.ctx_override = rec.ctx_override;
+            self.temp_override = rec.temp_override;
+            self.repeat_penalty = rec.repeat_penalty;
             self.doc_col_open = rec.workspace_pane_open;
+            self.editing_turn = None;
+            self.last_tok_per_sec = None;
+            self.last_prompt_tokens = None;
             self.sync_results_views(Some(window), cx);
             self.status_text = SharedString::from(format!("Created '{name}'"));
             cx.notify();
@@ -1090,6 +1370,12 @@ impl JinraiApp {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
+                self.ctx_override = dup.ctx_override;
+                self.temp_override = dup.temp_override;
+                self.repeat_penalty = dup.repeat_penalty;
+                self.editing_turn = None;
+                self.last_tok_per_sec = None;
+                self.last_prompt_tokens = None;
                 self.sync_results_views(Some(window), cx);
                 self.status_text = SharedString::from(format!("Duplicated as '{}'", dup.name));
                 cx.notify();
@@ -1123,7 +1409,13 @@ impl JinraiApp {
         self.online_enabled = next.online;
         self.images_enabled = next.images;
         self.diffusion_enabled = next.comfy_enabled;
+        self.ctx_override = next.ctx_override;
+        self.temp_override = next.temp_override;
+        self.repeat_penalty = next.repeat_penalty;
         self.doc_col_open = next.workspace_pane_open;
+        self.editing_turn = None;
+        self.last_tok_per_sec = None;
+        self.last_prompt_tokens = None;
         if !next.api_base.is_empty() && next.api_base != self.api_base {
             self.api_base = next.api_base.clone();
             self.api_input.update(cx, |inp, cx| {
@@ -1216,7 +1508,12 @@ impl JinraiApp {
 
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &prompt);
-        if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
+        if let Some((edit_tid, edit_seq)) = self.editing_turn.take() {
+            self.edit_saved_draft.clear();
+            let _ = self.store.update_turn_content(&edit_tid, &prompt);
+            let _ = self.store.delete_turns_after_seq(&session_id, edit_seq);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+        } else if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
             self.turns.push(turn);
         }
 
@@ -1230,6 +1527,11 @@ impl JinraiApp {
             .collect();
 
         let think_flag = self.thinking_enabled;
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: self.temp_override,
+            repeat_penalty: self.repeat_penalty,
+        };
         self.busy = true;
         self.streaming_thinking.clear();
         self.streaming_content.clear();
@@ -1248,7 +1550,14 @@ impl JinraiApp {
             match OllamaClient::new(api_base) {
                 Ok(client) => {
                     let _ = client
-                        .chat_stream(&model_for_net, &messages, Some(think_flag), cancel, tx)
+                        .chat_stream(
+                            &model_for_net,
+                            &messages,
+                            Some(think_flag),
+                            Some(&chat_opts),
+                            cancel,
+                            tx,
+                        )
                         .await;
                 }
                 Err(err) => {
@@ -1267,7 +1576,11 @@ impl JinraiApp {
                     match delta {
                         StreamDelta::Thinking(t) => app.streaming_thinking.push_str(&t),
                         StreamDelta::Content(c) => app.streaming_content.push_str(&c),
-                        StreamDelta::Done { eval_count, .. } => {
+                        StreamDelta::Done {
+                            prompt_eval_count,
+                            eval_count,
+                            tok_per_sec,
+                        } => {
                             let content = std::mem::take(&mut app.streaming_content);
                             let thinking = std::mem::take(&mut app.streaming_thinking);
                             if (!content.is_empty() || !thinking.is_empty())
@@ -1283,9 +1596,15 @@ impl JinraiApp {
                             }
                             app.busy = false;
                             app.cancel_flag = None;
-                            app.status_text = match eval_count {
-                                Some(n) => SharedString::from(format!("Done ({model} • {n} tok)")),
-                                None => SharedString::from(format!("Done ({model})")),
+                            app.last_tok_per_sec = tok_per_sec;
+                            app.last_prompt_tokens = prompt_eval_count;
+                            app.refresh_gpu_telemetry(cx);
+                            app.status_text = match (eval_count, tok_per_sec) {
+                                (Some(n), Some(tps)) => SharedString::from(format!(
+                                    "Done ({model} • {n} tok • {tps:.1} tok/s)"
+                                )),
+                                (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
+                                _ => SharedString::from(format!("Done ({model})")),
                             };
                         }
                         StreamDelta::Cancelled => {
@@ -1558,11 +1877,11 @@ impl JinraiApp {
         } else {
             self.selected_model.clone()
         };
-        let model_meta = if self.models.is_empty() {
-            "0 models".to_string()
+        let refresh_tip = if self.models.is_empty() {
+            "Refresh models & GPU VRAM (F5)".to_string()
         } else {
             format!(
-                "{} {}",
+                "Refresh models & GPU VRAM (F5 — {} {})",
                 self.models.len(),
                 if self.models.len() == 1 {
                     "model"
@@ -1571,6 +1890,71 @@ impl JinraiApp {
                 }
             )
         };
+
+        let ctx_label = match self.ctx_override {
+            Some(c) if c >= 1024 && c % 1024 == 0 => format!("Ctx: {}k", c / 1024),
+            Some(c) => format!("Ctx: {c}"),
+            None => "Ctx: Auto".to_string(),
+        };
+        let ctx_btn = Button::new("cycle-ctx")
+            .xsmall()
+            .icon(Icon::new(IconName::Database))
+            .label(ctx_label)
+            .tooltip("Cycle Context size (Alt+C) • Reset to Auto (Alt+Shift+C)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cycle_ctx(cx);
+            }));
+        let ctx_btn = if self.ctx_override.is_some() {
+            ctx_btn.primary()
+        } else {
+            ctx_btn.outline()
+        };
+
+        let temp_label = match self.temp_override {
+            Some(t) => format!("Temp: {t:.1}"),
+            None => "Temp: Auto".to_string(),
+        };
+        let temp_btn = Button::new("cycle-temp")
+            .xsmall()
+            .icon(Icon::new(IconName::Thermometer))
+            .label(temp_label)
+            .tooltip("Cycle Temperature (Alt+T) • Reset to Auto (Alt+Shift+T)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cycle_temp(cx);
+            }));
+        let temp_btn = if self.temp_override.is_some() {
+            temp_btn.primary()
+        } else {
+            temp_btn.outline()
+        };
+
+        let rep_label = match self.repeat_penalty {
+            Some(r) => format!("Rep: {r:.2}"),
+            None => "Rep: Auto".to_string(),
+        };
+        let rep_btn = Button::new("cycle-rep")
+            .xsmall()
+            .icon(Icon::new(IconName::Repeat))
+            .label(rep_label)
+            .tooltip("Cycle Repeat penalty (Alt+R) • Reset to Auto (Alt+Shift+R)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cycle_repeat(cx);
+            }));
+        let rep_btn = if self.repeat_penalty.is_some() {
+            rep_btn.primary()
+        } else {
+            rep_btn.outline()
+        };
+
+        let gpu_btn = Button::new("gpu-telemetry-btn")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Gauge))
+            .label(self.gpu_badge.clone())
+            .tooltip("Live Ollama GPU VRAM (/api/ps) — click to refresh")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_gpu_telemetry(cx);
+            }));
 
         div()
             .w_full()
@@ -1594,6 +1978,7 @@ impl JinraiApp {
                             .xsmall()
                             .icon(Icon::new(IconName::Zap))
                             .label("Preload")
+                            .tooltip("Preload selected model into VRAM (Alt+P)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.preload_model(cx);
                             })),
@@ -1604,6 +1989,7 @@ impl JinraiApp {
                             .xsmall()
                             .icon(Icon::new(IconName::Cpu))
                             .label(model_label)
+                            .tooltip("Cycle available local Ollama models")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cycle_model(cx);
                             })),
@@ -1613,6 +1999,7 @@ impl JinraiApp {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip(refresh_tip)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_models(cx);
                             })),
@@ -1620,19 +2007,63 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(model_meta),
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(ctx_btn)
+                    .child(temp_btn)
+                    .child(rep_btn)
+                    .child(gpu_btn),
             )
     }
 
     /// Shared Response header bar spanning above Results + Document column:
-    /// Fixed-label Switch toggles (Markdown, Brief, Images) + Find (Ctrl+F), Global (Ctrl+Shift+F), Doc (Alt+D)
+    /// Fixed-label Switch toggles (Markdown, Brief, Images) + token/speed meter +
+    /// Edit/Copy/Delete entry actions + Find (Ctrl+F), Global (Ctrl+Shift+F), Doc (Alt+D)
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
         let md_on = self.markdown_formatted;
+        let has_user_turn = self.turns.iter().any(|t| t.role == "user");
+        let has_asst_turn = self
+            .turns
+            .iter()
+            .any(|t| t.role == "assistant" && !t.content.trim().is_empty());
+
+        let edit_btn = Button::new("edit-last-entry")
+            .xsmall()
+            .icon(Icon::new(IconName::Pencil))
+            .disabled(self.busy || !has_user_turn)
+            .tooltip("Edit immediate last entry (Alt+E)")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.start_edit_last_entry(window, cx);
+            }));
+        let edit_btn = if self.editing_turn.is_some() {
+            edit_btn.primary()
+        } else {
+            edit_btn.ghost()
+        };
+
+        let copy_btn = Button::new("copy-last-reply")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Copy))
+            .disabled(!has_asst_turn)
+            .tooltip("Copy latest assistant reply (Ctrl+Shift+C)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.copy_last_reply(cx);
+            }));
+
+        let del_btn = Button::new("delete-last-entry")
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(IconName::Trash))
+            .disabled(self.busy || self.turns.is_empty())
+            .tooltip("Delete last entry from context")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.delete_last_entry(window, cx);
+            }));
 
         let find_btn = Button::new("toggle-find")
             .xsmall()
@@ -1675,8 +2106,21 @@ impl JinraiApp {
             doc_btn.outline()
         };
 
-        let entries_label = format!(
-            "{} {}",
+        let est_tokens = self
+            .last_prompt_tokens
+            .unwrap_or_else(|| (self.cached_transcript_raw.len() / 4) as u64);
+        let tok_str = if est_tokens >= 1000 {
+            format!("~{:.1}k", (est_tokens as f64) / 1000.0)
+        } else {
+            format!("~{est_tokens}")
+        };
+        let ctx_part = match self.ctx_override {
+            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k tok", c / 1024),
+            Some(c) => format!("{tok_str}/{c} tok"),
+            None => format!("{tok_str} tok"),
+        };
+        let mut meta_label = format!(
+            "{} {} • {ctx_part}",
             self.turns.len(),
             if self.turns.len() == 1 {
                 "entry"
@@ -1684,6 +2128,9 @@ impl JinraiApp {
                 "entries"
             }
         );
+        if let Some(tps) = self.last_tok_per_sec {
+            meta_label.push_str(&format!(" • {tps:.1} tok/s"));
+        }
 
         div()
             .w_full()
@@ -1735,13 +2182,20 @@ impl JinraiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .child(
                         div()
+                            .id("jinrai-ctx-meter")
+                            .test_support()
+                            .aria_label(meta_label.clone())
+                            .mr_1()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(entries_label),
+                            .child(meta_label),
                     )
+                    .child(edit_btn)
+                    .child(copy_btn)
+                    .child(del_btn)
                     .child(find_btn)
                     .child(global_btn)
                     .child(doc_btn),
@@ -2229,10 +2683,26 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(muted_fg)
-                            .child(active_name),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.editing_turn.is_some(), |el| {
+                                let primary = cx.theme().primary;
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .child("Editing last entry"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(muted_fg)
+                                    .child(active_name),
+                            ),
                     ),
             )
             .child(
@@ -2277,17 +2747,41 @@ impl JinraiApp {
                                         })),
                                 )
                             })
+                            .when(!busy && self.editing_turn.is_some(), |el| {
+                                el.child(
+                                    Button::new("cancel-edit-btn")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Cancel")
+                                        .tooltip("Cancel entry edit & restore draft (Esc)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_edit_last_entry(window, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("send-btn")
                                     .primary()
                                     .small()
                                     .disabled(busy)
-                                    .icon(Icon::new(if self.online_enabled {
+                                    .icon(Icon::new(if self.editing_turn.is_some() {
+                                        IconName::Check
+                                    } else if self.online_enabled {
                                         IconName::Globe
                                     } else {
                                         IconName::Send
                                     }))
-                                    .label("Send")
+                                    .label(if self.editing_turn.is_some() {
+                                        "Update"
+                                    } else {
+                                        "Send"
+                                    })
+                                    .tooltip(if self.editing_turn.is_some() {
+                                        "Update entry in place and re-run (Ctrl+Enter)"
+                                    } else {
+                                        "Send prompt (Ctrl+Enter)"
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.send_prompt(window, cx);
                                     })),
@@ -2534,6 +3028,36 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &StopGeneration, _, cx| {
                 this.stop_generation(cx);
             }))
+            .on_action(cx.listener(|this, _: &ClearPrompt, window, cx| {
+                this.clear_prompt_undoable(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &EditLastEntry, window, cx| {
+                this.start_edit_last_entry(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyLastReply, _, cx| {
+                this.copy_last_reply(cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteLastEntry, window, cx| {
+                this.delete_last_entry(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
+                this.cycle_ctx(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetCtx, _, cx| {
+                this.reset_ctx(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleTemp, _, cx| {
+                this.cycle_temp(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetTemp, _, cx| {
+                this.reset_temp(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
+                this.cycle_repeat(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetRepeat, _, cx| {
+                this.reset_repeat(cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.toggle_sidebar(cx);
             }))
@@ -2564,8 +3088,8 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &OpenGlobalSearch, _, cx| {
                 this.open_global_search(cx);
             }))
-            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
-                this.close_overlays(cx);
+            .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
+                this.close_overlays(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 this.create_new_session(window, cx);
@@ -2606,6 +3130,15 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", SendPrompt, None),
         KeyBinding::new("ctrl-.", StopGeneration, None),
+        KeyBinding::new("ctrl-l", ClearPrompt, None),
+        KeyBinding::new("alt-e", EditLastEntry, None),
+        KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
+        KeyBinding::new("alt-c", CycleCtx, None),
+        KeyBinding::new("alt-shift-c", ResetCtx, None),
+        KeyBinding::new("alt-t", CycleTemp, None),
+        KeyBinding::new("alt-shift-t", ResetTemp, None),
+        KeyBinding::new("alt-r", CycleRepeat, None),
+        KeyBinding::new("alt-shift-r", ResetRepeat, None),
         KeyBinding::new("ctrl-f", OpenFindBar, None),
         KeyBinding::new("ctrl-shift-f", OpenGlobalSearch, None),
         KeyBinding::new("escape", CloseOverlay, None),
@@ -2840,6 +3373,136 @@ mod tests {
             window.click("toggle-markdown", cx);
             let md_ms = t_md.elapsed().as_millis();
             assert!(md_ms < 1000, "Markdown toggle hitched: {md_ms}ms");
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_actions_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("Work", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "user", "First question", "", "")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "assistant", "First answer", "", "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "user", "Second question", "", "")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "assistant", "Second answer", "", "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Cycle Ctx / Temp / Rep and verify SQLite persistence + Reset
+            window.click("cycle-ctx", cx);
+            window.click("cycle-temp", cx);
+            window.click("cycle-rep", cx);
+            assert_eq!(app_entity.read(cx).ctx_override, Some(4096));
+            assert_eq!(app_entity.read(cx).temp_override, Some(0.2));
+            assert_eq!(app_entity.read(cx).repeat_penalty, Some(1.05));
+
+            let saved_sess = app_entity
+                .read(cx)
+                .store
+                .list_sessions()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == sess.id)
+                .unwrap();
+            assert_eq!(saved_sess.ctx_override, Some(4096));
+            assert_eq!(saved_sess.temp_override, Some(0.2));
+            assert_eq!(saved_sess.repeat_penalty, Some(1.05));
+
+            app_entity.update(cx, |app, cx| {
+                app.reset_ctx(cx);
+                app.reset_temp(cx);
+                app.reset_repeat(cx);
+            });
+            assert_eq!(app_entity.read(cx).ctx_override, None);
+            assert_eq!(app_entity.read(cx).temp_override, None);
+            assert_eq!(app_entity.read(cx).repeat_penalty, None);
+
+            // 2. Ctrl+L undoable prompt clear
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input
+                    .update(cx, |inp, cx| inp.set_value("My unsent draft", window, cx));
+                app.clear_prompt_undoable(window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                ""
+            );
+            app_entity.update(cx, |app, cx| {
+                app.clear_prompt_undoable(window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "My unsent draft"
+            );
+
+            // 3. Edit Last Entry preserves draft, shows Cancel button, and restores draft on Cancel
+            window.click("edit-last-entry", cx);
+            assert!(app_entity.read(cx).editing_turn.is_some());
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Second question"
+            );
+            assert!(window.find("cancel-edit-btn").visible());
+            window.click("cancel-edit-btn", cx);
+            assert!(app_entity.read(cx).editing_turn.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "My unsent draft"
+            );
+
+            // 4. Copy latest assistant reply
+            window.click("copy-last-reply", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("Second answer".to_string())
+            );
+
+            // 5. Delete last entry pair removes both "Second question" & "Second answer"
+            window.click("delete-last-entry", cx);
+            assert_eq!(app_entity.read(cx).turns.len(), 2);
+            assert_eq!(app_entity.read(cx).turns[1].content, "First answer");
         })
         .unwrap();
 

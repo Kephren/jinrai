@@ -19,6 +19,9 @@ pub struct SessionRecord {
     pub online: bool,
     pub images: bool,
     pub comfy_enabled: bool,
+    pub ctx_override: Option<u32>,
+    pub temp_override: Option<f32>,
+    pub repeat_penalty: Option<f32>,
     pub workspace_dir: Option<String>,
     pub workspace_mode: String,
     pub workspace_pane_open: bool,
@@ -141,12 +144,21 @@ impl JinraiStore {
             CREATE INDEX IF NOT EXISTS idx_prompt_history_session ON prompt_history(session_id, id DESC);
             "#,
         )?;
+        // Idempotent column migrations for existing DBs (zero data loss)
+        for alter in [
+            "ALTER TABLE sessions ADD COLUMN ctx_override INTEGER",
+            "ALTER TABLE sessions ADD COLUMN temp_override REAL",
+            "ALTER TABLE sessions ADD COLUMN repeat_penalty REAL",
+        ] {
+            let _ = self.conn.execute(alter, []);
+        }
         Ok(())
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
+                    ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, updated_at
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
@@ -162,11 +174,14 @@ impl JinraiStore {
                 online: row.get::<_, i64>(6)? != 0,
                 images: row.get::<_, i64>(7)? != 0,
                 comfy_enabled: row.get::<_, i64>(8)? != 0,
-                workspace_dir: row.get(9)?,
-                workspace_mode: row.get(10)?,
-                workspace_pane_open: row.get::<_, i64>(11)? != 0,
-                workspace_active_doc: row.get(12)?,
-                updated_at: row.get(13)?,
+                ctx_override: row.get::<_, Option<i64>>(9)?.map(|v| v as u32),
+                temp_override: row.get::<_, Option<f64>>(10)?.map(|v| v as f32),
+                repeat_penalty: row.get::<_, Option<f64>>(11)?.map(|v| v as f32),
+                workspace_dir: row.get(12)?,
+                workspace_mode: row.get(13)?,
+                workspace_pane_open: row.get::<_, i64>(14)? != 0,
+                workspace_active_doc: row.get(15)?,
+                updated_at: row.get(16)?,
             })
         })?;
         let mut out = Vec::new();
@@ -202,6 +217,9 @@ impl JinraiStore {
             online: false,
             images: true,
             comfy_enabled: false,
+            ctx_override: None,
+            temp_override: None,
+            repeat_penalty: None,
             workspace_dir: None,
             workspace_mode: "approval".to_string(),
             workspace_pane_open: false,
@@ -237,6 +255,28 @@ impl JinraiStore {
         self.conn.execute(
             "UPDATE sessions SET model = ?1, updated_at = ?2 WHERE id = ?3",
             params![model, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_model_params(
+        &self,
+        session_id: &str,
+        ctx_override: Option<u32>,
+        temp_override: Option<f32>,
+        repeat_penalty: Option<f32>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions
+             SET ctx_override = ?1, temp_override = ?2, repeat_penalty = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![
+                ctx_override.map(i64::from),
+                temp_override.map(f64::from),
+                repeat_penalty.map(f64::from),
+                Utc::now().to_rfc3339(),
+                session_id,
+            ],
         )?;
         Ok(())
     }
@@ -489,6 +529,65 @@ impl JinraiStore {
         Ok(rec)
     }
 
+    pub fn update_turn_content(&self, turn_id: &str, new_content: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE turns SET content = ?1 WHERE id = ?2",
+            params![new_content, turn_id],
+        )?;
+        self.conn.execute(
+            "UPDATE turns_fts SET content = ?1 WHERE turn_id = ?2",
+            params![new_content, turn_id],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a single turn (and if it's a user prompt immediately followed by an assistant reply,
+    /// removes that paired reply too so chat context stays balanced). Returns number of deleted rows.
+    pub fn delete_last_entry_pair(&self, session_id: &str) -> Result<usize> {
+        let turns = self.list_turns(session_id)?;
+        let Some(last) = turns.last() else {
+            return Ok(0);
+        };
+        let mut to_delete = vec![last.id.clone()];
+        if last.role == "assistant"
+            && turns.len() >= 2
+            && turns[turns.len() - 2].role == "user"
+        {
+            to_delete.push(turns[turns.len() - 2].id.clone());
+        }
+        let count = to_delete.len();
+        for tid in to_delete {
+            self.conn
+                .execute("DELETE FROM turns_fts WHERE turn_id = ?1", params![tid])?;
+            self.conn
+                .execute("DELETE FROM turns WHERE id = ?1", params![tid])?;
+        }
+        self.conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(count)
+    }
+
+    /// Deletes all turns in `session_id` with `seq > after_seq` (used when re-streaming after Alt+E edit).
+    pub fn delete_turns_after_seq(&self, session_id: &str, after_seq: i64) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM turns WHERE session_id = ?1 AND seq > ?2",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![session_id, after_seq], |r| r.get(0))?
+            .flatten()
+            .collect();
+        let count = ids.len();
+        for tid in ids {
+            self.conn
+                .execute("DELETE FROM turns_fts WHERE turn_id = ?1", params![tid])?;
+            self.conn
+                .execute("DELETE FROM turns WHERE id = ?1", params![tid])?;
+        }
+        Ok(count)
+    }
+
     pub fn search_global(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let q = query.trim();
         if q.is_empty() {
@@ -582,12 +681,29 @@ mod tests {
         assert!(reloaded[0].comfy_enabled);
 
         store
+            .update_session_model_params(&s.id, Some(16384), Some(0.6), Some(1.15))
+            .unwrap();
+        let with_params = store.list_sessions().unwrap();
+        assert_eq!(with_params[0].ctx_override, Some(16384));
+        assert_eq!(with_params[0].temp_override, Some(0.6));
+        assert_eq!(with_params[0].repeat_penalty, Some(1.15));
+
+        // Update turn content + FTS5 sync + delete last pair
+        let first_turn_id = turns[0].id.clone();
+        store
+            .update_turn_content(&first_turn_id, "Refined lightning prompt")
+            .unwrap();
+        assert!(store.search_global("lightning", 10).unwrap().len() == 1);
+        assert_eq!(store.delete_last_entry_pair(&s.id).unwrap(), 2);
+        assert!(store.list_turns(&s.id).unwrap().is_empty());
+
+        store
             .update_session_api_base(&s.id, "http://192.168.1.50:11434/")
             .unwrap();
         let dup = store.duplicate_session(&s.id).unwrap();
         assert_eq!(dup.name, "Roadmap (2)");
         assert_eq!(dup.api_base, "http://192.168.1.50:11434");
-        assert_eq!(store.list_turns(&dup.id).unwrap().len(), 2);
+        assert_eq!(store.list_turns(&dup.id).unwrap().len(), 0);
 
         assert!(store.move_session(&dup.id, -1).unwrap());
         let ordered = store.list_sessions().unwrap();

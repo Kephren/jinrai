@@ -24,13 +24,49 @@ pub struct OllamaModelInfo {
     pub quantization_level: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ChatOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub num_ctx: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_penalty: Option<f32>,
+}
+
+impl ChatOptions {
+    pub fn is_empty(&self) -> bool {
+        self.num_ctx.is_none() && self.temperature.is_none() && self.repeat_penalty.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RunningModelPs {
+    pub name: String,
+    pub size_bytes: u64,
+    pub size_vram_bytes: u64,
+    pub context_length: Option<u32>,
+}
+
+impl RunningModelPs {
+    pub fn gpu_pct(&self) -> u8 {
+        if self.size_bytes == 0 {
+            return 0;
+        }
+        ((self.size_vram_bytes as f64 / self.size_bytes as f64) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum StreamDelta {
     Thinking(String),
     Content(String),
     Done {
         prompt_eval_count: Option<u64>,
         eval_count: Option<u64>,
+        tok_per_sec: Option<f64>,
     },
     Cancelled,
     Error(String),
@@ -64,6 +100,25 @@ struct ChatRequest<'a> {
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     think: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<&'a ChatOptions>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PsResponse {
+    #[serde(default)]
+    models: Vec<RawPsModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPsModel {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    size_vram: u64,
+    #[serde(default)]
+    context_length: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +133,8 @@ struct RawStreamChunk {
     prompt_eval_count: Option<u64>,
     #[serde(default)]
     eval_count: Option<u64>,
+    #[serde(default)]
+    eval_duration: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -137,13 +194,16 @@ impl OllamaClient {
         Ok(out)
     }
 
-    pub async fn preload_model(&self, model: &str) -> Result<()> {
+    pub async fn preload_model(&self, model: &str, num_ctx: Option<u32>) -> Result<()> {
         let url = format!("{}/api/generate", self.base_url);
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": model,
             "prompt": "",
             "stream": false,
         });
+        if let Some(ctx) = num_ctx {
+            body["options"] = serde_json::json!({ "num_ctx": ctx });
+        }
         self.http
             .post(&url)
             .timeout(Duration::from_secs(60))
@@ -156,20 +216,46 @@ impl OllamaClient {
         Ok(())
     }
 
+    pub async fn list_running_models(&self) -> Result<Vec<RunningModelPs>> {
+        let url = format!("{}/api/ps", self.base_url);
+        let resp = self
+            .http
+            .get(&url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .with_context(|| format!("failed to query {url}"))?
+            .error_for_status()?;
+        let parsed: PsResponse = resp.json().await.context("invalid /api/ps JSON")?;
+        Ok(parsed
+            .models
+            .into_iter()
+            .map(|m| RunningModelPs {
+                name: m.name,
+                size_bytes: m.size,
+                size_vram_bytes: m.size_vram,
+                context_length: m.context_length,
+            })
+            .collect())
+    }
+
     pub async fn chat_stream(
         &self,
         model: &str,
         messages: &[ChatMessage],
         think: Option<bool>,
+        options: Option<&ChatOptions>,
         cancel: Arc<AtomicBool>,
         tx: mpsc::UnboundedSender<StreamDelta>,
     ) -> Result<()> {
         let url = format!("{}/api/chat", self.base_url);
+        let opt_ref = options.filter(|o| !o.is_empty());
         let payload = ChatRequest {
             model,
             messages,
             stream: true,
             think,
+            options: opt_ref,
         };
         let resp = self
             .http
@@ -234,6 +320,7 @@ impl OllamaClient {
             let _ = tx.send(StreamDelta::Done {
                 prompt_eval_count: None,
                 eval_count: None,
+                tok_per_sec: None,
             });
         }
         Ok(())
@@ -258,9 +345,14 @@ pub fn parse_stream_ndjson_line(line: &str) -> Result<Vec<StreamDelta>> {
         }
     }
     if chunk.done {
+        let tok_per_sec = match (chunk.eval_count, chunk.eval_duration) {
+            (Some(ec), Some(ns)) if ns > 0 && ec > 0 => Some(ec as f64 / (ns as f64 / 1e9)),
+            _ => None,
+        };
         out.push(StreamDelta::Done {
             prompt_eval_count: chunk.prompt_eval_count,
             eval_count: chunk.eval_count,
+            tok_per_sec,
         });
     }
     Ok(out)
@@ -285,12 +377,13 @@ mod tests {
 
     #[test]
     fn parses_done_metrics_and_error() {
-        let done_line = r#"{"done":true,"prompt_eval_count":42,"eval_count":128}"#;
+        let done_line = r#"{"done":true,"prompt_eval_count":42,"eval_count":100,"eval_duration":2000000000}"#;
         assert_eq!(
             parse_stream_ndjson_line(done_line).unwrap(),
             vec![StreamDelta::Done {
                 prompt_eval_count: Some(42),
-                eval_count: Some(128),
+                eval_count: Some(100),
+                tok_per_sec: Some(50.0),
             }]
         );
 
@@ -299,5 +392,13 @@ mod tests {
             parse_stream_ndjson_line(err_line).unwrap(),
             vec![StreamDelta::Error("model not found".into())]
         );
+
+        let ps = RunningModelPs {
+            name: "gemma4:latest".into(),
+            size_bytes: 10_000,
+            size_vram_bytes: 9_500,
+            context_length: Some(32768),
+        };
+        assert_eq!(ps.gpu_pct(), 95);
     }
 }
