@@ -71,6 +71,7 @@ gpui_kit::actions!(
         ClearPrompt,
         EditLastEntry,
         CopyLastReply,
+        PullLastResult,
         DeleteLastEntry,
         CompactSession,
         ToggleSkillsModal,
@@ -292,6 +293,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Space` / `Tab` | Predictive completions / Accept ghost or slash suggestion |
 | `Alt+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy latest `` ```prompt `` card (or latest reply) |
+| `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
 | `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
 | `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
 | `Alt+A` / `Alt+M` | Focus API URL / Focus Model dropdown |
@@ -2424,25 +2426,65 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
+    fn latest_result_text(&self) -> Option<(String, bool)> {
         if let Some(card) = extract_latest_prompt_card(&self.turns) {
-            cx.write_to_clipboard(ClipboardItem::new_string(card));
-            self.status_text = SharedString::from("Copied latest prompt card to clipboard");
-            cx.notify();
-            return;
+            return Some((card, true));
         }
-        let Some(last_asst) = self
-            .turns
+        self.turns
             .iter()
             .rev()
             .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
-        else {
+            .map(|t| (t.content.trim().to_string(), false))
+    }
+
+    fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
+        let Some((text, is_card)) = self.latest_result_text() else {
             self.status_text = SharedString::from("No assistant reply to copy");
             cx.notify();
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(last_asst.content.clone()));
-        self.status_text = SharedString::from("Copied latest reply to clipboard");
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from(if is_card {
+            "Copied latest prompt card to clipboard"
+        } else {
+            "Copied latest reply to clipboard"
+        });
+        cx.notify();
+    }
+
+    fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pulled, is_card)) = self.latest_result_text() else {
+            self.status_text = SharedString::from("No assistant reply to pull into Prompt");
+            cx.notify();
+            return;
+        };
+        let (cur_text, sel_start, sel_end) = {
+            let ed = self.prompt_input.read(cx);
+            let r = ed.selected_range();
+            (ed.value().to_string(), r.start, r.end)
+        };
+        let (next_text, next_cursor) = if cur_text.trim().is_empty() {
+            let end = pulled.len();
+            (pulled, end)
+        } else {
+            let s = sel_start.min(cur_text.len());
+            let e = sel_end.min(cur_text.len()).max(s);
+            let mut out = String::with_capacity(cur_text.len() + pulled.len());
+            out.push_str(&cur_text[..s]);
+            out.push_str(&pulled);
+            let cur_after = out.len();
+            out.push_str(&cur_text[e..]);
+            (out, cur_after)
+        };
+        self.history_cursor = None;
+        self.set_prompt_text_at(next_text, next_cursor, true, window, cx);
+        self.on_prompt_changed(cx);
+        self.sync_vim_cursor(cx);
+        self.status_text = SharedString::from(if is_card {
+            "Pulled latest prompt card into Prompt"
+        } else {
+            "Pulled latest reply into Prompt"
+        });
         cx.notify();
     }
 
@@ -10221,6 +10263,7 @@ impl JinraiApp {
                             ("Ctrl + Shift + W", "Toggle Online web & Wikimedia photos"),
                             ("Ctrl + Shift + I / H", "Toggle Images / Brief view"),
                             ("Ctrl + Shift + C", "Copy latest ```prompt card or reply"),
+                            ("Ctrl + Shift + ↑", "Pull latest ```prompt card or reply into Prompt"),
                         ],
                     ));
 
@@ -11161,6 +11204,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CopyLastReply, _, cx| {
                 this.copy_last_reply(cx);
             }))
+            .on_action(cx.listener(|this, _: &PullLastResult, window, cx| {
+                this.pull_last_result_into_prompt(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &DeleteLastEntry, _, cx| {
                 this.request_delete_last_entry(cx);
             }))
@@ -11382,6 +11428,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-l", ClearPrompt, None),
         KeyBinding::new("alt-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
+        KeyBinding::new("ctrl-shift-up", PullLastResult, None),
         KeyBinding::new("ctrl-shift-v", InputPaste, Some("Input")),
         KeyBinding::new("alt-k", ToggleSkillsModal, None),
         KeyBinding::new("ctrl-shift-a", CompactSession, None),
@@ -11815,13 +11862,35 @@ mod tests {
                 "My unsent draft"
             );
 
-            // 4. Copy latest assistant reply (Ctrl+Shift+C)
+            // 4. Copy latest assistant reply (Ctrl+Shift+C) & Pull into Prompt (Ctrl+Shift+Up)
             app_entity.update(cx, |app, cx| {
                 app.copy_last_reply(cx);
             });
             assert_eq!(
                 cx.read_from_clipboard().and_then(|c| c.text()),
                 Some("Second answer".to_string())
+            );
+            // Pull into empty prompt via real Ctrl+Shift+Up
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(String::new(), true, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-shift-up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Second answer"
+            );
+            // Pull into non-empty prompt inserts at cursor (e.g. `/comfy ` + Ctrl+Shift+Up)
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("/comfy ".into(), true, window, cx);
+            });
+            window.render_frame(cx);
+            window.press("ctrl-shift-up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "/comfy Second answer"
             );
 
             // 5. Delete last entry pair removes both "Second question" & "Second answer"
