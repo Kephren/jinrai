@@ -44,11 +44,13 @@ use jinrai_core::{
     create_empty_workspace_file, default_comfy_workflows_dir, default_thumbs_cache_dir,
     detect_natural_render_intent, detect_workspace_write_intent, discover_user_skills,
     ensure_thumbnail, expand_tilde_path, extract_file_proposal, extract_latest_prompt_card,
-    extract_local_file_paths, extract_prompt_cards, extract_session_vocab, filter_slash_commands,
+    extract_local_file_paths, extract_prompt_cards, extract_session_turn_images,
+    extract_session_vocab, filter_slash_commands, find_mentioned_workspace_file,
     format_rendered_images_markdown, format_web_search_context_for_llm,
     format_wikimedia_photos_markdown,
     list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
-    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides,
+    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
+    parse_image_prompt_update, parse_render_overrides,
     parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
     resolve_workspace_path, search_prompt_history, suggest_completions, token_at_cursor,
     unified_diff, write_workspace_file,
@@ -3345,19 +3347,20 @@ impl JinraiApp {
         cx.notify();
     }
 
-    /// Rebuilds the gated predictive sources:
+    /// Rebuilds the gated predictive sources for all assets in the active session:
     /// - Workspace docs ONLY when Document column is open and workspace_dir is attached
-    /// - ComfyUI images ONLY when Diffusion is enabled
+    /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
     fn refresh_predictive_sources(&mut self) {
         if self.doc_col_open {
-            let ws_dir = self
-                .sessions
-                .iter()
-                .find(|s| s.id == self.active_session_id)
-                .and_then(|s| s.workspace_dir.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from);
+            let ws_dir = self.workspace_dir.clone().or_else(|| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.id == self.active_session_id)
+                    .and_then(|s| s.workspace_dir.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            });
             self.cached_workspace_docs = ws_dir
                 .and_then(|root| list_workspace_files(&root, 200).ok())
                 .map(|entries| entries.into_iter().map(|e| e.rel).collect())
@@ -3368,8 +3371,15 @@ impl JinraiApp {
 
         if self.diffusion_enabled {
             let sess_name = self.active_session_name();
-            self.cached_comfy_images =
-                list_comfy_session_images(&self.config.comfyui.output_dir, &sess_name, 100);
+            let mut merged = extract_session_turn_images(&self.turns, 100);
+            let mut seen: std::collections::HashSet<String> =
+                merged.iter().map(|s| s.to_lowercase()).collect();
+            for img in list_comfy_session_images(&self.config.comfyui.output_dir, &sess_name, 100) {
+                if seen.insert(img.to_lowercase()) {
+                    merged.push(img);
+                }
+            }
+            self.cached_comfy_images = merged;
         } else {
             self.cached_comfy_images.clear();
         }
@@ -5697,6 +5707,74 @@ impl JinraiApp {
             });
             self.run_pic_lookup(prompt, in_place_uid, window, cx);
             return;
+        } else if self.editing_turn.is_none() {
+            // Natural-language ComfyUI asset prompt update, e.g.:
+            // "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds."
+            let mut known_imgs = extract_session_turn_images(&self.turns, 100);
+            for img in &self.cached_comfy_images {
+                if !known_imgs.iter().any(|x| x.eq_ignore_ascii_case(img)) {
+                    known_imgs.push(img.clone());
+                }
+            }
+            if let Some((target_img, new_img_prompt)) =
+                parse_image_prompt_update(&prompt, &known_imgs)
+            {
+                if !self.diffusion_enabled {
+                    self.status_text = SharedString::from(
+                        "Enable Diffusion (Ctrl+Shift+G) first to update ComfyUI image renders",
+                    );
+                    cx.notify();
+                    return;
+                }
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+                let session_id = self.active_session_id.clone();
+                let _ = self.store.push_prompt_history(&session_id, &prompt);
+                self.prompt_history.push(prompt.clone());
+                let target_low = target_img.to_lowercase();
+                // Locate the newest assistant render turn containing target_img and its paired preceding user turn
+                let paired_user_turn = self
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, t)| {
+                        t.role == "assistant" && t.content.to_lowercase().contains(&target_low)
+                    })
+                    .and_then(|(asst_idx, _)| {
+                        self.turns[..asst_idx]
+                            .iter()
+                            .rev()
+                            .find(|t| t.role == "user")
+                            .cloned()
+                    });
+                let in_place_uid = if let Some(u_turn) = paired_user_turn {
+                    let stored = if u_turn.content.trim_start().starts_with("/comfy ") {
+                        format!("/comfy {new_img_prompt}")
+                    } else {
+                        new_img_prompt.clone()
+                    };
+                    let _ = self.store.update_turn_content(&u_turn.id, &stored);
+                    self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                    self.sync_results_views(Some(window), cx);
+                    Some(u_turn.id)
+                } else {
+                    if let Ok(turn) = self.store.append_turn(
+                        &session_id,
+                        "user",
+                        &format!("/comfy {new_img_prompt}"),
+                        "",
+                        "",
+                    ) {
+                        self.turns.push(turn);
+                        self.sync_results_views(Some(window), cx);
+                    }
+                    None
+                };
+                self.render_in_comfy(new_img_prompt, RenderOverrides::default(), in_place_uid, cx);
+                return;
+            }
         }
         let model = self.selected_model.clone();
         if model.is_empty() {
@@ -5731,13 +5809,15 @@ impl JinraiApp {
         };
         self.in_place_streaming_turn_id = in_place_turn_id.clone();
 
+        let target_ws_doc = find_mentioned_workspace_file(&prompt, &self.workspace_files)
+            .or_else(|| self.workspace_active_doc.clone());
         let ws_write_armed = self.workspace_dir.is_some()
             && !auto_render_after_draw
             && (force_ws_write
                 || detect_workspace_write_intent(
                     &prompt,
                     self.doc_col_open,
-                    self.workspace_active_doc.as_deref(),
+                    target_ws_doc.as_deref(),
                 ));
         // Natural-language ComfyUI trigger when Diffusion is ON (e.g. "Draw me a tree in a lake")
         if self.diffusion_enabled
@@ -5765,13 +5845,12 @@ impl JinraiApp {
             });
         }
         if let Some(root) = &self.workspace_dir {
-            let active_content = self
-                .workspace_active_doc
+            let active_content = target_ws_doc
                 .as_deref()
                 .and_then(|rel| read_workspace_file(root, rel).ok())
                 .map(|(_, c)| c);
             let sys_prompt = build_workspace_system_prompt(
-                self.workspace_active_doc.as_deref(),
+                target_ws_doc.as_deref(),
                 active_content.as_deref(),
                 &self.workspace_files,
                 ws_write_armed,
@@ -5965,7 +6044,9 @@ impl JinraiApp {
                                 && app.workspace_dir.is_some()
                                 && let Some(proposal) = extract_file_proposal(
                                     &content,
-                                    app.workspace_active_doc.as_deref(),
+                                    target_ws_doc
+                                        .as_deref()
+                                        .or(app.workspace_active_doc.as_deref()),
                                 )
                             {
                                 app.propose_or_apply_ws_write(proposal, cx);
@@ -12209,6 +12290,162 @@ mod tests {
             assert_eq!(app_entity.read(cx).turns[1].content, "![old1](file:///tmp/old1.png)");
             assert_eq!(app_entity.read(cx).turns[3].content, "![new2](file:///tmp/new2.png)");
             assert_eq!(app_entity.read(cx).turns[5].content, "Later chat reply");
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_assets_pred_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("roadmap.md"), "# Old Title\nBody").unwrap();
+        std::fs::write(ws_dir.join("notes.md"), "# Notes\nDetails").unwrap();
+
+        let wf_dir = tmp_dir.join("comfy-workflows");
+        std::fs::create_dir_all(&wf_dir).unwrap();
+        let sample_wf = r#"{
+            "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+            "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+            "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+            "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+            "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+        }"#;
+        std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("MOSS", DEFAULT_OLLAMA_URL, "")
+            .unwrap();
+        store
+            .append_turn(&sess.id, "user", "A quiet pine forest", "", "")
+            .unwrap();
+        store
+            .append_turn(
+                &sess.id,
+                "assistant",
+                "[![moss-turbo](file:///tmp/moss-turbo_20261217_091533_01.png)](file:///tmp/moss-turbo_20261217_091533_01.png)",
+                "",
+                "ComfyUI (moss-turbo)",
+            )
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let mut app =
+                    JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+                app.workspace_dir = Some(ws_dir.clone());
+                app.doc_col_open = true;
+                app.diffusion_enabled = true;
+                app.comfy_workflows_dir = Some(wf_dir.clone());
+                app.reload_comfy_workflows(cx);
+                app.refresh_workspace_files();
+                app.refresh_predictive_sources();
+                app.config.comfyui.url = "http://127.0.0.1:1".into();
+                app
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. "Update the title in " -> Ctrl+Space lists workspace docs; typing "road" + Right completes roadmap.md!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("Update the title in ".into(), true, window, cx);
+                app.open_floating_completions(window, cx);
+            });
+            assert!(app_entity.read(cx).predictive_popup_open);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .predictive_items
+                    .iter()
+                    .any(|i| i.source == SuggestionSource::WorkspaceDoc && i.label == "roadmap.md")
+            );
+            app_entity.update(cx, |app, cx| {
+                app.predictive_popup_open = false;
+                app.set_prompt_text_at_end("Update the title in road".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("right", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Update the title in roadmap.md"
+            );
+            // Named workspace file detection + write intent works cleanly for "Update the title in roadmap.md to new title."
+            assert_eq!(
+                find_mentioned_workspace_file(
+                    "Update the title in roadmap.md to new title.",
+                    &app_entity.read(cx).workspace_files
+                )
+                .as_deref(),
+                Some("roadmap.md")
+            );
+            assert!(detect_workspace_write_intent(
+                "Update the title in roadmap.md to new title.",
+                true,
+                Some("notes.md")
+            ));
+
+            // 2. "Update the prompt for " -> Ctrl+Space lists session images from turns; typing "moss" + Right completes filename!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("Update the prompt for ".into(), true, window, cx);
+                app.open_floating_completions(window, cx);
+            });
+            assert!(app_entity.read(cx).predictive_popup_open);
+            assert!(app_entity.read(cx).predictive_items.iter().any(|i| {
+                i.source == SuggestionSource::ComfyImage
+                    && i.label == "moss-turbo_20261217_091533_01.png"
+            }));
+            app_entity.update(cx, |app, cx| {
+                app.predictive_popup_open = false;
+                app.set_prompt_text_at_end("Update the prompt for moss".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            window.press("right", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Update the prompt for moss-turbo_20261217_091533_01.png"
+            );
+
+            // 3. Submitting "Update the prompt for <image_name> to tree in the clouds." updates that turn IN PLACE & calls ComfyUI!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(
+                    "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds."
+                        .into(),
+                    true,
+                    window,
+                    cx,
+                );
+                app.send_prompt(window, cx);
+            });
+            assert_eq!(app_entity.read(cx).turns.len(), 2);
+            assert_eq!(app_entity.read(cx).turns[0].content, "tree in the clouds.");
+            assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
         })
         .unwrap();
 

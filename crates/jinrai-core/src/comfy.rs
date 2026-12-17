@@ -1707,6 +1707,68 @@ fn pick_output_image(history_entry: &Value) -> Option<ComfyOutputImageRef> {
     fallback
 }
 
+/// Parses a natural-language directive targeting a specific rendered session image, e.g.:
+/// - `Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds.`
+/// - `Change prompt for <image.png> to sunlit mountain pass`
+/// - `Re-render image.png as neon rainy Kyoto alley`
+/// Returns `Some((resolved_image_name, new_prompt))`.
+pub fn parse_image_prompt_update(prompt: &str, known_images: &[String]) -> Option<(String, String)> {
+    static UPDATE_PROMPT_RE: OnceLock<Regex> = OnceLock::new();
+    static RERENDER_RE: OnceLock<Regex> = OnceLock::new();
+
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let update_re = UPDATE_PROMPT_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)^(?:please\s+)?(?:update|change|edit|replace|set|rewrite|revise)\s+(?:the\s+)?(?:image\s+)?prompt\s+(?:for|of|on)\s+([^\s]+)\s+(?:to|with|as)\s+(.+)$",
+        )
+        .unwrap()
+    });
+    let rerender_re = RERENDER_RE.get_or_init(|| {
+        Regex::new(
+            r"(?is)^(?:please\s+)?(?:re-?render|redraw|regenerate)\s+(?:(?:the\s+)?(?:image|img|pic|picture|render)\s+)?([^\s]+)\s+(?:to|with|as)\s+(.+)$",
+        )
+        .unwrap()
+    });
+
+    let caps = update_re.captures(trimmed).or_else(|| rerender_re.captures(trimmed))?;
+    let raw_target = caps.get(1)?.as_str().trim_matches(|c: char| {
+        matches!(c, '`' | '"' | '\'' | '<' | '>' | ',' | ';' | ':' | '(' | ')')
+    });
+    let new_prompt = caps
+        .get(2)?
+        .as_str()
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\''));
+    if raw_target.is_empty() || new_prompt.is_empty() {
+        return None;
+    }
+
+    let target_low = raw_target.to_lowercase();
+    if let Some(exact) = known_images
+        .iter()
+        .find(|img| img.to_lowercase() == target_low)
+    {
+        return Some((exact.clone(), new_prompt.to_string()));
+    }
+    if let Some(sub) = known_images
+        .iter()
+        .find(|img| img.to_lowercase().ends_with(&target_low))
+    {
+        return Some((sub.clone(), new_prompt.to_string()));
+    }
+    let has_img_ext = [".png", ".jpg", ".jpeg", ".webp"]
+        .iter()
+        .any(|ext| target_low.ends_with(ext));
+    if has_img_ext {
+        return Some((raw_target.to_string(), new_prompt.to_string()));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1879,5 +1941,48 @@ mod tests {
         assert!(!detect_natural_render_intent("Help me refine this image prompt for MOSS"));
         assert!(!detect_natural_render_intent("Explain how diffusion samplers work"));
         assert!(!detect_natural_render_intent("Look up a real photo of a snow leopard"));
+    }
+
+    #[test]
+    fn parses_natural_image_prompt_update_directives() {
+        let known = vec![
+            "moss-turbo_20261217_091533_01.png".to_string(),
+            "20261216_010107_moss-turbo_1101866055838728.png".to_string(),
+        ];
+        assert_eq!(
+            parse_image_prompt_update(
+                "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds.",
+                &known
+            ),
+            Some((
+                "moss-turbo_20261217_091533_01.png".to_string(),
+                "tree in the clouds.".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_image_prompt_update(
+                "Replace prompt for <moss-turbo_20261217_091533_01.png>> with golden sunset over Alps",
+                &known
+            ),
+            Some((
+                "moss-turbo_20261217_091533_01.png".to_string(),
+                "golden sunset over Alps".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_image_prompt_update(
+                "Re-render moss-turbo_20261217_091533_01.png as neon Kyoto alley",
+                &known
+            ),
+            Some((
+                "moss-turbo_20261217_091533_01.png".to_string(),
+                "neon Kyoto alley".to_string()
+            ))
+        );
+        // Should NOT falsely trigger on workspace markdown file updates!
+        assert_eq!(
+            parse_image_prompt_update("Update the title in notes.md to new title.", &known),
+            None
+        );
     }
 }

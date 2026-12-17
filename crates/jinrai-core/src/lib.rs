@@ -19,7 +19,7 @@ pub use comfy::{
     detect_natural_render_intent, expand_tilde_path, extract_latest_prompt_card,
     extract_prompt_cards,
     format_comfy_error_payload, format_rendered_images_markdown, inspect_comfy_workflow,
-    list_comfy_workflows, parse_render_overrides, patch_workflow_json,
+    list_comfy_workflows, parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
     resolve_aspect_ratio_choice, resolve_comfy_workflow,
 };
 pub use config::{
@@ -39,8 +39,8 @@ pub use online::{
 };
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,
-    compute_ghost_suggestion, extract_session_vocab, filter_slash_commands,
-    list_comfy_session_images, parse_slash_command, sanitize_session_folder,
+    compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
+    filter_slash_commands, list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions, token_at_cursor,
 };
 pub use skills::{
@@ -56,6 +56,7 @@ pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
     DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
     build_workspace_system_prompt, create_empty_workspace_file, create_workspace_folder,
-    detect_workspace_write_intent, extract_file_proposal, list_workspace_files,
-    read_workspace_file, resolve_workspace_path, unified_diff, write_workspace_file,
+    detect_workspace_write_intent, extract_file_proposal, find_mentioned_workspace_file,
+    list_workspace_files, read_workspace_file, resolve_workspace_path, unified_diff,
+    write_workspace_file,
 };

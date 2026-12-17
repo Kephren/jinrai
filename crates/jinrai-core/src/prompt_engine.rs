@@ -276,6 +276,33 @@ pub fn sanitize_session_folder(session_name: &str) -> String {
     }
 }
 
+/// Extracts newest-first unique image filenames referenced in a session's turns (e.g. ComfyUI renders).
+pub fn extract_session_turn_images(turns: &[TurnRecord], limit: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for t in turns.iter().rev() {
+        for path in crate::thumbs::extract_local_file_paths(&t.content) {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && seen.insert(name.to_lowercase())
+            {
+                out.push(name.to_string());
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Lists newest-first ComfyUI generated images for a session (for Diffusion-gated autocomplete).
 pub fn list_comfy_session_images(
     output_dir: &str,
@@ -348,7 +375,90 @@ pub fn token_at_cursor(prompt: &str, cursor: usize) -> (usize, usize, &str) {
 
 fn expects_workspace_doc_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
-    matches!(trimmed, "/edit" | "/read" | "/open" | "/save")
+    if matches!(trimmed, "/edit" | "/read" | "/open" | "/save") {
+        return true;
+    }
+    let words: Vec<String> = trimmed
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let Some(last) = words.last().map(String::as_str) else {
+        return false;
+    };
+    if matches!(last, "file" | "doc" | "document" | "markdown") {
+        return true;
+    }
+    if matches!(last, "in" | "into" | "from" | "of") && words.len() >= 2 {
+        return words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "update"
+                    | "edit"
+                    | "change"
+                    | "replace"
+                    | "rename"
+                    | "rewrite"
+                    | "revise"
+                    | "modify"
+                    | "fix"
+                    | "add"
+                    | "insert"
+                    | "append"
+                    | "remove"
+                    | "delete"
+                    | "save"
+                    | "write"
+                    | "read"
+                    | "open"
+                    | "summarize"
+                    | "review"
+                    | "title"
+                    | "heading"
+                    | "section"
+                    | "file"
+                    | "doc"
+                    | "document"
+            )
+        });
+    }
+    false
+}
+
+fn expects_comfy_image_arg(before_tok: &str) -> bool {
+    let words: Vec<String> = before_tok
+        .trim()
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !(c.is_alphanumeric() || c == '-'))
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let Some(last) = words.last().map(String::as_str) else {
+        return false;
+    };
+    if matches!(last, "image" | "img" | "render" | "picture" | "pic" | "photo") {
+        return true;
+    }
+    if matches!(last, "for" | "of" | "on") && words.len() >= 2 {
+        return words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "prompt"
+                    | "image"
+                    | "img"
+                    | "render"
+                    | "rerender"
+                    | "re-render"
+                    | "redraw"
+                    | "pic"
+                    | "picture"
+                    | "photo"
+            )
+        });
+    }
+    false
 }
 
 /// Computes ranked predictive completions for both Fish-style ghost text and `Ctrl+Space`.
@@ -470,7 +580,7 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
-    // 4. Workspace document path matches (ONLY filtered by typed chars, or explicitly after `@` / `/edit ` / `/read ` / `/open ` / `/save `)
+    // 4. Workspace document path matches (prefix-ranked; filtered by typed chars, or after explicit file cues like `in `, `file `, `@`, `/edit `)
     let has_at_prefix = typed_tok.starts_with('@');
     let doc_needle = if has_at_prefix {
         &typed_tok[1..]
@@ -478,70 +588,104 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         typed_tok
     };
     let doc_needle_low = doc_needle.to_lowercase();
-    let allow_empty_doc_list = has_at_prefix || (typed_tok.is_empty() && expects_workspace_doc_arg(before_tok));
+    let allow_empty_doc_list =
+        has_at_prefix || (typed_tok.is_empty() && expects_workspace_doc_arg(before_tok));
     if !ctx.workspace_docs.is_empty() && (!doc_needle_low.is_empty() || allow_empty_doc_list) {
+        let mut ranked_docs: Vec<(u8, &String)> = Vec::new();
         for doc in ctx.workspace_docs {
+            if doc == doc_needle {
+                continue;
+            }
             let doc_low = doc.to_lowercase();
-            let matched = if doc_needle_low.is_empty() {
-                allow_empty_doc_list
+            let rank = if doc_needle_low.is_empty() {
+                Some(2)
+            } else if doc_low.starts_with(&doc_needle_low) {
+                Some(0)
+            } else if Path::new(doc)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_lowercase().starts_with(&doc_needle_low))
+                .unwrap_or(false)
+            {
+                Some(1)
+            } else if doc_needle_low.len() >= 2 && doc_low.contains(&doc_needle_low) {
+                Some(2)
             } else {
-                doc_low.starts_with(&doc_needle_low)
-                    || Path::new(doc)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| n.to_lowercase().starts_with(&doc_needle_low))
-                        .unwrap_or(false)
-                    || (doc_needle_low.len() >= 2 && doc_low.contains(&doc_needle_low))
+                None
             };
-            if matched && doc != doc_needle {
-                let inserted = if has_at_prefix {
-                    format!("@{doc}")
-                } else {
-                    doc.clone()
-                };
-                let full_text = format!("{before_tok}{inserted}{after_tok}");
-                let cur_after = word_start + inserted.len();
-                let ghost_suffix = if at_end && !doc_needle_low.is_empty() && doc_low.starts_with(&doc_needle_low) {
+            if let Some(r) = rank {
+                ranked_docs.push((r, doc));
+            }
+        }
+        ranked_docs.sort_by_key(|(r, _)| *r);
+        for (_, doc) in ranked_docs {
+            let doc_low = doc.to_lowercase();
+            let inserted = if has_at_prefix {
+                format!("@{doc}")
+            } else {
+                doc.clone()
+            };
+            let full_text = format!("{before_tok}{inserted}{after_tok}");
+            let cur_after = word_start + inserted.len();
+            let ghost_suffix =
+                if at_end && !doc_needle_low.is_empty() && doc_low.starts_with(&doc_needle_low) {
                     doc[doc_needle.len()..].to_string()
                 } else {
                     String::new()
                 };
-                if seen_full.insert(full_text.clone()) {
-                    results.push(CompletionItem {
-                        label: inserted,
-                        full_text,
-                        cursor_after: cur_after,
-                        ghost_suffix,
-                        source: SuggestionSource::WorkspaceDoc,
-                    });
-                }
+            if seen_full.insert(full_text.clone()) {
+                results.push(CompletionItem {
+                    label: inserted,
+                    full_text,
+                    cursor_after: cur_after,
+                    ghost_suffix,
+                    source: SuggestionSource::WorkspaceDoc,
+                });
             }
         }
     }
 
-    // 5. ComfyUI generated image matches (ONLY when Diffusion is ON AND user typed matching chars)
-    if !ctx.comfy_images.is_empty() && !typed_low.is_empty() {
+    // 5. Session ComfyUI image matches (prefix-ranked; filtered by typed chars, or after explicit image cues like `prompt for `, `image `)
+    let allow_empty_img_list = typed_tok.is_empty() && expects_comfy_image_arg(before_tok);
+    if !ctx.comfy_images.is_empty() && (!typed_low.is_empty() || allow_empty_img_list) {
+        let mut ranked_imgs: Vec<(u8, &String)> = Vec::new();
         for img in ctx.comfy_images {
+            if img == typed_tok {
+                continue;
+            }
             let img_low = img.to_lowercase();
-            let matched = img_low.starts_with(&typed_low)
-                || (typed_low.len() >= 2 && img_low.contains(&typed_low));
-            if matched && img != typed_tok {
-                let full_text = format!("{before_tok}{img}{after_tok}");
-                let cur_after = word_start + img.len();
-                let ghost_suffix = if at_end && img_low.starts_with(&typed_low) {
-                    img[typed_tok.len()..].to_string()
-                } else {
-                    String::new()
-                };
-                if seen_full.insert(full_text.clone()) {
-                    results.push(CompletionItem {
-                        label: img.clone(),
-                        full_text,
-                        cursor_after: cur_after,
-                        ghost_suffix,
-                        source: SuggestionSource::ComfyImage,
-                    });
-                }
+            let rank = if typed_low.is_empty() {
+                Some(2)
+            } else if img_low.starts_with(&typed_low) {
+                Some(0)
+            } else if typed_low.len() >= 2 && img_low.contains(&typed_low) {
+                Some(1)
+            } else {
+                None
+            };
+            if let Some(r) = rank {
+                ranked_imgs.push((r, img));
+            }
+        }
+        ranked_imgs.sort_by_key(|(r, _)| *r);
+        for (_, img) in ranked_imgs {
+            let img_low = img.to_lowercase();
+            let full_text = format!("{before_tok}{img}{after_tok}");
+            let cur_after = word_start + img.len();
+            let ghost_suffix = if at_end && !typed_low.is_empty() && img_low.starts_with(&typed_low)
+            {
+                img[typed_tok.len()..].to_string()
+            } else {
+                String::new()
+            };
+            if seen_full.insert(full_text.clone()) {
+                results.push(CompletionItem {
+                    label: img.clone(),
+                    full_text,
+                    cursor_after: cur_after,
+                    ghost_suffix,
+                    source: SuggestionSource::ComfyImage,
+                });
             }
         }
     }

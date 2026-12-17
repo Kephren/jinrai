@@ -116,7 +116,7 @@ pub fn detect_workspace_write_intent(
 
     let explicit_re = EXPLICIT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|replace|rewrite|reword|revise|modify|fix)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv)))"
+            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv)))"#
         ).unwrap()
     });
     if explicit_re.is_match(prompt) {
@@ -132,6 +132,37 @@ pub fn detect_workspace_write_intent(
         return implicit_re.is_match(prompt);
     }
     false
+}
+
+/// Finds a specific workspace file mentioned in `prompt` (by relative path or filename), e.g.
+/// `Update the title in notes.md to new title.` -> `Some("notes.md")`.
+pub fn find_mentioned_workspace_file(
+    prompt: &str,
+    files: &[WorkspaceFileEntry],
+) -> Option<String> {
+    if files.is_empty() || prompt.trim().is_empty() {
+        return None;
+    }
+    let prompt_low = prompt.to_lowercase();
+    // Prefer exact relative path match (longest first to avoid partial collisions)
+    let mut by_len: Vec<&WorkspaceFileEntry> = files.iter().collect();
+    by_len.sort_by(|a, b| b.rel.len().cmp(&a.rel.len()));
+    for entry in &by_len {
+        let rel_low = entry.rel.to_lowercase();
+        if prompt_low.contains(&rel_low) {
+            return Some(entry.rel.clone());
+        }
+    }
+    // Fall back to unique basename match
+    for entry in &by_len {
+        if let Some(fname) = Path::new(&entry.rel).file_name().and_then(|n| n.to_str()) {
+            let fn_low = fname.to_lowercase();
+            if fn_low.len() >= 3 && prompt_low.contains(&fn_low) {
+                return Some(entry.rel.clone());
+            }
+        }
+    }
+    None
 }
 
 /// Builds a concise system context message with preloaded active document contents so local Ollama models
