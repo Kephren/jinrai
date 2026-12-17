@@ -24,6 +24,7 @@ gpui-kit = { version = "1.0.0", features = [
     "tree-sitter-yaml",
 ] }
 jinrai-core = { path = "../jinrai-core" }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 regex.workspace = true
 tokio.workspace = true
 

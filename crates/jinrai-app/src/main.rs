@@ -1,20 +1,25 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use gpui_kit::{
     App, AppContext, Axis, ClipboardItem, Context, DragMoveEvent, Empty, Entity, Hsla,
-    ImageSource, KeyBinding, Pixels, Point, Render, SharedString, SharedUri, Subscription,
-    TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
+    ImageSource, KeyBinding, MouseButton, Pixels, Point, Render, SharedString, SharedUri,
+    Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        input::{
+            CompletionProvider, Editor, EditorState, Input, InputEvent, InputState, Rope, Textarea,
+            TextareaState,
+        },
         resizable::resize_handle,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
@@ -324,13 +329,91 @@ enum ResizeKind {
 #[derive(Clone)]
 struct ResizeDrag {
     kind: ResizeKind,
-    start_pos: Point<Pixels>,
-    start_size: f32,
 }
 
 impl Render for ResizeDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+#[derive(Default)]
+struct PredictiveSnapshot {
+    history: Vec<String>,
+    session_vocab: Vec<String>,
+    doc_col_open: bool,
+    workspace_docs: Vec<String>,
+    diffusion_enabled: bool,
+    comfy_images: Vec<String>,
+}
+
+struct JinraiCompletionProvider {
+    snapshot: Arc<Mutex<PredictiveSnapshot>>,
+}
+
+impl CompletionProvider for JinraiCompletionProvider {
+    fn completions(
+        &self,
+        _text: &Rope,
+        _offset: usize,
+        _trigger: lsp_types::CompletionContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
+        Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())))
+    }
+
+    fn inline_completion(
+        &self,
+        rope: &Rope,
+        offset: usize,
+        _trigger: lsp_types::InlineCompletionContext,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Task<anyhow::Result<lsp_types::InlineCompletionResponse>> {
+        // Show true Fish-style dimmed inline ghost text right at the cursor when at the end of prompt
+        if offset != rope.len() || offset == 0 {
+            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
+        }
+        let prompt = rope.to_string();
+        let Ok(snap) = self.snapshot.lock() else {
+            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
+        };
+        let pctx = PredictiveContext {
+            prompt: &prompt,
+            history: &snap.history,
+            session_vocab: &snap.session_vocab,
+            workspace_docs: if snap.doc_col_open {
+                &snap.workspace_docs
+            } else {
+                &[]
+            },
+            comfy_images: if snap.diffusion_enabled {
+                &snap.comfy_images
+            } else {
+                &[]
+            },
+        };
+        let items = compute_ghost_suggestion(&pctx)
+            .map(|g| {
+                vec![lsp_types::InlineCompletionItem {
+                    insert_text: g.ghost_suffix,
+                    filter_text: None,
+                    range: None,
+                    command: None,
+                    insert_text_format: None,
+                }]
+            })
+            .unwrap_or_default();
+        Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(items)))
+    }
+
+    fn inline_completion_debounce(&self) -> Duration {
+        Duration::from_millis(60)
+    }
+
+    fn is_completion_trigger(&self, _offset: usize, _new_text: &str, _cx: &mut App) -> bool {
+        false
     }
 }
 
@@ -555,7 +638,11 @@ pub struct JinraiApp {
     rename_input: Entity<InputState>,
     find_input: Entity<InputState>,
     global_search_input: Entity<InputState>,
-    prompt_input: Entity<TextareaState>,
+    prompt_input: Entity<EditorState>,
+    predictive_snapshot: Arc<Mutex<PredictiveSnapshot>>,
+
+    // Active drag state for pixel-accurate resize handles (Sidebar, Doc, Prompt)
+    active_resize: Option<(ResizeKind, Point<Pixels>, f32)>,
 
     // Persistent background-parsed Markdown + rope-backed Raw states (strictly lazy!)
     results_md_images: Entity<TextViewState>,
@@ -630,14 +717,32 @@ impl JinraiApp {
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
         });
-        let prompt_history = store
+        let mut prompt_history = store
             .list_prompt_history(&active_session_id, 200)
             .unwrap_or_default();
+        if prompt_history.is_empty() {
+            prompt_history = turns
+                .iter()
+                .filter(|t| t.role == "user" && !t.content.trim().is_empty())
+                .map(|t| t.content.clone())
+                .collect();
+        }
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
+        let predictive_snapshot = Arc::new(Mutex::new(PredictiveSnapshot::default()));
+        let provider_snap = predictive_snapshot.clone();
         let prompt_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
+            let mut ed = EditorState::new(window, cx)
+                .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
+                .line_number(false)
                 .soft_wrap(true)
+                .searchable(false)
+                .auto_close(false)
+                .smart_indent(false)
+                .indent_with_tab(false);
+            ed.lsp_mut().completion_provider = Some(Rc::new(JinraiCompletionProvider {
+                snapshot: provider_snap,
+            }));
+            ed
         });
         let initial_models: Vec<SharedString> = if active.model.is_empty() {
             Vec::new()
@@ -906,6 +1011,8 @@ impl JinraiApp {
             find_input,
             global_search_input,
             prompt_input,
+            predictive_snapshot,
+            active_resize: None,
             results_md_images,
             results_md_links,
             results_raw_state,
@@ -1709,13 +1816,42 @@ impl JinraiApp {
         } else {
             self.cached_comfy_images.clear();
         }
+        self.sync_predictive_snapshot();
+    }
+
+    fn sync_predictive_snapshot(&self) {
+        if let Ok(mut snap) = self.predictive_snapshot.lock() {
+            snap.history = self.prompt_history.clone();
+            snap.session_vocab = self.session_vocab.clone();
+            snap.doc_col_open = self.doc_col_open;
+            snap.workspace_docs = if self.doc_col_open {
+                self.cached_workspace_docs.clone()
+            } else {
+                Vec::new()
+            };
+            snap.diffusion_enabled = self.diffusion_enabled;
+            snap.comfy_images = if self.diffusion_enabled {
+                self.cached_comfy_images.clone()
+            } else {
+                Vec::new()
+            };
+        }
     }
 
     fn reload_session_prompt_intelligence(&mut self) {
-        self.prompt_history = self
+        let mut hist = self
             .store
             .list_prompt_history(&self.active_session_id, 200)
             .unwrap_or_default();
+        if hist.is_empty() {
+            hist = self
+                .turns
+                .iter()
+                .filter(|t| t.role == "user" && !t.content.trim().is_empty())
+                .map(|t| t.content.clone())
+                .collect();
+        }
+        self.prompt_history = hist;
         self.history_cursor = None;
         self.history_saved_draft.clear();
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
@@ -2426,6 +2562,7 @@ impl JinraiApp {
         let _ = self.store.push_prompt_history(&session_id, &prompt);
         self.prompt_history.push(prompt.clone());
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
+        self.sync_predictive_snapshot();
         if let Some((edit_tid, edit_seq)) = self.editing_turn.take() {
             self.edit_saved_draft.clear();
             let _ = self.store.update_turn_content(&edit_tid, &prompt);
@@ -3911,8 +4048,6 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .bg(secondary)
-            .border_t_1()
-            .border_color(border)
             .child(
                 div()
                     .flex()
@@ -4066,8 +4201,7 @@ impl JinraiApp {
                     )
                     .child(
                         div().flex_1().min_w_0().h_full().child(
-                            Textarea::new(&self.prompt_input)
-                                .accessibility_id("jinrai-prompt")
+                            Editor::new(&self.prompt_input)
                                 .aria_label("Prompt input")
                                 .h_full(),
                         ),
@@ -4150,34 +4284,54 @@ impl JinraiApp {
             );
 
         let prompt_h = self.prompt_height;
+        let weak_prompt_drag = cx.weak_entity();
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().w_full().child(results_panel))
             .child(
-                div().relative().w_full().h(px(6.)).bg(bg).child(
-                    resize_handle("prompt-handle", Axis::Vertical)
-                        .on_drag(
-                            ResizeDrag {
+                div()
+                    .id("prompt-resize-bar")
+                    .relative()
+                    .w_full()
+                    .h(px(8.))
+                    .bg(secondary)
+                    .border_t_1()
+                    .border_color(border)
+                    .cursor_row_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_drag(
+                        ResizeDrag {
+                            kind: ResizeKind::Prompt,
+                        },
+                        move |_drag, pos, _, cx| {
+                            if let Some(app) = weak_prompt_drag.upgrade() {
+                                app.update(cx, |this, _| {
+                                    this.active_resize =
+                                        Some((ResizeKind::Prompt, pos, this.prompt_height));
+                                });
+                            }
+                            cx.new(|_| ResizeDrag {
                                 kind: ResizeKind::Prompt,
-                                start_pos: Point::default(),
-                                start_size: prompt_h,
-                            },
-                            move |drag, pos, _, cx| {
-                                cx.new(|_| ResizeDrag {
-                                    kind: drag.kind,
-                                    start_pos: *pos,
-                                    start_size: drag.start_size,
-                                })
-                            },
-                        )
-                        .on_double_click(cx.listener(|this, _, _, cx| {
-                            this.prompt_height = 184.0;
-                            this.persist_config();
-                            cx.notify();
-                        })),
-                ),
+                            })
+                        },
+                    )
+                    .on_double_click(cx.listener(|this, _, _, cx| {
+                        this.prompt_height = 184.0;
+                        this.persist_config();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(muted_fg.opacity(0.45)),
+                    )
+                    .test_support(),
             )
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
     }
@@ -4293,6 +4447,7 @@ impl Render for JinraiApp {
         let sidebar_w = self.sidebar_width;
         let doc_w = self.doc_width;
 
+        let weak_doc_drag = cx.weak_entity();
         let workspace_body = div()
             .size_full()
             .flex()
@@ -4305,14 +4460,16 @@ impl Render for JinraiApp {
                             .on_drag(
                                 ResizeDrag {
                                     kind: ResizeKind::Doc,
-                                    start_pos: Point::default(),
-                                    start_size: doc_w,
                                 },
-                                move |drag, pos, _, cx| {
+                                move |_drag, pos, _, cx| {
+                                    if let Some(app) = weak_doc_drag.upgrade() {
+                                        app.update(cx, |this, _| {
+                                            this.active_resize =
+                                                Some((ResizeKind::Doc, *pos, this.doc_width));
+                                        });
+                                    }
                                     cx.new(|_| ResizeDrag {
-                                        kind: drag.kind,
-                                        start_pos: *pos,
-                                        start_size: drag.start_size,
+                                        kind: ResizeKind::Doc,
                                     })
                                 },
                             )
@@ -4339,6 +4496,7 @@ impl Render for JinraiApp {
             })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
+        let weak_sidebar_drag = cx.weak_entity();
         let main_split = div()
             .size_full()
             .flex()
@@ -4351,14 +4509,19 @@ impl Render for JinraiApp {
                                 .on_drag(
                                     ResizeDrag {
                                         kind: ResizeKind::Sidebar,
-                                        start_pos: Point::default(),
-                                        start_size: sidebar_w,
                                     },
-                                    move |drag, pos, _, cx| {
+                                    move |_drag, pos, _, cx| {
+                                        if let Some(app) = weak_sidebar_drag.upgrade() {
+                                            app.update(cx, |this, _| {
+                                                this.active_resize = Some((
+                                                    ResizeKind::Sidebar,
+                                                    *pos,
+                                                    this.sidebar_width,
+                                                ));
+                                            });
+                                        }
                                         cx.new(|_| ResizeDrag {
-                                            kind: drag.kind,
-                                            start_pos: *pos,
-                                            start_size: drag.start_size,
+                                            kind: ResizeKind::Sidebar,
                                         })
                                     },
                                 )
@@ -4378,23 +4541,48 @@ impl Render for JinraiApp {
             .flex_col()
             .key_context("Jinrai")
             .on_drag_move::<ResizeDrag>(cx.listener(|this, event: &DragMoveEvent<ResizeDrag>, _, cx| {
-                let drag = event.drag(cx);
+                let kind = event.drag(cx).kind;
                 let cur = event.event.position;
-                match drag.kind {
+                let (start_pos, start_size) = match this.active_resize {
+                    Some((k, sp, ss)) if k == kind => (sp, ss),
+                    _ => {
+                        let ss = match kind {
+                            ResizeKind::Sidebar => this.sidebar_width,
+                            ResizeKind::Doc => this.doc_width,
+                            ResizeKind::Prompt => this.prompt_height,
+                        };
+                        this.active_resize = Some((kind, cur, ss));
+                        (cur, ss)
+                    }
+                };
+                match kind {
                     ResizeKind::Sidebar => {
-                        let dx: f32 = (cur.x - drag.start_pos.x).into();
-                        this.sidebar_width = (drag.start_size + dx).clamp(160.0, 380.0);
+                        let dx: f32 = (cur.x - start_pos.x).into();
+                        this.sidebar_width = (start_size + dx).clamp(160.0, 380.0);
                     }
                     ResizeKind::Doc => {
-                        let dx: f32 = (drag.start_pos.x - cur.x).into();
-                        this.doc_width = (drag.start_size + dx).clamp(260.0, 920.0);
+                        let dx: f32 = (start_pos.x - cur.x).into();
+                        this.doc_width = (start_size + dx).clamp(260.0, 920.0);
                     }
                     ResizeKind::Prompt => {
-                        let dy: f32 = (drag.start_pos.y - cur.y).into();
-                        this.prompt_height = (drag.start_size + dy).clamp(140.0, 460.0);
+                        let dy: f32 = (start_pos.y - cur.y).into();
+                        this.prompt_height = (start_size + dy).clamp(120.0, 560.0);
                     }
                 }
                 cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if this.active_resize.take().is_some() {
+                        this.persist_config();
+                    }
+                }),
+            )
+            .on_drop::<ResizeDrag>(cx.listener(|this, _, _, _| {
+                if this.active_resize.take().is_some() {
+                    this.persist_config();
+                }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 this.send_prompt(window, cx);
@@ -5199,6 +5387,18 @@ mod tests {
             );
             window.click("toggle-diffusion", cx);
             assert!(app_entity.read(cx).ghost_suggestion.is_none());
+
+            // 5. Prompt resize bar is visible and EditorState has CompletionProvider wired
+            assert!(window.find("prompt-resize-bar").visible());
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .lsp()
+                    .completion_provider
+                    .is_some()
+            );
         })
         .unwrap();
 
