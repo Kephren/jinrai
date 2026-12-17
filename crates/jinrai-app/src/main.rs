@@ -12,7 +12,7 @@ use gpui_kit::{
     Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Hsla,
     ImageSource,
     KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathPromptOptions,
-    Pixels, Point, Render, ScrollHandle, SharedString, SharedUri, Subscription, Task,
+    Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString, SharedUri, Subscription, Task,
     TestSupportExt as _, WeakEntity, Window, WindowBounds, WindowOptions, anchored,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
@@ -1051,6 +1051,8 @@ pub struct JinraiApp {
 
     // Persistent background-parsed Markdown + rope-backed Raw states (strictly lazy!)
     results_scroll: ScrollHandle,
+    results_autoscroll: bool,
+    results_last_metrics: Rc<Cell<(f32, f32)>>,
     results_md_images: Entity<TextViewState>,
     results_md_links: Entity<TextViewState>,
     results_raw_state: Entity<TextareaState>,
@@ -1493,6 +1495,18 @@ impl JinraiApp {
                 }
             },
         ));
+        subs.push(cx.observe(&results_md_images, |this, _, cx| {
+            if this.results_autoscroll {
+                this.results_scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.observe(&results_md_links, |this, _, cx| {
+            if this.results_autoscroll {
+                this.results_scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        }));
         subs.push(cx.subscribe_in(
             &comfy_url_input,
             window,
@@ -1763,6 +1777,8 @@ impl JinraiApp {
             predictive_snapshot,
             active_resize: None,
             results_scroll: ScrollHandle::new(),
+            results_autoscroll: true,
+            results_last_metrics: Rc::new(Cell::new((0.0, 0.0))),
             results_md_images,
             results_md_links,
             results_raw_state,
@@ -2026,6 +2042,40 @@ impl JinraiApp {
             s.temp_override = self.temp_override;
             s.repeat_penalty = self.repeat_penalty;
         }
+    }
+
+    /// Tracks manual scroll-up vs scroll-down-to-bottom on Results and keeps the viewport pinned
+    /// to the most recent prompt, streaming token, or newly decoded ComfyUI image when autoscroll is active.
+    fn sync_results_scroll_state(&mut self) {
+        let cur_off_y: f32 = self.results_scroll.offset().y.into();
+        let cur_max_y: f32 = self.results_scroll.max_offset().y.into();
+        let (prev_off_y, prev_max_y) = self.results_last_metrics.get();
+
+        if cur_max_y <= 1.0 {
+            self.results_autoscroll = true;
+        } else if self.results_autoscroll {
+            // Detect manual upward scroll (e.g., scrollbar thumb drag upward).
+            // Content growth only increases `max_y` and never pushes `offset.y` upward.
+            if cur_off_y > prev_off_y + 2.0 && cur_max_y >= prev_max_y - 2.0 {
+                self.results_autoscroll = false;
+            }
+        } else {
+            // In manual scroll mode: if user scrolled/dragged back down to the bottom, re-engage autoscroll!
+            let dist_from_bottom = cur_max_y + cur_off_y;
+            if dist_from_bottom <= 16.0 && cur_off_y < prev_off_y - 0.5 {
+                self.results_autoscroll = true;
+            }
+        }
+
+        if self.results_autoscroll {
+            self.results_scroll.scroll_to_bottom();
+        }
+    }
+
+    fn jump_results_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.results_autoscroll = true;
+        self.results_scroll.scroll_to_bottom();
+        cx.notify();
     }
 
     fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4900,6 +4950,7 @@ impl JinraiApp {
             self.streaming_content.clear();
             self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
+            self.results_autoscroll = true;
             self.results_scroll.scroll_to_bottom();
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
             if self.find_bar_open {
@@ -5515,7 +5566,7 @@ impl JinraiApp {
                         }
                         app.refresh_predictive_sources();
                         app.sync_results_views(None, cx);
-                        if !was_in_place {
+                        if !was_in_place && app.results_autoscroll {
                             app.results_scroll.scroll_to_bottom();
                         }
                         app.status_text = SharedString::from(format!(
@@ -6320,7 +6371,10 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.sync_results_views(Some(window), cx);
-        self.results_scroll.scroll_to_bottom();
+        if self.in_place_streaming_turn_id.is_none() {
+            self.results_autoscroll = true;
+            self.results_scroll.scroll_to_bottom();
+        }
         self.status_text = SharedString::from(if run_web_query.is_some() {
             format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
         } else {
@@ -6479,7 +6533,7 @@ impl JinraiApp {
                                     .unwrap_or_else(|| prompt.clone());
                                 if !render_prompt.is_empty() {
                                     app.sync_results_views(None, cx);
-                                    if splice_tid.is_none() {
+                                    if splice_tid.is_none() && app.results_autoscroll {
                                         app.results_scroll.scroll_to_bottom();
                                     }
                                     // If this was an in-place edit of an LLM-assisted draw turn whose LLM reply
@@ -6554,7 +6608,7 @@ impl JinraiApp {
                         }
                     }
                     app.sync_results_views(None, cx);
-                    if app.in_place_streaming_turn_id.is_none() {
+                    if app.in_place_streaming_turn_id.is_none() && app.results_autoscroll {
                         app.results_scroll.scroll_to_bottom();
                     }
                     cx.notify();
@@ -8458,6 +8512,11 @@ impl JinraiApp {
                 .into_any_element()
         };
 
+        let scroll_for_track = self.results_scroll.clone();
+        let metrics_for_track = self.results_last_metrics.clone();
+        let show_scroll_to_bottom = !self.results_autoscroll
+            && f32::from(self.results_scroll.max_offset().y) > 1.0;
+
         let results_panel = div()
             .size_full()
             .flex()
@@ -8470,6 +8529,24 @@ impl JinraiApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                        let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
+                        let cur_max_y: f32 = this.results_scroll.max_offset().y.into();
+                        let cur_off_y: f32 = this.results_scroll.offset().y.into();
+                        if dy > 0.5 && cur_max_y > 1.0 {
+                            if this.results_autoscroll {
+                                this.results_autoscroll = false;
+                                cx.notify();
+                            }
+                        } else if dy < -0.5 && !this.results_autoscroll {
+                            let projected_off_y = (cur_off_y + dy).clamp(-cur_max_y, 0.0);
+                            if cur_max_y <= 1.0 || (cur_max_y + projected_off_y) <= 16.0 {
+                                this.results_autoscroll = true;
+                                this.results_scroll.scroll_to_bottom();
+                                cx.notify();
+                            }
+                        }
+                    }))
                     .child(
                         div()
                             .id("results-scroll")
@@ -8479,7 +8556,38 @@ impl JinraiApp {
                             .p_4()
                             .child(results_view),
                     )
-                    .child(Scrollbar::vertical(&self.results_scroll)),
+                    .child(Scrollbar::vertical(&self.results_scroll))
+                    .child(
+                        div()
+                            .absolute()
+                            .size_0()
+                            .child(gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |_, _, _, _| {
+                                    let off_y: f32 = scroll_for_track.offset().y.into();
+                                    let max_y: f32 = scroll_for_track.max_offset().y.into();
+                                    metrics_for_track.set((off_y, max_y));
+                                },
+                            )),
+                    )
+                    .when(show_scroll_to_bottom, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(px(18.))
+                                .bottom(px(12.))
+                                .child(
+                                    Button::new("scroll-to-bottom-btn")
+                                        .primary()
+                                        .small()
+                                        .icon(Icon::new(IconName::ArrowDownToLine))
+                                        .tooltip("Jump to most recent entry & resume autoscroll")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.jump_results_to_bottom(cx);
+                                        })),
+                                ),
+                        )
+                    }),
             );
 
         let prompt_h = self.prompt_height;
@@ -10782,6 +10890,7 @@ impl JinraiApp {
 impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_bar_selects(window, cx);
+        self.sync_results_scroll_state();
         let bg = cx.theme().background;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
@@ -13982,6 +14091,184 @@ mod tests {
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
                 "hello"
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_autoscroll_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let sess = store
+            .create_session("ScrollTest", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        for i in 1..=28 {
+            store
+                .append_turn(
+                    &sess.id,
+                    if i % 2 == 1 { "user" } else { "assistant" },
+                    &format!("Entry #{i}\n\nParagraph line 1 for turn {i}.\n\nParagraph line 2 for turn {i}."),
+                    "",
+                    "gemma4:latest",
+                )
+                .unwrap();
+        }
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1200.), px(640.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        // Wait for async TextViewState background Markdown parse to finish and notify JinraiApp!
+        cx.run_until_parked();
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+
+            // 1. Starts in autoscroll mode pinned to the exact bottom, with jump button hidden!
+            let max_y_1: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+            let off_y_1: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+            assert!(max_y_1 > 200.0, "expected overflowing Results, max_y={max_y_1}");
+            assert!(app_entity.read(cx).results_autoscroll);
+            assert!(
+                (max_y_1 + off_y_1).abs() < 2.0,
+                "expected pinned at bottom: max_y={max_y_1} off_y={off_y_1}"
+            );
+            assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+            // 2. Append new updates while in autoscroll mode
+            app_entity.update(cx, |app, cx| {
+                for j in 29..=34 {
+                    let t = app
+                        .store
+                        .append_turn(
+                            &sess.id,
+                            "assistant",
+                            &format!("Fresh update #{j}\n\nMore lines added dynamically {j}."),
+                            "",
+                            "gemma4:latest",
+                        )
+                        .unwrap();
+                    app.turns.push(t);
+                }
+                app.sync_results_views(Some(window), cx);
+                cx.notify();
+            });
+        })
+        .unwrap();
+
+        cx.run_until_parked();
+        let (max_y_2, manual_y) = cx
+            .update_window(window_handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let max_y_2: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+                let off_y_2: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+                assert!(app_entity.read(cx).results_autoscroll);
+                assert!(
+                    (max_y_2 + off_y_2).abs() < 2.0,
+                    "autoscroll must track async Markdown updates: max_y={max_y_2} off_y={off_y_2}"
+                );
+
+                // 3. Scrolling UP manually switches to manual scroll & shows ArrowDownToLine button!
+                let manual_y = -(max_y_2 - 220.0);
+                app_entity.update(cx, |app, cx| {
+                    app.results_scroll.set_offset(point(px(0.), px(manual_y)));
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                assert!(!app_entity.read(cx).results_autoscroll);
+                assert!(window.find("scroll-to-bottom-btn").visible());
+
+                // Append more updates while in manual scroll mode -> must NOT snap down!
+                app_entity.update(cx, |app, cx| {
+                    for j in 35..=38 {
+                        let t = app
+                            .store
+                            .append_turn(
+                                &sess.id,
+                                "assistant",
+                                &format!("Background stream #{j}\n\nArrived while reading earlier text."),
+                                "",
+                                "gemma4:latest",
+                            )
+                            .unwrap();
+                        app.turns.push(t);
+                    }
+                    app.sync_results_views(Some(window), cx);
+                    cx.notify();
+                });
+                (max_y_2, manual_y)
+            })
+            .unwrap();
+        let _ = max_y_2;
+
+        cx.run_until_parked();
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let off_y_manual: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+            assert!(!app_entity.read(cx).results_autoscroll);
+            assert!(
+                (off_y_manual - manual_y).abs() < 2.0,
+                "manual scroll must NOT snap down on new updates: expected {manual_y}, got {off_y_manual}"
+            );
+
+            // 4. Clicking the down-arrow-to-floor button jumps to the bottom & resumes autoscroll!
+            window.click("scroll-to-bottom-btn", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let max_y_3: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+            let off_y_3: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+            assert!(app_entity.read(cx).results_autoscroll);
+            assert!((max_y_3 + off_y_3).abs() < 2.0);
+            assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+            // 5. Scroll UP again -> manual mode -> manually scroll DOWN to bottom -> autoscroll re-engages!
+            app_entity.update(cx, |app, cx| {
+                app.results_scroll
+                    .set_offset(point(px(0.), px(-(max_y_3 - 180.0))));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).results_autoscroll);
+            assert!(window.find("scroll-to-bottom-btn").visible());
+
+            app_entity.update(cx, |app, cx| {
+                app.results_scroll
+                    .set_offset(point(px(0.), px(-(max_y_3 - 4.0))));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).results_autoscroll,
+                "manually scrolling down to bottom must re-engage autoscroll!"
+            );
+            assert!(window.try_find("scroll-to-bottom-btn").is_none());
         })
         .unwrap();
 
