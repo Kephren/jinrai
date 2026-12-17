@@ -1,0 +1,30 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Jinr.ai" Manufacturer="Jinrai" Version="0.1.0" UpgradeCode="6F4C9D2A-3B9C-4E31-B7A6-5E4A9D1E8C01">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Jinr.ai is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Jinrai">
+        <Component Id="MainExecutable" Guid="*">
+          <File Id="JinraiExe" Source="..\..\target\release\jinrai.exe" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut Id="JinraiShortcut"
+                  Name="Jinr.ai"
+                  Description="Local-first native Rust + GPUI AI workstation"
+                  Target="[INSTALLFOLDER]jinrai.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Jinrai" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Jinr.ai" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

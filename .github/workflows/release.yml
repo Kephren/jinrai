@@ -1,0 +1,66 @@
+name: CI & Cross-Platform Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test-core:
+    name: Core Tests (Linux / macOS / Windows)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p jinrai-core --locked
+
+  build-release:
+    name: Release Build (${{ matrix.target }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: jinrai-linux-x86_64.tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: jinrai-macos-arm64.tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: jinrai-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libvulkan-dev libssl-dev
+      - run: cargo build --release --locked -p jinrai-app --bin jinrai
+      - name: Package Unix archive
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist/jinrai
+          cp target/release/jinrai dist/jinrai/
+          cp -r skills assets dist/jinrai/
+          tar -czf "${{ matrix.artifact }}" -C dist jinrai
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/jinrai | Out-Null
+          Copy-Item target/release/jinrai.exe dist/jinrai/
+          Copy-Item -Recurse skills, assets dist/jinrai/
+          Compress-Archive -Path dist/jinrai -DestinationPath "${{ matrix.artifact }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}

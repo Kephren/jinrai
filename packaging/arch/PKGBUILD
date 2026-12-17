@@ -1,0 +1,32 @@
+# Maintainer: Kephren <kephren@jinr.ai>
+pkgname=jinrai
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Jinr.ai (迅雷) — Lightning-fast, local-first native Rust + GPUI workstation for Ollama, Workspaces, and ComfyUI"
+arch=('x86_64' 'aarch64')
+url="https://jinr.ai"
+license=('MIT')
+depends=('wayland' 'libxkbcommon' 'vulkan-icd-loader' 'fontconfig' 'openssl')
+makedepends=('cargo' 'pkgconf')
+optdepends=(
+  'ollama: local LLM inference backend'
+  'hunspell-en_us: live spellchecking dictionary'
+  'xdg-desktop-portal: native folder picker for Workspaces'
+)
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/../.."
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked -p jinrai-app --bin jinrai
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 "target/release/jinrai" "$pkgdir/usr/bin/jinrai"
+  install -Dm644 "packaging/linux/jinrai.desktop" "$pkgdir/usr/share/applications/jinrai.desktop"
+  install -Dm644 "assets/jinrai.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/jinrai.svg"
+  install -dm755 "$pkgdir/usr/share/jinrai/skills"
+  cp -a skills/. "$pkgdir/usr/share/jinrai/skills/"
+}

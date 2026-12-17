@@ -146,9 +146,15 @@ pub struct OmarchyPalette {
     pub is_dark: bool,
     pub background: String,
     pub panel: String,
+    pub surface: String,
+    pub border: String,
+    pub selection: String,
     pub foreground: String,
     pub accent: String,
     pub muted: String,
+    pub success: String,
+    pub warning: String,
+    pub danger: String,
 }
 
 impl JinraiConfig {
@@ -228,16 +234,36 @@ pub fn relative_luminance(hex: &str) -> f32 {
 }
 
 pub fn load_omarchy_palette() -> Option<OmarchyPalette> {
-    let home = std::env::var_os("HOME")?;
-    let current = PathBuf::from(home).join(".config/omarchy/current");
-    let colors_path = current.join("theme/colors.toml");
-    let name_path = current.join("theme.name");
-    let name = std::fs::read_to_string(name_path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Omarchy".to_string());
-    parse_omarchy_colors_toml(&colors_path, &name)
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let xdg_state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"));
+    let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+
+    // Modern Omarchy puts live theme in ~/.local/state/omarchy/current/theme/colors.toml;
+    // older Omarchy used ~/.config/omarchy/current/theme/colors.toml.
+    let candidates = [
+        xdg_state.join("omarchy/current"),
+        xdg_config.join("omarchy/current"),
+    ];
+    for current in candidates {
+        let colors_path = current.join("theme/colors.toml");
+        if !colors_path.is_file() {
+            continue;
+        }
+        let name_path = current.join("theme.name");
+        let name = std::fs::read_to_string(name_path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Omarchy".to_string());
+        if let Some(pal) = parse_omarchy_colors_toml(&colors_path, &name) {
+            return Some(pal);
+        }
+    }
+    None
 }
 
 pub fn parse_omarchy_colors_toml(path: &Path, name: &str) -> Option<OmarchyPalette> {
@@ -259,24 +285,65 @@ pub fn parse_omarchy_colors_toml(path: &Path, name: &str) -> Option<OmarchyPalet
     let background = get_hex("background").or_else(|| get_hex("color0"))?;
     let foreground = get_hex("foreground").or_else(|| get_hex("color7"))?;
     let accent = get_hex("accent")
+        .or_else(|| get_hex("blue"))
         .or_else(|| get_hex("color4"))
+        .or_else(|| get_hex("cyan"))
         .or_else(|| get_hex("color6"))
         .unwrap_or_else(|| "#7aa2f7".to_string());
-    let panel = get_hex("color0")
-        .filter(|c| c.to_lowercase() != background.to_lowercase())
-        .or_else(|| get_hex("selection_background"))
+    let panel = get_hex("dark_background")
+        .or_else(|| {
+            get_hex("color0")
+                .filter(|c| c.to_lowercase() != background.to_lowercase())
+        })
+        .or_else(|| get_hex("darker_background"))
         .unwrap_or_else(|| background.clone());
-    let muted = get_hex("color8").unwrap_or_else(|| "#7f849c".to_string());
-    let is_dark = relative_luminance(&background) < 0.42;
+    let surface = get_hex("lighter_background")
+        .or_else(|| get_hex("selection"))
+        .or_else(|| get_hex("selection_background"))
+        .unwrap_or_else(|| panel.clone());
+    let border = get_hex("selection")
+        .or_else(|| get_hex("lighter_background"))
+        .or_else(|| get_hex("muted"))
+        .or_else(|| get_hex("color8"))
+        .unwrap_or_else(|| "#44475a".to_string());
+    let selection = get_hex("selection")
+        .or_else(|| get_hex("selection_background"))
+        .unwrap_or_else(|| surface.clone());
+    // Prefer light_foreground so muted labels & 0.5-opacity Fish ghost text remain clearly readable
+    let muted = get_hex("light_foreground")
+        .or_else(|| get_hex("color8"))
+        .or_else(|| get_hex("muted"))
+        .unwrap_or_else(|| "#a9b1d6".to_string());
+    let success = get_hex("green")
+        .or_else(|| get_hex("color2"))
+        .unwrap_or_else(|| "#9ece6a".to_string());
+    let warning = get_hex("yellow")
+        .or_else(|| get_hex("orange"))
+        .or_else(|| get_hex("color3"))
+        .unwrap_or_else(|| "#e0af68".to_string());
+    let danger = get_hex("red")
+        .or_else(|| get_hex("color1"))
+        .unwrap_or_else(|| "#f7768e".to_string());
+    let is_dark = match table.get("mode").and_then(|v| v.as_str()) {
+        Some(m) if m.eq_ignore_ascii_case("dark") => true,
+        Some(m) if m.eq_ignore_ascii_case("light") => false,
+        _ => relative_luminance(&background) < 0.42,
+    };
 
     Some(OmarchyPalette {
         name: name.to_string(),
         is_dark,
         background,
         panel,
+        surface,
+        border,
+        selection,
         foreground,
         accent,
         muted,
+        success,
+        warning,
+        danger,
     })
 }
 
@@ -330,5 +397,20 @@ mod tests {
         .unwrap();
         let pal_l = parse_omarchy_colors_toml(&light_p, "Latte").unwrap();
         assert!(!pal_l.is_dark);
+
+        // Modern Omarchy (~/.local/state/omarchy/current/theme/colors.toml) format
+        let modern_p = dir.path().join("gruvbox.toml");
+        std::fs::write(
+            &modern_p,
+            "mode = \"dark\"\naccent = \"#7daea3\"\nselection = \"#504945\"\nbackground = \"#282828\"\ndark_background = \"#1e1e1e\"\nlighter_background = \"#3c3836\"\nforeground = \"#d4be98\"\nlight_foreground = \"#bdae93\"\ngreen = \"#a9b665\"\nyellow = \"#d8a657\"\nred = \"#ea6962\"\n",
+        )
+        .unwrap();
+        let gruv = parse_omarchy_colors_toml(&modern_p, "gruvbox").unwrap();
+        assert!(gruv.is_dark);
+        assert_eq!(gruv.panel, "#1e1e1e");
+        assert_eq!(gruv.surface, "#3c3836");
+        assert_eq!(gruv.accent, "#7daea3");
+        assert_eq!(gruv.muted, "#bdae93");
+        assert_eq!(gruv.success, "#a9b665");
     }
 }

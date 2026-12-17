@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Jinr.ai
+GenericName=Local AI Workstation
+Comment=Thunderclap-fast, local-first native Rust + GPUI workstation for Ollama, Planning Workspaces, and ComfyUI
+Exec=jinrai
+Icon=jinrai
+StartupWMClass=jinrai
+Terminal=false
+Type=Application
+Categories=Utility;Office;Development;
+Keywords=jinrai;jinr.ai;ollama;ai;llm;chat;comfyui;

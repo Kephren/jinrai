@@ -33,20 +33,22 @@ use jinrai_core::{
     ChatMessage, ChatOptions, ComfyClient, ComfyPatchOptions, ComfyServerInfo,
     ComfyWorkflowSummary, CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker,
     JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
-    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SlashCommandSpec, StreamDelta,
-    SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, build_compaction_messages,
-    build_draw_system_prompt, build_prompt_draft_system_prompt, build_workspace_system_prompt,
-    compute_ghost_suggestion, create_empty_workspace_file, default_comfy_workflows_dir,
-    default_thumbs_cache_dir, detect_workspace_write_intent, ensure_thumbnail, expand_tilde_path,
-    extract_file_proposal, extract_latest_prompt_card, extract_local_file_paths,
-    extract_prompt_cards, extract_session_vocab, filter_slash_commands,
-    format_rendered_images_markdown, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown, list_comfy_session_images, list_comfy_workflows,
-    list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
-    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides, parse_slash_command,
-    read_workspace_file, resolve_comfy_workflow, resolve_workspace_path, search_prompt_history,
-    suggest_completions, unified_diff, write_workspace_file,
+    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec,
+    StreamDelta, SuggestionSource, TurnRecord, VIM_HELP_MARKDOWN, VimEffect, VimEngine,
+    VimExAction, VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode,
+    auto_feature_skills, build_compaction_messages, build_draw_system_prompt,
+    build_effective_skill_system_message, build_prompt_draft_system_prompt,
+    build_workspace_system_prompt, compute_ghost_suggestion, create_empty_workspace_file,
+    default_comfy_workflows_dir, default_thumbs_cache_dir, detect_workspace_write_intent,
+    discover_user_skills, ensure_thumbnail, expand_tilde_path, extract_file_proposal,
+    extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
+    extract_session_vocab, filter_slash_commands, format_rendered_images_markdown,
+    format_web_search_context_for_llm, format_wikimedia_photos_markdown,
+    list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
+    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb, parse_render_overrides,
+    parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
+    resolve_workspace_path, search_prompt_history, suggest_completions, unified_diff,
+    write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -55,12 +57,16 @@ gpui_kit::actions!(
     jinrai,
     [
         SendPrompt,
+        SendDirectSearch,
         StopGeneration,
         ClearPrompt,
         EditLastEntry,
         CopyLastReply,
         DeleteLastEntry,
         CompactSession,
+        ToggleSkillsModal,
+        ToggleThemeMode,
+        FocusApiInput,
         FocusModelSelect,
         CycleCtx,
         ResetCtx,
@@ -100,8 +106,13 @@ gpui_kit::actions!(
         RenameSession,
         MoveSessionUp,
         MoveSessionDown,
+        PrevSession,
+        NextSession,
         PreloadModel,
         RefreshModels,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
         ShowShortcuts,
         Quit,
     ]
@@ -208,26 +219,29 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send prompt (or Update & re-run while editing) |
-| `Ctrl+.` | Stop streaming generation |
-| `Ctrl+L` | Clear prompt (press again to undo / restore) |
+| `Ctrl+Shift+Enter` | Direct Web Search + Ollama stream (when Online is ON) |
+| `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
+| `Ctrl+L` | Clear prompt (press again to undo / restore; `:q!` in file editor) |
 | `Ctrl+R` | Reverse prompt history search (active session) |
 | `Ctrl+Up` / `Ctrl+Down` | Step backward / forward in prompt history |
 | `Ctrl+Space` / `Tab` | Predictive completions / Accept ghost or slash suggestion |
 | `Alt+E` | Edit immediate last user entry in place |
-| `Ctrl+Shift+C` | Copy latest assistant reply |
-| `Alt+K` / `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
-| `Alt+M` | Focus Model dropdown |
+| `Ctrl+Shift+C` | Copy latest `` ```prompt `` card (or latest reply) |
+| `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
+| `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
+| `Alt+A` / `Alt+M` | Focus API URL / Focus Model dropdown |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
-| `Esc` | Close Find bar, Global Search, Rename, or Cancel Entry Edit |
+| `Esc` | Close active modal, Find bar, Global Search, Rename, or Entry Edit |
 | `Ctrl+Shift+S` | Toggle Sessions sidebar |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Switch to previous / next Session |
 | `Ctrl+Shift+N` / `Ctrl+Shift+D` | New / Duplicate session |
 | `F2` / `Alt+Up` / `Alt+Down` | Rename / Reorder session |
 | `Ctrl+M` | Toggle Markdown (OFF = raw text) |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Alt+D` | Toggle Document column |
-| `Alt+W` / `Alt+F` | Workspace Manager & file switcher |
+| `Alt+W` / `Alt+F` | Workspace Manager modal & file switcher |
 | `Alt+[` / `Alt+]` | Cycle previous / next Workspace document |
 | `Alt+Shift+E` | Edit active Workspace file in Prompt (live preview, `Ctrl+Enter` commits, `Ctrl+L` discards) |
 | `Alt+Y` / `Alt+N` | Approve / Reject inline Workspace diff |
@@ -239,7 +253,9 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+T` / `Alt+Shift+T` | Cycle / Reset Temperature (`Temp`) |
 | `Alt+R` / `Alt+Shift+R` | Cycle / Reset Repeat penalty (`Rep`) |
 | `Alt+P` / `F5` | Preload model / Refresh models & GPU VRAM |
-| `Ctrl+/` | Open Shortcuts reference |
+| `Ctrl+,` | Toggle Dark / Light theme |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset font size |
+| `Ctrl+/` | Open / close Keyboard Shortcuts modal |
 "#;
 
 fn hex_to_hsla(hex: &str) -> Option<Hsla> {
@@ -667,7 +683,64 @@ fn count_matches(haystack: &str, query: &str, use_regex: bool, case_sensitive: b
     }
 }
 
-fn apply_omarchy_palette(palette: &OmarchyPalette, window: Option<&mut Window>, cx: &mut App) {
+fn default_jinrai_palette(dark_mode: bool) -> OmarchyPalette {
+    if dark_mode {
+        OmarchyPalette {
+            name: "Jinrai Dark".to_string(),
+            is_dark: true,
+            background: "#1a1b26".to_string(),
+            panel: "#16161e".to_string(),
+            surface: "#24283b".to_string(),
+            border: "#3b4261".to_string(),
+            selection: "#33467c".to_string(),
+            foreground: "#c0caf5".to_string(),
+            accent: "#7aa2f7".to_string(),
+            muted: "#a9b1d6".to_string(),
+            success: "#9ece6a".to_string(),
+            warning: "#e0af68".to_string(),
+            danger: "#f7768e".to_string(),
+        }
+    } else {
+        OmarchyPalette {
+            name: "Jinrai Light".to_string(),
+            is_dark: false,
+            background: "#f8fafc".to_string(),
+            panel: "#f1f5f9".to_string(),
+            surface: "#e2e8f0".to_string(),
+            border: "#cbd5e1".to_string(),
+            selection: "#bfdbfe".to_string(),
+            foreground: "#0f172a".to_string(),
+            accent: "#2563eb".to_string(),
+            muted: "#475569".to_string(),
+            success: "#16a34a".to_string(),
+            warning: "#d97706".to_string(),
+            danger: "#dc2626".to_string(),
+        }
+    }
+}
+
+fn apply_jinrai_theme(
+    dark_mode: bool,
+    follow_omarchy: bool,
+    font_size: f32,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    let omarchy = if follow_omarchy {
+        load_omarchy_palette().filter(|p| p.is_dark == dark_mode)
+    } else {
+        None
+    };
+    let palette = omarchy.unwrap_or_else(|| default_jinrai_palette(dark_mode));
+    apply_omarchy_palette(&palette, font_size, window, cx);
+}
+
+fn apply_omarchy_palette(
+    palette: &OmarchyPalette,
+    font_size: f32,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
     let mode = if palette.is_dark {
         ThemeMode::Dark
     } else {
@@ -675,27 +748,87 @@ fn apply_omarchy_palette(palette: &OmarchyPalette, window: Option<&mut Window>, 
     };
     Theme::change(mode, window, cx);
     let theme = Theme::global_mut(cx);
+    theme.font_size = px(font_size.clamp(10.0, 24.0));
+
     if let Some(bg) = hex_to_hsla(&palette.background) {
         theme.colors.background = bg;
+        theme.colors.popover = bg;
     }
     if let Some(panel) = hex_to_hsla(&palette.panel) {
         theme.colors.sidebar = panel;
         theme.colors.title_bar = panel;
         theme.colors.secondary = panel;
+        theme.colors.button_secondary = panel;
+    }
+    if let Some(surface) = hex_to_hsla(&palette.surface) {
+        theme.colors.muted = surface;
+        theme.colors.accent = surface;
+        theme.colors.list_hover = surface;
+        theme.colors.secondary_hover = surface;
+        theme.colors.button_secondary_hover = surface;
+    }
+    if let Some(border) = hex_to_hsla(&palette.border) {
+        theme.colors.border = border;
+        theme.colors.sidebar_border = border;
+        theme.colors.input = border;
     }
     if let Some(fg) = hex_to_hsla(&palette.foreground) {
         theme.colors.foreground = fg;
+        theme.colors.popover_foreground = fg;
         theme.colors.sidebar_foreground = fg;
+        theme.colors.secondary_foreground = fg;
+        theme.colors.accent_foreground = fg;
+        theme.colors.button_foreground = fg;
+        theme.colors.button_secondary_foreground = fg;
     }
     if let Some(accent) = hex_to_hsla(&palette.accent) {
+        let on_accent = if relative_luminance(&palette.accent) > 0.34 {
+            hex_to_hsla("#18181b").unwrap()
+        } else {
+            hex_to_hsla("#fafafa").unwrap()
+        };
+        let accent_hover = accent.opacity(0.88);
+        let accent_active = accent.opacity(0.76);
         theme.colors.primary = accent;
+        theme.colors.primary_hover = accent_hover;
+        theme.colors.primary_active = accent_active;
+        theme.colors.primary_foreground = on_accent;
         theme.colors.button_primary = accent;
+        theme.colors.button_primary_hover = accent_hover;
+        theme.colors.button_primary_active = accent_active;
+        theme.colors.button_primary_foreground = on_accent;
+        theme.colors.sidebar_primary = accent;
+        theme.colors.sidebar_primary_foreground = on_accent;
+        theme.colors.progress_bar = accent;
         theme.colors.ring = accent;
         theme.colors.link = accent;
+        theme.colors.link_hover = accent_hover;
+        theme.colors.caret = accent;
     }
+    if let Some(sel) = hex_to_hsla(&palette.selection) {
+        theme.colors.selection = sel.opacity(0.45);
+        theme.colors.list_active = sel.opacity(0.35);
+    }
+    // Keep muted_foreground clearly legible so 0.5-opacity Fish inline ghost text is bright & crisp!
     if let Some(muted) = hex_to_hsla(&palette.muted) {
         theme.colors.muted_foreground = muted;
     }
+    if let Some(success) = hex_to_hsla(&palette.success) {
+        theme.colors.success = success;
+    }
+    if let Some(warning) = hex_to_hsla(&palette.warning) {
+        theme.colors.warning = warning;
+    }
+    if let Some(danger) = hex_to_hsla(&palette.danger) {
+        theme.colors.danger = danger;
+        theme.colors.button_danger = danger;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelpModalKind {
+    Shortcuts,
+    Vim,
 }
 
 pub struct JinraiApp {
@@ -837,6 +970,13 @@ pub struct JinraiApp {
     comfy_out_input: Entity<InputState>,
     comfy_wf_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_wf_select_dirty: bool,
+
+    // Phase 6: Bundled & User Skills Manager (Alt+K) + Floating Help Modals (Ctrl+/, Vim ?)
+    skills_modal_open: bool,
+    discovered_skills: Vec<SkillEntry>,
+    manual_skills: Vec<String>,
+    help_modal: Option<HelpModalKind>,
+    help_md_state: Entity<TextViewState>,
 
     thumbs_dir: Option<PathBuf>,
     cached_transcript_raw: String,
@@ -1063,6 +1203,9 @@ impl JinraiApp {
         let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
         let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        let help_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
+        let discovered_skills = discover_user_skills();
+        let manual_skills = active.manual_skills.clone();
         let thumbs_dir = default_thumbs_cache_dir().ok();
 
         let mut subs = Vec::new();
@@ -1218,7 +1361,13 @@ impl JinraiApp {
             },
         ));
 
-        let dark_mode = !config.ui.theme_mode.eq_ignore_ascii_case("light");
+        let dark_mode = if config.ui.follow_omarchy_theme {
+            load_omarchy_palette()
+                .map(|p| p.is_dark)
+                .unwrap_or_else(|| !config.ui.theme_mode.eq_ignore_ascii_case("light"))
+        } else {
+            !config.ui.theme_mode.eq_ignore_ascii_case("light")
+        };
         let sidebar_open = config.ui.sidebar_open;
         let markdown_formatted = config.ui.markdown_formatted;
         let brief_mode = config.ui.brief_mode;
@@ -1339,6 +1488,11 @@ impl JinraiApp {
             comfy_out_input,
             comfy_wf_select,
             comfy_wf_select_dirty: false,
+            skills_modal_open: false,
+            discovered_skills,
+            manual_skills,
+            help_modal: None,
+            help_md_state,
             thumbs_dir,
             cached_transcript_raw: String::new(),
             doc_title: SharedString::from("shortcuts.md"),
@@ -2903,15 +3057,15 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.doc_title = SharedString::from("vim-help.md");
-        self.doc_content = SharedString::from(VIM_HELP_MARKDOWN);
-        self.sync_doc_views(Some(window), cx);
-        if !self.doc_col_open {
-            self.toggle_doc_column(cx);
-        } else {
-            cx.notify();
-        }
+    fn show_vim_help_doc(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.help_modal = Some(HelpModalKind::Vim);
+        self.ws_panel_open = false;
+        self.comfy_modal_open = false;
+        self.skills_modal_open = false;
+        self.help_md_state.update(cx, |tv, cx| {
+            tv.set_text(VIM_HELP_MARKDOWN, cx);
+        });
+        cx.notify();
     }
 
     fn handle_prompt_vim_keydown(
@@ -3188,7 +3342,13 @@ impl JinraiApp {
             return;
         }
         let mut changed = false;
-        if self.comfy_modal_open {
+        if self.help_modal.is_some() {
+            self.help_modal = None;
+            changed = true;
+        } else if self.skills_modal_open {
+            self.skills_modal_open = false;
+            changed = true;
+        } else if self.comfy_modal_open {
             self.comfy_modal_open = false;
             changed = true;
         } else if self.ws_panel_open {
@@ -3215,15 +3375,127 @@ impl JinraiApp {
         }
     }
 
-    fn show_shortcuts_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.doc_title = SharedString::from("shortcuts.md");
-        self.doc_content = SharedString::from(DEFAULT_WELCOME_DOC);
-        self.sync_doc_views(Some(window), cx);
-        if !self.doc_col_open {
-            self.toggle_doc_column(cx);
-        } else {
+    fn show_shortcuts_doc(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.help_modal == Some(HelpModalKind::Shortcuts) {
+            self.help_modal = None;
             cx.notify();
+            return;
         }
+        self.help_modal = Some(HelpModalKind::Shortcuts);
+        self.ws_panel_open = false;
+        self.comfy_modal_open = false;
+        self.skills_modal_open = false;
+        self.help_md_state.update(cx, |tv, cx| {
+            tv.set_text(DEFAULT_WELCOME_DOC, cx);
+        });
+        cx.notify();
+    }
+
+    fn toggle_theme_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark_mode = !self.dark_mode;
+        apply_jinrai_theme(
+            self.dark_mode,
+            self.config.ui.follow_omarchy_theme,
+            self.config.ui.font_size,
+            Some(window),
+            cx,
+        );
+        self.persist_config();
+        self.status_text = SharedString::from(if self.dark_mode {
+            "Theme: Dark"
+        } else {
+            "Theme: Light"
+        });
+        cx.notify();
+    }
+
+    fn adjust_font_size(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match delta {
+            Some(d) => (self.config.ui.font_size + d).clamp(10.0, 24.0),
+            None => 14.0,
+        };
+        self.config.ui.font_size = next;
+        apply_jinrai_theme(
+            self.dark_mode,
+            self.config.ui.follow_omarchy_theme,
+            next,
+            Some(window),
+            cx,
+        );
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Font size: {:.0}px", next));
+        cx.notify();
+    }
+
+    fn cycle_session(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.sessions.len() <= 1 {
+            return;
+        }
+        let Some(cur) = self
+            .sessions
+            .iter()
+            .position(|s| s.id == self.active_session_id)
+        else {
+            return;
+        };
+        let len = self.sessions.len() as i32;
+        let next = (cur as i32 + delta).rem_euclid(len) as usize;
+        let target_id = self.sessions[next].id.clone();
+        self.select_session(target_id, window, cx);
+    }
+
+    fn toggle_skills_modal(&mut self, cx: &mut Context<Self>) {
+        self.skills_modal_open = !self.skills_modal_open;
+        if self.skills_modal_open {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.help_modal = None;
+            self.discovered_skills = discover_user_skills();
+        }
+        cx.notify();
+    }
+
+    fn toggle_manual_skill(&mut self, path_str: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.manual_skills.iter().position(|p| p == &path_str) {
+            self.manual_skills.remove(pos);
+        } else {
+            self.manual_skills.push(path_str);
+        }
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.manual_skills = self.manual_skills.clone();
+            let _ = self.store.update_session_skills(&s.id, &self.manual_skills);
+        }
+        cx.notify();
+    }
+
+    fn send_direct_search_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.online_enabled {
+            self.status_text = SharedString::from(
+                "Enable Online (Ctrl+Shift+W) first for direct web search (Ctrl+Shift+Enter)",
+            );
+            cx.notify();
+            return;
+        }
+        let raw = self.prompt_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let prefixed = if raw.starts_with("/web ") {
+            raw
+        } else {
+            format!("/web {raw}")
+        };
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(prefixed, window, cx);
+        });
+        self.send_prompt(window, cx);
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -3311,6 +3583,8 @@ impl JinraiApp {
                 });
             self.comfy_wf_select_dirty = true;
             self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.manual_skills = sess.manual_skills.clone();
             self.ctx_override = sess.ctx_override;
             self.temp_override = sess.temp_override;
             self.repeat_penalty = sess.repeat_penalty;
@@ -4255,7 +4529,18 @@ impl JinraiApp {
                     self.doc_col_open,
                     self.workspace_active_doc.as_deref(),
                 ));
-        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 3);
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
+        if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
+            &self.manual_skills,
+            self.online_enabled && !lock_online_off_for_turn,
+            self.diffusion_enabled,
+            self.workspace_dir.is_some(),
+        ) {
+            messages.push(ChatMessage {
+                role: "system".to_string(),
+                content: skill_msg,
+            });
+        }
         if let Some(root) = &self.workspace_dir {
             let active_content = self
                 .workspace_active_doc
@@ -4699,16 +4984,9 @@ impl JinraiApp {
                                 IconName::Moon
                             }))
                             .label(if self.dark_mode { "Light" } else { "Dark" })
+                            .tooltip("Toggle Dark / Light theme (Ctrl+,)")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.dark_mode = !this.dark_mode;
-                                let mode = if this.dark_mode {
-                                    ThemeMode::Dark
-                                } else {
-                                    ThemeMode::Light
-                                };
-                                Theme::change(mode, Some(window), cx);
-                                this.persist_config();
-                                cx.notify();
+                                this.toggle_theme_mode(window, cx);
                             })),
                     )
                     .child({
@@ -6711,6 +6989,258 @@ impl JinraiApp {
             )
     }
 
+    /// Clean floating Skills Manager Modal (Alt+K): auto-enabled bundled skills + checkable user skills.
+    fn render_skills_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let auto_skills = auto_feature_skills(
+            self.online_enabled,
+            self.diffusion_enabled,
+            self.workspace_dir.is_some(),
+        );
+
+        let mut auto_list = div().flex().flex_col().gap_1();
+        if auto_skills.is_empty() {
+            auto_list = auto_list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("None auto-active (enable Workspace, Diffusion, or Online toggles to auto-attach bundled skills)."),
+            );
+        } else {
+            for s in &auto_skills {
+                let feat = s.auto_feature.as_deref().unwrap_or("Auto");
+                auto_list = auto_list.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(theme.secondary)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(theme.foreground)
+                                .child(format!("{} (~{} tok)", s.name, s.est_tokens)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.primary)
+                                .child(format!("Auto • {feat}")),
+                        ),
+                );
+            }
+        }
+
+        let mut user_list = div().flex().flex_col().gap_1().max_h(px(240.));
+        if self.discovered_skills.is_empty() {
+            user_list = user_list.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Drop SKILL.md files into ~/.config/jinrai/skills/ or ~/.agents/skills/ to attach per session."),
+            );
+        } else {
+            for (idx, skill) in self.discovered_skills.iter().take(24).enumerate() {
+                let path_str = skill.path.to_string_lossy().to_string();
+                let is_on = self.manual_skills.iter().any(|p| p == &path_str);
+                let path_for_click = path_str.clone();
+                let btn = Button::new(SharedString::from(format!("skill-toggle-{idx}")))
+                    .xsmall()
+                    .w_full()
+                    .icon(Icon::new(if is_on {
+                        IconName::Check
+                    } else {
+                        IconName::Plus
+                    }))
+                    .label(format!("{} (~{} tok)", skill.name, skill.est_tokens))
+                    .tooltip(skill.description.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_manual_skill(path_for_click.clone(), cx);
+                    }));
+                user_list = user_list.child(if is_on { btn.primary() } else { btn.ghost() });
+            }
+        }
+
+        div()
+            .id("jinrai-skills-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.skills_modal_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-skills-panel")
+                    .w(px(540.))
+                    .max_w(px(620.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Sparkles)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(format!(
+                                                "Session Skills — {}",
+                                                self.active_session_name()
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Button::new("skills-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.skills_modal_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child("Auto-Enabled Bundled Skills"),
+                    )
+                    .child(auto_list)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child("User Skills (~/.config/jinrai/skills & ~/.agents/skills)"),
+                    )
+                    .child(user_list)
+                    .test_support(),
+            )
+    }
+
+    /// Clean floating Reference Modal for Keyboard Shortcuts (Ctrl+/) and Prompt Vim Help (? / :help).
+    /// Never overwrites the user's active Workspace file in Column 2.
+    fn render_help_modal(&self, kind: HelpModalKind, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (title, icon) = match kind {
+            HelpModalKind::Shortcuts => ("Keyboard Shortcuts (Ctrl+/)", IconName::Zap),
+            HelpModalKind::Vim => ("Prompt Vim Reference (? / :help)", IconName::Terminal),
+        };
+        div()
+            .id("jinrai-help-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.48))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.help_modal = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-help-panel")
+                    .w(px(720.))
+                    .h(px(580.))
+                    .p_4()
+                    .gap_2()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pb_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(icon).small().text_color(theme.primary))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(title),
+                                    ),
+                            )
+                            .child(
+                                Button::new("help-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.help_modal = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().min_h_0().w_full().child(
+                            TextView::new(&self.help_md_state)
+                                .selectable(true)
+                                .scrollable(true)
+                                .size_full(),
+                        ),
+                    )
+                    .test_support(),
+            )
+    }
+
     /// Pure, minimal Document Column (1:1 parity with ollama-gui):
     /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7099,6 +7629,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
                 this.send_prompt(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SendDirectSearch, window, cx| {
+                this.send_direct_search_from_prompt(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &StopGeneration, _, cx| {
                 this.stop_generation(cx);
             }))
@@ -7116,6 +7649,15 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
                 this.compact_session(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSkillsModal, _, cx| {
+                this.toggle_skills_modal(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThemeMode, window, cx| {
+                this.toggle_theme_mode(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusApiInput, window, cx| {
+                this.api_input.update(cx, |inp, cx| inp.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
                 this.model_select.update(cx, |sel, cx| sel.focus(window, cx));
@@ -7243,11 +7785,26 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &MoveSessionDown, _, cx| {
                 this.move_active_session(1, cx);
             }))
+            .on_action(cx.listener(|this, _: &PrevSession, window, cx| {
+                this.cycle_session(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextSession, window, cx| {
+                this.cycle_session(1, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &PreloadModel, _, cx| {
                 this.preload_model(cx);
             }))
             .on_action(cx.listener(|this, _: &RefreshModels, _, cx| {
                 this.refresh_models(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.adjust_font_size(Some(1.0), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.adjust_font_size(Some(-1.0), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.adjust_font_size(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.show_shortcuts_doc(window, cx);
@@ -7262,6 +7819,12 @@ impl Render for JinraiApp {
             })
             .when(self.comfy_modal_open, |el| {
                 el.child(self.render_comfy_modal(cx))
+            })
+            .when(self.skills_modal_open, |el| {
+                el.child(self.render_skills_modal(cx))
+            })
+            .when_some(self.help_modal, |el, kind| {
+                el.child(self.render_help_modal(kind, cx))
             })
             .when_some(self.active_resize, |el, (kind, _, _)| {
                 el.child(
@@ -7281,12 +7844,14 @@ impl Render for JinraiApp {
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", SendPrompt, None),
+        KeyBinding::new("ctrl-shift-enter", SendDirectSearch, None),
         KeyBinding::new("ctrl-.", StopGeneration, None),
         KeyBinding::new("ctrl-l", ClearPrompt, None),
         KeyBinding::new("alt-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
-        KeyBinding::new("alt-k", CompactSession, None),
+        KeyBinding::new("alt-k", ToggleSkillsModal, None),
         KeyBinding::new("ctrl-shift-a", CompactSession, None),
+        KeyBinding::new("alt-a", FocusApiInput, None),
         KeyBinding::new("alt-m", FocusModelSelect, None),
         KeyBinding::new("alt-c", CycleCtx, None),
         KeyBinding::new("alt-shift-c", ResetCtx, None),
@@ -7326,8 +7891,15 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameSession, None),
         KeyBinding::new("alt-up", MoveSessionUp, None),
         KeyBinding::new("alt-down", MoveSessionDown, None),
+        KeyBinding::new("ctrl-pageup", PrevSession, None),
+        KeyBinding::new("ctrl-pagedown", NextSession, None),
         KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("f5", RefreshModels, None),
+        KeyBinding::new("ctrl-,", ToggleThemeMode, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-/", ShowShortcuts, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
@@ -7349,18 +7921,20 @@ fn main() {
         .with_assets(AllAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            if config.ui.follow_omarchy_theme
-                && let Some(pal) = load_omarchy_palette()
-            {
-                apply_omarchy_palette(&pal, None, cx);
+            let want_dark = if config.ui.follow_omarchy_theme {
+                load_omarchy_palette()
+                    .map(|p| p.is_dark)
+                    .unwrap_or_else(|| !config.ui.theme_mode.eq_ignore_ascii_case("light"))
             } else {
-                let mode = if config.ui.theme_mode.eq_ignore_ascii_case("light") {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
-                Theme::change(mode, None, cx);
-            }
+                !config.ui.theme_mode.eq_ignore_ascii_case("light")
+            };
+            apply_jinrai_theme(
+                want_dark,
+                config.ui.follow_omarchy_theme,
+                config.ui.font_size,
+                None,
+                cx,
+            );
             bind_keys(cx);
 
             let bounds = WindowBounds::centered(None, size(px(1280.), px(820.)), cx);
@@ -8048,8 +8622,12 @@ mod tests {
 
             // ? Vim Help opens vim-help.md in the Document Column
             window.click("vim-help-btn", cx);
-            assert_eq!(app_entity.read(cx).doc_title.as_ref(), "vim-help.md");
-            assert!(app_entity.read(cx).doc_col_open);
+            assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+            assert!(window.find("jinrai-help-panel").visible());
+            app_entity.update(cx, |app, cx| {
+                app.close_overlays(window, cx);
+            });
+            assert!(app_entity.read(cx).help_modal.is_none());
 
             // Floating completions trigger (Ctrl+Space) works cleanly
             app_entity.update(cx, |app, cx| {
@@ -8328,6 +8906,100 @@ mod tests {
                 app.send_prompt(window, cx);
             });
             assert!(app_entity.read(cx).status_text.contains("prompt card"));
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_jinrai_theme(true, false, 14.0, None, cx);
+            // Verify dark mode primary button is a colored accent (not stark white!)
+            let theme = cx.theme();
+            assert!(theme.colors.button_primary.s > 0.25);
+            assert!(theme.colors.button_primary.l < 0.85);
+            // Verify muted_foreground is bright enough so 0.5-opacity Fish ghost text is legible
+            assert!(theme.colors.muted_foreground.l > 0.55);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p6_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        store
+            .create_session("Main", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .create_session("Second", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Floating Shortcuts modal (Ctrl+/) does not clobber Document column
+            window.click("brand-shortcuts", cx);
+            assert_eq!(
+                app_entity.read(cx).help_modal,
+                Some(HelpModalKind::Shortcuts)
+            );
+            assert!(window.find("jinrai-help-panel").visible());
+            window.click("help-modal-close", cx);
+            assert!(app_entity.read(cx).help_modal.is_none());
+
+            // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
+            app_entity.update(cx, |app, cx| {
+                app.toggle_skills_modal(cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-skills-panel").visible());
+            app_entity.update(cx, |app, cx| {
+                app.close_overlays(window, cx);
+            });
+            assert!(!app_entity.read(cx).skills_modal_open);
+
+            // 3. Session cycling (Ctrl+PageDown / Ctrl+PageUp) + Zoom + Theme toggle
+            let initial_name = app_entity.read(cx).active_session_name();
+            app_entity.update(cx, |app, cx| {
+                app.cycle_session(1, window, cx);
+            });
+            assert_ne!(app_entity.read(cx).active_session_name(), initial_name);
+
+            app_entity.update(cx, |app, cx| {
+                app.adjust_font_size(Some(2.0), window, cx);
+            });
+            assert_eq!(app_entity.read(cx).config.ui.font_size, 16.0);
+            app_entity.update(cx, |app, cx| {
+                app.adjust_font_size(None, window, cx);
+            });
+            assert_eq!(app_entity.read(cx).config.ui.font_size, 14.0);
+
+            window.click("toggle-theme", cx);
+            assert!(!app_entity.read(cx).dark_mode);
+            window.click("toggle-theme", cx);
+            assert!(app_entity.read(cx).dark_mode);
         })
         .unwrap();
 

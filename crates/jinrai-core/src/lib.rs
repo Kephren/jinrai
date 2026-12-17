@@ -3,6 +3,7 @@ pub mod config;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
+pub mod skills;
 pub mod spell;
 pub mod storage;
 pub mod thumbs;
@@ -22,7 +23,7 @@ pub use comfy::{
 };
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
-    WorkspaceConfig, load_omarchy_palette, parse_hex_rgb,
+    WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
@@ -40,6 +41,10 @@ pub use prompt_engine::{
     compute_ghost_suggestion, extract_session_vocab, filter_slash_commands,
     list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions,
+};
+pub use skills::{
+    SkillEntry, auto_feature_skills, build_effective_skill_system_message, bundled_skills_dir,
+    discover_skills_in_dirs, discover_user_skills, parse_skill_file,
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord};

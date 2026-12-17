@@ -20,6 +20,7 @@ pub struct SessionRecord {
     pub images: bool,
     pub comfy_enabled: bool,
     pub comfy_workflow: Option<String>,
+    pub manual_skills: Vec<String>,
     pub ctx_override: Option<u32>,
     pub temp_override: Option<f32>,
     pub repeat_penalty: Option<f32>,
@@ -151,6 +152,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN temp_override REAL",
             "ALTER TABLE sessions ADD COLUMN repeat_penalty REAL",
             "ALTER TABLE sessions ADD COLUMN comfy_workflow TEXT",
+            "ALTER TABLE sessions ADD COLUMN skills_json TEXT",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -160,12 +162,17 @@ impl JinraiStore {
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
-                    comfy_workflow, ctx_override, temp_override, repeat_penalty,
+                    comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc, updated_at
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
         let rows = stmt.query_map([], |row| {
+            let skills_raw: Option<String> = row.get(10)?;
+            let manual_skills: Vec<String> = skills_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
             Ok(SessionRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -177,14 +184,15 @@ impl JinraiStore {
                 images: row.get::<_, i64>(7)? != 0,
                 comfy_enabled: row.get::<_, i64>(8)? != 0,
                 comfy_workflow: row.get(9)?,
-                ctx_override: row.get::<_, Option<i64>>(10)?.map(|v| v as u32),
-                temp_override: row.get::<_, Option<f64>>(11)?.map(|v| v as f32),
-                repeat_penalty: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
-                workspace_dir: row.get(13)?,
-                workspace_mode: row.get(14)?,
-                workspace_pane_open: row.get::<_, i64>(15)? != 0,
-                workspace_active_doc: row.get(16)?,
-                updated_at: row.get(17)?,
+                manual_skills,
+                ctx_override: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
+                temp_override: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
+                repeat_penalty: row.get::<_, Option<f64>>(13)?.map(|v| v as f32),
+                workspace_dir: row.get(14)?,
+                workspace_mode: row.get(15)?,
+                workspace_pane_open: row.get::<_, i64>(16)? != 0,
+                workspace_active_doc: row.get(17)?,
+                updated_at: row.get(18)?,
             })
         })?;
         let mut out = Vec::new();
@@ -221,6 +229,7 @@ impl JinraiStore {
             images: true,
             comfy_enabled: false,
             comfy_workflow: None,
+            manual_skills: Vec::new(),
             ctx_override: None,
             temp_override: None,
             repeat_penalty: None,
@@ -323,6 +332,9 @@ impl JinraiStore {
         if src.comfy_workflow.is_some() {
             let _ = self.update_session_comfy_workflow(&dup.id, src.comfy_workflow.as_deref());
         }
+        if !src.manual_skills.is_empty() {
+            let _ = self.update_session_skills(&dup.id, &src.manual_skills);
+        }
         self.update_session_workspace(
             &dup.id,
             src.workspace_dir.as_deref(),
@@ -392,6 +404,15 @@ impl JinraiStore {
         self.conn.execute(
             "UPDATE sessions SET comfy_workflow = ?1, updated_at = ?2 WHERE id = ?3",
             params![clean, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_skills(&self, session_id: &str, skills: &[String]) -> Result<()> {
+        let json = serde_json::to_string(skills)?;
+        self.conn.execute(
+            "UPDATE sessions SET skills_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
