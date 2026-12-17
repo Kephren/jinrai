@@ -1847,7 +1847,7 @@ impl JinraiApp {
 
         app.refresh_workspace_files();
         if let Some(rel) = app.workspace_active_doc.clone() {
-            app.open_workspace_doc(&rel, Some(window), cx);
+            app.restore_workspace_doc(&rel, Some(window), cx);
         }
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
@@ -3015,6 +3015,26 @@ impl JinraiApp {
             }
         }
         cx.notify();
+    }
+
+    /// Preloads a session's saved active workspace document without forcing the Document panel open
+    /// (respecting the session's persisted `doc_col_open` / `workspace_pane_open` visibility).
+    fn restore_workspace_doc(
+        &mut self,
+        rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
+            self.workspace_active_doc = Some(norm_rel.clone());
+            self.ws_doc_select_dirty = true;
+            self.doc_title = SharedString::from(norm_rel);
+            self.doc_content = SharedString::from(content);
+            self.sync_doc_views(window, cx);
+        }
     }
 
     fn open_workspace_doc(
@@ -4403,7 +4423,7 @@ impl JinraiApp {
             self.editing_ws_file = None;
             self.refresh_workspace_files();
             if let Some(rel) = self.workspace_active_doc.clone() {
-                self.open_workspace_doc(&rel, Some(window), cx);
+                self.restore_workspace_doc(&rel, Some(window), cx);
             }
             self.editing_turn = None;
             self.thinking_overrides.clear();
@@ -11494,13 +11514,19 @@ mod tests {
                 assert!((app.prompt_height - cfg.ui.prompt_height).abs() < 1.0);
             }
 
-            // Give Beta its own distinct layout
+            // Give Beta its own distinct layout AND a saved workspace doc while Document panel stays HIDDEN!
+            let beta_ws = tmp_dir.join("beta_ws");
+            std::fs::create_dir_all(&beta_ws).unwrap();
+            std::fs::write(beta_ws.join("notes.md"), "# Beta Notes\nHidden by default.").unwrap();
             app_entity.update(cx, |app, cx| {
+                app.workspace_dir = Some(beta_ws.clone());
+                app.workspace_active_doc = Some("notes.md".into());
                 app.sidebar_open = true;
                 app.sidebar_width = 320.0;
                 app.doc_col_open = false;
                 app.doc_width = 390.0;
                 app.prompt_height = 160.0;
+                app.persist_active_workspace();
                 app.persist_session_layout();
                 cx.notify();
             });
@@ -11546,7 +11572,7 @@ mod tests {
                 assert!((app.doc_width - 580.0).abs() < 0.5);
                 assert!((app.prompt_height - 310.0).abs() < 0.5);
             }
-            // Switch to Beta -> Beta's persisted layout loads intact!
+            // Switch to Beta -> Beta's persisted layout loads intact AND doc panel stays HIDDEN even with saved workspace doc!
             app2.update(cx, |app, cx| {
                 app.select_session(s2.id.clone(), window, cx);
             });
@@ -11556,6 +11582,7 @@ mod tests {
                 assert!(app.sidebar_open);
                 assert!((app.sidebar_width - 320.0).abs() < 0.5);
                 assert!(!app.doc_col_open);
+                assert_eq!(app.doc_title.as_ref(), "notes.md");
                 assert!((app.doc_width - 390.0).abs() < 0.5);
                 assert!((app.prompt_height - 160.0).abs() < 0.5);
             }
