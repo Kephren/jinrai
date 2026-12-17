@@ -12,10 +12,11 @@ use gpui_kit::{
     assets::{AllAssets, IconName},
     base::{Disableable as _, InteractiveElementExt as _, StyledExt as _},
     component::{
-        ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
+        ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{Input, InputEvent, InputState, Textarea, TextareaState},
         resizable::resize_handle,
+        select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
         text::{TextView, TextViewState},
     },
@@ -42,6 +43,7 @@ gpui_kit::actions!(
         CopyLastReply,
         DeleteLastEntry,
         CompactSession,
+        FocusModelSelect,
         CycleCtx,
         ResetCtx,
         CycleTemp,
@@ -72,9 +74,96 @@ gpui_kit::actions!(
     ]
 );
 
-const CTX_PRESETS: &[Option<u32>] = &[None, Some(4096), Some(8192), Some(16384), Some(32768), Some(65536)];
-const TEMP_PRESETS: &[Option<f32>] = &[None, Some(0.2), Some(0.5), Some(0.7), Some(1.0)];
-const REP_PRESETS: &[Option<f32>] = &[None, Some(1.05), Some(1.15), Some(1.25)];
+const AUTO_SYMBOL: &str = "✦";
+const CTX_PRESETS: &[Option<u32>] = &[
+    None,
+    Some(2048),
+    Some(4096),
+    Some(8192),
+    Some(16384),
+    Some(32768),
+    Some(65536),
+    Some(131072),
+];
+const TEMP_PRESETS: &[Option<f32>] = &[
+    None,
+    Some(0.0),
+    Some(0.2),
+    Some(0.5),
+    Some(0.7),
+    Some(0.8),
+    Some(1.0),
+    Some(1.2),
+    Some(1.5),
+];
+const REP_PRESETS: &[Option<f32>] = &[
+    None,
+    Some(1.0),
+    Some(1.05),
+    Some(1.1),
+    Some(1.12),
+    Some(1.15),
+    Some(1.18),
+    Some(1.2),
+    Some(1.25),
+];
+
+fn ctx_to_label(val: Option<u32>) -> SharedString {
+    match val {
+        None => SharedString::from(AUTO_SYMBOL),
+        Some(c) => SharedString::from(c.to_string()),
+    }
+}
+
+fn parse_ctx_label(s: &str) -> Option<u32> {
+    let t = s.trim();
+    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        t.parse::<u32>().ok().filter(|&n| n >= 256)
+    }
+}
+
+fn temp_to_label(val: Option<f32>) -> SharedString {
+    match val {
+        None => SharedString::from(AUTO_SYMBOL),
+        Some(t) => SharedString::from(format!("{t:.1}")),
+    }
+}
+
+fn parse_temp_label(s: &str) -> Option<f32> {
+    let t = s.trim();
+    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        t.parse::<f32>().ok().map(|v| v.clamp(0.0, 2.0))
+    }
+}
+
+fn rep_to_label(val: Option<f32>) -> SharedString {
+    match val {
+        None => SharedString::from(AUTO_SYMBOL),
+        Some(r) => {
+            // Trim trailing zero so 1.0 -> "1.0", 1.1 -> "1.1", 1.15 -> "1.15"
+            let s = format!("{r:.2}");
+            let trimmed = s.trim_end_matches('0');
+            if trimmed.ends_with('.') {
+                SharedString::from(format!("{trimmed}0"))
+            } else {
+                SharedString::from(trimmed.to_string())
+            }
+        }
+    }
+}
+
+fn parse_rep_label(s: &str) -> Option<f32> {
+    let t = s.trim();
+    if t.is_empty() || t == AUTO_SYMBOL || t.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        t.parse::<f32>().ok().map(|v| v.clamp(0.5, 2.0))
+    }
+}
 
 const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
 
@@ -90,7 +179,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+L` | Clear prompt (press again to undo / restore) |
 | `Alt+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy latest assistant reply |
-| `Alt+K` / `/compact` | Compact older turns into a summary |
+| `Alt+K` / `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
+| `Alt+M` | Focus Model dropdown |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
 | `Esc` | Close Find bar, Global Search, Rename, or Cancel Entry Edit |
@@ -391,9 +481,20 @@ pub struct JinraiApp {
     ctx_override: Option<u32>,
     temp_override: Option<f32>,
     repeat_penalty: Option<f32>,
+    gpu_pct: Option<u8>,
     gpu_badge: SharedString,
+    gpu_tooltip: SharedString,
+    running_model_ctx: Option<u32>,
     last_tok_per_sec: Option<f64>,
     last_prompt_tokens: Option<u64>,
+
+    // Native Model Bar dropdown states (synced lazily on render when dirty)
+    model_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    ctx_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    temp_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    rep_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    model_select_dirty: bool,
+    param_selects_dirty: bool,
 
     // In-place last-entry edit (Alt+E), undoable Ctrl+L prompt clear, per-turn collapsible thinking
     editing_turn: Option<(String, i64)>,
@@ -502,6 +603,72 @@ impl JinraiApp {
                 .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
                 .soft_wrap(true)
         });
+        let initial_models: Vec<SharedString> = if active.model.is_empty() {
+            Vec::new()
+        } else {
+            vec![SharedString::from(active.model.clone())]
+        };
+        let initial_model_idx = if initial_models.is_empty() {
+            None
+        } else {
+            Some(IndexPath::default())
+        };
+        let model_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(initial_models),
+                initial_model_idx,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let ctx_items: Vec<SharedString> = CTX_PRESETS.iter().map(|&v| ctx_to_label(v)).collect();
+        let ctx_idx = CTX_PRESETS
+            .iter()
+            .position(|&p| p == active.ctx_override)
+            .unwrap_or(0);
+        let ctx_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(ctx_items),
+                Some(IndexPath::new(ctx_idx)),
+                window,
+                cx,
+            )
+        });
+        let temp_items: Vec<SharedString> = TEMP_PRESETS.iter().map(|&v| temp_to_label(v)).collect();
+        let temp_idx = TEMP_PRESETS
+            .iter()
+            .position(|&p| match (p, active.temp_override) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        let temp_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(temp_items),
+                Some(IndexPath::new(temp_idx)),
+                window,
+                cx,
+            )
+        });
+        let rep_items: Vec<SharedString> = REP_PRESETS.iter().map(|&v| rep_to_label(v)).collect();
+        let rep_idx = REP_PRESETS
+            .iter()
+            .position(|&p| match (p, active.repeat_penalty) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        let rep_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(rep_items),
+                Some(IndexPath::new(rep_idx)),
+                window,
+                cx,
+            )
+        });
         let results_md_images = cx.new(|cx| TextViewState::markdown("", cx));
         let results_md_links = cx.new(|cx| TextViewState::markdown("", cx));
         let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
@@ -543,6 +710,66 @@ impl JinraiApp {
                 }
             },
         ));
+        subs.push(cx.subscribe(
+            &model_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let chosen_s = chosen.to_string();
+                    if !chosen_s.is_empty() && chosen_s != this.selected_model {
+                        this.selected_model = chosen_s;
+                        let _ = this
+                            .store
+                            .update_session_model(&this.active_session_id, &this.selected_model);
+                        this.status_text =
+                            SharedString::from(format!("Model: {}", this.selected_model));
+                        this.refresh_gpu_telemetry(cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &ctx_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.ctx_override = parse_ctx_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.ctx_override {
+                        Some(c) => format!("Context size: {c} — saved"),
+                        None => "Context size: Auto (✦) — saved".to_string(),
+                    });
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &temp_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.temp_override = parse_temp_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.temp_override {
+                        Some(t) => format!("Temperature: {t:.1} — saved"),
+                        None => "Temperature: Auto (✦) — saved".to_string(),
+                    });
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &rep_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.repeat_penalty = parse_rep_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.repeat_penalty {
+                        Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
+                        None => "Repeat penalty: Auto (✦) — saved".to_string(),
+                    });
+                    cx.notify();
+                }
+            },
+        ));
 
         let dark_mode = !config.ui.theme_mode.eq_ignore_ascii_case("light");
         let sidebar_open = config.ui.sidebar_open;
@@ -575,9 +802,18 @@ impl JinraiApp {
             ctx_override: active.ctx_override,
             temp_override: active.temp_override,
             repeat_penalty: active.repeat_penalty,
+            gpu_pct: None,
             gpu_badge: SharedString::from("GPU --"),
+            gpu_tooltip: SharedString::from("No model loaded in Ollama — click to refresh (/api/ps)"),
+            running_model_ctx: None,
             last_tok_per_sec: None,
             last_prompt_tokens: None,
+            model_select,
+            ctx_select,
+            temp_select,
+            rep_select,
+            model_select_dirty: false,
+            param_selects_dirty: false,
             editing_turn: None,
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
@@ -794,12 +1030,48 @@ impl JinraiApp {
         }
     }
 
+    fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_select_dirty {
+            let mut names: Vec<SharedString> = self
+                .models
+                .iter()
+                .map(|m| SharedString::from(m.name.clone()))
+                .collect();
+            if !self.selected_model.is_empty()
+                && !names.iter().any(|n| n.as_ref() == self.selected_model)
+            {
+                names.insert(0, SharedString::from(self.selected_model.clone()));
+            }
+            let selected = SharedString::from(self.selected_model.clone());
+            self.model_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(names), window, cx);
+                if !selected.is_empty() {
+                    sel.set_selected_value(&selected, window, cx);
+                }
+            });
+            self.model_select_dirty = false;
+        }
+        if self.param_selects_dirty {
+            let ctx_lbl = ctx_to_label(self.ctx_override);
+            let temp_lbl = temp_to_label(self.temp_override);
+            let rep_lbl = rep_to_label(self.repeat_penalty);
+            self.ctx_select
+                .update(cx, |sel, cx| sel.set_selected_value(&ctx_lbl, window, cx));
+            self.temp_select
+                .update(cx, |sel, cx| sel.set_selected_value(&temp_lbl, window, cx));
+            self.rep_select
+                .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
+            self.param_selects_dirty = false;
+        }
+    }
+
     fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
         let cur = CTX_PRESETS
             .iter()
             .position(|&p| p == self.ctx_override)
             .unwrap_or(0);
         self.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from(match self.ctx_override {
             Some(c) => format!("Context size: {c} — saved"),
@@ -810,6 +1082,7 @@ impl JinraiApp {
 
     fn reset_ctx(&mut self, cx: &mut Context<Self>) {
         self.ctx_override = None;
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Context size reset to Auto (✦)");
         cx.notify();
@@ -825,6 +1098,7 @@ impl JinraiApp {
             })
             .unwrap_or(0);
         self.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from(match self.temp_override {
             Some(t) => format!("Temperature: {t:.1} — saved"),
@@ -835,6 +1109,7 @@ impl JinraiApp {
 
     fn reset_temp(&mut self, cx: &mut Context<Self>) {
         self.temp_override = None;
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Temperature reset to Auto (✦)");
         cx.notify();
@@ -850,9 +1125,10 @@ impl JinraiApp {
             })
             .unwrap_or(0);
         self.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from(match self.repeat_penalty {
-            Some(r) => format!("Repeat penalty: {r:.2} — saved"),
+            Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
             None => "Repeat penalty: Auto (✦) — saved".to_string(),
         });
         cx.notify();
@@ -860,6 +1136,7 @@ impl JinraiApp {
 
     fn reset_repeat(&mut self, cx: &mut Context<Self>) {
         self.repeat_penalty = None;
+        self.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Repeat penalty reset to Auto (✦)");
         cx.notify();
@@ -878,14 +1155,32 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(Ok(running)) if !running.is_empty() => {
-                        let m = &running[0];
+                        let m = running
+                            .iter()
+                            .find(|m| m.name == app.selected_model)
+                            .unwrap_or(&running[0]);
                         let pct = m.gpu_pct();
                         let vram_gb = (m.size_vram_bytes as f64) / 1_073_741_824.0;
-                        app.gpu_badge =
-                            SharedString::from(format!("GPU {pct}% ({vram_gb:.1}G)"));
+                        let total_gb = (m.size_bytes as f64) / 1_073_741_824.0;
+                        app.gpu_pct = Some(pct);
+                        app.running_model_ctx = m.context_length;
+                        app.gpu_badge = SharedString::from(format!("GPU {pct}%"));
+                        let ctx_part = m
+                            .context_length
+                            .map(|c| format!(" • ctx {c}"))
+                            .unwrap_or_default();
+                        app.gpu_tooltip = SharedString::from(format!(
+                            "{} • {vram_gb:.1}G / {total_gb:.1}G VRAM ({pct}% GPU){ctx_part} — click to refresh",
+                            m.name
+                        ));
                     }
                     _ => {
+                        app.gpu_pct = None;
+                        app.running_model_ctx = None;
                         app.gpu_badge = SharedString::from("GPU --");
+                        app.gpu_tooltip = SharedString::from(
+                            "No model loaded in Ollama — click to refresh (/api/ps)",
+                        );
                     }
                 }
                 cx.notify();
@@ -1450,6 +1745,7 @@ impl JinraiApp {
                                 .update_session_model(&app.active_session_id, &app.selected_model);
                         }
                         app.models = models;
+                        app.model_select_dirty = true;
                         app.refresh_gpu_telemetry(cx);
                         app.status_text = SharedString::from(format!(
                             "Ollama ready • {count} {}",
@@ -1469,25 +1765,6 @@ impl JinraiApp {
         .detach();
     }
 
-    fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        if self.models.is_empty() {
-            self.refresh_models(cx);
-            return;
-        }
-        let cur_idx = self
-            .models
-            .iter()
-            .position(|m| m.name == self.selected_model)
-            .unwrap_or(0);
-        let next_idx = (cur_idx + 1) % self.models.len();
-        self.selected_model = self.models[next_idx].name.clone();
-        let _ = self
-            .store
-            .update_session_model(&self.active_session_id, &self.selected_model);
-        self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
-        cx.notify();
-    }
-
     fn select_session(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || session_id == self.active_session_id {
             return;
@@ -1499,6 +1776,8 @@ impl JinraiApp {
             if !sess.model.is_empty() {
                 self.selected_model = sess.model;
             }
+            self.model_select_dirty = true;
+            self.param_selects_dirty = true;
             if !sess.api_base.is_empty() && sess.api_base != self.api_base {
                 self.api_base = sess.api_base.clone();
                 self.api_input.update(cx, |inp, cx| {
@@ -1560,6 +1839,7 @@ impl JinraiApp {
             self.ctx_override = rec.ctx_override;
             self.temp_override = rec.temp_override;
             self.repeat_penalty = rec.repeat_penalty;
+            self.param_selects_dirty = true;
             self.doc_col_open = rec.workspace_pane_open;
             self.editing_turn = None;
             self.thinking_overrides.clear();
@@ -1584,6 +1864,7 @@ impl JinraiApp {
                 self.ctx_override = dup.ctx_override;
                 self.temp_override = dup.temp_override;
                 self.repeat_penalty = dup.repeat_penalty;
+                self.param_selects_dirty = true;
                 self.editing_turn = None;
                 self.last_tok_per_sec = None;
                 self.last_prompt_tokens = None;
@@ -1623,6 +1904,8 @@ impl JinraiApp {
         self.ctx_override = next.ctx_override;
         self.temp_override = next.temp_override;
         self.repeat_penalty = next.repeat_penalty;
+        self.model_select_dirty = true;
+        self.param_selects_dirty = true;
         self.doc_col_open = next.workspace_pane_open;
         self.editing_turn = None;
         self.last_tok_per_sec = None;
@@ -2108,14 +2391,11 @@ impl JinraiApp {
             )
     }
 
-    /// Model bar inside the right workspace area
+    /// Model bar matching ollama-gui 1:1:
+    /// Left: icon-only microchip Preload (Alt+P) + expanding Model dropdown (Alt+M)
+    /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
     fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let model_label = if self.selected_model.is_empty() {
-            "Select Model (click to refresh)".to_string()
-        } else {
-            self.selected_model.clone()
-        };
         let refresh_tip = if self.models.is_empty() {
             "Refresh models & GPU VRAM (F5)".to_string()
         } else {
@@ -2130,70 +2410,44 @@ impl JinraiApp {
             )
         };
 
-        let ctx_label = match self.ctx_override {
-            Some(c) if c >= 1024 && c % 1024 == 0 => format!("Ctx: {}k", c / 1024),
-            Some(c) => format!("Ctx: {c}"),
-            None => "Ctx: Auto".to_string(),
-        };
-        let ctx_btn = Button::new("cycle-ctx")
+        let ctx_auto_btn = Button::new("ctx-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Database))
-            .label(ctx_label)
-            .tooltip("Cycle Context size (Alt+C) • Reset to Auto (Alt+Shift+C)")
+            .tooltip("Context size / num_ctx (Alt+C) — click or Alt+Shift+C to reset to Auto (✦)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.cycle_ctx(cx);
+                this.reset_ctx(cx);
             }));
-        let ctx_btn = if self.ctx_override.is_some() {
-            ctx_btn.primary()
+        let ctx_auto_btn = if self.ctx_override.is_some() {
+            ctx_auto_btn.primary()
         } else {
-            ctx_btn.outline()
+            ctx_auto_btn.outline()
         };
 
-        let temp_label = match self.temp_override {
-            Some(t) => format!("Temp: {t:.1}"),
-            None => "Temp: Auto".to_string(),
-        };
-        let temp_btn = Button::new("cycle-temp")
+        let temp_auto_btn = Button::new("temp-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Thermometer))
-            .label(temp_label)
-            .tooltip("Cycle Temperature (Alt+T) • Reset to Auto (Alt+Shift+T)")
+            .tooltip("Temperature (Alt+T) — click or Alt+Shift+T to reset to Auto (✦)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.cycle_temp(cx);
+                this.reset_temp(cx);
             }));
-        let temp_btn = if self.temp_override.is_some() {
-            temp_btn.primary()
+        let temp_auto_btn = if self.temp_override.is_some() {
+            temp_auto_btn.primary()
         } else {
-            temp_btn.outline()
+            temp_auto_btn.outline()
         };
 
-        let rep_label = match self.repeat_penalty {
-            Some(r) => format!("Rep: {r:.2}"),
-            None => "Rep: Auto".to_string(),
-        };
-        let rep_btn = Button::new("cycle-rep")
+        let rep_auto_btn = Button::new("rep-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Repeat))
-            .label(rep_label)
-            .tooltip("Cycle Repeat penalty (Alt+R) • Reset to Auto (Alt+Shift+R)")
+            .tooltip("Repeat penalty (Alt+R) — click or Alt+Shift+R to reset to Auto (✦)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.cycle_repeat(cx);
+                this.reset_repeat(cx);
             }));
-        let rep_btn = if self.repeat_penalty.is_some() {
-            rep_btn.primary()
+        let rep_auto_btn = if self.repeat_penalty.is_some() {
+            rep_auto_btn.primary()
         } else {
-            rep_btn.outline()
+            rep_auto_btn.outline()
         };
-
-        let gpu_btn = Button::new("gpu-telemetry-btn")
-            .ghost()
-            .xsmall()
-            .icon(Icon::new(IconName::Gauge))
-            .label(self.gpu_badge.clone())
-            .tooltip("Live Ollama GPU VRAM (/api/ps) — click to refresh")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.refresh_gpu_telemetry(cx);
-            }));
 
         div()
             .w_full()
@@ -2202,12 +2456,14 @@ impl JinraiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_3()
             .bg(theme.background)
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -2215,27 +2471,79 @@ impl JinraiApp {
                         Button::new("preload-model")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(IconName::Zap))
-                            .label("Preload")
-                            .tooltip("Preload selected model into VRAM (Alt+P)")
+                            .icon(Icon::new(IconName::Microchip))
+                            .tooltip("Preload selected model into VRAM (Alt+P — uses current Ctx)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.preload_model(cx);
                             })),
                     )
                     .child(
-                        Button::new("model-cycle")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Cpu))
-                            .label(model_label)
-                            .tooltip("Cycle available local Ollama models")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_model(cx);
-                            })),
+                        div().flex_1().min_w(px(140.)).max_w(px(360.)).child(
+                            Select::new(&self.model_select)
+                                .id("model-select")
+                                .xsmall()
+                                .placeholder("Select Ollama model…")
+                                .accessibility_label("Select Ollama model")
+                                .menu_width(px(300.)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(ctx_auto_btn)
+                            .child(
+                                div().w(px(86.)).child(
+                                    Select::new(&self.ctx_select)
+                                        .id("ctx-select")
+                                        .xsmall()
+                                        .accessibility_label("Context size")
+                                        .menu_width(px(104.)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(temp_auto_btn)
+                            .child(
+                                div().w(px(66.)).child(
+                                    Select::new(&self.temp_select)
+                                        .id("temp-select")
+                                        .xsmall()
+                                        .accessibility_label("Temperature")
+                                        .menu_width(px(84.)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(rep_auto_btn)
+                            .child(
+                                div().w(px(68.)).child(
+                                    Select::new(&self.rep_select)
+                                        .id("rep-select")
+                                        .xsmall()
+                                        .accessibility_label("Repeat penalty")
+                                        .menu_width(px(84.)),
+                                ),
+                            ),
                     )
                     .child(
                         Button::new("refresh-models")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
                             .tooltip(refresh_tip)
@@ -2244,25 +2552,20 @@ impl JinraiApp {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .child(ctx_btn)
-                    .child(temp_btn)
-                    .child(rep_btn)
-                    .child(gpu_btn),
-            )
     }
 
     /// Shared Response header bar spanning above Results + Document column:
-    /// Fixed-label Switch toggles (Markdown, Brief, Images) + token/speed meter +
-    /// Edit/Copy/Delete entry actions + Find (Ctrl+F), Global (Ctrl+Shift+F), Doc (Alt+D)
+    /// Left: Fixed-label Switch toggles (Markdown, Brief, Images)
+    /// Right: Entry/Search/Doc/Compact icons + Context Usage progress bar + GPU % + tok/s
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
+        let muted = cx.theme().muted;
         let muted_fg = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let warning = cx.theme().warning;
+        let danger = cx.theme().danger;
+        let success = cx.theme().success;
         let md_on = self.markdown_formatted;
         let has_user_turn = self.turns.iter().any(|t| t.role == "user");
         let has_asst_turn = self
@@ -2307,7 +2610,7 @@ impl JinraiApp {
         let find_btn = Button::new("toggle-find")
             .xsmall()
             .icon(Icon::new(IconName::Search))
-            .tooltip("Find in Results (Ctrl+F)")
+            .tooltip("Find in Results (Ctrl+F • Global Search: Ctrl+Shift+F)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_find_bar(cx);
             }));
@@ -2320,7 +2623,6 @@ impl JinraiApp {
         let global_btn = Button::new("toggle-global-search")
             .xsmall()
             .icon(Icon::new(IconName::Globe))
-            .label("All")
             .tooltip("Search across all sessions (Ctrl+Shift+F)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_global_search(cx);
@@ -2334,7 +2636,6 @@ impl JinraiApp {
         let doc_btn = Button::new("toggle-doc")
             .xsmall()
             .icon(Icon::new(IconName::FileText))
-            .label("Doc")
             .tooltip("Toggle Document column (Alt+D)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_doc_column(cx);
@@ -2348,52 +2649,74 @@ impl JinraiApp {
         let est_tokens = self
             .last_prompt_tokens
             .unwrap_or_else(|| (self.cached_transcript_raw.len() / 4) as u64);
-        let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as u64;
-        let ctx_near_full = self
-            .ctx_override
-            .map(|c| est_tokens * 100 >= (c as u64) * threshold_pct)
-            .unwrap_or(false);
+        let effective_ctx = self.ctx_override.or(self.running_model_ctx);
+        let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as f32;
+        let fill_ratio = effective_ctx
+            .map(|c| ((est_tokens as f32) / (c.max(1) as f32)).clamp(0.0, 1.0))
+            .unwrap_or_else(|| ((est_tokens as f32) / 32768.0).clamp(0.0, 1.0));
+        let fill_pct = fill_ratio * 100.0;
+        let ctx_near_full = effective_ctx.is_some() && fill_pct >= threshold_pct;
+        let bar_color = if fill_pct >= threshold_pct {
+            danger
+        } else if fill_pct >= 65.0 {
+            warning
+        } else {
+            primary
+        };
+        let bar_w_px = 76.0_f32;
+        let fill_w_px = (bar_w_px * fill_ratio).round().clamp(
+            if est_tokens > 0 { 2.0 } else { 0.0 },
+            bar_w_px,
+        );
+
         let tok_str = if est_tokens >= 1000 {
             format!("~{:.1}k", (est_tokens as f64) / 1000.0)
         } else {
             format!("~{est_tokens}")
         };
-        let ctx_part = match self.ctx_override {
-            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k tok", c / 1024),
-            Some(c) => format!("{tok_str}/{c} tok"),
-            None => format!("{tok_str} tok"),
+        let ctx_label = match effective_ctx {
+            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k", c / 1024),
+            Some(c) => format!("{tok_str}/{c}"),
+            None => tok_str,
         };
-        let mut meta_label = format!(
-            "{} {} • {ctx_part}",
-            self.turns.len(),
-            if self.turns.len() == 1 {
-                "entry"
-            } else {
-                "entries"
-            }
-        );
-        if let Some(tps) = self.last_tok_per_sec {
-            meta_label.push_str(&format!(" • {tps:.1} tok/s"));
-        }
 
         let compact_btn = Button::new("compact-session-btn")
             .xsmall()
-            .icon(Icon::new(IconName::Shrink))
+            .icon(Icon::new(IconName::Archive))
             .disabled(self.busy || self.turns.len() < 6)
-            .tooltip("Compact older turns into a summary (Alt+K or /compact)")
+            .tooltip("Compact context now (Ctrl+Shift+A / Alt+K / /compact)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
             }));
         let compact_btn = if ctx_near_full && self.turns.len() >= 6 {
             compact_btn.primary()
         } else {
-            compact_btn.ghost()
+            compact_btn.outline()
         };
-        let meter_color = if ctx_near_full {
-            cx.theme().warning
-        } else {
-            muted_fg
+
+        let gpu_color = match self.gpu_pct {
+            Some(100) => success,
+            Some(p) if p > 0 => warning,
+            _ => muted_fg,
         };
+        let gpu_pill = div()
+            .id("gpu-telemetry-btn")
+            .test_support()
+            .cursor_pointer()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .text_xs()
+            .font_semibold()
+            .text_color(gpu_color)
+            .tooltip({
+                let tip = self.gpu_tooltip.clone();
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_gpu_telemetry(cx);
+            }))
+            .child(self.gpu_badge.clone());
 
         div()
             .w_full()
@@ -2446,23 +2769,46 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
+                    .child(edit_btn)
+                    .child(copy_btn)
+                    .child(del_btn)
+                    .child(doc_btn)
+                    .child(find_btn)
+                    .child(global_btn)
+                    .child(compact_btn)
                     .child(
                         div()
                             .id("jinrai-ctx-meter")
                             .test_support()
-                            .aria_label(meta_label.clone())
-                            .mr_1()
+                            .aria_label(ctx_label.clone())
+                            .ml_1()
                             .text_xs()
-                            .text_color(meter_color)
-                            .child(meta_label),
+                            .text_color(if ctx_near_full { danger } else { muted_fg })
+                            .child(ctx_label),
                     )
-                    .child(compact_btn)
-                    .child(edit_btn)
-                    .child(copy_btn)
-                    .child(del_btn)
-                    .child(find_btn)
-                    .child(global_btn)
-                    .child(doc_btn),
+                    .child(
+                        div()
+                            .id("jinrai-ctx-bar")
+                            .test_support()
+                            .w(px(bar_w_px))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(muted)
+                            .border_1()
+                            .border_color(border)
+                            .overflow_hidden()
+                            .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
+                    )
+                    .child(gpu_pill)
+                    .when_some(self.last_tok_per_sec, |el, tps| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(primary)
+                                .child(format!("{tps:.1} tok/s")),
+                        )
+                    }),
             )
     }
 
@@ -3204,7 +3550,8 @@ impl JinraiApp {
 }
 
 impl Render for JinraiApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_model_bar_selects(window, cx);
         let bg = cx.theme().background;
         let sidebar_w = self.sidebar_width;
         let doc_w = self.doc_width;
@@ -3333,6 +3680,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CompactSession, _, cx| {
                 this.compact_session(cx);
             }))
+            .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
+                this.model_select.update(cx, |sel, cx| sel.focus(window, cx));
+            }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
                 this.cycle_ctx(cx);
             }))
@@ -3427,6 +3777,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
         KeyBinding::new("alt-k", CompactSession, None),
+        KeyBinding::new("ctrl-shift-a", CompactSession, None),
+        KeyBinding::new("alt-m", FocusModelSelect, None),
         KeyBinding::new("alt-c", CycleCtx, None),
         KeyBinding::new("alt-shift-c", ResetCtx, None),
         KeyBinding::new("alt-t", CycleTemp, None),
@@ -3724,13 +4076,27 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Cycle Ctx / Temp / Rep and verify SQLite persistence + Reset
-            window.click("cycle-ctx", cx);
-            window.click("cycle-temp", cx);
-            window.click("cycle-rep", cx);
-            assert_eq!(app_entity.read(cx).ctx_override, Some(4096));
-            assert_eq!(app_entity.read(cx).temp_override, Some(0.2));
-            assert_eq!(app_entity.read(cx).repeat_penalty, Some(1.05));
+            // 1. Model Bar dropdowns, cycling, SQLite persistence, symbol reset-to-Auto, and Context Bar
+            assert!(window.find("jinrai-ctx-bar").visible());
+            assert!(window.find("gpu-telemetry-btn").visible());
+            app_entity.update(cx, |app, cx| {
+                app.cycle_ctx(cx);
+                app.cycle_temp(cx);
+                app.cycle_repeat(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).ctx_override, Some(2048));
+            assert_eq!(app_entity.read(cx).temp_override, Some(0.0));
+            assert_eq!(app_entity.read(cx).repeat_penalty, Some(1.0));
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ctx_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("2048")
+            );
 
             let saved_sess = app_entity
                 .read(cx)
@@ -3740,18 +4106,27 @@ mod tests {
                 .into_iter()
                 .find(|s| s.id == sess.id)
                 .unwrap();
-            assert_eq!(saved_sess.ctx_override, Some(4096));
-            assert_eq!(saved_sess.temp_override, Some(0.2));
-            assert_eq!(saved_sess.repeat_penalty, Some(1.05));
+            assert_eq!(saved_sess.ctx_override, Some(2048));
+            assert_eq!(saved_sess.temp_override, Some(0.0));
+            assert_eq!(saved_sess.repeat_penalty, Some(1.0));
 
-            app_entity.update(cx, |app, cx| {
-                app.reset_ctx(cx);
-                app.reset_temp(cx);
-                app.reset_repeat(cx);
-            });
+            // Clicking the symbol buttons resets each dropdown to Auto (✦)
+            window.click("ctx-auto-btn", cx);
+            window.click("temp-auto-btn", cx);
+            window.click("rep-auto-btn", cx);
+            window.render_frame(cx);
             assert_eq!(app_entity.read(cx).ctx_override, None);
             assert_eq!(app_entity.read(cx).temp_override, None);
             assert_eq!(app_entity.read(cx).repeat_penalty, None);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ctx_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some(AUTO_SYMBOL)
+            );
 
             // 2. Ctrl+L undoable prompt clear
             app_entity.update(cx, |app, cx| {
