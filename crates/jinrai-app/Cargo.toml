@@ -24,6 +24,7 @@ gpui-kit = { version = "1.0.0", features = [
     "tree-sitter-yaml",
 ] }
 jinrai-core = { path = "../jinrai-core" }
+regex.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

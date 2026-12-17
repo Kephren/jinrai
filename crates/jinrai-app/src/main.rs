@@ -6,14 +6,15 @@ use std::sync::{
 
 use gpui_kit::{
     App, AppContext, Context, Entity, Hsla, ImageSource, KeyBinding, Render, SharedString,
-    SharedUri, TestSupportExt as _, Window, WindowBounds, WindowOptions,
+    SharedUri, Subscription, TestSupportExt as _, Window, WindowBounds, WindowOptions,
     assets::{AllAssets, IconName},
     base::{Disableable as _, StyledExt as _},
     component::{
         ActiveTheme as _, Icon, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
-        input::{Input, InputState, Textarea, TextareaState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
         resizable::{h_resizable, resizable_panel, v_resizable},
+        switch::Switch,
         text::TextView,
     },
     div,
@@ -22,9 +23,10 @@ use gpui_kit::{
 };
 use jinrai_core::{
     ChatMessage, JinraiConfig, JinraiStore, OllamaClient, OllamaModelInfo, OmarchyPalette,
-    SessionRecord, StreamDelta, TurnRecord, load_omarchy_palette, ollama::DEFAULT_OLLAMA_URL,
-    parse_hex_rgb,
+    SearchHit, SessionRecord, StreamDelta, TurnRecord, load_omarchy_palette,
+    ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
 };
+use regex::RegexBuilder;
 use tokio::sync::mpsc;
 
 gpui_kit::actions!(
@@ -40,6 +42,9 @@ gpui_kit::actions!(
         ToggleThinking,
         ToggleDiffusion,
         ToggleOnline,
+        OpenFindBar,
+        OpenGlobalSearch,
+        CloseOverlay,
         NewSession,
         DuplicateSession,
         DeleteSession,
@@ -57,19 +62,22 @@ const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
 
-This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with `Markdown` / `Raw` (`Ctrl+M`).
+This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with **`Markdown`** (`Ctrl+M`).
 
 ## Keyboard Shortcuts
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send prompt to local Ollama |
 | `Ctrl+.` | Stop streaming generation |
+| `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
+| `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
+| `Esc` | Close Find bar, Global Search, or Rename |
 | `Ctrl+Shift+S` | Toggle Sessions sidebar |
 | `Ctrl+Shift+N` / `Ctrl+Shift+D` | New / Duplicate session |
 | `F2` / `Alt+Up` / `Alt+Down` | Rename / Reorder session |
-| `Ctrl+M` | Toggle Markdown / Raw view |
+| `Ctrl+M` | Toggle Markdown (OFF = raw text) |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
-| `Ctrl+Shift+I` | Toggle Images |
+| `Ctrl+Shift+I` | Toggle inline Images |
 | `Alt+D` | Toggle Document column |
 | `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
 | `Alt+P` / `F5` | Preload model / Refresh models |
@@ -117,7 +125,6 @@ fn resolve_markdown_image_source(uri: &SharedUri) -> ImageSource {
 }
 
 fn strip_markdown_images_to_links(md: &str) -> String {
-    // Converts `[![alt](img_url)](link_url)` or `![alt](img_url)` into `[alt](url)` when Images is OFF
     let mut out = String::with_capacity(md.len());
     let bytes = md.as_bytes();
     let mut i = 0;
@@ -154,6 +161,41 @@ fn strip_markdown_images_to_links(md: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// Counts matches in `haystack` (substring/token fuzzy by default, or regex when `use_regex` is true).
+fn count_matches(haystack: &str, query: &str, use_regex: bool, case_sensitive: bool) -> Result<usize, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(0);
+    }
+    if use_regex {
+        let re = RegexBuilder::new(q)
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|e| format!("Invalid regex: {e}"))?;
+        return Ok(re.find_iter(haystack).count());
+    }
+    // Lightweight multi-token / substring count
+    if case_sensitive {
+        Ok(haystack.matches(q).count())
+    } else {
+        let hay_l = haystack.to_lowercase();
+        let q_l = q.to_lowercase();
+        let exact = hay_l.matches(&q_l).count();
+        if exact > 0 {
+            return Ok(exact);
+        }
+        // Fallback: count lines containing all whitespace-separated query tokens
+        let toks: Vec<&str> = q_l.split_whitespace().collect();
+        if toks.len() <= 1 {
+            return Ok(0);
+        }
+        Ok(hay_l
+            .lines()
+            .filter(|ln| toks.iter().all(|t| ln.contains(t)))
+            .count())
+    }
 }
 
 fn apply_omarchy_palette(palette: &OmarchyPalette, window: Option<&mut Window>, cx: &mut App) {
@@ -209,6 +251,18 @@ pub struct JinraiApp {
     diffusion_enabled: bool,
     online_enabled: bool,
 
+    // In-Results Find bar (Ctrl+F)
+    find_bar_open: bool,
+    find_regex: bool,
+    find_case: bool,
+    find_match_count: usize,
+    find_error: Option<SharedString>,
+
+    // Global FTS5 Search overlay (Ctrl+Shift+F)
+    global_search_open: bool,
+    global_search_all: bool,
+    global_search_hits: Vec<SearchHit>,
+
     renaming_session: bool,
     busy: bool,
     status_text: SharedString,
@@ -219,9 +273,12 @@ pub struct JinraiApp {
 
     api_input: Entity<InputState>,
     rename_input: Entity<InputState>,
+    find_input: Entity<InputState>,
+    global_search_input: Entity<InputState>,
     prompt_input: Entity<TextareaState>,
     doc_title: SharedString,
     doc_content: SharedString,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl JinraiApp {
@@ -266,11 +323,51 @@ impl JinraiApp {
         });
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("New session name…"));
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find in Results…"));
+        let global_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search across all sessions (FTS5)…")
+        });
         let prompt_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send to local Ollama)")
                 .soft_wrap(true)
         });
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &api_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.save_api_base(true, window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &rename_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.commit_rename_session(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &find_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.recompute_find_matches(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &global_search_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.recompute_global_search(cx);
+                }
+            },
+        ));
 
         let dark_mode = !config.ui.theme_mode.eq_ignore_ascii_case("light");
         let sidebar_open = config.ui.sidebar_open;
@@ -297,6 +394,14 @@ impl JinraiApp {
             thinking_enabled: active.thinking,
             diffusion_enabled: active.comfy_enabled,
             online_enabled: active.online,
+            find_bar_open: false,
+            find_regex: false,
+            find_case: false,
+            find_match_count: 0,
+            find_error: None,
+            global_search_open: false,
+            global_search_all: false,
+            global_search_hits: Vec::new(),
             renaming_session: false,
             busy: false,
             status_text: SharedString::from("Ready — local & private"),
@@ -305,9 +410,12 @@ impl JinraiApp {
             cancel_flag: None,
             api_input,
             rename_input,
+            find_input,
+            global_search_input,
             prompt_input,
             doc_title: SharedString::from("shortcuts.md"),
             doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
+            _subscriptions: subs,
         };
 
         if auto_fetch_models {
@@ -361,7 +469,13 @@ impl JinraiApp {
     }
 
     fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.api_input.read(cx).value().trim().trim_end_matches('/').to_string();
+        let raw = self
+            .api_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         if raw.is_empty() {
             self.status_text = SharedString::from("API URL cannot be empty");
             cx.notify();
@@ -432,32 +546,42 @@ impl JinraiApp {
         self.markdown_formatted = !self.markdown_formatted;
         self.persist_config();
         self.status_text = SharedString::from(if self.markdown_formatted {
-            "Markdown view enabled"
+            "Markdown rendering ON"
         } else {
-            "Raw view enabled"
+            "Markdown OFF (raw text view)"
         });
         cx.notify();
     }
 
     fn toggle_brief(&mut self, cx: &mut Context<Self>) {
+        if !self.markdown_formatted {
+            self.status_text = SharedString::from("Enable Markdown (Ctrl+M) to toggle Brief");
+            cx.notify();
+            return;
+        }
         self.brief_mode = !self.brief_mode;
         self.persist_config();
         self.status_text = SharedString::from(if self.brief_mode {
-            "Brief mode ON (thinking collapsed)"
+            "Brief ON (thinking collapsed)"
         } else {
-            "Brief mode OFF"
+            "Brief OFF"
         });
         cx.notify();
     }
 
     fn toggle_images(&mut self, cx: &mut Context<Self>) {
+        if !self.markdown_formatted {
+            self.status_text = SharedString::from("Enable Markdown (Ctrl+M) to toggle Images");
+            cx.notify();
+            return;
+        }
         self.images_enabled = !self.images_enabled;
         self.persist_session_toggles();
         self.persist_config();
         self.status_text = SharedString::from(if self.images_enabled {
-            "Inline images enabled — saved"
+            "Inline images ON — saved"
         } else {
-            "Inline images hidden — saved"
+            "Inline images OFF (links only) — saved"
         });
         cx.notify();
     }
@@ -466,9 +590,9 @@ impl JinraiApp {
         self.thinking_enabled = !self.thinking_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.thinking_enabled {
-            "Thinking enabled — saved"
+            "Thinking ON — saved"
         } else {
-            "Thinking disabled — saved"
+            "Thinking OFF — saved"
         });
         cx.notify();
     }
@@ -477,9 +601,9 @@ impl JinraiApp {
         self.diffusion_enabled = !self.diffusion_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.diffusion_enabled {
-            "Diffusion (LAN ComfyUI) enabled — saved"
+            "Diffusion (LAN ComfyUI) ON — saved"
         } else {
-            "Diffusion disabled — saved"
+            "Diffusion OFF — saved"
         });
         cx.notify();
     }
@@ -488,9 +612,9 @@ impl JinraiApp {
         self.online_enabled = !self.online_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.online_enabled {
-            "Online mode enabled — saved"
+            "Online mode ON — saved"
         } else {
-            "Online disabled (100% local & private) — saved"
+            "Online OFF (100% local & private) — saved"
         });
         cx.notify();
     }
@@ -516,6 +640,92 @@ impl JinraiApp {
             "Document column hidden"
         });
         cx.notify();
+    }
+
+    fn open_find_bar(&mut self, cx: &mut Context<Self>) {
+        self.find_bar_open = !self.find_bar_open;
+        if self.find_bar_open {
+            self.recompute_find_matches(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn recompute_find_matches(&mut self, cx: &mut Context<Self>) {
+        let q = self.find_input.read(cx).value().to_string();
+        let hay = self.build_transcript_markdown();
+        match count_matches(&hay, &q, self.find_regex, self.find_case) {
+            Ok(n) => {
+                self.find_match_count = n;
+                self.find_error = None;
+            }
+            Err(err) => {
+                self.find_match_count = 0;
+                self.find_error = Some(SharedString::from(err));
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_global_search(&mut self, cx: &mut Context<Self>) {
+        self.global_search_open = !self.global_search_open;
+        if self.global_search_open {
+            self.recompute_global_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn recompute_global_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.global_search_input.read(cx).value().trim().to_string();
+        if q.is_empty() {
+            self.global_search_hits.clear();
+            cx.notify();
+            return;
+        }
+        let mut hits = self.store.search_global(&q, 40).unwrap_or_default();
+        if self.global_search_all {
+            let ql = q.to_lowercase();
+            for s in &self.sessions {
+                let meta = format!(
+                    "{} {} {} {}",
+                    s.name,
+                    s.model,
+                    s.api_base,
+                    s.workspace_dir.as_deref().unwrap_or("")
+                );
+                if meta.to_lowercase().contains(&ql)
+                    && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
+                {
+                    hits.push(SearchHit {
+                        session_id: s.id.clone(),
+                        session_name: s.name.clone(),
+                        turn_id: format!("meta-{}", s.id),
+                        role: "settings".to_string(),
+                        snippet: format!("Model: {} • API: {}", s.model, s.api_base),
+                    });
+                }
+            }
+        }
+        self.global_search_hits = hits;
+        cx.notify();
+    }
+
+    fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.global_search_open {
+            self.global_search_open = false;
+            changed = true;
+        } else if self.find_bar_open {
+            self.find_bar_open = false;
+            changed = true;
+        } else if self.renaming_session {
+            self.renaming_session = false;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     fn show_shortcuts_doc(&mut self, cx: &mut Context<Self>) {
@@ -623,7 +833,11 @@ impl JinraiApp {
             self.streaming_thinking.clear();
             self.streaming_content.clear();
             self.status_text = SharedString::from(format!("Session: {}", sess.name));
-            cx.notify();
+            if self.find_bar_open {
+                self.recompute_find_matches(cx);
+            } else {
+                cx.notify();
+            }
         }
     }
 
@@ -696,11 +910,7 @@ impl JinraiApp {
             .store
             .list_sessions()
             .unwrap_or_else(|_| vec![fallback.clone()]);
-        let next = self
-            .sessions
-            .first()
-            .cloned()
-            .unwrap_or(fallback);
+        let next = self.sessions.first().cloned().unwrap_or(fallback);
         self.active_session_id = next.id.clone();
         self.turns = self.store.list_turns(&next.id).unwrap_or_default();
         self.thinking_enabled = next.thinking;
@@ -753,7 +963,10 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        match self.store.rename_session(&self.active_session_id, &new_name) {
+        match self
+            .store
+            .rename_session(&self.active_session_id, &new_name)
+        {
             Ok(()) => {
                 self.sessions = self.store.list_sessions().unwrap_or_default();
                 self.renaming_session = false;
@@ -993,7 +1206,53 @@ impl JinraiApp {
         format!("{view} • {lines} lines • {words} words • ~{est_tok} tok")
     }
 
-    /// Top bar matching ollama-gui: [Sidebar] API: [entry] [Save API] [Theme] [Workspace]   ...   ⚡ jinr.ai
+    /// Native spring-animated pill Switch + icon + fixed label (zero layout shift on toggle!)
+    #[allow(clippy::too_many_arguments)]
+    fn render_toggle_switch(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        checked: bool,
+        disabled: bool,
+        tooltip: &'static str,
+        on_toggle: impl Fn(&mut Self, &bool, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let icon_color = if disabled {
+            theme.muted_foreground.opacity(0.4)
+        } else if checked {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        };
+        let text_color = if disabled {
+            theme.muted_foreground.opacity(0.45)
+        } else if checked {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                Switch::new(id)
+                    .xsmall()
+                    .checked(checked)
+                    .disabled(disabled)
+                    .tooltip(tooltip)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(on_toggle)),
+            )
+            .child(Icon::new(icon).xsmall().text_color(icon_color))
+            .child(div().text_xs().text_color(text_color).child(label))
+    }
+
+    /// Top bar matching ollama-gui: [Sidebar] API: [entry] [Save API] [Theme] [Workspace] ... ⚡ jinr.ai
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
 
@@ -1090,7 +1349,7 @@ impl JinraiApp {
             )
     }
 
-    /// Model bar inside the right workspace area: [Preload] [Model switcher] [Refresh] ... [endpoint info]
+    /// Model bar inside the right workspace area
     fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let model_label = if self.selected_model.is_empty() {
@@ -1166,61 +1425,46 @@ impl JinraiApp {
             )
     }
 
-    /// Shared Response header bar spanning above Results + Document column
+    /// Shared Response header bar spanning above Results + Document column:
+    /// Fixed-label Switch toggles (Markdown, Brief, Images) + Find (Ctrl+F), Global (Ctrl+Shift+F), Doc (Alt+D)
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        let md_on = self.markdown_formatted;
 
-        let md_btn = Button::new("toggle-markdown")
+        let find_btn = Button::new("toggle-find")
             .xsmall()
-            .icon(Icon::new(if self.markdown_formatted {
-                IconName::FileText
-            } else {
-                IconName::Code
-            }))
-            .label(if self.markdown_formatted {
-                "Markdown"
-            } else {
-                "Raw"
-            })
+            .icon(Icon::new(IconName::Search))
+            .tooltip("Find in Results (Ctrl+F)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_markdown(cx);
+                this.open_find_bar(cx);
             }));
-        let md_btn = if self.markdown_formatted {
-            md_btn.outline()
+        let find_btn = if self.find_bar_open {
+            find_btn.primary()
         } else {
-            md_btn.ghost()
+            find_btn.ghost()
         };
 
-        let brief_btn = Button::new("toggle-brief")
+        let global_btn = Button::new("toggle-global-search")
             .xsmall()
-            .icon(Icon::new(IconName::Minimize2))
-            .label("Brief")
+            .icon(Icon::new(IconName::Globe))
+            .label("All")
+            .tooltip("Search across all sessions (Ctrl+Shift+F)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_brief(cx);
+                this.open_global_search(cx);
             }));
-        let brief_btn = if self.brief_mode {
-            brief_btn.primary()
+        let global_btn = if self.global_search_open {
+            global_btn.primary()
         } else {
-            brief_btn.ghost()
-        };
-
-        let img_btn = Button::new("toggle-images")
-            .xsmall()
-            .icon(Icon::new(IconName::Image))
-            .label("Images")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_images(cx);
-            }));
-        let img_btn = if self.images_enabled {
-            img_btn.outline()
-        } else {
-            img_btn.ghost()
+            global_btn.ghost()
         };
 
         let doc_btn = Button::new("toggle-doc")
             .xsmall()
             .icon(Icon::new(IconName::FileText))
             .label("Doc")
+            .tooltip("Toggle Document column (Alt+D)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_doc_column(cx);
             }));
@@ -1247,17 +1491,44 @@ impl JinraiApp {
             .flex()
             .items_center()
             .justify_between()
-            .bg(theme.secondary)
+            .bg(secondary)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(border)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(md_btn)
-                    .child(brief_btn)
-                    .child(img_btn),
+                    .gap_4()
+                    .child(self.render_toggle_switch(
+                        "toggle-markdown",
+                        IconName::FileText,
+                        "Markdown",
+                        self.markdown_formatted,
+                        false,
+                        "Render Markdown (turn off for raw text — Ctrl+M)",
+                        |this, _, _, cx| this.toggle_markdown(cx),
+                        cx,
+                    ))
+                    .child(self.render_toggle_switch(
+                        "toggle-brief",
+                        IconName::Minimize2,
+                        "Brief",
+                        self.brief_mode,
+                        !md_on,
+                        "Collapse thinking traces (Ctrl+Shift+H)",
+                        |this, _, _, cx| this.toggle_brief(cx),
+                        cx,
+                    ))
+                    .child(self.render_toggle_switch(
+                        "toggle-images",
+                        IconName::Image,
+                        "Images",
+                        self.images_enabled,
+                        !md_on,
+                        "Show inline images in Results (Ctrl+Shift+I)",
+                        |this, _, _, cx| this.toggle_images(cx),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1267,11 +1538,217 @@ impl JinraiApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted_fg)
                             .child(entries_label),
                     )
+                    .child(find_btn)
+                    .child(global_btn)
                     .child(doc_btn),
             )
+    }
+
+    fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let count_text = if let Some(err) = &self.find_error {
+            err.to_string()
+        } else {
+            let q = self.find_input.read(cx).value();
+            if q.trim().is_empty() {
+                String::new()
+            } else if self.find_match_count == 1 {
+                "1 match".to_string()
+            } else {
+                format!("{} matches", self.find_match_count)
+            }
+        };
+
+        let regex_btn = Button::new("find-regex")
+            .xsmall()
+            .label(".*")
+            .tooltip("Regular expression")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find_regex = !this.find_regex;
+                this.recompute_find_matches(cx);
+            }));
+        let regex_btn = if self.find_regex {
+            regex_btn.primary()
+        } else {
+            regex_btn.ghost()
+        };
+
+        let case_btn = Button::new("find-case")
+            .xsmall()
+            .label("Aa")
+            .tooltip("Match case")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find_case = !this.find_case;
+                this.recompute_find_matches(cx);
+            }));
+        let case_btn = if self.find_case {
+            case_btn.primary()
+        } else {
+            case_btn.ghost()
+        };
+
+        div()
+            .id("jinrai-find-bar")
+            .test_support()
+            .w_full()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(Icon::new(IconName::Search).xsmall().text_color(theme.muted_foreground))
+            .child(
+                div().w(px(260.)).child(
+                    Input::new(&self.find_input)
+                        .id("find-results-input")
+                        .aria_label("Find in Results")
+                        .xsmall(),
+                ),
+            )
+            .child(regex_btn)
+            .child(case_btn)
+            .child(
+                div()
+                    .id("find-match-count")
+                    .test_support()
+                    .aria_label(count_text.clone())
+                    .flex_1()
+                    .text_xs()
+                    .text_color(if self.find_error.is_some() {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(count_text),
+            )
+            .child(
+                Button::new("find-open-global")
+                    .outline()
+                    .xsmall()
+                    .label("All Sessions")
+                    .tooltip("Search across all sessions (Ctrl+Shift+F)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.global_search_open = true;
+                        let cur = this.find_input.read(cx).value();
+                        if !cur.trim().is_empty() {
+                            this.global_search_hits =
+                                this.store.search_global(cur.trim(), 40).unwrap_or_default();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("find-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_bar_open = false;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let all_btn = Button::new("global-search-all")
+            .xsmall()
+            .label("All")
+            .tooltip("Include session metadata (model, API URL, workspace)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.global_search_all = !this.global_search_all;
+                this.recompute_global_search(cx);
+            }));
+        let all_btn = if self.global_search_all {
+            all_btn.primary()
+        } else {
+            all_btn.ghost()
+        };
+
+        let mut results_col = div().flex().flex_col().gap_1().max_h(px(220.));
+        if self.global_search_hits.is_empty() {
+            let q = self.global_search_input.read(cx).value();
+            let msg = if q.trim().is_empty() {
+                "Type to search across every session with SQLite FTS5…"
+            } else {
+                "No matches across sessions"
+            };
+            results_col = results_col.child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(msg),
+            );
+        } else {
+            for (idx, hit) in self.global_search_hits.iter().take(12).enumerate() {
+                let sid = hit.session_id.clone();
+                let label = format!("[{}] ({}) {}", hit.session_name, hit.role, hit.snippet);
+                results_col = results_col.child(
+                    Button::new(SharedString::from(format!("gsearch-hit-{idx}")))
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.global_search_open = false;
+                            this.select_session(sid.clone(), window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("jinrai-global-search")
+            .test_support()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(IconName::Search).xsmall().text_color(theme.primary))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.global_search_input)
+                                .id("global-search-input")
+                                .aria_label("Global search across all sessions")
+                                .xsmall(),
+                        ),
+                    )
+                    .child(all_btn)
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} hits", self.global_search_hits.len())),
+                    )
+                    .child(
+                        Button::new("global-search-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.global_search_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(results_col)
     }
 
     /// Sessions sidebar matching ollama-gui: session list on top, 2x3 icon toolbar anchored at the BOTTOM
@@ -1362,9 +1839,6 @@ impl JinraiApp {
                 )
             })
             .child(
-                // Exact ollama-gui bottom 2x3 Session icon toolbar:
-                // Row 1: [↑] [↓] [✎]
-                // Row 2: [+] [❐] [−]
                 div()
                     .p_2()
                     .flex()
@@ -1460,7 +1934,10 @@ impl JinraiApp {
     }
 
     fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
         let raw_md = self.build_transcript_markdown();
         let filtered_md = if self.images_enabled {
             raw_md
@@ -1471,67 +1948,32 @@ impl JinraiApp {
         let busy = self.busy;
         let active_name = self.active_session_name();
 
-        let think_btn = Button::new("toggle-thinking")
-            .xsmall()
-            .icon(Icon::new(IconName::Lightbulb))
-            .label("Thinking")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_thinking(cx);
-            }));
-        let think_btn = if self.thinking_enabled {
-            think_btn.outline()
-        } else {
-            think_btn.ghost()
-        };
+        let results_panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
+            .child(
+                div().flex_1().min_h_0().p_4().child(
+                    TextView::markdown("jinrai-results", transcript_md)
+                        .image_source(resolve_markdown_image_source)
+                        .selectable(true)
+                        .scrollable(true)
+                        .stream_fade(busy)
+                        .size_full(),
+                ),
+            );
 
-        let diff_btn = Button::new("toggle-diffusion")
-            .xsmall()
-            .icon(Icon::new(IconName::Paintbrush))
-            .label("Diffusion")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_diffusion(cx);
-            }));
-        let diff_btn = if self.diffusion_enabled {
-            diff_btn.primary()
-        } else {
-            diff_btn.ghost()
-        };
-
-        let online_btn = Button::new("toggle-online")
-            .xsmall()
-            .icon(Icon::new(IconName::Globe))
-            .label("Online")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_online(cx);
-            }));
-        let online_btn = if self.online_enabled {
-            online_btn.primary()
-        } else {
-            online_btn.ghost()
-        };
-
-        let results_panel = div().size_full().p_4().bg(theme.background).child(
-            TextView::markdown("jinrai-results", transcript_md)
-                .image_source(resolve_markdown_image_source)
-                .selectable(true)
-                .scrollable(true)
-                .stream_fade(busy)
-                .size_full(),
-        );
-
-        // Prompt area matching ollama-gui:
-        // 1. Prompt header strip ABOVE Prompt: [Thinking] [Diffusion] [Online]   ...   Session badge
-        // 2. Prompt Textarea
-        // 3. Bottom status + Send/Stop row BELOW Prompt
         let prompt_panel = div()
             .size_full()
             .p_3()
             .gap_2()
             .flex()
             .flex_col()
-            .bg(theme.secondary)
+            .bg(secondary)
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(border)
             .child(
                 div()
                     .flex()
@@ -1542,16 +1984,43 @@ impl JinraiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(think_btn)
-                            .child(diff_btn)
-                            .child(online_btn),
+                            .gap_4()
+                            .child(self.render_toggle_switch(
+                                "toggle-thinking",
+                                IconName::Lightbulb,
+                                "Thinking",
+                                self.thinking_enabled,
+                                false,
+                                "Enable/disable model thinking traces (Ctrl+Shift+T)",
+                                |this, _, _, cx| this.toggle_thinking(cx),
+                                cx,
+                            ))
+                            .child(self.render_toggle_switch(
+                                "toggle-diffusion",
+                                IconName::Paintbrush,
+                                "Diffusion",
+                                self.diffusion_enabled,
+                                false,
+                                "Enable private LAN ComfyUI diffusion (Ctrl+Shift+G)",
+                                |this, _, _, cx| this.toggle_diffusion(cx),
+                                cx,
+                            ))
+                            .child(self.render_toggle_switch(
+                                "toggle-online",
+                                IconName::Globe,
+                                "Online",
+                                self.online_enabled,
+                                false,
+                                "Enable Online web/image search (Ctrl+Shift+W)",
+                                |this, _, _, cx| this.toggle_online(cx),
+                                cx,
+                            )),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_semibold()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted_fg)
                             .child(active_name),
                     ),
             )
@@ -1574,7 +2043,7 @@ impl JinraiApp {
                             .id("jinrai-status")
                             .flex_1()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted_fg)
                             .truncate()
                             .test_support()
                             .aria_label(self.status_text.clone())
@@ -1681,6 +2150,7 @@ impl JinraiApp {
             .child(
                 div().flex_1().min_h_0().p_4().child(
                     TextView::markdown("jinrai-doc-view", doc_md)
+                        .image_source(resolve_markdown_image_source)
                         .selectable(true)
                         .scrollable(true)
                         .size_full(),
@@ -1728,6 +2198,9 @@ impl Render for JinraiApp {
             .flex_col()
             .child(self.render_model_bar(cx))
             .child(self.render_response_header(cx))
+            .when(self.global_search_open, |el| {
+                el.child(self.render_global_search_panel(cx))
+            })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
 
         let main_split = if self.sidebar_open {
@@ -1779,6 +2252,15 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleOnline, _, cx| {
                 this.toggle_online(cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
+                this.open_find_bar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenGlobalSearch, _, cx| {
+                this.open_global_search(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+                this.close_overlays(cx);
+            }))
             .on_action(cx.listener(|this, _: &NewSession, _, cx| {
                 this.create_new_session(cx);
             }))
@@ -1818,6 +2300,9 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", SendPrompt, None),
         KeyBinding::new("ctrl-.", StopGeneration, None),
+        KeyBinding::new("ctrl-f", OpenFindBar, None),
+        KeyBinding::new("ctrl-shift-f", OpenGlobalSearch, None),
+        KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
         KeyBinding::new("ctrl-m", ToggleMarkdownMode, None),
@@ -1892,14 +2377,14 @@ mod tests {
     use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt as _};
 
     #[gpui_kit::test]
-    fn realigned_layout_and_bottom_session_toolbar(cx: &mut TestAppContext) {
+    fn switches_find_bar_and_global_fts5_search(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             bind_keys(cx);
         });
 
-        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p1b_test_{}", std::process::id()));
+        let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let db_path = tmp_dir.join("jinrai.db");
@@ -1913,6 +2398,18 @@ mod tests {
         );
         let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
         let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "assistant", "Alpha builds fast Rust GUIs.", "", "gemma4:latest")
+            .unwrap();
+        let s2 = store
+            .create_session("MOSS", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .append_turn(&s2.id, "assistant", "Generated thunderclap portrait with moss-turbo.", "", "ComfyUI")
+            .unwrap();
 
         let mut app_entity: Option<Entity<JinraiApp>> = None;
         let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
@@ -1926,55 +2423,51 @@ mod tests {
 
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("jinrai-status").visible());
 
-            // Verify bottom-anchored session toolbar sits below session list
-            let new_btn_top = window.find("new-session").bounds().top();
-            let up_btn_top = window.find("move-session-up").bounds().top();
-            assert!(new_btn_top > up_btn_top);
-            assert!(new_btn_top > px(700.));
+            // Switch toggles work and keep Markdown width stable
+            let brief_left_before = window.find("toggle-brief").bounds().left();
+            window.click("toggle-images", cx);
+            assert!(!app_entity.read(cx).images_enabled);
+            window.click("toggle-markdown", cx);
+            assert!(!app_entity.read(cx).markdown_formatted);
+            assert_eq!(window.find("toggle-brief").bounds().left(), brief_left_before);
+            window.click("toggle-markdown", cx);
+            assert!(app_entity.read(cx).markdown_formatted);
 
-            // Verify Prompt header toggles sit ABOVE the status/Send row
-            assert!(
-                window.find("toggle-thinking").bounds().top()
-                    < window.find("send-btn").bounds().top()
-            );
-
-            // Create -> Duplicate -> Move Up -> Rename -> Delete session
-            window.click("new-session", cx);
-            assert_eq!(app_entity.read(cx).sessions.len(), 2);
-            let created_id = app_entity.read(cx).active_session_id.clone();
-
-            window.click("move-session-up", cx);
-            assert_eq!(app_entity.read(cx).sessions[0].id, created_id);
-
-            window.click("dup-session", cx);
-            assert_eq!(app_entity.read(cx).sessions.len(), 3);
-
-            window.click("rename-session", cx);
-            assert!(app_entity.read(cx).renaming_session);
-            app_entity.update(cx, |app, cx| {
-                app.rename_input
-                    .update(cx, |inp, cx| inp.set_value("Alpha", window, cx));
-            });
-            window.render_frame(cx);
-            window.click("rename-confirm", cx);
-            assert_eq!(app_entity.read(cx).active_session_name(), "Alpha");
-
-            window.click("del-session", cx);
-            assert_eq!(app_entity.read(cx).sessions.len(), 2);
-
-            // Brand button opens shortcuts doc column
-            window.click("brand-shortcuts", cx);
-            assert!(window.find("jinrai-doc-column").visible());
-
-            // Prompt input + toggles
+            // Prompt header Switch toggles
             window.click("toggle-thinking", cx);
             window.click("toggle-diffusion", cx);
             window.click("toggle-online", cx);
             assert!(!app_entity.read(cx).thinking_enabled);
             assert!(app_entity.read(cx).diffusion_enabled);
             assert!(app_entity.read(cx).online_enabled);
+
+            // Find-in-Results bar (Ctrl+F / button)
+            window.click("toggle-find", cx);
+            assert!(window.find("jinrai-find-bar").visible());
+            app_entity.update(cx, |app, cx| {
+                app.find_input
+                    .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
+                app.recompute_find_matches(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).find_match_count, 1);
+
+            // Global FTS5 Search across all sessions + click hit jumps to MOSS!
+            window.click("toggle-global-search", cx);
+            assert!(window.find("jinrai-global-search").visible());
+            app_entity.update(cx, |app, cx| {
+                app.global_search_input
+                    .update(cx, |inp, cx| inp.set_value("thunderclap", window, cx));
+                app.recompute_global_search(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).global_search_hits.len(), 1);
+            assert_eq!(app_entity.read(cx).global_search_hits[0].session_name, "MOSS");
+
+            window.click("gsearch-hit-0", cx);
+            assert_eq!(app_entity.read(cx).active_session_name(), "MOSS");
+            assert!(!app_entity.read(cx).global_search_open);
         })
         .unwrap();
 

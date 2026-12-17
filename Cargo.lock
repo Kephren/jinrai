@@ -4033,6 +4033,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "jinrai-core",
+ "regex",
  "tokio",
 ]
 
