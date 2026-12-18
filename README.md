@@ -45,7 +45,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 </p>
 
 ### Zero-Scroll Keyboard Shortcuts Cheatsheet (`Ctrl+/`)
-*Unified 4-rule shortcut layout with one shortcut per line:*
+*Unified keyboard layout across Ctrl, Ctrl+Shift, Alt, and Vim:*
 
 <p align="center">
   <img src="assets/screenshots/shortcuts-cheatsheet.png" alt="Jinrai Keyboard Shortcuts cheatsheet modal" width="100%" />
@@ -257,6 +257,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
 | `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
 | `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
+| `Ctrl+Shift+Down` | Jump Results to bottom & resume autoscroll |
 | `Ctrl+Shift+K` | Compact older context into summary (`/compact`) |
 | `Ctrl+Shift+N` | New session |
 | `Ctrl+Shift+D` | Duplicate active session |

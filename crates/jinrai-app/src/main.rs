@@ -77,6 +77,7 @@ gpui_kit::actions!(
         CopyLastReply,
         YankLastReply,
         PullLastResult,
+        JumpResultsBottom,
         DeleteLastEntry,
         CompactSession,
         ToggleSkillsModal,
@@ -319,6 +320,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
 | `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
 | `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
+| `Ctrl+Shift+Down` | Jump Results to bottom & resume autoscroll |
 | `Ctrl+Shift+K` | Compact older turns into a summary (`/compact`) |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
@@ -10281,7 +10283,7 @@ impl JinraiApp {
                                         .primary()
                                         .small()
                                         .icon(Icon::new(IconName::ArrowDownToLine))
-                                        .tooltip("Jump to most recent entry & resume autoscroll")
+                                        .tooltip("Jump to most recent entry & resume autoscroll (Ctrl+Shift+↓)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.jump_results_to_bottom(cx);
                                         })),
@@ -12080,6 +12082,7 @@ impl JinraiApp {
                             ("Ctrl + Shift + C", "Copy selection (or latest card / reply)"),
                             ("Ctrl + Shift + Y", "Yank latest ```prompt card or reply"),
                             ("Ctrl + Shift + ↑", "Pull latest card or reply into Prompt"),
+                            ("Ctrl + Shift + ↓", "Jump Results to bottom & resume autoscroll"),
                             ("Ctrl + Shift + K", "Compact older context (/compact)"),
                         ],
                     ))
@@ -12143,7 +12146,7 @@ impl JinraiApp {
 
                 (
                     "Keyboard Shortcuts",
-                    "Unified 4-rule layout — one shortcut per line",
+                    "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & Vim",
                     IconName::Zap,
                     c1,
                     c2,
@@ -12257,7 +12260,7 @@ impl JinraiApp {
 
                 (
                     "Prompt Vim Reference",
-                    "Block cursor = Normal • Bar cursor = Insert • One command per line",
+                    "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
                     IconName::Terminal,
                     c1,
                     c2,
@@ -13104,6 +13107,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &PullLastResult, window, cx| {
                 this.pull_last_result_into_prompt(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &JumpResultsBottom, _, cx| {
+                this.jump_results_to_bottom(cx);
+            }))
             .on_action(cx.listener(|this, _: &DeleteLastEntry, _, cx| {
                 this.request_delete_last_entry(cx);
             }))
@@ -13347,6 +13353,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
         KeyBinding::new("ctrl-shift-y", YankLastReply, None),
         KeyBinding::new("ctrl-shift-up", PullLastResult, None),
+        KeyBinding::new("ctrl-shift-down", JumpResultsBottom, None),
         KeyBinding::new("ctrl-shift-v", InputPaste, Some("Input")),
         KeyBinding::new("alt-k", ToggleSkillsModal, None),
         KeyBinding::new("ctrl-shift-k", CompactSession, None),
@@ -16444,6 +16451,19 @@ mod tests {
                 app_entity.read(cx).results_autoscroll,
                 "manually scrolling down to bottom must re-engage autoscroll!"
             );
+            assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+            // 6. Scroll UP again -> Ctrl+Shift+Down jumps back to bottom & re-engages autoscroll!
+            app_entity.update(cx, |app, cx| {
+                app.results_scroll
+                    .set_offset(point(px(0.), px(-(max_y_3 - 200.0))));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).results_autoscroll);
+            window.press("ctrl-shift-down", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).results_autoscroll);
             assert!(window.try_find("scroll-to-bottom-btn").is_none());
         })
         .unwrap();
