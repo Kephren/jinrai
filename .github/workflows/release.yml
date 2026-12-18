@@ -19,6 +19,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p jinrai-core --locked
 
+  check-macos-app:
+    name: macOS GUI Compile Check (Metal / GPUI)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check -p jinrai-app --bin jinrai --locked
+
   build-release:
     name: Release Build (${{ matrix.target }})
     if: startsWith(github.ref, 'refs/tags/v')

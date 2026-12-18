@@ -441,12 +441,12 @@ Type `/` in the Prompt for live autocomplete:
 
 ## Keyboard Shortcuts
 
-Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside the app for the zero-scroll cheatsheet:
+Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on macOS) anytime inside the app for the searchable, fuzzy-filterable cheatsheet:
 
-- **`Ctrl`** — Prompt, Search, Panels & App basics
-- **`Ctrl+Shift`** — View/AI Toggles, Sessions & Latest-Result actions
-- **`Alt`** — Model Bar, Pickers, Modals & Workspace (`Alt+Shift` resets to Auto)
-- **Home-row Vim/Linux** — `Ctrl+J`/`Ctrl+K` in all popups & pickers, `Ctrl+[` = `Esc`, `Ctrl+W`/`Ctrl+U` in Insert mode
+- **`Ctrl` (or `⌘` on macOS)** — Prompt, Search, Panels & App basics
+- **`Ctrl+Shift` (or `⌘+Shift` on macOS)** — View/AI Toggles, Sessions & Latest-Result actions
+- **`Alt` (`⌥ Option` on macOS)** — Model Bar, Pickers, Modals & Workspace (`Alt+Shift` resets to Auto)
+- **Home-row Vim/Linux** — `Ctrl+J`/`Ctrl+K` in all popups & pickers, `Ctrl+[` = `Esc`, `Ctrl+W`/`Ctrl+U`/`Ctrl+R`/`Ctrl+Space` stay on `Ctrl` on macOS too so Vim & terminal muscle memory works identically everywhere
 
 ### Prompt, Send & Navigation (`Ctrl`)
 | Shortcut | Action |
@@ -544,17 +544,17 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 
 ## Storage & Configuration
 
-Jinrai separates human-readable configuration from fast indexed session history:
+Jinrai separates human-readable configuration from fast indexed session history (using standard OS directories via `directories::ProjectDirs`):
 
-| Path | Purpose |
-| --- | --- |
-| `~/.config/jinrai/config.toml` | Human-readable settings for Ollama, ComfyUI, theme/Omarchy sync, font size, Vim & spellcheck |
-| `~/.config/jinrai/comfy-workflows/*.json` | Your API-format ComfyUI workflow presets |
-| `~/.config/jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
-| `~/.config/jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |
-| `~/.local/share/jinrai/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, thinking traces, layout, and search |
-| `~/.local/share/jinrai/lexicon.db` | Optional offline English Dictionary & Thesaurus (`jinrai lexicon install [--full]`) |
-| `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in ComfyUI modal) |
+| Linux Path | macOS Path | Purpose |
+| --- | --- | --- |
+| `~/.config/jinrai/config.toml` | `~/Library/Application Support/ai.jinr.jinrai/config.toml` | Settings for Ollama, ComfyUI, theme, fonts, Vim & spellcheck |
+| `~/.config/jinrai/comfy-workflows/*.json` | `~/Library/Application Support/ai.jinr.jinrai/comfy-workflows/*.json` | API-format ComfyUI workflow presets |
+| `~/.config/jinrai/skills/<name>/SKILL.md` | `~/Library/Application Support/ai.jinr.jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
+| `~/.config/jinrai/dictionary.txt` | `~/Library/Application Support/ai.jinr.jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |
+| `~/.local/share/jinrai/jinrai.db` | `~/Library/Application Support/ai.jinr.jinrai/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, layout & search |
+| `~/.local/share/jinrai/lexicon.db` | `~/Library/Application Support/ai.jinr.jinrai/lexicon.db` | Optional offline English Dictionary & Thesaurus (`jinrai lexicon install [--full]`) |
+| `~/Pictures/jinrai/<session>/` | `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in ComfyUI modal) |
 
 ---
 
@@ -564,19 +564,43 @@ Jinrai separates human-readable configuration from fast indexed session history:
 - Rust toolchain (`stable`, edition 2024)
 - A running [Ollama](https://ollama.com) instance (local or LAN)
 - *(Optional)* A local/LAN [ComfyUI](https://github.com/comfyanonymous/ComfyUI) instance for image generation
+- *(Optional)* Poppler (`pdftoppm` / `pdftotext`) for rasterized PDF page-image previews (pure-Rust PDF text extraction and PDF export work without it)
 
-### Run from Source
+### Run from Source (Linux & macOS)
 ```sh
 cargo run --release -p jinrai-app --bin jinrai
 ```
 
 ### Install Locally on Linux / Omarchy
-Installs `/home/<user>/.local/bin/jinrai`, the `Jinr.ai` desktop entry, hicolor PNG icons, and bundled skills:
+Installs `~/.local/bin/jinrai`, the `Jinr.ai` desktop entry, hicolor PNG icons, and bundled skills:
 ```sh
 cargo build --release -p jinrai-app --bin jinrai && ./packaging/linux/install-local.sh
 ```
 
-### Optional: Offline English Dictionary & Thesaurus
+### Build & Install on macOS (Apple Silicon & Intel, macOS 13+)
+1. **Install macOS prerequisites:**
+   ```sh
+   xcode-select --install
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+   brew install ollama
+   # Optional: crisp PDF page-image previews (Finder-launched .app finds Homebrew automatically)
+   brew install poppler
+   ```
+2. **Build the native Metal `.app` bundle & `.dmg` installer** (automatically builds a Retina `jinrai.icns` icon via `sips`/`iconutil` and bundles built-in skills inside `Jinr.ai.app/Contents/Resources/skills/`):
+   ```sh
+   ./packaging/macos/bundle-macos.sh
+   ```
+3. **Install into `/Applications`** (or open `target/release/bundle/Jinrai-macos.dmg` and drag **Jinr.ai.app** to Applications):
+   ```sh
+   cp -R target/release/bundle/Jinr.ai.app /Applications/
+   ```
+   *(If macOS Gatekeeper warns on a locally built unsigned `.app`, clear the quarantine attribute with `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open.)*
+4. **Optional — install the offline English Dictionary & Thesaurus CLI pack on macOS** (or trigger it in-app on first `⌥+L` / Vim `K`):
+   ```sh
+   /Applications/Jinr.ai.app/Contents/MacOS/jinrai lexicon install --full
+   ```
+
+### Optional: Offline English Dictionary & Thesaurus (Linux / PATH)
 Install the local `en-US` lexicon (or trigger it in-app the first time you press `Alt+L` / Vim `K`):
 ```sh
 # Core pack: Open English WordNet + Moby Thesaurus II (~22 MB)
@@ -588,7 +612,7 @@ jinrai lexicon install --full
 
 ### Packaging
 - **Arch Linux / Omarchy:** `packaging/arch/PKGBUILD`
-- **macOS `.app` / `.dmg`:** `./packaging/macos/bundle-macos.sh`
+- **macOS `.app` / `.dmg`:** `./packaging/macos/bundle-macos.sh` (`packaging/macos/Info.plist`)
 - **Linux desktop entry:** `packaging/linux/jinrai.desktop`
 
 ### Running Tests

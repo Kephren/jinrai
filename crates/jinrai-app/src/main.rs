@@ -8426,6 +8426,9 @@ impl JinraiApp {
                     &[
                         "Adwaita Sans",
                         "Inter",
+                        "SF Pro",
+                        "Helvetica Neue",
+                        "Avenir Next",
                         "Noto Sans",
                         "IBM Plex Sans",
                         "Liberation Sans",
@@ -8455,6 +8458,9 @@ impl JinraiApp {
                     &[
                         "JetBrainsMono Nerd Font",
                         "JetBrains Mono",
+                        "SF Mono",
+                        "Menlo",
+                        "Monaco",
                         "iA Writer Mono S",
                         "iA Writer Duo S",
                         "iA Writer Duospace",
@@ -8488,6 +8494,8 @@ impl JinraiApp {
                     &[
                         "iA Writer Quattro S",
                         "iA Writer Duo S",
+                        "Iowan Old Style",
+                        "New York",
                         "Noto Serif",
                         "Liberation Serif",
                         "Literata",
@@ -22848,6 +22856,52 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", ToggleAiDrawer, None),
         KeyBinding::new("ctrl-s", SaveWorkspaceDoc, None),
         KeyBinding::new("ctrl-q", Quit, None),
+    ]);
+
+    // Native macOS Command (⌘) keybindings alongside Ctrl+ so Mac users get expected ⌘ shortcuts
+    // while keeping Ctrl+W / Ctrl+U / Ctrl+R / Ctrl+J / Ctrl+K / Ctrl+[ / Ctrl+Space for Vim & terminal ergonomics.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-enter", SendPrompt, None),
+        KeyBinding::new("cmd-shift-enter", SendDirectSearch, None),
+        KeyBinding::new("cmd-.", StopGeneration, None),
+        KeyBinding::new("cmd-shift-e", EditLastEntry, None),
+        KeyBinding::new("cmd-shift-c", CopyLastReply, None),
+        KeyBinding::new("cmd-shift-y", YankLastReply, None),
+        KeyBinding::new("cmd-shift-up", PullLastResult, None),
+        KeyBinding::new("cmd-shift-down", JumpResultsBottom, None),
+        KeyBinding::new("cmd-v", InputPaste, Some("Input")),
+        KeyBinding::new("cmd-shift-v", InputPaste, Some("Input")),
+        KeyBinding::new("cmd-shift-k", CompactSession, None),
+        KeyBinding::new("cmd-f", OpenFindBar, None),
+        KeyBinding::new("cmd-shift-f", OpenGlobalSearch, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-p", OpenWorkspaceFiles, None),
+        KeyBinding::new("cmd-shift-m", ToggleMarkdownMode, None),
+        KeyBinding::new("cmd-shift-h", ToggleBriefMode, None),
+        KeyBinding::new("cmd-shift-i", ToggleImagesMode, None),
+        KeyBinding::new("cmd-shift-t", ToggleThinking, None),
+        KeyBinding::new("cmd-shift-g", ToggleDiffusion, None),
+        KeyBinding::new("cmd-shift-w", ToggleOnline, None),
+        KeyBinding::new("cmd-shift-n", NewSession, None),
+        KeyBinding::new("cmd-shift-d", DuplicateSession, None),
+        KeyBinding::new("cmd-shift-backspace", DeleteSession, None),
+        KeyBinding::new("cmd-shift-[", PrevSession, None),
+        KeyBinding::new("cmd-shift-{", PrevSession, None),
+        KeyBinding::new("cmd-{", PrevSession, None),
+        KeyBinding::new("cmd-shift-]", NextSession, None),
+        KeyBinding::new("cmd-shift-}", NextSession, None),
+        KeyBinding::new("cmd-}", NextSession, None),
+        KeyBinding::new("cmd-shift-l", ToggleThemeMode, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+        KeyBinding::new("cmd-/", ShowShortcuts, None),
+        KeyBinding::new("cmd-shift-z", ToggleZenMode, None),
+        KeyBinding::new("cmd-i", ToggleAiDrawer, None),
+        KeyBinding::new("cmd-s", SaveWorkspaceDoc, None),
+        KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
 

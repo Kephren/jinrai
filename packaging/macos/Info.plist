@@ -8,6 +8,8 @@
   <string>Jinr.ai</string>
   <key>CFBundleExecutable</key>
   <string>jinrai</string>
+  <key>CFBundleIconFile</key>
+  <string>jinrai.icns</string>
   <key>CFBundleIdentifier</key>
   <string>ai.jinr.jinrai</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -23,6 +25,8 @@
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
 </dict>
 </plist>

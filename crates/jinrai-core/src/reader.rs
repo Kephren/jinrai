@@ -123,25 +123,40 @@ impl LoadedPdfDoc {
     }
 }
 
-/// Checks once whether Poppler's `pdftoppm` binary is installed on `$PATH`.
+/// Resolves a Poppler CLI binary (`pdftoppm` / `pdftotext`), checking `$PATH` first and then
+/// standard macOS Homebrew / MacPorts prefixes so Finder-launched `.app` bundles find it too.
+fn resolve_poppler_bin(name: &str) -> Option<PathBuf> {
+    if Command::new(name).arg("-v").output().is_ok() {
+        return Some(PathBuf::from(name));
+    }
+    for prefix in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"] {
+        let candidate = Path::new(prefix).join(name);
+        if candidate.is_file() && Command::new(&candidate).arg("-v").output().is_ok() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn pdftoppm_bin() -> Option<&'static Path> {
+    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BIN.get_or_init(|| resolve_poppler_bin("pdftoppm"))
+        .as_deref()
+}
+
+fn pdftotext_bin() -> Option<&'static Path> {
+    static BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BIN.get_or_init(|| resolve_poppler_bin("pdftotext"))
+        .as_deref()
+}
+
+/// Checks once whether Poppler's `pdftoppm` binary is installed (on `$PATH` or Homebrew prefixes).
 pub fn has_pdftoppm() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        Command::new("pdftoppm")
-            .arg("-v")
-            .output()
-            .is_ok()
-    })
+    pdftoppm_bin().is_some()
 }
 
 fn has_pdftotext() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        Command::new("pdftotext")
-            .arg("-v")
-            .output()
-            .is_ok()
-    })
+    pdftotext_bin().is_some()
 }
 
 /// Loads and extracts page-indexed text from a local PDF file (pure-Rust `lopdf`, with optional
@@ -178,7 +193,8 @@ pub fn load_pdf_file(path: &Path, rel_path: &str) -> Result<LoadedPdfDoc> {
 
     // Graceful fallback to `pdftotext` if `lopdf` encountered CMap/CID encoding with zero text
     if !any_text && !raw_pages.is_empty() && has_pdftotext() {
-        if let Ok(output) = Command::new("pdftotext")
+        if let Some(bin) = pdftotext_bin()
+            && let Ok(output) = Command::new(bin)
             .args(["-layout", "-enc", "UTF-8"])
             .arg(path)
             .arg("-")
@@ -299,9 +315,9 @@ pub fn render_pdf_page_image(
     page_num_1based: usize,
     dpi: u32,
 ) -> Result<PathBuf> {
-    if !has_pdftoppm() {
-        return Err(anyhow!("pdftoppm not installed on PATH"));
-    }
+    let Some(bin) = pdftoppm_bin() else {
+        return Err(anyhow!("pdftoppm not installed on PATH or Homebrew prefixes"));
+    };
     let meta = std::fs::metadata(pdf_path)?;
     let mtime = meta
         .modified()
@@ -324,7 +340,7 @@ pub fn render_pdf_page_image(
 
     let page_s = page_num_1based.max(1).to_string();
     let dpi_s = dpi.clamp(72, 240).to_string();
-    let status = Command::new("pdftoppm")
+    let status = Command::new(bin)
         .args(["-png", "-r", &dpi_s, "-f", &page_s, "-l", &page_s, "-singlefile"])
         .arg(pdf_path)
         .arg(&prefix)

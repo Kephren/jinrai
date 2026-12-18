@@ -94,6 +94,7 @@ pub fn bundled_skills_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("skills"));
+            candidates.push(dir.join("../Resources/skills"));
             candidates.push(dir.join("../share/jinrai/skills"));
             candidates.push(dir.join("../../skills"));
             candidates.push(dir.join("../../../skills"));
