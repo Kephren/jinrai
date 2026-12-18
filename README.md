@@ -109,6 +109,52 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   4. Made a typo in your last prompt? Press `Ctrl+Shift+E` to edit it in place and hit `Ctrl+Enter` to re-run without cluttering the thread.
   5. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
 
+### Exploring Words with the Offline Lexicon Workbench
+1. **Test a word outside your prompt (scratch lookup):**
+   - Place your cursor on blank space (or an empty Prompt) and press `Alt+L` (or `K` in Vim Normal mode).
+   - Because there is no word under the cursor, the search input inside the Lexicon popover auto-focuses. Type any word (e.g., `resilient`) and press `Enter` to view its definitions and synonyms instantly (`<1 ms` local SQLite).
+   - *(Already opened `Alt+L` on a word in your prompt? Press `/` to jump into the search bar and test another word without closing the popover.)*
+2. **Follow chains of meaning (synonym hopping):**
+   - Click the `→` button on the right edge of any synonym row (e.g., `tenacious`) to jump straight to that word's definitions and synonyms.
+   - Click `← Back` (or press `b` when the prompt has focus) to step back through your lookup history.
+3. **Compare nuance & register with your local LLM (never written to disk):**
+   - Press `r` (or click the register pill) to switch lenses (`Prose`, `Literary`, `Ideation`, `Technical`) and press `Tab` to flip between Synonyms and Full Definitions + Etymology.
+   - Click **Ask AI** (or press `n`) to stream a tight 3-bullet breakdown (connotation, register fit, and an example sentence) grounded in the exact local dictionary entry right inside the popover.
+   - Click **AI Fit** (or press `a`) when you have a sentence in your Prompt to rerank the verified local synonyms specifically for your surrounding sentence.
+4. **Insert or replace:**
+   - Use `↑`/`↓` (or `Ctrl+J`/`Ctrl+K`) to highlight a candidate and press `Enter`:
+     - If you opened Lexicon on a word in your Prompt and stayed on it, `Enter` replaces that word in place while preserving capitalization (`Bright` → `Luminous`).
+     - If you opened on blank space or hopped/searched a scratch word, `Enter` inserts the chosen word cleanly at your cursor.
+
+### Creating Multiple Files & Reviewing the Approval Queue
+1. Attach a workspace folder with `Alt+W`.
+2. **Batch-create blank files in one command:**
+   ```text
+   /new notes/pitch.md financials.csv glossary.md
+   ```
+   (You can also paste space- or comma-separated filenames into the **New file** box inside the `Alt+W` Workspace modal.)
+3. **Generate or update multiple files from a single LLM prompt:**
+   Ask Ollama to create or edit several files at once—for example:
+   ```text
+   /write Draft 01-executive-summary.md, 02-market-icp.md, and assumptions.yaml for a local-first privacy analytics tool targeting indie SaaS founders
+   ```
+4. **Review & approve via the Approval Queue (Approval mode):**
+   - The Document Column opens showing `Proposed edits (1 of 3): 01-executive-summary.md (+34 / -0)` with a highlighted unified diff.
+   - Click `←` / `→` in the approval bar to inspect each queued file before deciding.
+   - Press `Alt+Y` (or click **Approve**) to write the current file and advance to the next diff, `Alt+N` (or **Reject**) to skip a single file, or `Alt+Shift+Y` (or click **All (N)**) to approve and save every remaining file at once (all writes keep rolling `.jinrai-backups/`).
+   - *(Tip: The same approval queue bar also works in Focus / Zen Mode and inside the `Ctrl+I` AI Drawer.)*
+
+### Business Planning & Short Story Scaffolds (`/scaffold`)
+1. **Short Story workflow:**
+   - Attach an empty folder (`Alt+W`) and run `/scaffold story`.
+   - Jinrai creates `style-guide.md` (with `Target words: 3500` and `Register: Prose`), `premise.md`, `characters.md`, `beats.md`, and opens `draft.md`.
+   - Watch the Document Column footer automatically track estimated reading time and your target word-count progress (e.g., `Markdown • 1,240 words • ~5 min read • Target: 1240/3500 (35%)`). Edit `Target words:` in `style-guide.md` anytime to change your goal.
+   - Press `Ctrl+Shift+Z` (or `F11`) to enter Focus / Zen Writing Mode on `draft.md`, press `Ctrl+S` to save in place, and press `Ctrl+I` for the floating AI Drawer (`/radar`, `/continuity`, or targeted prose revisions).
+2. **Business Plan workflow:**
+   - Attach a folder (`Alt+W`) and run `/scaffold business`.
+   - Jinrai creates `01-executive-summary.md`, `02-market-icp.md`, `03-product-moat.md`, `04-go-to-market.md`, `05-financials.csv`, `assumptions.yaml`, and `glossary.md`, opening `01-executive-summary.md`.
+   - Whenever you chat or run `/write` in this workspace, Jinrai automatically KV-cache-pins `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md` in a stable prefix so every downstream section stays consistent with your numbers and terminology.
+
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
 2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
@@ -196,7 +242,8 @@ Type `/` in the Prompt for live autocomplete:
 | `/pic <query>` | Look up real photos on Wikipedia/Wikimedia Commons (never draws) |
 | `/ws` | Open/toggle session Workspace & Document column |
 | `/write <change>` | Ask Ollama to edit/update the active Workspace document |
-| `/new <file.md>` | Create a new empty Workspace file |
+| `/new <f1> [f2 ...]` | Create one or multiple empty Workspace files in one shot |
+| `/scaffold <kind>` | Scaffold a workspace: `story` (short story), `business` (business plan), or `novel` |
 | `/read <file>` | Discuss a Workspace document with Ollama |
 | `/edit <file>` | Load a Workspace document into the Prompt editor |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
