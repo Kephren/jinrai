@@ -16379,13 +16379,13 @@ impl JinraiApp {
             let header_toggle = div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .child(
                     Switch::new("table-toggle-header-btn")
                         .xsmall()
                         .checked(cfg.has_header)
                         .tooltip(header_tip)
-                        .accessibility_label("First row is header")
+                        .accessibility_label("Header")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.update_active_table_delim_config(
                                 |c| c.has_header = !c.has_header,
@@ -16397,6 +16397,9 @@ impl JinraiApp {
                 .child(
                     div()
                         .id("table-header-icon-tip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(header_tip)
                                 .build(window, cx)
@@ -16405,19 +16408,25 @@ impl JinraiApp {
                             Icon::new(IconName::PanelTop)
                                 .xsmall()
                                 .text_color(if cfg.has_header { primary } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if cfg.has_header { fg } else { muted_fg })
+                                .child("Header"),
                         ),
                 );
 
             let quotes_toggle = div()
                 .flex()
                 .items_center()
-                .gap_1()
+                .gap_1p5()
                 .child(
                     Switch::new("table-toggle-quotes-btn")
                         .xsmall()
                         .checked(cfg.double_quoted)
                         .tooltip(quotes_tip)
-                        .accessibility_label("Double-quoted strings")
+                        .accessibility_label("Quotes")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.update_active_table_delim_config(
                                 |c| c.double_quoted = !c.double_quoted,
@@ -16429,6 +16438,9 @@ impl JinraiApp {
                 .child(
                     div()
                         .id("table-quotes-icon-tip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(quotes_tip)
                                 .build(window, cx)
@@ -16437,6 +16449,12 @@ impl JinraiApp {
                             Icon::new(IconName::Quote)
                                 .xsmall()
                                 .text_color(if cfg.double_quoted { primary } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if cfg.double_quoted { fg } else { muted_fg })
+                                .child("Quotes"),
                         ),
                 );
 
@@ -16481,15 +16499,15 @@ impl JinraiApp {
                 .px_2()
                 .py_1()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap_3()
                 .bg(bg)
                 .border_b_1()
                 .border_color(border)
                 .child(
                     div()
-                        .w(px(136.))
+                        .w(px(126.))
                         .flex_shrink_0()
                         .child(self.render_picker_trigger(
                             PickerKind::TableDelimiter,
@@ -16499,15 +16517,9 @@ impl JinraiApp {
                             cx,
                         )),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(header_toggle)
-                        .child(quotes_toggle)
-                        .child(write_quote_dropdown),
-                )
+                .child(header_toggle)
+                .child(quotes_toggle)
+                .child(write_quote_dropdown)
         });
 
         // Compute smart per-column pixel widths from header + first 40 visible rows
