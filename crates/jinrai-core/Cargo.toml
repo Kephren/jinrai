@@ -9,6 +9,7 @@ description = "Headless core engine for Jinrai (Ollama streaming, SQLite/FTS5 st
 anyhow.workspace = true
 chrono.workspace = true
 directories.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 image.workspace = true
 regex.workspace = true

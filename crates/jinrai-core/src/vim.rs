@@ -43,6 +43,8 @@ pub enum VimEffect {
     Redo,
     /// Open Prompt Vim Reference (`?` or `:help`).
     ShowHelp,
+    /// Open offline Dictionary & Thesaurus popover (`K`) for word under cursor.
+    LookupLexicon,
     /// Execute Ex command delegated to the app (`:w`, `:wq`, `:x`, `:q`, `:q!`, `:set`, or `:slash`).
     ExAction(VimExAction),
 }
@@ -132,6 +134,7 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | `v` | Character-wise Visual selection |
 | `V` | Line-wise Visual selection |
 | `:` | Open Vim Ex command bar inside Prompt |
+| `K` | Open offline Dictionary & Thesaurus for word under cursor |
 | `?` | Open this Prompt Vim Reference |
 
 ## Motions & Jumping *(all support `[N]` count)*
@@ -803,6 +806,10 @@ impl VimEngine {
                 Some('?') => {
                     self.reset_pending();
                     return (true, vec![VimEffect::ShowHelp]);
+                }
+                Some('K') => {
+                    self.reset_pending();
+                    return (true, vec![VimEffect::LookupLexicon]);
                 }
                 Some(':') => {
                     self.reset_pending();

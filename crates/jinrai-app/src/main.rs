@@ -21,10 +21,11 @@ use gpui_kit::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{
-            Backspace as InputBackspace, CompletionProvider, Delete as InputDelete, Editor,
-            EditorState, Enter as InputEnter, Escape as InputEscape, GutterStyle, IndentInline,
-            Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp, Paste as InputPaste, Rope,
-            SpellChecker, Textarea, TextareaState,
+            Backspace as InputBackspace, CompletionProvider, Copy as InputCopy, Cut as InputCut,
+            Delete as InputDelete, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
+            GutterStyle, IndentInline, Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp,
+            Paste as InputPaste, Rope, SelectAll as InputSelectAll, SpellChecker, Textarea,
+            TextareaState, spelling_context_menu,
         },
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
@@ -39,27 +40,28 @@ use jinrai_core::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ChatMessage,
     ChatOptions, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyServerInfo,
     ComfyWorkflowSummary,
-    CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, OllamaClient,
+    CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
+    LexiconPack, LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, OllamaClient,
     OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProposedFileWrite,
     RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta,
     SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
-    WorkspaceFileEntry, WorkspaceMode, auto_feature_skills, build_compaction_messages,
-    build_draw_system_prompt, build_effective_skill_system_message,
+    WorkspaceFileEntry, WorkspaceMode, auto_feature_skills, build_ai_fit_prompt,
+    build_compaction_messages, build_draw_system_prompt, build_effective_skill_system_message,
     build_prompt_draft_system_prompt, build_workspace_system_prompt, compute_ghost_suggestion,
-    create_empty_workspace_file, default_comfy_workflows_dir, default_thumbs_cache_dir,
-    detect_natural_render_intent, detect_workspace_write_intent, discover_user_skills,
-    ensure_thumbnail, expand_tilde_path, extract_file_proposal,
-    extract_file_proposal_with_fallback, extract_latest_prompt_card,
-    extract_local_file_paths, extract_prompt_cards, extract_session_turn_images,
+    create_empty_workspace_file, default_comfy_workflows_dir, default_lexicon_db_path,
+    default_thumbs_cache_dir, detect_natural_render_intent, detect_workspace_write_intent,
+    discover_user_skills, ensure_thumbnail, expand_tilde_path, extract_file_proposal,
+    extract_file_proposal_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
+    extract_prompt_cards, extract_sentence_at_cursor, extract_session_turn_images,
     extract_session_vocab, filter_slash_commands, find_mentioned_workspace_file,
     format_rendered_images_markdown, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown,
-    list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
-    lookup_cached_thumbnail, ollama::DEFAULT_OLLAMA_URL, parse_hex_rgb,
-    parse_image_prompt_update, parse_render_overrides, parse_search_snippet,
-    parse_slash_command, read_workspace_file, relative_luminance, resolve_comfy_workflow,
-    resolve_workspace_path, search_prompt_history, suggest_completions, token_at_cursor,
-    unified_diff, write_workspace_file,
+    format_wikimedia_photos_markdown, install_lexicon, list_comfy_session_images,
+    list_comfy_workflows, list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
+    match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb,
+    parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
+    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
+    search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
+    word_span_at_cursor, write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -112,6 +114,7 @@ gpui_kit::actions!(
         HistoryPrev,
         HistoryNext,
         OpenPredictive,
+        OpenLexicon,
         AcceptSuggestion,
         CloseOverlay,
         PopupNavDown,
@@ -305,6 +308,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Up` | Recall previous prompt in session history |
 | `Ctrl+Down` | Recall next prompt in session history |
 | `Ctrl+Space` | Open floating predictive completions menu |
+| `Alt+L` | Open offline Dictionary & Thesaurus for word under cursor (Vim `K`) |
 | `Ctrl+J` | Next item in active popup, picker, or search list |
 | `Ctrl+K` | Previous item in active popup, picker, or search list |
 | `Tab` | Accept Fish ghost, slash, or predictive suggestion |
@@ -1150,6 +1154,22 @@ pub struct JinraiApp {
     vim_undo_stack: Vec<(String, usize)>,
     vim_redo_stack: Vec<(String, usize)>,
 
+    // Offline English Dictionary + Thesaurus (K in Vim Normal / Alt+L anywhere)
+    lexicon_db_path: PathBuf,
+    lexicon_store: Option<LexiconStore>,
+    lexicon_open: bool,
+    lexicon_tab_full_def: bool,
+    lexicon_register: LexiconRegister,
+    lexicon_span: Option<(usize, usize, String)>,
+    lexicon_sentence: String,
+    lexicon_entry: Option<LexiconEntry>,
+    lexicon_candidates: Vec<LexiconSynonym>,
+    lexicon_selected_idx: usize,
+    lexicon_scroll: ScrollHandle,
+    lexicon_ai_busy: bool,
+    lexicon_ai_picks: Vec<(String, String)>,
+    lexicon_install_progress: Option<LexiconProgress>,
+
     renaming_session: bool,
     busy: bool,
     status_text: SharedString,
@@ -1905,6 +1925,21 @@ impl JinraiApp {
             vim_cmd_input,
             vim_undo_stack: Vec::new(),
             vim_redo_stack: Vec::new(),
+            lexicon_db_path: default_lexicon_db_path()
+                .unwrap_or_else(|_| PathBuf::from("lexicon.db")),
+            lexicon_store: None,
+            lexicon_open: false,
+            lexicon_tab_full_def: false,
+            lexicon_register: LexiconRegister::Prose,
+            lexicon_span: None,
+            lexicon_sentence: String::new(),
+            lexicon_entry: None,
+            lexicon_candidates: Vec::new(),
+            lexicon_selected_idx: 0,
+            lexicon_scroll: ScrollHandle::new(),
+            lexicon_ai_busy: false,
+            lexicon_ai_picks: Vec::new(),
+            lexicon_install_progress: None,
             renaming_session: false,
             busy: false,
             status_text: SharedString::from("Ready — local & private"),
@@ -2732,6 +2767,19 @@ impl JinraiApp {
 
     /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
     fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if self.lexicon_open {
+            if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
+                let len = self.lexicon_candidates.len();
+                self.lexicon_selected_idx = if down {
+                    (self.lexicon_selected_idx + 1) % len
+                } else {
+                    (self.lexicon_selected_idx + len - 1) % len
+                };
+                self.lexicon_scroll.scroll_to_item(self.lexicon_selected_idx);
+                cx.notify();
+            }
+            return true;
+        }
         if self.active_picker.is_some() {
             if !self.picker_filtered.is_empty() {
                 let len = self.picker_filtered.len();
@@ -4363,6 +4411,9 @@ impl JinraiApp {
                 VimEffect::ShowHelp => {
                     self.show_vim_help_doc(window, cx);
                 }
+                VimEffect::LookupLexicon => {
+                    self.open_lexicon_at_cursor(window, cx);
+                }
                 VimEffect::ExAction(act) => match act {
                     VimExAction::SendOrSave { close_after } => {
                         if self.editing_ws_file.is_some() {
@@ -5044,6 +5095,305 @@ impl JinraiApp {
         }
     }
 
+    fn ensure_lexicon_loaded(&mut self) -> bool {
+        if self.lexicon_store.is_none()
+            && let Ok(store) = LexiconStore::open_readonly(&self.lexicon_db_path)
+            && store.status().installed
+        {
+            self.lexicon_store = Some(store);
+        }
+        self.lexicon_store.is_some()
+    }
+
+    fn open_lexicon_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close competing transient prompt popups so keys belong cleanly to Lexicon
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            let pos = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+                ed.selected_range().start
+            } else {
+                ed.cursor()
+            };
+            (ed.value().to_string(), pos)
+        };
+        let span = word_span_at_cursor(&text, cursor);
+        let sentence = extract_sentence_at_cursor(&text, cursor);
+
+        self.lexicon_span = span.clone();
+        self.lexicon_sentence = sentence;
+        self.lexicon_tab_full_def = false;
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_busy = false;
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_open = true;
+
+        self.refresh_lexicon_lookup(cx);
+        self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+
+    fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
+        self.lexicon_candidates.clear();
+        self.lexicon_entry = None;
+        let Some((_, _, word)) = self.lexicon_span.clone() else {
+            cx.notify();
+            return;
+        };
+        if !self.ensure_lexicon_loaded() {
+            cx.notify();
+            return;
+        }
+        let ws = self.workspace_dir.clone();
+        let entry = self
+            .lexicon_store
+            .as_ref()
+            .map(|st| st.lookup(&word, self.lexicon_register, ws.as_deref()));
+        if let Some(entry) = entry {
+            let mut candidates = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for (ai_word, ai_note) in &self.lexicon_ai_picks {
+                if seen.insert(ai_word.to_lowercase()) {
+                    candidates.push(LexiconSynonym {
+                        word: ai_word.clone(),
+                        source: "ai".to_string(),
+                        register_tags: Vec::new(),
+                        gloss_hint: None,
+                        ai_note: Some(ai_note.clone()),
+                    });
+                }
+            }
+            for syn in entry.selectable_synonyms(40) {
+                if seen.insert(syn.word.to_lowercase()) {
+                    candidates.push(syn);
+                }
+            }
+            self.lexicon_candidates = candidates;
+            self.lexicon_entry = Some(entry);
+            self.lexicon_selected_idx = 0;
+            self.lexicon_scroll.scroll_to_item(0);
+        }
+        cx.notify();
+    }
+
+    fn cycle_lexicon_register(&mut self, cx: &mut Context<Self>) {
+        self.lexicon_register = self.lexicon_register.next();
+        self.lexicon_ai_picks.clear();
+        self.refresh_lexicon_lookup(cx);
+        self.status_text = SharedString::from(format!(
+            "Lexicon register: {} — {}",
+            self.lexicon_register.label(),
+            self.lexicon_register.description()
+        ));
+        cx.notify();
+    }
+
+    fn accept_lexicon_synonym(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(syn) = self.lexicon_candidates.get(idx).cloned() else {
+            return;
+        };
+        let Some((start, end, orig_word)) = self.lexicon_span.clone() else {
+            self.lexicon_open = false;
+            cx.notify();
+            return;
+        };
+        let (text, cur) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        if start <= end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)
+        {
+            let replacement = match_word_case(&orig_word, &syn.word);
+            if self.vim_enabled {
+                self.vim_undo_stack.push((text.clone(), cur));
+                if self.vim_undo_stack.len() > 100 {
+                    self.vim_undo_stack.remove(0);
+                }
+                self.vim_redo_stack.clear();
+            }
+            let mut next = String::with_capacity(text.len() + replacement.len());
+            next.push_str(&text[..start]);
+            next.push_str(&replacement);
+            let new_cur = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+                start
+            } else {
+                start + replacement.len()
+            };
+            next.push_str(&text[end..]);
+            self.lexicon_open = false;
+            self.set_prompt_text_at(next, new_cur, true, window, cx);
+            self.status_text =
+                SharedString::from(format!("Replaced '{orig_word}' → '{replacement}'"));
+            cx.notify();
+        } else {
+            self.lexicon_open = false;
+            cx.notify();
+        }
+    }
+
+    fn run_lexicon_ai_fit(&mut self, cx: &mut Context<Self>) {
+        if self.lexicon_ai_busy {
+            return;
+        }
+        let Some((_, _, word)) = self.lexicon_span.clone() else {
+            return;
+        };
+        let Some(entry) = self.lexicon_entry.as_ref() else {
+            return;
+        };
+        let allowed: Vec<String> = entry
+            .selectable_synonyms(35)
+            .into_iter()
+            .map(|s| s.word)
+            .collect();
+        if allowed.is_empty() {
+            self.status_text = SharedString::from("No synonyms available for AI Fit reranking");
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select an Ollama model first for AI Fit");
+            cx.notify();
+            return;
+        }
+
+        let msgs = build_ai_fit_prompt(&word, &self.lexicon_sentence, &allowed, self.lexicon_register);
+        let api_base = self.api_base.clone();
+        let rt = self.rt.clone();
+        self.lexicon_ai_busy = true;
+        self.status_text = SharedString::from(format!("AI Fit ({model}): ranking synonyms for '{word}'…"));
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let Ok(client) = OllamaClient::new(api_base) else {
+                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
+                return;
+            };
+            let opts = ChatOptions {
+                num_ctx: Some(4096),
+                temperature: Some(0.25),
+                repeat_penalty: Some(1.05),
+            };
+            let _ = client
+                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
+                .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => acc.push_str(&s),
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } | StreamDelta::Cancelled => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_ai_busy = false;
+                if let Some(err) = err_msg {
+                    app.status_text = SharedString::from(format!("AI Fit error: {err}"));
+                } else {
+                    let picks = parse_ai_fit_response(&acc, &allowed);
+                    if picks.is_empty() {
+                        app.status_text =
+                            SharedString::from("AI Fit returned no matching candidates");
+                    } else {
+                        let count = picks.len();
+                        app.lexicon_ai_picks = picks;
+                        app.lexicon_tab_full_def = false;
+                        app.refresh_lexicon_lookup(cx);
+                        app.status_text = SharedString::from(format!(
+                            "AI Fit ranked top {count} synonyms for '{word}'"
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_lexicon_install(&mut self, pack: LexiconPack, cx: &mut Context<Self>) {
+        if self.lexicon_install_progress.is_some() {
+            return;
+        }
+        let db_path = self.lexicon_db_path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        let init = LexiconProgress {
+            stage: "Starting".to_string(),
+            detail: format!("Preparing {} lexicon pack…", pack.as_str()),
+            fraction: Some(0.0),
+        };
+        self.status_text = SharedString::from(init.format_status());
+        self.lexicon_install_progress = Some(init);
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<LexiconProgress>();
+        let rt = self.rt.clone();
+        let handle = rt.spawn(async move {
+            install_lexicon(&db_path, pack, &cancel, |p| {
+                let _ = tx.send(p);
+            })
+            .await
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.lexicon_install_progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_install_progress = None;
+                app.cancel_flag = None;
+                match res {
+                    Ok(Ok(status)) => {
+                        app.lexicon_store = None;
+                        app.ensure_lexicon_loaded();
+                        app.status_text = SharedString::from(format!(
+                            "Lexicon ready ({} senses, {} thesaurus roots)",
+                            status.sense_count, status.moby_count
+                        ));
+                        if app.lexicon_open {
+                            app.refresh_lexicon_lookup(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Lexicon install: {err}"));
+                    }
+                    Err(e) => {
+                        app.status_text = SharedString::from(format!("Lexicon task error: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         if self.active_picker.is_some() {
@@ -5067,6 +5417,10 @@ impl JinraiApp {
             changed = true;
         } else if self.ws_panel_open {
             self.ws_panel_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.lexicon_open {
+            self.lexicon_open = false;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.history_popup_open {
@@ -9164,6 +9518,522 @@ impl JinraiApp {
         .with_priority(10)
     }
 
+    /// Cursor-anchored offline English Dictionary & Thesaurus popover (Vim `K` / `Alt+L`).
+    fn render_lexicon_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let anchor_pos = {
+            let ed = self.prompt_input.read(cx);
+            if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
+                ed.prepaint_caret_geometry()
+                    .map(|g| (g.cursor_bounds(), g.line_height()))
+            }) {
+                point(cb.origin.x, (cb.origin.y - px(4.0)).max(px(8.0)))
+            } else {
+                let ib = ed.input_bounds();
+                point(ib.origin.x + px(8.0), (ib.origin.y - px(4.0)).max(px(8.0)))
+            }
+        };
+        let has_store = self.lexicon_store.is_some();
+        let installing = self.lexicon_install_progress.is_some();
+        let query_word = self
+            .lexicon_span
+            .as_ref()
+            .map(|(_, _, w)| w.clone())
+            .unwrap_or_default();
+
+        let register_btn = Button::new("lexicon-register-btn")
+            .xsmall()
+            .outline()
+            .label(self.lexicon_register.label())
+            .tooltip(format!(
+                "Register lens: {} — press 'r' to cycle",
+                self.lexicon_register.description()
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.cycle_lexicon_register(cx);
+            }));
+
+        let tab_btn = Button::new("lexicon-tab-btn")
+            .xsmall()
+            .outline()
+            .label(if self.lexicon_tab_full_def {
+                "Synonyms"
+            } else {
+                "Full Def"
+            })
+            .tooltip("Toggle Sense-Glossed Thesaurus / Full Definitions & Etymology (Tab)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                cx.notify();
+            }));
+
+        let ai_btn = Button::new("lexicon-ai-fit-btn")
+            .xsmall()
+            .primary()
+            .disabled(self.lexicon_ai_busy || !has_store || self.lexicon_candidates.is_empty())
+            .label(if self.lexicon_ai_busy {
+                "AI Fit…"
+            } else {
+                "AI Fit"
+            })
+            .tooltip("Rank verified local synonyms for your active sentence with Ollama (press 'a')")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.run_lexicon_ai_fit(cx);
+            }));
+
+        let mut body = div()
+            .id("jinrai-lexicon-list")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .track_scroll(&self.lexicon_scroll)
+            .pr_3();
+
+        if !has_store {
+            body = body.child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child("Offline English Dictionary & Thesaurus not installed yet"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Downloads directly into ~/.local/share/jinrai/lexicon.db (or run `jinrai lexicon install --full`)."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("lexicon-install-core-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .disabled(installing)
+                                    .label("Install Core (~22 MB)")
+                                    .tooltip("Open English WordNet + Moby Thesaurus II")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_lexicon_install(LexiconPack::Core, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("lexicon-install-full-btn")
+                                    .primary()
+                                    .xsmall()
+                                    .disabled(installing)
+                                    .label("Install Full + Wiktionary (~75 MB)")
+                                    .tooltip("WordNet + Moby + streamed English Wiktionary (IPA, etymology & register tags)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.start_lexicon_install(LexiconPack::Full, cx);
+                                    })),
+                            ),
+                    ),
+            );
+        } else if query_word.is_empty() {
+            body = body.child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Place your cursor on any word in the Prompt and press K (Vim Normal) or Alt+L."),
+            );
+        } else if let Some(entry) = self.lexicon_entry.as_ref() {
+            // Optional Workspace glossary.md pin at top
+            if let Some(ref gnote) = entry.glossary_note {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_sm()
+                        .bg(theme.primary.opacity(0.12))
+                        .border_1()
+                        .border_color(theme.primary.opacity(0.45))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.primary)
+                                .child("Project Glossary"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(gnote.clone()),
+                        ),
+                );
+            }
+
+            if entry.is_empty() {
+                body = body.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("No dictionary or thesaurus entry found for '{query_word}'.")),
+                );
+            } else if !self.lexicon_tab_full_def {
+                // Default view: 1-line primary definition header + selectable synonyms
+                if let Some(first) = entry.senses.first() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("({}) {}", first.pos, first.gloss)),
+                    );
+                }
+
+                if self.lexicon_candidates.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("No synonyms listed for this word — press Tab for Full Def."),
+                    );
+                } else {
+                    for (idx, syn) in self.lexicon_candidates.iter().enumerate() {
+                        let selected = idx == self.lexicon_selected_idx;
+                        let is_ai = syn.source == "ai";
+                        let row_bg = if selected {
+                            theme.primary.opacity(0.18)
+                        } else if is_ai {
+                            theme.warning.opacity(0.10)
+                        } else {
+                            theme.background
+                        };
+                        let row_border = if selected {
+                            theme.primary
+                        } else {
+                            theme.border.opacity(0.5)
+                        };
+                        let badge = if is_ai {
+                            "AI Fit".to_string()
+                        } else if !syn.register_tags.is_empty() {
+                            syn.register_tags[0].clone()
+                        } else {
+                            syn.source.clone()
+                        };
+                        let right_note = syn
+                            .ai_note
+                            .clone()
+                            .or_else(|| syn.gloss_hint.clone())
+                            .unwrap_or_default();
+
+                        body = body.child(
+                            div()
+                                .id(SharedString::from(format!("lexicon-syn-{idx}")))
+                                .test_support()
+                                .flex_shrink_0()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(row_border)
+                                .bg(row_bg)
+                                .hover(|s| {
+                                    if selected {
+                                        s
+                                    } else {
+                                        s.bg(theme.list_hover)
+                                    }
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.accept_lexicon_synonym(idx, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .child(syn.word.clone()),
+                                        )
+                                        .when(!right_note.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .min_w_0()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(format!("— {right_note}")),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .bg(if is_ai {
+                                            theme.warning.opacity(0.24)
+                                        } else {
+                                            theme.muted
+                                        })
+                                        .text_xs()
+                                        .text_color(if is_ai {
+                                            theme.warning
+                                        } else {
+                                            theme.muted_foreground
+                                        })
+                                        .child(badge),
+                                ),
+                        );
+                    }
+                }
+
+                if !entry.tucked_colloquial.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .pt_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{} colloquial/slang term(s) tucked aside in {} mode — press 'r' for Ideation",
+                                entry.tucked_colloquial.len(),
+                                self.lexicon_register.label()
+                            )),
+                    );
+                }
+            } else {
+                // Full Def & Etymology tab
+                if let Some(ref etym) = entry.etymology {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_sm()
+                            .bg(theme.secondary)
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .child("Etymology"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(etym.clone()),
+                            ),
+                    );
+                }
+                for (i, sense) in entry.senses.iter().enumerate() {
+                    let tags_str = if sense.register_tags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", sense.register_tags.join(", "))
+                    };
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme.border.opacity(0.45))
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(format!(
+                                        "{}. ({}){} {}",
+                                        i + 1,
+                                        sense.pos,
+                                        tags_str,
+                                        sense.gloss
+                                    )),
+                            )
+                            .when_some(sense.example.as_ref(), |el, ex| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("\"{ex}\"")),
+                                )
+                            }),
+                    );
+                }
+                if !entry.antonyms.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .pt_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Antonyms: {}", entry.antonyms.join(", "))),
+                    );
+                }
+            }
+        }
+
+        let header_word = self
+            .lexicon_entry
+            .as_ref()
+            .map(|e| {
+                if let Some(ref ipa) = e.ipa {
+                    format!("{}  {ipa}", e.word)
+                } else {
+                    e.word.clone()
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Lexicon".to_string());
+
+        let popup_card = div()
+            .id("jinrai-lexicon-popup")
+            .test_support()
+            .w(px(520.))
+            .p_2()
+            .gap_1p5()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.primary)
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_1()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .min_w_0()
+                            .child(Icon::new(IconName::BookOpen).xsmall().text_color(theme.primary))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(header_word),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(register_btn)
+                            .child(tab_btn)
+                            .child(ai_btn)
+                            .child(
+                                Button::new("lexicon-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.lexicon_open = false;
+                                        this.prompt_input
+                                            .update(cx, |ed, cx| ed.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(body)
+                    .child(Scrollbar::vertical(&self.lexicon_scroll)),
+            )
+            .child(
+                div()
+                    .px_1()
+                    .pt_0p5()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("↑↓ / Ctrl+J/K select • Enter replace • Tab Def/Syn • r register • a AI Fit • Esc close"),
+            );
+
+        deferred(
+            anchored()
+                .position(anchor_pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.0))
+                .child(popup_card),
+        )
+        .with_priority(10)
+    }
+
     fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let mut rows = div()
@@ -9594,6 +10464,35 @@ impl JinraiApp {
                             .h(px(editor_h))
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 let ks = &ev.keystroke;
+                                if this.lexicon_open
+                                    && !ks.modifiers.control
+                                    && !ks.modifiers.alt
+                                    && !ks.modifiers.platform
+                                {
+                                    match ks.key.as_str() {
+                                        "r" => {
+                                            this.cycle_lexicon_register(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "a" => {
+                                            this.run_lexicon_ai_fit(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                            this.navigate_active_popup(true, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                            this.navigate_active_popup(false, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
                                 if ks.modifiers.control
                                     && !ks.modifiers.alt
                                     && !ks.modifiers.platform
@@ -9617,7 +10516,8 @@ impl JinraiApp {
                                     }
                                 }),
                             )
-                            .child(
+                            .child({
+                                let prompt_for_menu = self.prompt_input.clone();
                                 Editor::new(&self.prompt_input)
                                     .aria_label("Prompt input")
                                     .gutter_style(
@@ -9626,8 +10526,23 @@ impl JinraiApp {
                                             .with_active_line_number_color(cx.theme().foreground)
                                             .with_gap(px(10.)),
                                     )
-                                    .h(px(editor_h)),
-                            )
+                                    .context_menu(move |menu, _, cx| {
+                                        let ed = prompt_for_menu.read(cx);
+                                        let mis = ed.context_menu_misspelling(cx);
+                                        let menu = spelling_context_menu(menu, mis.as_ref());
+                                        menu.menu(
+                                            "Define & Synonyms (Alt+L)",
+                                            Box::new(OpenLexicon),
+                                        )
+                                        .separator()
+                                        .menu("Cut", Box::new(InputCut))
+                                        .menu("Copy", Box::new(InputCopy))
+                                        .menu("Paste", Box::new(InputPaste))
+                                        .separator()
+                                        .menu("Select All", Box::new(InputSelectAll))
+                                    })
+                                    .h(px(editor_h))
+                            })
                             .when(show_vim_block, |el| {
                                 el.child(
                                     div()
@@ -9817,53 +10732,67 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when_some(self.comfy_progress.as_ref(), |el, prog| {
-                                let track_w = 110.0_f32;
-                                let bar_fill = if let Some(frac) = prog.fraction() {
-                                    div()
-                                        .id("comfy-progress-fill")
-                                        .test_support()
-                                        .h_full()
-                                        .w(px((track_w * frac).clamp(4.0, track_w)))
-                                        .rounded_full()
-                                        .bg(cx.theme().primary)
-                                } else {
-                                    let phase = (prog.elapsed_secs % 4) as f32;
-                                    let seg_w = 34.0_f32;
-                                    let offset = (phase / 3.0) * (track_w - seg_w);
-                                    div()
-                                        .id("comfy-progress-fill")
-                                        .test_support()
-                                        .h_full()
-                                        .w(px(seg_w))
-                                        .ml(px(offset))
-                                        .rounded_full()
-                                        .bg(cx.theme().primary.opacity(0.75))
-                                };
-                                el.child(
-                                    div()
-                                        .id("comfy-progress-bar")
-                                        .test_support()
-                                        .w(px(track_w))
-                                        .h(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(border.opacity(0.65))
-                                        .overflow_hidden()
-                                        .child(bar_fill),
-                                )
-                            })
+                            .when_some(
+                                self.comfy_progress
+                                    .as_ref()
+                                    .map(|p| (p.fraction(), p.elapsed_secs))
+                                    .or_else(|| {
+                                        self.lexicon_install_progress
+                                            .as_ref()
+                                            .map(|p| (p.fraction, 0u64))
+                                    }),
+                                |el, (frac_opt, elapsed_secs)| {
+                                    let track_w = 110.0_f32;
+                                    let bar_fill = if let Some(frac) = frac_opt {
+                                        div()
+                                            .id("comfy-progress-fill")
+                                            .test_support()
+                                            .h_full()
+                                            .w(px((track_w * frac).clamp(4.0, track_w)))
+                                            .rounded_full()
+                                            .bg(cx.theme().primary)
+                                    } else {
+                                        let phase = (elapsed_secs % 4) as f32;
+                                        let seg_w = 34.0_f32;
+                                        let offset = (phase / 3.0) * (track_w - seg_w);
+                                        div()
+                                            .id("comfy-progress-fill")
+                                            .test_support()
+                                            .h_full()
+                                            .w(px(seg_w))
+                                            .ml(px(offset))
+                                            .rounded_full()
+                                            .bg(cx.theme().primary.opacity(0.75))
+                                    };
+                                    el.child(
+                                        div()
+                                            .id("comfy-progress-bar")
+                                            .test_support()
+                                            .w(px(track_w))
+                                            .h(px(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(border.opacity(0.65))
+                                            .overflow_hidden()
+                                            .child(bar_fill),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
                                     .id("jinrai-status")
                                     .flex_1()
                                     .min_w_0()
                                     .text_xs()
-                                    .text_color(if self.comfy_progress.is_some() {
-                                        cx.theme().foreground
-                                    } else {
-                                        muted_fg
-                                    })
+                                    .text_color(
+                                        if self.comfy_progress.is_some()
+                                            || self.lexicon_install_progress.is_some()
+                                        {
+                                            cx.theme().foreground
+                                        } else {
+                                            muted_fg
+                                        },
+                                    )
                                     .truncate()
                                     .test_support()
                                     .aria_label(self.status_text.clone())
@@ -9980,7 +10909,10 @@ impl JinraiApp {
                 {
                     return;
                 }
-                if this.history_popup_open && !this.history_matches.is_empty() {
+                if this.lexicon_open {
+                    this.navigate_active_popup(true, cx);
+                    cx.stop_propagation();
+                } else if this.history_popup_open && !this.history_matches.is_empty() {
                     this.history_selected_idx =
                         (this.history_selected_idx + 1) % this.history_matches.len();
                     cx.stop_propagation();
@@ -10007,7 +10939,10 @@ impl JinraiApp {
                 {
                     return;
                 }
-                if this.history_popup_open && !this.history_matches.is_empty() {
+                if this.lexicon_open {
+                    this.navigate_active_popup(false, cx);
+                    cx.stop_propagation();
+                } else if this.history_popup_open && !this.history_matches.is_empty() {
                     let len = this.history_matches.len();
                     this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
                     cx.stop_propagation();
@@ -10034,6 +10969,13 @@ impl JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
+                if this.lexicon_open {
+                    if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.vim_enabled && this.vim.mode == VimMode::Command {
                     this.commit_vim_command(window, cx);
                     cx.stop_propagation();
@@ -10056,6 +10998,13 @@ impl JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
                 if this.active_picker.is_some() || this.global_search_open {
+                    return;
+                }
+                if this.lexicon_open {
+                    if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    }
+                    cx.stop_propagation();
                     return;
                 }
                 if this.vim_enabled && this.vim.mode == VimMode::Command {
@@ -10161,6 +11110,9 @@ impl JinraiApp {
                     .test_support(),
             )
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
+            .when(self.lexicon_open, |el| {
+                el.child(self.render_lexicon_popover(cx))
+            })
             .when(self.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
             })
@@ -11170,6 +12122,7 @@ impl JinraiApp {
                             ("Alt + Shift + R", "Reset Repeat penalty to Auto"),
                             ("Alt + K", "Open Skills Manager modal"),
                             ("Alt + G", "Open ComfyUI Settings modal"),
+                            ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
                         ],
                     ))
                     .child(render_card(
@@ -11224,6 +12177,7 @@ impl JinraiApp {
                             ("v", "Character-wise Visual selection"),
                             ("V", "Line-wise Visual selection"),
                             (":", "Open Vim Ex command bar"),
+                            ("K", "Dictionary & Thesaurus for cursor word"),
                             ("?", "Open this Prompt Vim cheatsheet"),
                             ("Ctrl + Enter", "Send prompt / Commit doc (any mode)"),
                         ],
@@ -12091,7 +13045,11 @@ impl Render for JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.active_picker.is_some() {
+                if this.lexicon_open {
+                    this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
                     cx.stop_propagation();
                 } else if this.global_search_open {
@@ -12107,6 +13065,7 @@ impl Render for JinraiApp {
                     || this.comfy_modal_open
                     || this.skills_modal_open
                     || this.ws_panel_open
+                    || this.lexicon_open
                     || this.history_popup_open
                     || this.predictive_popup_open
                     || !this.slash_matches.is_empty()
@@ -12263,8 +13222,14 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &OpenPredictive, window, cx| {
                 this.open_floating_completions(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenLexicon, window, cx| {
+                this.open_lexicon_at_cursor(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
-                if this.active_picker.is_some() {
+                if this.lexicon_open {
+                    this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                    cx.notify();
+                } else if this.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
                 } else if this.global_search_open {
                     this.accept_selected_global_search(window, cx);
@@ -12400,6 +13365,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-up", HistoryPrev, None),
         KeyBinding::new("ctrl-down", HistoryNext, None),
         KeyBinding::new("ctrl-space", OpenPredictive, None),
+        KeyBinding::new("alt-l", OpenLexicon, None),
         KeyBinding::new("ctrl-j", PopupNavDown, None),
         KeyBinding::new("ctrl-k", PopupNavUp, None),
         KeyBinding::new("tab", AcceptSuggestion, None),
@@ -12443,6 +13409,132 @@ fn bind_keys(cx: &mut App) {
     ]);
 }
 
+fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) != Some("lexicon") {
+        return None;
+    }
+    let db_path = match default_lexicon_db_path() {
+        Ok(p) => p,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            return Some(1);
+        }
+    };
+    let sub = args.get(1).map(String::as_str).unwrap_or("help");
+    match sub {
+        "install" => {
+            let full = args.iter().any(|a| a == "--full" || a == "full");
+            let pack = if full {
+                LexiconPack::Full
+            } else {
+                LexiconPack::Core
+            };
+            println!(
+                "Installing Jinrai {} lexicon pack into {}…",
+                pack.as_str(),
+                db_path.display()
+            );
+            let cancel = AtomicBool::new(false);
+            let res = rt.block_on(install_lexicon(&db_path, pack, &cancel, |p| {
+                if let Some(f) = p.fraction {
+                    eprint!("\r  [{}] {} ({:3.0}%)   ", p.stage, p.detail, f * 100.0);
+                } else {
+                    eprint!("\r  [{}] {}   ", p.stage, p.detail);
+                }
+            }));
+            eprintln!();
+            match res {
+                Ok(st) => {
+                    println!(
+                        "Installed {} pack: {} senses, {} thesaurus roots -> {}",
+                        st.pack.as_deref().unwrap_or(pack.as_str()),
+                        st.sense_count,
+                        st.moby_count,
+                        st.db_path.display()
+                    );
+                    Some(0)
+                }
+                Err(err) => {
+                    eprintln!("Lexicon install failed: {err:#}");
+                    Some(1)
+                }
+            }
+        }
+        "status" => {
+            let st = LexiconStore::status_at(&db_path);
+            if st.installed {
+                println!(
+                    "Installed: {} pack ({} senses, {} thesaurus roots)\nPath: {}",
+                    st.pack.as_deref().unwrap_or("unknown"),
+                    st.sense_count,
+                    st.moby_count,
+                    st.db_path.display()
+                );
+            } else {
+                println!(
+                    "Not installed (expected at {}).\nRun `jinrai lexicon install` (Core ~22 MB) or `jinrai lexicon install --full` (+ Wiktionary ~75 MB).",
+                    st.db_path.display()
+                );
+            }
+            Some(0)
+        }
+        "lookup" => {
+            let Some(word) = args.get(2) else {
+                eprintln!("Usage: jinrai lexicon lookup <word> [--register prose|ideation|literary|technical]");
+                return Some(1);
+            };
+            let register = args
+                .windows(2)
+                .find(|w| w[0] == "--register")
+                .map(|w| match w[1].to_lowercase().as_str() {
+                    "ideation" => LexiconRegister::Ideation,
+                    "literary" => LexiconRegister::Literary,
+                    "technical" => LexiconRegister::Technical,
+                    _ => LexiconRegister::Prose,
+                })
+                .unwrap_or(LexiconRegister::Prose);
+            match LexiconStore::open_readonly(&db_path) {
+                Ok(store) => {
+                    let entry = store.lookup(word, register, None);
+                    println!(
+                        "{}{} [{}]",
+                        entry.word,
+                        entry.ipa.as_deref().map(|i| format!("  {i}")).unwrap_or_default(),
+                        register.label()
+                    );
+                    if let Some(ref etym) = entry.etymology {
+                        println!("Etymology: {etym}");
+                    }
+                    for (i, s) in entry.senses.iter().take(4).enumerate() {
+                        println!("  {}. ({}) {}", i + 1, s.pos, s.gloss);
+                    }
+                    let syns: Vec<String> = entry
+                        .selectable_synonyms(20)
+                        .into_iter()
+                        .map(|s| s.word)
+                        .collect();
+                    if !syns.is_empty() {
+                        println!("Synonyms: {}", syns.join(", "));
+                    }
+                    if !entry.antonyms.is_empty() {
+                        println!("Antonyms: {}", entry.antonyms.join(", "));
+                    }
+                    Some(0)
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    Some(1)
+                }
+            }
+        }
+        _ => {
+            println!("Usage:\n  jinrai lexicon install [--full]\n  jinrai lexicon status\n  jinrai lexicon lookup <word> [--register prose|ideation|literary|technical]");
+            Some(0)
+        }
+    }
+}
+
 fn main() {
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
@@ -12450,6 +13542,9 @@ fn main() {
             .build()
             .expect("failed to start Tokio runtime"),
     );
+    if let Some(code) = maybe_run_lexicon_cli(&rt) {
+        std::process::exit(code);
+    }
 
     let (config, config_path) = JinraiConfig::load_or_create_default()
         .map(|(c, p)| (c, Some(p)))
@@ -15908,6 +17003,138 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("comfy-progress-bar").is_none());
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-lexicon-ui-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("glossary.md"),
+            "- **Bright**: The cliffside beacon above Storm Harbor.\n",
+        )
+        .unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let lex_path = tmp_dir.join("lexicon.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // Point lexicon at nonexistent temp path first -> shows Core & Full install buttons
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_db_path = lex_path.clone();
+                app.lexicon_store = None;
+                app.set_prompt_text_at("The Bright lantern glowed.".to_string(), 7, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-lexicon-popup").visible());
+            assert!(window.find("lexicon-install-core-btn").visible());
+            assert!(window.find("lexicon-install-full-btn").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).lexicon_open);
+
+            // Seed a real SQLite lexicon DB (WordNet + Moby + Wiktionary)
+            {
+                let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+                let wn_xml = r#"<LexicalResource><Lexicon id="oewn">
+                  <LexicalEntry id="e1"><Lemma writtenForm="bright" partOfSpeech="a"/><Sense id="s1" synset="syn1"/></LexicalEntry>
+                  <LexicalEntry id="e2"><Lemma writtenForm="luminous" partOfSpeech="a"/><Sense id="s2" synset="syn1"/></LexicalEntry>
+                  <Synset id="syn1" partOfSpeech="a"><Definition>emitting abundant light</Definition></Synset>
+                </Lexicon></LexicalResource>"#;
+                lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+                lstore.import_moby_reader(b"bright,radiant,gleaming\n".as_slice()).unwrap();
+                let wk = concat!(
+                    r#"{"word":"bright","pos":"adj","sounds":[{"ipa":"/bɹaɪt/","tags":["US"]}],"etymology_text":"From Old English beorht.","senses":[{"glosses":["Full of light."],"tags":["literary"],"synonyms":[{"word":"lit","tags":["slang"]}]}]}"#,
+                    "\n"
+                );
+                lstore.import_kaikki_reader(wk.as_bytes()).unwrap();
+                lstore.create_indexes().unwrap();
+                lstore.set_meta("pack", "full").unwrap();
+            }
+
+            // Open Lexicon via Alt+L on "Bright"
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-lexicon-popup").visible());
+            assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Prose);
+            assert_eq!(
+                app_entity.read(cx).lexicon_entry.as_ref().and_then(|e| e.glossary_note.as_deref()),
+                Some("The cliffside beacon above Storm Harbor.")
+            );
+            // In Prose mode, slang "lit" is tucked aside (not in main candidates)
+            assert!(!app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+
+            // Press 'r' -> Ideation mode surfaces slang "lit"
+            window.press("r", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Ideation);
+            assert!(app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+
+            // Tab toggles Full Def & Etymology and back
+            window.press("tab", cx);
+            assert!(app_entity.read(cx).lexicon_tab_full_def);
+            window.press("tab", cx);
+            assert!(!app_entity.read(cx).lexicon_tab_full_def);
+
+            // Ctrl+J navigates down; Enter replaces "Bright" in place with matched Title Case!
+            let first_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
+            let second_word = app_entity.read(cx).lexicon_candidates[1].word.clone();
+            assert_ne!(first_word, second_word);
+            window.press("ctrl-j", cx);
+            assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).lexicon_open);
+            let expected = format!("The {} lantern glowed.", match_word_case("Bright", &second_word));
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                expected.as_str()
+            );
         })
         .unwrap();
 

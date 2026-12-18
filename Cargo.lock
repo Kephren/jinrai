@@ -4045,6 +4045,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "directories",
+ "flate2",
  "futures-util",
  "image",
  "regex",

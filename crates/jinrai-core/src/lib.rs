@@ -1,5 +1,6 @@
 pub mod comfy;
 pub mod config;
+pub mod lexicon;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
@@ -25,6 +26,12 @@ pub use comfy::{
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
+};
+pub use lexicon::{
+    LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,
+    LexiconStore, LexiconSynonym, build_ai_fit_prompt, default_lexicon_db_path,
+    extract_sentence_at_cursor, install_lexicon, match_word_case, parse_ai_fit_response,
+    word_span_at_cursor,
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,

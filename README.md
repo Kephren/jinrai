@@ -66,6 +66,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Reverse History (`Ctrl+R`) & Draft-Preserving Recall (`Ctrl+↑` / `Ctrl+↓`):** Fuzzy-search per-session prompt history or step through previous prompts without losing your current draft (pressing `↑` on an empty prompt also begins history navigation).
 - **Fish Ghost Text & Floating Completions (`Ctrl+Space`):** Inline dimmed suggestions accepted with `Tab` or `→`, plus a cursor-anchored menu ranking session vocabulary, attached workspace filenames, rendered session images, and Hunspell dictionary prefix/typo completions.
 - **Hunspell Live Spellcheck (`/spell`):** Red wavy underlines with right-click suggestions and **Learn Spelling** saved to `~/.config/jinrai/dictionary.txt`.
+- **Offline English Dictionary & Thesaurus (`Alt+L` / Vim `K`):** Instant `<1 ms` local SQLite lookup combining Open English WordNet, Moby Thesaurus II, and optional streamed English Wiktionary (IPA, etymology, idioms, register tags), plus automatic Workspace `glossary.md` pinning, 4 non-destructive register lenses (`Prose` / `Ideation` / `Literary` / `Technical`), in-place case-matched synonym replacement (`Enter`), and on-demand **`AI Fit`** (`a`) Ollama contextual reranking.
 - **Modal Prompt Vim (`/vim`):** Normal (solid block cursor), Insert (bar cursor), Visual (`v`/`V`), and focused Ex (`:`) command bar with line numbers (brightened on the active cursor line), count prefixes (`2dd`, `5j`), `W`/`B`/`E` WORD motions, `gg`/`G`/`5G`, text objects (`iw`/`aw`/`i"`/`a(`/`i{`), clipboard-synced yank/paste, context-aware `Ctrl+R` redo, `Ctrl+[` = `Esc`, and `Ctrl+W`/`Ctrl+U` Insert deletions. Press `?` in Normal mode or `:help` for the Vim cheatsheet.
 
 ### 3. Local Planning Workspaces & Document Column
@@ -219,6 +220,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Up` | Recall previous prompt in session history |
 | `Ctrl+Down` | Recall next prompt in session history |
 | `Ctrl+Space` | Open floating predictive completions menu |
+| `Alt+L` | Open offline Dictionary & Thesaurus for word under cursor (Vim `K`) |
 | `Ctrl+J` | Next item in active popup, picker, or search list |
 | `Ctrl+K` | Previous item in active popup, picker, or search list |
 | `Tab` | Accept Fish ghost, slash, or predictive suggestion |
@@ -300,6 +302,7 @@ Jinrai separates human-readable configuration from fast indexed session history:
 | `~/.config/jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
 | `~/.config/jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |
 | `~/.local/share/jinrai/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, thinking traces, layout, and search |
+| `~/.local/share/jinrai/lexicon.db` | Optional offline English Dictionary & Thesaurus (`jinrai lexicon install [--full]`) |
 | `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in ComfyUI modal) |
 
 ---
@@ -320,6 +323,16 @@ cargo run --release -p jinrai-app --bin jinrai
 Installs `/home/<user>/.local/bin/jinrai`, the `Jinr.ai` desktop entry, hicolor PNG icons, and bundled skills:
 ```sh
 cargo build --release -p jinrai-app --bin jinrai && ./packaging/linux/install-local.sh
+```
+
+### Optional: Offline English Dictionary & Thesaurus
+Install the local `en-US` lexicon (or trigger it in-app the first time you press `Alt+L` / Vim `K`):
+```sh
+# Core pack: Open English WordNet + Moby Thesaurus II (~22 MB)
+jinrai lexicon install
+
+# Full pack: Core + streamed English Wiktionary (IPA, etymology & register tags, ~75 MB)
+jinrai lexicon install --full
 ```
 
 ### Packaging

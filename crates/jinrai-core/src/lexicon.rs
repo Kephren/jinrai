@@ -1,0 +1,1828 @@
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use directories::ProjectDirs;
+use flate2::read::GzDecoder;
+use futures_util::StreamExt;
+use rusqlite::{Connection, params};
+use serde_json::Value;
+
+use crate::ollama::ChatMessage;
+
+pub const OEWN_XML_GZ_URL: &str = "https://en-word.net/static/english-wordnet-2026.xml.gz";
+pub const OEWN_FALLBACK_XML_GZ_URL: &str = "https://en-word.net/static/english-wordnet-2025.xml.gz";
+pub const MOBY_THESAURUS_URL: &str = "https://raw.githubusercontent.com/words/moby/master/words.txt";
+pub const KAIKKI_EN_JSONL_GZ_URL: &str =
+    "https://kaikki.org/dictionary/English/kaikki.org-dictionary-English.jsonl.gz";
+
+const COLLOQUIAL_TAGS: &[&str] = &["slang", "vulgar", "internet", "texting", "colloquial", "informal"];
+const LITERARY_TAGS: &[&str] = &["literary", "poetic", "archaic", "formal", "dated", "elevated"];
+const TECHNICAL_TAGS: &[&str] = &[
+    "technical",
+    "formal",
+    "computing",
+    "science",
+    "mathematics",
+    "medicine",
+    "law",
+    "engineering",
+    "physics",
+    "chemistry",
+    "biology",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LexiconPack {
+    /// Open English WordNet + Moby Thesaurus II (~22 MB on disk).
+    Core,
+    /// Core + streamed English Wiktionary with IPA, etymology & register tags (~75 MB).
+    Full,
+}
+
+impl LexiconPack {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LexiconRegister {
+    /// Clean novel/documentation prose: standard + literary first; slang/vulgar tucked aside.
+    #[default]
+    Prose,
+    /// Brainstorming & naming: everything unlocked equally (idioms, slang, etymology, Moby).
+    Ideation,
+    /// Historical/fantasy/poetic prose: boosts literary, poetic, archaic, formal terms.
+    Literary,
+    /// Architecture/engineering docs: boosts technical and formal precision terms.
+    Technical,
+}
+
+impl LexiconRegister {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Prose => "Prose",
+            Self::Ideation => "Ideation",
+            Self::Literary => "Literary",
+            Self::Technical => "Technical",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Prose => Self::Ideation,
+            Self::Ideation => Self::Literary,
+            Self::Literary => Self::Technical,
+            Self::Technical => Self::Prose,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Prose => "Standard & literary prose (slang tucked aside)",
+            Self::Ideation => "All registers unlocked (idioms, slang, etymology)",
+            Self::Literary => "Boosts literary, poetic, archaic & formal words",
+            Self::Technical => "Boosts technical & formal precision terms",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LexiconStatus {
+    pub installed: bool,
+    pub pack: Option<String>,
+    pub sense_count: usize,
+    pub moby_count: usize,
+    pub db_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct LexiconProgress {
+    pub stage: String,
+    pub detail: String,
+    pub fraction: Option<f32>,
+}
+
+impl LexiconProgress {
+    pub fn format_status(&self) -> String {
+        if let Some(f) = self.fraction {
+            let pct = (f.clamp(0.0, 1.0) * 100.0).round() as u32;
+            format!("Lexicon ({}): {} ({pct}%)", self.stage, self.detail)
+        } else {
+            format!("Lexicon ({}): {}", self.stage, self.detail)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexiconSynonym {
+    pub word: String,
+    pub source: String,
+    pub register_tags: Vec<String>,
+    pub gloss_hint: Option<String>,
+    pub ai_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LexiconSense {
+    pub pos: String,
+    pub gloss: String,
+    pub example: Option<String>,
+    pub register_tags: Vec<String>,
+    pub source: String,
+    pub synonyms: Vec<LexiconSynonym>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LexiconEntry {
+    pub query: String,
+    pub word: String,
+    pub ipa: Option<String>,
+    pub etymology: Option<String>,
+    pub glossary_note: Option<String>,
+    pub senses: Vec<LexiconSense>,
+    pub related_synonyms: Vec<LexiconSynonym>,
+    pub tucked_colloquial: Vec<LexiconSynonym>,
+    pub antonyms: Vec<String>,
+}
+
+impl LexiconEntry {
+    /// Collects flat selectable synonym candidates in display order (for keyboard navigation & AI Fit).
+    pub fn selectable_synonyms(&self, max_total: usize) -> Vec<LexiconSynonym> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        seen.insert(self.word.to_lowercase());
+        seen.insert(self.query.to_lowercase());
+
+        for sense in &self.senses {
+            for syn in &sense.synonyms {
+                if seen.insert(syn.word.to_lowercase()) {
+                    out.push(syn.clone());
+                    if out.len() >= max_total {
+                        return out;
+                    }
+                }
+            }
+        }
+        for syn in &self.related_synonyms {
+            if seen.insert(syn.word.to_lowercase()) {
+                out.push(syn.clone());
+                if out.len() >= max_total {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.glossary_note.is_none()
+            && self.senses.is_empty()
+            && self.related_synonyms.is_empty()
+            && self.tucked_colloquial.is_empty()
+            && self.antonyms.is_empty()
+    }
+}
+
+pub fn default_lexicon_db_path() -> Result<PathBuf> {
+    let proj = ProjectDirs::from("ai", "jinr", "jinrai")
+        .ok_or_else(|| anyhow!("unable to resolve user data directory"))?;
+    Ok(proj.data_dir().join("lexicon.db"))
+}
+
+pub struct LexiconStore {
+    conn: Connection,
+    db_path: PathBuf,
+}
+
+impl LexiconStore {
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        if !path.is_file() {
+            return Err(anyhow!("lexicon database not installed at {}", path.display()));
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open lexicon db {}", path.display()))?;
+        let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA cache_size = -8000;");
+        Ok(Self {
+            conn,
+            db_path: path.to_path_buf(),
+        })
+    }
+
+    pub fn create_fresh(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if path.exists() {
+            let _ = std::fs::remove_file(path);
+        }
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to create lexicon db {}", path.display()))?;
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = OFF;
+            PRAGMA synchronous = OFF;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -64000;
+
+            CREATE TABLE meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE senses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word TEXT NOT NULL,
+                word_lower TEXT NOT NULL,
+                pos TEXT NOT NULL,
+                gloss TEXT NOT NULL,
+                example TEXT NOT NULL DEFAULT '',
+                ipa TEXT NOT NULL DEFAULT '',
+                etymology TEXT NOT NULL DEFAULT '',
+                register_tags TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL,
+                synset_id TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE relations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word_lower TEXT NOT NULL,
+                target TEXT NOT NULL,
+                rel TEXT NOT NULL,
+                register_tags TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL
+            );
+
+            CREATE TABLE moby (
+                word_lower TEXT PRIMARY KEY,
+                synonyms TEXT NOT NULL
+            );
+            "#,
+        )?;
+        Ok(Self {
+            conn,
+            db_path: path.to_path_buf(),
+        })
+    }
+
+    pub fn create_indexes(&self) -> Result<()> {
+        self.conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_senses_word ON senses(word_lower);
+            CREATE INDEX IF NOT EXISTS idx_senses_synset ON senses(synset_id) WHERE synset_id != '';
+            CREATE INDEX IF NOT EXISTS idx_relations_word ON relations(word_lower, rel);
+            ANALYZE;
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn import_oewn_reader<R: Read>(&mut self, reader: R) -> Result<usize> {
+        import_oewn_xml(reader, &mut self.conn)
+    }
+
+    pub fn import_moby_reader<R: Read>(&mut self, reader: R) -> Result<usize> {
+        import_moby_txt(reader, &mut self.conn)
+    }
+
+    pub fn import_kaikki_reader<R: Read>(&mut self, reader: R) -> Result<usize> {
+        import_kaikki_jsonl(reader, &mut self.conn)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn status(&self) -> LexiconStatus {
+        let pack = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'pack'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        let sense_count = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM senses", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize;
+        let moby_count = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM moby", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize;
+        LexiconStatus {
+            installed: sense_count > 0 || moby_count > 0,
+            pack,
+            sense_count,
+            moby_count,
+            db_path: self.db_path.clone(),
+        }
+    }
+
+    pub fn status_at(path: &Path) -> LexiconStatus {
+        if let Ok(store) = Self::open_readonly(path) {
+            store.status()
+        } else {
+            LexiconStatus {
+                installed: false,
+                pack: None,
+                sense_count: 0,
+                moby_count: 0,
+                db_path: path.to_path_buf(),
+            }
+        }
+    }
+
+    /// Fast `<1ms` lookup with English lemmatization fallback, register ranking,
+    /// soft-filtering of slang in Prose mode, and optional Workspace `glossary.md` lookup.
+    pub fn lookup(
+        &self,
+        raw_word: &str,
+        register: LexiconRegister,
+        workspace_dir: Option<&Path>,
+    ) -> LexiconEntry {
+        let trimmed = raw_word.trim();
+        let glossary_note =
+            workspace_dir.and_then(|dir| lookup_workspace_glossary(dir, trimmed));
+
+        if trimmed.is_empty() {
+            return LexiconEntry {
+                query: String::new(),
+                word: String::new(),
+                ipa: None,
+                etymology: None,
+                glossary_note,
+                senses: Vec::new(),
+                related_synonyms: Vec::new(),
+                tucked_colloquial: Vec::new(),
+                antonyms: Vec::new(),
+            };
+        }
+
+        let candidates = lemmatize_candidates(trimmed);
+        let resolved_lower = candidates
+            .iter()
+            .find(|c| self.has_word(c))
+            .cloned()
+            .unwrap_or_else(|| trimmed.to_lowercase());
+        let glossary_note = glossary_note
+            .or_else(|| workspace_dir.and_then(|dir| lookup_workspace_glossary(dir, &resolved_lower)));
+
+        // 1. Fetch all senses (WordNet + Wiktionary)
+        let mut raw_senses: Vec<(String, String, String, String, String, String, String, String, String)> =
+            Vec::new();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT word, pos, gloss, example, ipa, etymology, register_tags, source, synset_id
+             FROM senses
+             WHERE word_lower = ?1
+             LIMIT 40",
+        ) && let Ok(rows) = stmt.query_map(params![&resolved_lower], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
+            ))
+        }) {
+            for r in rows.flatten() {
+                raw_senses.push(r);
+            }
+        }
+
+        let mut display_word = raw_senses
+            .first()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| resolved_lower.clone());
+        let mut ipa: Option<String> = None;
+        let mut etymology: Option<String> = None;
+        for row in &raw_senses {
+            if ipa.is_none() && !row.4.is_empty() {
+                ipa = Some(row.4.clone());
+            }
+            if etymology.is_none() && !row.5.is_empty() {
+                etymology = Some(row.5.clone());
+            }
+            if row.7 == "wiktionary" && !row.0.is_empty() {
+                display_word = row.0.clone();
+            }
+        }
+
+        // Gather exact WordNet synset peer words
+        let mut synset_peers: HashMap<String, Vec<String>> = HashMap::new();
+        let synset_ids: Vec<String> = raw_senses
+            .iter()
+            .filter(|r| !r.8.is_empty())
+            .map(|r| r.8.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT DISTINCT word FROM senses WHERE synset_id = ?1 AND word_lower != ?2 LIMIT 24",
+        ) {
+            for sid in synset_ids {
+                if let Ok(rows) = stmt.query_map(params![&sid, &resolved_lower], |r| {
+                    r.get::<_, String>(0)
+                }) {
+                    let peers: Vec<String> = rows.flatten().collect();
+                    synset_peers.insert(sid, peers);
+                }
+            }
+        }
+
+        // Build ranked senses
+        let mut senses: Vec<LexiconSense> = Vec::new();
+        let mut tucked_colloquial: Vec<LexiconSynonym> = Vec::new();
+        let mut seen_gloss: HashSet<String> = HashSet::new();
+
+        // Sort raw senses: prefer register match, then WordNet (has exact synset peers) + Wiktionary
+        raw_senses.sort_by(|a, b| {
+            let ta = parse_tags(&a.6);
+            let tb = parse_tags(&b.6);
+            let sa = score_register(&ta, register) + if !a.8.is_empty() { 4 } else { 0 };
+            let sb = score_register(&tb, register) + if !b.8.is_empty() { 4 } else { 0 };
+            sb.cmp(&sa)
+        });
+
+        for (_, pos, gloss, example, _, _, reg_str, source, synset_id) in raw_senses {
+            let clean_gloss = gloss.trim().to_string();
+            if clean_gloss.is_empty() {
+                continue;
+            }
+            let gloss_key = clean_gloss.to_lowercase();
+            if !seen_gloss.insert(gloss_key) {
+                continue;
+            }
+            let tags = parse_tags(&reg_str);
+            let is_colloquial = has_any_tag(&tags, COLLOQUIAL_TAGS);
+            let mut syns = Vec::new();
+            if !synset_id.is_empty()
+                && let Some(peers) = synset_peers.get(&synset_id)
+            {
+                let hint = truncate_gloss(&clean_gloss, 48);
+                for peer in peers {
+                    let item = LexiconSynonym {
+                        word: peer.clone(),
+                        source: "wordnet".to_string(),
+                        register_tags: tags.clone(),
+                        gloss_hint: Some(hint.clone()),
+                        ai_note: None,
+                    };
+                    if is_colloquial && register != LexiconRegister::Ideation {
+                        tucked_colloquial.push(item);
+                    } else {
+                        syns.push(item);
+                    }
+                }
+            }
+            if is_colloquial && register != LexiconRegister::Ideation && senses.len() >= 3 {
+                continue;
+            }
+            senses.push(LexiconSense {
+                pos,
+                gloss: clean_gloss,
+                example: if example.trim().is_empty() {
+                    None
+                } else {
+                    Some(example)
+                },
+                register_tags: tags,
+                source,
+                synonyms: syns,
+            });
+            if senses.len() >= 10 {
+                break;
+            }
+        }
+
+        // 2. Explicit relations (Wiktionary + WordNet synonyms & antonyms)
+        let mut related_synonyms: Vec<LexiconSynonym> = Vec::new();
+        let mut antonyms: Vec<String> = Vec::new();
+        let mut seen_syn: HashSet<String> = HashSet::new();
+        seen_syn.insert(resolved_lower.clone());
+        seen_syn.insert(trimmed.to_lowercase());
+        for s in &senses {
+            for sy in &s.synonyms {
+                seen_syn.insert(sy.word.to_lowercase());
+            }
+        }
+        let mut seen_ant: HashSet<String> = HashSet::new();
+
+        if let Ok(mut stmt) = self.conn.prepare(
+            "SELECT target, rel, register_tags, source FROM relations WHERE word_lower = ?1 LIMIT 120",
+        ) && let Ok(rows) = stmt.query_map(params![&resolved_lower], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for (target, rel, reg_str, source) in rows.flatten() {
+                let t_clean = target.trim().to_string();
+                if t_clean.is_empty() {
+                    continue;
+                }
+                if rel == "ant" {
+                    if seen_ant.insert(t_clean.to_lowercase()) && antonyms.len() < 16 {
+                        antonyms.push(t_clean);
+                    }
+                    continue;
+                }
+                if rel == "syn" && seen_syn.insert(t_clean.to_lowercase()) {
+                    let tags = parse_tags(&reg_str);
+                    let item = LexiconSynonym {
+                        word: t_clean,
+                        source,
+                        register_tags: tags.clone(),
+                        gloss_hint: None,
+                        ai_note: None,
+                    };
+                    if has_any_tag(&tags, COLLOQUIAL_TAGS) && register != LexiconRegister::Ideation
+                    {
+                        tucked_colloquial.push(item);
+                    } else {
+                        related_synonyms.push(item);
+                    }
+                }
+            }
+        }
+
+        // 3. Moby Thesaurus II broad associative cloud
+        if let Ok(moby_line) = self.conn.query_row(
+            "SELECT synonyms FROM moby WHERE word_lower = ?1",
+            params![&resolved_lower],
+            |r| r.get::<_, String>(0),
+        ) {
+            for raw in moby_line.split(',') {
+                let w = raw.trim();
+                if w.is_empty() || w.len() > 36 {
+                    continue;
+                }
+                if seen_syn.insert(w.to_lowercase()) {
+                    related_synonyms.push(LexiconSynonym {
+                        word: w.to_string(),
+                        source: "moby".to_string(),
+                        register_tags: Vec::new(),
+                        gloss_hint: None,
+                        ai_note: None,
+                    });
+                    if related_synonyms.len() >= 60 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Rank related_synonyms cleanly according to active register lens
+        related_synonyms.sort_by(|a, b| {
+            let sa = score_register(&a.register_tags, register)
+                + if a.source == "wiktionary" { 2 } else { 0 };
+            let sb = score_register(&b.register_tags, register)
+                + if b.source == "wiktionary" { 2 } else { 0 };
+            sb.cmp(&sa)
+        });
+
+        // Deduplicate tucked colloquial list
+        let mut seen_tuck = HashSet::new();
+        tucked_colloquial.retain(|s| seen_tuck.insert(s.word.to_lowercase()));
+        tucked_colloquial.truncate(24);
+
+        LexiconEntry {
+            query: trimmed.to_string(),
+            word: display_word,
+            ipa,
+            etymology,
+            glossary_note,
+            senses,
+            related_synonyms,
+            tucked_colloquial,
+            antonyms,
+        }
+    }
+
+    fn has_word(&self, lower: &str) -> bool {
+        let in_senses = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM senses WHERE word_lower = ?1 LIMIT 1",
+                params![lower],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if in_senses {
+            return true;
+        }
+        self.conn
+            .query_row(
+                "SELECT 1 FROM moby WHERE word_lower = ?1 LIMIT 1",
+                params![lower],
+                |_| Ok(()),
+            )
+            .is_ok()
+    }
+}
+
+fn parse_tags(s: &str) -> Vec<String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_any_tag(tags: &[String], set: &[&str]) -> bool {
+    tags.iter()
+        .any(|t| set.iter().any(|k| t.eq_ignore_ascii_case(k)))
+}
+
+fn score_register(tags: &[String], register: LexiconRegister) -> i32 {
+    let mut score = 0i32;
+    match register {
+        LexiconRegister::Prose => {
+            if has_any_tag(tags, COLLOQUIAL_TAGS) {
+                score -= 20;
+            }
+            if has_any_tag(tags, &["obsolete"]) {
+                score -= 10;
+            }
+            if has_any_tag(tags, &["literary", "formal"]) {
+                score += 4;
+            }
+        }
+        LexiconRegister::Ideation => {
+            if has_any_tag(tags, &["idiomatic", "colloquial", "slang"]) {
+                score += 3;
+            }
+        }
+        LexiconRegister::Literary => {
+            if has_any_tag(tags, LITERARY_TAGS) {
+                score += 12;
+            }
+            if has_any_tag(tags, COLLOQUIAL_TAGS) || has_any_tag(tags, &["computing", "internet"]) {
+                score -= 18;
+            }
+        }
+        LexiconRegister::Technical => {
+            if has_any_tag(tags, TECHNICAL_TAGS) {
+                score += 12;
+            }
+            if has_any_tag(tags, COLLOQUIAL_TAGS) || has_any_tag(tags, &["poetic", "archaic"]) {
+                score -= 12;
+            }
+        }
+    }
+    score
+}
+
+fn truncate_gloss(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+/// Returns candidate base forms (lowercase) for common English inflections so
+/// looking up `walking`, `brighter`, `shadows`, or `cried` resolves cleanly.
+pub fn lemmatize_candidates(word: &str) -> Vec<String> {
+    let low = word.trim().to_lowercase();
+    let mut out = vec![low.clone()];
+    let mut push = |cand: String| {
+        if cand.len() >= 2 && !out.contains(&cand) {
+            out.push(cand);
+        }
+    };
+    if let Some(stem) = low.strip_suffix("ies")
+        && stem.len() >= 2
+    {
+        push(format!("{stem}y"));
+    }
+    if let Some(stem) = low.strip_suffix("ied")
+        && stem.len() >= 2
+    {
+        push(format!("{stem}y"));
+    }
+    if let Some(stem) = low.strip_suffix("ier")
+        && stem.len() >= 2
+    {
+        push(format!("{stem}y"));
+    }
+    if let Some(stem) = low.strip_suffix("iest")
+        && stem.len() >= 2
+    {
+        push(format!("{stem}y"));
+    }
+    if let Some(stem) = low.strip_suffix("ing")
+        && stem.len() >= 3
+    {
+        push(stem.to_string());
+        push(format!("{stem}e"));
+        let bytes = stem.as_bytes();
+        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+            push(stem[..stem.len() - 1].to_string());
+        }
+    }
+    if let Some(stem) = low.strip_suffix("ed")
+        && stem.len() >= 2
+    {
+        push(stem.to_string());
+        push(format!("{stem}e"));
+        let bytes = stem.as_bytes();
+        if bytes.len() >= 2 && bytes[bytes.len() - 1] == bytes[bytes.len() - 2] {
+            push(stem[..stem.len() - 1].to_string());
+        }
+    }
+    if let Some(stem) = low.strip_suffix("es")
+        && stem.len() >= 2
+    {
+        push(stem.to_string());
+        push(format!("{stem}e"));
+    }
+    if let Some(stem) = low.strip_suffix('s')
+        && stem.len() >= 2
+        && !low.ends_with("ss")
+    {
+        push(stem.to_string());
+    }
+    if let Some(stem) = low.strip_suffix("er")
+        && stem.len() >= 2
+    {
+        push(stem.to_string());
+        push(format!("{stem}e"));
+    }
+    if let Some(stem) = low.strip_suffix("est")
+        && stem.len() >= 2
+    {
+        push(stem.to_string());
+        push(format!("{stem}e"));
+    }
+    if let Some(stem) = low.strip_suffix("ly")
+        && stem.len() >= 3
+    {
+        push(stem.to_string());
+    }
+    out
+}
+
+/// Finds the `(start_byte, end_byte, word)` span under or immediately before `cursor_byte`.
+pub fn word_span_at_cursor(text: &str, cursor_byte: usize) -> Option<(usize, usize, String)> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut cur = cursor_byte.min(text.len());
+    while cur > 0 && !text.is_char_boundary(cur) {
+        cur -= 1;
+    }
+    let is_word_char = |c: char| c.is_alphabetic() || c == '\'' || c == '-';
+
+    // Check char at cursor first; if non-word (e.g. cursor at end of word), step back 1 char
+    let at_word = text[cur..]
+        .chars()
+        .next()
+        .map(is_word_char)
+        .unwrap_or(false);
+    if !at_word {
+        if let Some((prev_idx, prev_ch)) = text[..cur].char_indices().next_back()
+            && is_word_char(prev_ch)
+        {
+            cur = prev_idx;
+        } else {
+            return None;
+        }
+    }
+
+    let mut start = cur;
+    for (idx, ch) in text[..cur].char_indices().rev() {
+        if is_word_char(ch) {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    let mut end = cur;
+    for (off, ch) in text[cur..].char_indices() {
+        if is_word_char(ch) {
+            end = cur + off + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    // Trim outer apostrophes/hyphens (e.g. `'hello'` -> `hello`)
+    while start < end
+        && matches!(
+            text[start..end].chars().next(),
+            Some('\'' | '-')
+        )
+    {
+        start += 1;
+    }
+    while start < end
+        && matches!(
+            text[start..end].chars().next_back(),
+            Some('\'' | '-')
+        )
+    {
+        end -= 1;
+    }
+    if start >= end {
+        return None;
+    }
+    Some((start, end, text[start..end].to_string()))
+}
+
+/// Preserves original capitalization (`Bright` -> `Luminous`, `BRIGHT` -> `LUMINOUS`) when swapping.
+pub fn match_word_case(original: &str, replacement: &str) -> String {
+    if original.chars().count() >= 2
+        && original
+            .chars()
+            .filter(|c| c.is_alphabetic())
+            .all(char::is_uppercase)
+    {
+        return replacement.to_uppercase();
+    }
+    if original
+        .chars()
+        .next()
+        .map(char::is_uppercase)
+        .unwrap_or(false)
+    {
+        let mut chars = replacement.chars();
+        if let Some(first) = chars.next() {
+            return format!("{}{}", first.to_uppercase(), chars.as_str());
+        }
+    }
+    replacement.to_string()
+}
+
+/// Extracts the single sentence containing `cursor_byte` for sub-second `AI Fit` reranking.
+pub fn extract_sentence_at_cursor(text: &str, cursor_byte: usize) -> String {
+    let cur = cursor_byte.min(text.len());
+    let before = &text[..cur];
+    let after = &text[cur..];
+
+    let start = before
+        .rfind(['.', '!', '?', '\n'])
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let end = after
+        .find(['.', '!', '?', '\n'])
+        .map(|i| cur + i + 1)
+        .unwrap_or(text.len());
+
+    let raw = text[start..end].trim();
+    if raw.len() > 360 {
+        raw.chars().take(360).collect()
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Scans a workspace's `glossary.md` or `bible/glossary.md` for a custom project definition.
+pub fn lookup_workspace_glossary(workspace_dir: &Path, word: &str) -> Option<String> {
+    let target = word.trim().to_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    for rel in ["glossary.md", "bible/glossary.md", "GLOSSARY.md"] {
+        let p = workspace_dir.join(rel);
+        let Ok(content) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            let trimmed = line.trim();
+            // Pattern 1: `- **Term**: Definition` or `**Term** — Definition`
+            let stripped = trimmed
+                .trim_start_matches(['-', '*', '•'])
+                .trim();
+            if let Some(rest) = stripped.strip_prefix("**")
+                && let Some(end_bold) = rest.find("**")
+            {
+                let term = rest[..end_bold].trim().trim_end_matches(':').to_lowercase();
+                if term == target {
+                    let def = rest[end_bold + 2..]
+                        .trim()
+                        .trim_start_matches([':', '-', '—', '–'])
+                        .trim();
+                    if !def.is_empty() {
+                        return Some(def.to_string());
+                    }
+                }
+            }
+            // Pattern 2: `## Term` or `### Term` followed by paragraph
+            if let Some(heading) = trimmed
+                .strip_prefix("### ")
+                .or_else(|| trimmed.strip_prefix("## "))
+                && heading.trim().to_lowercase() == target
+            {
+                let next = lines
+                    .iter()
+                    .skip(idx + 1)
+                    .map(|l| l.trim())
+                    .find(|l| !l.is_empty() && !l.starts_with('#'));
+                if let Some(def) = next {
+                    return Some(def.to_string());
+                }
+            }
+            // Pattern 3: Markdown table `| Term | Definition |`
+            if trimmed.starts_with('|') {
+                let cols: Vec<&str> = trimmed
+                    .trim_matches('|')
+                    .split('|')
+                    .map(str::trim)
+                    .collect();
+                if cols.len() >= 2
+                    && cols[0].trim_matches('*').trim().to_lowercase() == target
+                    && !cols[1].is_empty()
+                    && !cols[1].chars().all(|c| c == '-' || c == ':')
+                {
+                    return Some(cols[1].to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Builds a tiny (~150-token) prompt for Ollama to rank verified local candidates by scene tone.
+pub fn build_ai_fit_prompt(
+    word: &str,
+    sentence: &str,
+    candidates: &[String],
+    register: LexiconRegister,
+) -> Vec<ChatMessage> {
+    let list = candidates.iter().take(35).cloned().collect::<Vec<_>>().join(", ");
+    let system = "You are a precise literary editor. Given a sentence, a target word, and a list of verified dictionary synonyms, pick the 5 best replacements from ONLY that list that fit the sentence's tone and meaning. Output strictly 5 lines in the format `word — concise 4-8 word tonal note`. No preamble, no numbering, no markdown.";
+    let user = format!(
+        "Register: {} ({})\nSentence: {}\nTarget word: {}\nAllowed candidates: {}\nPick the top 5:",
+        register.label(),
+        register.description(),
+        if sentence.is_empty() { word } else { sentence },
+        word,
+        list
+    );
+    vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: system.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: user,
+        },
+    ]
+}
+
+/// Parses Ollama's `word — note` lines, keeping ONLY words grounded in `allowed_candidates`.
+pub fn parse_ai_fit_response(raw: &str, allowed_candidates: &[String]) -> Vec<(String, String)> {
+    let allowed_map: HashMap<String, String> = allowed_candidates
+        .iter()
+        .map(|w| (w.to_lowercase(), w.clone()))
+        .collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for line in raw.lines() {
+        let cleaned = line
+            .trim()
+            .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | '-' | '*' | '•'))
+            .trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let (raw_w, note) = if let Some((w, n)) = cleaned.split_once('—') {
+            (w, n)
+        } else if let Some((w, n)) = cleaned.split_once(" - ") {
+            (w, n)
+        } else if let Some((w, n)) = cleaned.split_once(':') {
+            (w, n)
+        } else {
+            continue;
+        };
+        let key = raw_w
+            .trim()
+            .trim_matches(|c: char| matches!(c, '`' | '*' | '"' | '\''))
+            .to_lowercase();
+        if let Some(canonical) = allowed_map.get(&key)
+            && seen.insert(key)
+        {
+            out.push((canonical.clone(), note.trim().to_string()));
+            if out.len() >= 5 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Streaming Importers (OEWN XML.gz, Moby TXT, Kaikki Wiktionary JSONL.gz)
+// ---------------------------------------------------------------------------
+
+struct ChannelReader {
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    cur: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.pos >= self.cur.len() {
+            match self.rx.recv() {
+                Ok(chunk) => {
+                    self.cur = chunk;
+                    self.pos = 0;
+                }
+                Err(_) => return Ok(0), // EOF
+            }
+        }
+        let avail = &self.cur[self.pos..];
+        let take = avail.len().min(buf.len());
+        buf[..take].copy_from_slice(&avail[..take]);
+        self.pos += take;
+        Ok(take)
+    }
+}
+
+async fn download_stream_to_blocking<F, R>(
+    http: &reqwest::Client,
+    url: &str,
+    cancel: &AtomicBool,
+    stage: &str,
+    mut on_progress: F,
+    worker: impl FnOnce(ChannelReader) -> Result<R> + Send + 'static,
+) -> Result<R>
+where
+    F: FnMut(LexiconProgress),
+    R: Send + 'static,
+{
+    let resp = http
+        .get(url)
+        .timeout(Duration::from_secs(600))
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch {url}"))?
+        .error_for_status()
+        .with_context(|| format!("HTTP error fetching {url}"))?;
+
+    let total_bytes = resp.content_length();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+    let reader = ChannelReader {
+        rx,
+        cur: Vec::new(),
+        pos: 0,
+    };
+
+    let join = tokio::task::spawn_blocking(move || worker(reader));
+
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0u64;
+    let mut last_pct_step = 999u64;
+
+    while let Some(chunk_res) = stream.next().await {
+        if cancel.load(Ordering::SeqCst) {
+            drop(tx);
+            return Err(anyhow!("Lexicon installation cancelled"));
+        }
+        let chunk = chunk_res.context("network error while streaming lexicon")?;
+        downloaded += chunk.len() as u64;
+        if tx.send(chunk.to_vec()).is_err() {
+            break;
+        }
+        let step = downloaded / (512 * 1024); // update roughly every 512 KB
+        if step != last_pct_step {
+            last_pct_step = step;
+            let mb = downloaded as f64 / (1024.0 * 1024.0);
+            let frac = total_bytes.map(|t| (downloaded as f32 / t.max(1) as f32).clamp(0.0, 0.99));
+            let detail = match total_bytes {
+                Some(t) => format!("{mb:.1} / {:.1} MB", t as f64 / (1024.0 * 1024.0)),
+                None => format!("{mb:.1} MB"),
+            };
+            on_progress(LexiconProgress {
+                stage: stage.to_string(),
+                detail,
+                fraction: frac,
+            });
+        }
+    }
+    drop(tx);
+
+    join.await
+        .map_err(|e| anyhow!("lexicon worker panicked: {e}"))?
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
+fn xml_attr<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=\"");
+    let start = line.find(&needle)? + needle.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn xml_tag_text<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = line.find(&open)? + open.len();
+    let e = line[s..].find(&close)?;
+    Some(&line[s..s + e])
+}
+
+fn map_wn_pos(p: &str) -> &'static str {
+    match p {
+        "n" => "noun",
+        "v" => "verb",
+        "a" | "s" => "adj",
+        "r" => "adv",
+        _ => "other",
+    }
+}
+
+/// Parses Open English WordNet WN-LMF XML directly from any `Read` stream into SQLite.
+pub fn import_oewn_xml<R: Read>(reader: R, conn: &mut Connection) -> Result<usize> {
+    let buf = BufReader::with_capacity(128 * 1024, reader);
+
+    // Entry lemmas: (word, pos, synset_id) and sense_id -> word for antonym resolution
+    let mut entry_senses: Vec<(String, &'static str, String)> = Vec::with_capacity(220_000);
+    let mut sense_id_to_word: HashMap<String, String> = HashMap::with_capacity(220_000);
+    let mut raw_antonyms: Vec<(String, String)> = Vec::new(); // (word_lower, target_sense_id)
+
+    // Synsets: synset_id -> (pos, def, example)
+    let mut synsets: HashMap<String, (&'static str, String, String)> = HashMap::with_capacity(120_000);
+
+    let mut cur_word = String::new();
+    let mut cur_pos: &'static str = "other";
+    let mut cur_synset_id = String::new();
+    let mut cur_synset_pos: &'static str = "other";
+    let mut cur_def = String::new();
+    let mut cur_ex = String::new();
+
+    for line_res in buf.lines() {
+        let line = line_res?;
+        let t = line.trim();
+        if t.starts_with("<Lemma ") {
+            cur_word = xml_attr(t, "writtenForm")
+                .map(xml_unescape)
+                .unwrap_or_default();
+            cur_pos = xml_attr(t, "partOfSpeech").map(map_wn_pos).unwrap_or("other");
+        } else if t.starts_with("<Sense ") {
+            if let (Some(sid), Some(synset)) = (xml_attr(t, "id"), xml_attr(t, "synset"))
+                && !cur_word.is_empty()
+            {
+                sense_id_to_word.insert(sid.to_string(), cur_word.clone());
+                entry_senses.push((cur_word.clone(), cur_pos, synset.to_string()));
+            }
+        } else if t.starts_with("<SenseRelation ")
+            && xml_attr(t, "relType") == Some("antonym")
+            && let Some(target_sid) = xml_attr(t, "target")
+            && !cur_word.is_empty()
+        {
+            raw_antonyms.push((cur_word.to_lowercase(), target_sid.to_string()));
+        } else if t.starts_with("<Synset ") {
+            cur_synset_id = xml_attr(t, "id").unwrap_or_default().to_string();
+            cur_synset_pos = xml_attr(t, "partOfSpeech").map(map_wn_pos).unwrap_or("other");
+            cur_def.clear();
+            cur_ex.clear();
+        } else if !cur_synset_id.is_empty() && t.starts_with("<Definition>") {
+            if let Some(d) = xml_tag_text(t, "Definition") {
+                cur_def = xml_unescape(d);
+            }
+        } else if !cur_synset_id.is_empty() && cur_ex.is_empty() && t.starts_with("<Example>") {
+            if let Some(e) = xml_tag_text(t, "Example") {
+                cur_ex = xml_unescape(e);
+            }
+        } else if t == "</Synset>" && !cur_synset_id.is_empty() {
+            if !cur_def.is_empty() {
+                synsets.insert(
+                    std::mem::take(&mut cur_synset_id),
+                    (
+                        cur_synset_pos,
+                        std::mem::take(&mut cur_def),
+                        std::mem::take(&mut cur_ex),
+                    ),
+                );
+            } else {
+                cur_synset_id.clear();
+            }
+        }
+    }
+
+    let tx = conn.transaction()?;
+    let mut inserted = 0usize;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO senses (word, word_lower, pos, gloss, example, ipa, etymology, register_tags, source, synset_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, '', '', '', 'wordnet', ?6)",
+        )?;
+        for (word, pos, synset_id) in entry_senses {
+            if let Some((spos, def, ex)) = synsets.get(&synset_id) {
+                let final_pos = if pos == "other" { *spos } else { pos };
+                stmt.execute(params![
+                    word,
+                    word.to_lowercase(),
+                    final_pos,
+                    def,
+                    ex,
+                    synset_id
+                ])?;
+                inserted += 1;
+            }
+        }
+    }
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO relations (word_lower, target, rel, register_tags, source)
+             VALUES (?1, ?2, 'ant', '', 'wordnet')",
+        )?;
+        for (wl, target_sid) in raw_antonyms {
+            if let Some(target_word) = sense_id_to_word.get(&target_sid) {
+                stmt.execute(params![wl, target_word])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Parses Moby Thesaurus II CSV (`root,syn1,syn2,...`) directly into SQLite.
+pub fn import_moby_txt<R: Read>(reader: R, conn: &mut Connection) -> Result<usize> {
+    let buf = BufReader::with_capacity(128 * 1024, reader);
+    let tx = conn.transaction()?;
+    let mut count = 0usize;
+    {
+        let mut stmt = tx.prepare("INSERT OR REPLACE INTO moby (word_lower, synonyms) VALUES (?1, ?2)")?;
+        for line_res in buf.lines() {
+            let line = line_res?;
+            let Some((root, rest)) = line.split_once(',') else {
+                continue;
+            };
+            let root_clean = root.trim().to_lowercase();
+            let syns = rest.trim();
+            if root_clean.is_empty() || syns.is_empty() {
+                continue;
+            }
+            stmt.execute(params![root_clean, syns])?;
+            count += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(count)
+}
+
+fn clean_etymology(raw: &str) -> String {
+    // Kaikki sometimes prepends a verbose multi-line "Etymology tree\n..." block; skip straight to prose.
+    let paragraphs: Vec<&str> = raw
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.starts_with("Etymology tree"))
+        .collect();
+    let chosen = paragraphs.first().copied().unwrap_or(raw).trim();
+    let single: String = chosen.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() > 220 {
+        let mut s: String = single.chars().take(220).collect();
+        s.push('…');
+        s
+    } else {
+        single
+    }
+}
+
+fn extract_register_tags(raw_tags: Option<&Value>) -> Vec<String> {
+    const KEEP: &[&str] = &[
+        "slang",
+        "colloquial",
+        "informal",
+        "vulgar",
+        "internet",
+        "texting",
+        "literary",
+        "poetic",
+        "archaic",
+        "obsolete",
+        "dated",
+        "formal",
+        "idiomatic",
+        "technical",
+        "computing",
+        "science",
+        "mathematics",
+        "medicine",
+        "law",
+        "engineering",
+        "US",
+        "UK",
+    ];
+    let Some(arr) = raw_tags.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for v in arr {
+        if let Some(t) = v.as_str()
+            && let Some(&k) = KEEP.iter().find(|k| k.eq_ignore_ascii_case(t))
+            && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(k))
+        {
+            out.push(k.to_string());
+        }
+    }
+    out
+}
+
+/// Streams Kaikki English Wiktionary JSONL directly into SQLite (filters boilerplate form-of entries).
+pub fn import_kaikki_jsonl<R: Read>(reader: R, conn: &mut Connection) -> Result<usize> {
+    let buf = BufReader::with_capacity(256 * 1024, reader);
+    let mut inserted = 0usize;
+    let mut tx = conn.transaction()?;
+
+    for (line_idx, line_res) in buf.lines().enumerate() {
+        let line = line_res?;
+        if line.is_empty() {
+            continue;
+        }
+        // Commit in batches of 25k entries to keep memory flat
+        if line_idx > 0 && line_idx % 25_000 == 0 {
+            tx.commit()?;
+            tx = conn.transaction()?;
+        }
+
+        let Ok(val) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(word) = val.get("word").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if word.is_empty() || word.len() > 48 {
+            continue;
+        }
+        let pos_raw = val.get("pos").and_then(Value::as_str).unwrap_or("other");
+        let pos = match pos_raw {
+            "noun" | "name" => "noun",
+            "verb" => "verb",
+            "adj" => "adj",
+            "adv" => "adv",
+            "intj" => "interj",
+            "prep" => "prep",
+            "conj" => "conj",
+            "pron" => "pron",
+            "phrase" | "proverb" => "phrase",
+            _ => continue, // skip affixes, characters, symbols, contractions
+        };
+
+        let ipa = val
+            .get("sounds")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                // Prefer US/GA IPA if tagged, else first IPA
+                arr.iter()
+                    .find(|s| {
+                        s.get("ipa").is_some()
+                            && s.get("tags")
+                                .and_then(Value::as_array)
+                                .map(|ts| ts.iter().any(|t| t.as_str() == Some("US") || t.as_str() == Some("General-American")))
+                                .unwrap_or(false)
+                    })
+                    .or_else(|| arr.iter().find(|s| s.get("ipa").is_some()))
+                    .and_then(|s| s.get("ipa"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("")
+            .to_string();
+
+        let etym = val
+            .get("etymology_text")
+            .and_then(Value::as_str)
+            .map(clean_etymology)
+            .unwrap_or_default();
+
+        let word_lower = word.to_lowercase();
+        let mut added_for_word = 0usize;
+
+        if let Some(senses) = val.get("senses").and_then(Value::as_array) {
+            let mut sense_stmt = tx.prepare_cached(
+                "INSERT INTO senses (word, word_lower, pos, gloss, example, ipa, etymology, register_tags, source, synset_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'wiktionary', '')",
+            )?;
+            let mut rel_stmt = tx.prepare_cached(
+                "INSERT INTO relations (word_lower, target, rel, register_tags, source)
+                 VALUES (?1, ?2, ?3, ?4, 'wiktionary')",
+            )?;
+
+            for s in senses {
+                // Skip inflection-only boilerplate (`form-of`, `alt-of`) to keep DB fast & clean
+                if let Some(tags) = s.get("tags").and_then(Value::as_array)
+                    && tags.iter().any(|t| matches!(t.as_str(), Some("form-of" | "alt-of")))
+                {
+                    continue;
+                }
+                let Some(gloss) = s
+                    .get("glosses")
+                    .and_then(Value::as_array)
+                    .and_then(|g| g.first())
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                else {
+                    continue;
+                };
+
+                let reg_tags = extract_register_tags(s.get("tags")).join(",");
+                let example = s
+                    .get("examples")
+                    .and_then(Value::as_array)
+                    .and_then(|es| es.first())
+                    .and_then(|e| e.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+
+                let store_ipa = if added_for_word == 0 { ipa.as_str() } else { "" };
+                let store_etym = if added_for_word == 0 { etym.as_str() } else { "" };
+                sense_stmt.execute(params![
+                    word,
+                    &word_lower,
+                    pos,
+                    gloss,
+                    example,
+                    store_ipa,
+                    store_etym,
+                    &reg_tags,
+                ])?;
+                inserted += 1;
+                added_for_word += 1;
+
+                if let Some(syns) = s.get("synonyms").and_then(Value::as_array) {
+                    for sy in syns.iter().take(12) {
+                        if let Some(w) = sy.get("word").and_then(Value::as_str).map(str::trim)
+                            && !w.is_empty()
+                            && w.len() <= 40
+                        {
+                            let sy_tags = extract_register_tags(sy.get("tags"));
+                            let merged = if sy_tags.is_empty() {
+                                reg_tags.clone()
+                            } else {
+                                sy_tags.join(",")
+                            };
+                            rel_stmt.execute(params![&word_lower, w, "syn", merged])?;
+                        }
+                    }
+                }
+                if let Some(ants) = s.get("antonyms").and_then(Value::as_array) {
+                    for an in ants.iter().take(8) {
+                        if let Some(w) = an.get("word").and_then(Value::as_str).map(str::trim)
+                            && !w.is_empty()
+                            && w.len() <= 40
+                        {
+                            rel_stmt.execute(params![&word_lower, w, "ant", ""])?;
+                        }
+                    }
+                }
+
+                if added_for_word >= 6 {
+                    break;
+                }
+            }
+        }
+
+        // Top-level synonyms / antonyms
+        if added_for_word > 0 {
+            let mut rel_stmt = tx.prepare_cached(
+                "INSERT INTO relations (word_lower, target, rel, register_tags, source)
+                 VALUES (?1, ?2, ?3, ?4, 'wiktionary')",
+            )?;
+            if let Some(syns) = val.get("synonyms").and_then(Value::as_array) {
+                for sy in syns.iter().take(16) {
+                    if let Some(w) = sy.get("word").and_then(Value::as_str).map(str::trim)
+                        && !w.is_empty()
+                        && w.len() <= 40
+                    {
+                        let tags = extract_register_tags(sy.get("tags")).join(",");
+                        rel_stmt.execute(params![&word_lower, w, "syn", tags])?;
+                    }
+                }
+            }
+            if let Some(ants) = val.get("antonyms").and_then(Value::as_array) {
+                for an in ants.iter().take(10) {
+                    if let Some(w) = an.get("word").and_then(Value::as_str).map(str::trim)
+                        && !w.is_empty()
+                        && w.len() <= 40
+                    {
+                        rel_stmt.execute(params![&word_lower, w, "ant", ""])?;
+                    }
+                }
+            }
+        }
+    }
+
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Downloads and builds `~/.local/share/jinrai/lexicon.db` atomically (Core or Full pack).
+pub async fn install_lexicon<F>(
+    db_path: &Path,
+    pack: LexiconPack,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<LexiconStatus>
+where
+    F: FnMut(LexiconProgress),
+{
+    let tmp_path = db_path.with_extension("db.tmp");
+    let store = LexiconStore::create_fresh(&tmp_path)?;
+    drop(store);
+
+    let http = reqwest::Client::builder()
+        .user_agent("Jinrai/0.1 (local lexicon installer)")
+        .build()?;
+
+    // 1. Open English WordNet (.xml.gz)
+    on_progress(LexiconProgress {
+        stage: "WordNet".to_string(),
+        detail: "Downloading Open English WordNet…".to_string(),
+        fraction: Some(0.0),
+    });
+    let tmp1 = tmp_path.clone();
+    let oewn_res = download_stream_to_blocking(
+        &http,
+        OEWN_XML_GZ_URL,
+        cancel,
+        "WordNet",
+        |p| on_progress(p),
+        move |reader| {
+            let mut conn = Connection::open(&tmp1)?;
+            let _ = conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+            import_oewn_xml(GzDecoder::new(reader), &mut conn)
+        },
+    )
+    .await;
+
+    let _wn_count = match oewn_res {
+        Ok(n) => n,
+        Err(_) if !cancel.load(Ordering::SeqCst) => {
+            let tmp1b = tmp_path.clone();
+            download_stream_to_blocking(
+                &http,
+                OEWN_FALLBACK_XML_GZ_URL,
+                cancel,
+                "WordNet",
+                |p| on_progress(p),
+                move |reader| {
+                    let mut conn = Connection::open(&tmp1b)?;
+                    let _ = conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+                    import_oewn_xml(GzDecoder::new(reader), &mut conn)
+                },
+            )
+            .await?
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    };
+
+    if cancel.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(anyhow!("Lexicon installation cancelled"));
+    }
+
+    // 2. Moby Thesaurus II
+    on_progress(LexiconProgress {
+        stage: "Moby".to_string(),
+        detail: "Downloading Moby Thesaurus II…".to_string(),
+        fraction: Some(0.0),
+    });
+    let tmp2 = tmp_path.clone();
+    if let Err(e) = download_stream_to_blocking(
+        &http,
+        MOBY_THESAURUS_URL,
+        cancel,
+        "Moby",
+        |p| on_progress(p),
+        move |reader| {
+            let mut conn = Connection::open(&tmp2)?;
+            let _ = conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+            import_moby_txt(reader, &mut conn)
+        },
+    )
+    .await
+    {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    // 3. Optional Full pack: streamed English Wiktionary (Kaikki)
+    if pack == LexiconPack::Full {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(anyhow!("Lexicon installation cancelled"));
+        }
+        on_progress(LexiconProgress {
+            stage: "Wiktionary".to_string(),
+            detail: "Streaming English Wiktionary…".to_string(),
+            fraction: Some(0.0),
+        });
+        let tmp3 = tmp_path.clone();
+        if let Err(e) = download_stream_to_blocking(
+            &http,
+            KAIKKI_EN_JSONL_GZ_URL,
+            cancel,
+            "Wiktionary",
+            |p| on_progress(p),
+            move |reader| {
+                let mut conn = Connection::open(&tmp3)?;
+                let _ = conn.execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;");
+                import_kaikki_jsonl(GzDecoder::new(reader), &mut conn)
+            },
+        )
+        .await
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+    }
+
+    // 4. Build indexes + metadata + atomic swap
+    on_progress(LexiconProgress {
+        stage: "Indexing".to_string(),
+        detail: "Building SQLite indexes…".to_string(),
+        fraction: Some(0.95),
+    });
+    let tmp_idx = tmp_path.clone();
+    let pack_str = pack.as_str().to_string();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let store = LexiconStore {
+            conn: Connection::open(&tmp_idx)?,
+            db_path: tmp_idx,
+        };
+        store.create_indexes()?;
+        store.set_meta("pack", &pack_str)?;
+        store.set_meta("installed_at", &chrono::Utc::now().to_rfc3339())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| anyhow!("index build panicked: {e}"))??;
+
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::rename(&tmp_path, db_path)
+        .with_context(|| format!("failed to move lexicon db into {}", db_path.display()))?;
+
+    let status = LexiconStore::status_at(db_path);
+    on_progress(LexiconProgress {
+        stage: "Ready".to_string(),
+        detail: format!(
+            "{} pack installed ({} senses, {} thesaurus roots)",
+            pack.as_str(),
+            status.sense_count,
+            status.moby_count
+        ),
+        fraction: Some(1.0),
+    });
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn imports_wordnet_moby_wiktionary_and_applies_register_lenses() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("lexicon.db");
+        let mut store = LexiconStore::create_fresh(&db).unwrap();
+
+        let wn_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LexicalResource>
+  <Lexicon id="oewn">
+    <LexicalEntry id="oewn-bright-a">
+      <Lemma writtenForm="bright" partOfSpeech="a"/>
+      <Sense id="s-bright-1" synset="syn-1">
+        <SenseRelation relType="antonym" target="s-dim-1"/>
+      </Sense>
+      <Sense id="s-bright-2" synset="syn-2"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-luminous-a">
+      <Lemma writtenForm="luminous" partOfSpeech="a"/>
+      <Sense id="s-lum-1" synset="syn-1"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-astute-a">
+      <Lemma writtenForm="astute" partOfSpeech="a"/>
+      <Sense id="s-ast-2" synset="syn-2"/>
+    </LexicalEntry>
+    <LexicalEntry id="oewn-dim-a">
+      <Lemma writtenForm="dim" partOfSpeech="a"/>
+      <Sense id="s-dim-1" synset="syn-dim"/>
+    </LexicalEntry>
+    <Synset id="syn-1" partOfSpeech="a">
+      <Definition>emitting or reflecting abundant light</Definition>
+      <Example>a bright star overhead</Example>
+    </Synset>
+    <Synset id="syn-2" partOfSpeech="a">
+      <Definition>having quick intelligence and sharp wit</Definition>
+    </Synset>
+    <Synset id="syn-dim" partOfSpeech="a">
+      <Definition>lacking light</Definition>
+    </Synset>
+  </Lexicon>
+</LexicalResource>"#;
+        let wn_n = import_oewn_xml(wn_xml.as_bytes(), &mut store.conn).unwrap();
+        assert_eq!(wn_n, 5);
+
+        let moby = "bright,radiant,incandescent,gleaming,vivid\n";
+        assert_eq!(import_moby_txt(moby.as_bytes(), &mut store.conn).unwrap(), 1);
+
+        let kaikki = concat!(
+            r#"{"word":"bright","pos":"adj","sounds":[{"ipa":"/bɹaɪt/","tags":["US"]}],"etymology_text":"From Old English beorht (shining, clear).","senses":[{"glosses":["Visually dazzling; full of light."],"tags":["literary"],"synonyms":[{"word":"lambent","tags":["literary"]},{"word":"lit","tags":["slang"]}],"antonyms":[{"word":"dull"}]}]}"#,
+            "\n"
+        );
+        assert_eq!(import_kaikki_jsonl(kaikki.as_bytes(), &mut store.conn).unwrap(), 1);
+        store.create_indexes().unwrap();
+        store.set_meta("pack", "full").unwrap();
+
+        // Workspace glossary pin
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            ws.join("glossary.md"),
+            "- **Bright**: The northern beacon spire above Storm Harbor.\n",
+        )
+        .unwrap();
+
+        // Prose lens: slang ("lit") is tucked aside, not in main synonyms; lemmatization works on "brighter"
+        let prose = store.lookup("brighter", LexiconRegister::Prose, Some(&ws));
+        assert_eq!(prose.word, "bright");
+        assert_eq!(prose.ipa.as_deref(), Some("/bɹaɪt/"));
+        assert!(prose.etymology.as_deref().unwrap().contains("Old English"));
+        assert_eq!(
+            prose.glossary_note.as_deref(),
+            Some("The northern beacon spire above Storm Harbor.")
+        );
+        assert!(prose.antonyms.iter().any(|a| a == "dim"));
+        let prose_syns: Vec<String> = prose
+            .selectable_synonyms(40)
+            .into_iter()
+            .map(|s| s.word)
+            .collect();
+        assert!(prose_syns.contains(&"luminous".to_string()));
+        assert!(prose_syns.contains(&"lambent".to_string()));
+        assert!(prose_syns.contains(&"radiant".to_string()));
+        assert!(!prose_syns.contains(&"lit".to_string()));
+        assert!(prose.tucked_colloquial.iter().any(|s| s.word == "lit"));
+
+        // Ideation lens: slang ("lit") IS surfaced!
+        let idea = store.lookup("bright", LexiconRegister::Ideation, None);
+        let idea_syns: Vec<String> = idea
+            .selectable_synonyms(40)
+            .into_iter()
+            .map(|s| s.word)
+            .collect();
+        assert!(idea_syns.contains(&"lit".to_string()));
+        assert!(idea.tucked_colloquial.is_empty());
+    }
+
+    #[test]
+    fn word_span_case_matching_and_ai_fit_parsing_work() {
+        let text = "The Bright lantern flickered. Another sentence follows.";
+        let (s, e, w) = word_span_at_cursor(text, 7).unwrap();
+        assert_eq!((s, e, w.as_str()), (4, 10, "Bright"));
+        assert_eq!(match_word_case("Bright", "luminous"), "Luminous");
+        assert_eq!(match_word_case("BRIGHT", "luminous"), "LUMINOUS");
+        assert_eq!(match_word_case("bright", "luminous"), "luminous");
+        assert_eq!(
+            extract_sentence_at_cursor(text, 7),
+            "The Bright lantern flickered."
+        );
+
+        let allowed = vec!["luminous".into(), "radiant".into(), "gleaming".into()];
+        let parsed = parse_ai_fit_response(
+            "1. luminous — soft glowing light\n- gleaming — sharper metallic flicker\n- hallucinated — ignored\n",
+            &allowed,
+        );
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "luminous");
+        assert_eq!(parsed[1].0, "gleaming");
+    }
+}
