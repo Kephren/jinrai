@@ -1,6 +1,7 @@
 pub mod comfy;
 pub mod config;
 pub mod lexicon;
+pub mod manuscript;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
@@ -32,6 +33,13 @@ pub use lexicon::{
     LexiconStore, LexiconSynonym, build_ai_fit_prompt, default_lexicon_db_path,
     extract_sentence_at_cursor, install_lexicon, match_word_case, parse_ai_fit_response,
     word_span_at_cursor,
+};
+pub use manuscript::{
+    ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats, ProseEcho,
+    ProseFlag, ProseReport, analyze_manuscript, analyze_prose, build_chapter_summary_prompt,
+    build_manuscript_context_pack, detect_style_guide_register, export_manuscript_markdown,
+    is_manuscript_workspace, parse_style_guide_banned_words, read_style_guide,
+    scaffold_manuscript_workspace, search_manuscript_continuity, upsert_chapter_summary,
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,

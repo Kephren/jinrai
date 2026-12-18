@@ -76,6 +76,11 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   - **Approval / Diff (default):** LLM file edits appear as a highlighted unified diff inside the Document Column—review and press `Alt+Y` to apply or `Alt+N` to reject.
   - **YOLO:** Applies LLM edits directly to disk while still preserving rolling backups.
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
+- **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
+  - Assembles a **KV-cache-ordered Context Pack** (`bible/style-guide.md` → `outline/summaries.md` → scene-matched `bible/` entries → active chapter) so Ollama reuses its cached prefix across turns instead of re-prefilling your whole book.
+  - Tracks **book word count, chapter count, and live session delta** (`Book: 42,180 words (+640) • 12 ch`) right in the Document Column footer.
+  - Syncs your `bible/style-guide.md` `Register:` setting straight into the offline Dictionary & Thesaurus lens.
+  - Provides instant zero-token **Prose Radar** (`/radar`: echoes, filter words, `-ly` adverbs, sentence cadence monotony, dialogue ratio, and style-guide banned words), rolling chapter summaries (`/summarize` → `outline/summaries.md`), cross-manuscript **Continuity Search** (`/continuity <term>`), and single-file **Manuscript Export** (`/export`).
 
 ### 4. Private LAN ComfyUI Diffusion
 - **Workflow Auto-Discovery:** Place API-format ComfyUI workflow JSONs in `~/.config/jinrai/comfy-workflows/`. Jinrai inspects `KSampler`, seed nodes, `ResolutionSelector`, `Empty*LatentImage`, `CLIPTextEncode`, and `CacheCleaner` nodes automatically.
@@ -115,6 +120,13 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    ```
 4. Inspect the unified diff right in the Document Column and press `Alt+Y` to apply (or `Alt+N` to reject).
 5. To make manual edits yourself with live Markdown preview, press `Alt+E` (loads the file into Prompt), edit with or without Vim mode, press `:w` to save while staying in editor mode, or `Ctrl+Enter` / `:wq` to commit and return to chat.
+
+### Writing a Novel or Long-Form Book
+1. Attach an empty or existing folder with `Alt+W`, then run `/manuscript init` to scaffold `bible/` (`style-guide.md`, `characters.md`, `world.md`, `glossary.md`), `outline/` (`plot.md`, `summaries.md`), and `chapters/01-opening.md`.
+2. Write directly in `chapters/*.md` (`Alt+E` to edit in Prompt with live Markdown preview and Vim/`Alt+L` Thesaurus), or ask Ollama to draft/revise scenes—Jinrai automatically sends the KV-cache-ordered **Context Pack** (`style-guide` + rolling `summaries` + only the `bible/` entries mentioned in the current chapter).
+3. Run `/radar` anytime for instant zero-token prose diagnostics (word echoes, filter words, `-ly` adverbs, cadence streaks, dialogue %, and banned words from `style-guide.md`).
+4. Run `/summarize` when finishing a chapter to append/update its rolling summary in `outline/summaries.md`.
+5. Run `/continuity <name or item>` to trace every mention across `bible/`, `outline/`, and `chapters/`, or `/export book.md` to stitch all chapters into one Markdown file.
 
 ### Crafting & Rendering Images with LAN ComfyUI
 1. Put one or more API-format workflow JSON files into `~/.config/jinrai/comfy-workflows/` (for example `moss-turbo.json` and `moss-quality.json`).
@@ -187,6 +199,11 @@ Type `/` in the Prompt for live autocomplete:
 | `/edit <file>` | Load a Workspace document into the Prompt editor |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
+| `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
+| `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
+| `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |
+| `/continuity <term>` | Search every mention of a character, place, or item across `bible/`, `outline/`, and `chapters/` |
+| `/export [file.md]` | Stitch all `chapters/*.md` in natural order into a single Markdown manuscript |
 | `/copy` | Copy latest `` ```prompt `` card (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
 | `/vim` | Toggle modal Vim editing in Prompt (`?` opens Vim Help) |

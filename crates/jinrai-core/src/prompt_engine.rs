@@ -78,6 +78,31 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/manuscript",
+        description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/radar",
+        description: "Run zero-token Prose Radar on active doc (echoes, filters, adverbs, cadence)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/summarize",
+        description: "Summarize active chapter into outline/summaries.md for continuity",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/continuity",
+        description: "Search a name, item, or phrase across every chapter & bible file",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/export",
+        description: "Stitch all chapters/*.md into one compiled Markdown manuscript",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/copy",
         description: "Copy latest prompt card (or last reply) to clipboard",
         needs_arg: false,

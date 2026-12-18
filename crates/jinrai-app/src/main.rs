@@ -41,26 +41,30 @@ use jinrai_core::{
     ChatOptions, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyServerInfo,
     ComfyWorkflowSummary,
     CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
-    LexiconPack, LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, OllamaClient,
-    OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProposedFileWrite,
-    RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta,
-    SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
-    WorkspaceFileEntry, WorkspaceMode, auto_feature_skills, build_ai_fit_prompt,
+    LexiconPack, LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, ManuscriptStats,
+    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
+    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec,
+    StreamDelta, SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
+    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
+    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
     build_compaction_messages, build_draw_system_prompt, build_effective_skill_system_message,
-    build_prompt_draft_system_prompt, build_workspace_system_prompt, compute_ghost_suggestion,
-    create_empty_workspace_file, default_comfy_workflows_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_natural_render_intent, detect_workspace_write_intent,
-    discover_user_skills, ensure_thumbnail, expand_tilde_path, extract_file_proposal,
+    build_manuscript_context_pack, build_prompt_draft_system_prompt, build_workspace_system_prompt,
+    compute_ghost_suggestion, create_empty_workspace_file, default_comfy_workflows_dir,
+    default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
+    detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
+    ensure_thumbnail, expand_tilde_path, export_manuscript_markdown, extract_file_proposal,
     extract_file_proposal_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
     extract_prompt_cards, extract_sentence_at_cursor, extract_session_turn_images,
     extract_session_vocab, filter_slash_commands, find_mentioned_workspace_file,
     format_rendered_images_markdown, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown, install_lexicon, list_comfy_session_images,
-    list_comfy_workflows, list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail,
-    match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb,
-    parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
-    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
-    search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
+    format_wikimedia_photos_markdown, install_lexicon, is_manuscript_workspace,
+    list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
+    lookup_cached_thumbnail, match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
+    parse_hex_rgb, parse_image_prompt_update, parse_render_overrides, parse_search_snippet,
+    parse_slash_command, parse_style_guide_banned_words, read_style_guide, read_workspace_file,
+    relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
+    scaffold_manuscript_workspace, search_manuscript_continuity, search_prompt_history,
+    suggest_completions, token_at_cursor, unified_diff, upsert_chapter_summary,
     word_span_at_cursor, write_workspace_file,
 };
 use regex::RegexBuilder;
@@ -1223,6 +1227,9 @@ pub struct JinraiApp {
     pending_ws_approval: Option<PendingWsApproval>,
     editing_ws_file: Option<String>,
     ws_edit_saved_draft: String,
+    manuscript_stats: Option<ManuscriptStats>,
+    manuscript_baseline_words: Option<(PathBuf, usize)>,
+    manuscript_style_register: Option<LexiconRegister>,
 
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
@@ -1983,6 +1990,9 @@ impl JinraiApp {
             pending_ws_approval: None,
             editing_ws_file: None,
             ws_edit_saved_draft: String::new(),
+            manuscript_stats: None,
+            manuscript_baseline_words: None,
+            manuscript_style_register: None,
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -3267,8 +3277,150 @@ impl JinraiApp {
         self.workspace_files = self
             .workspace_dir
             .as_ref()
-            .and_then(|root| list_workspace_files(root, 200).ok())
+            .and_then(|root| list_workspace_files(root, 500).ok())
             .unwrap_or_default();
+        if let Some(root) = self.workspace_dir.clone() {
+            let stats = analyze_manuscript(&root);
+            let same_root = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(p, _)| p == &root)
+                .unwrap_or(false);
+            if !same_root {
+                self.manuscript_baseline_words = Some((root.clone(), stats.total_words));
+                self.manuscript_style_register = None;
+            }
+            if let Some(reg) = detect_style_guide_register(&root) {
+                if self.manuscript_style_register != Some(reg) {
+                    self.lexicon_register = reg;
+                    self.manuscript_style_register = Some(reg);
+                }
+            }
+            self.manuscript_stats = Some(stats);
+        } else {
+            self.manuscript_stats = None;
+            self.manuscript_baseline_words = None;
+            self.manuscript_style_register = None;
+        }
+    }
+
+    fn summarize_active_chapter(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first to use /summarize");
+            cx.notify();
+            return;
+        };
+        let Some(rel) = self.workspace_active_doc.clone() else {
+            self.status_text = SharedString::from("Open a chapter/document in the Document Column first");
+            cx.notify();
+            return;
+        };
+        let content = read_workspace_file(&root, &rel)
+            .map(|(_, c)| c)
+            .unwrap_or_else(|_| self.doc_content.to_string());
+        if content.trim().is_empty() {
+            self.status_text = SharedString::from(format!("'{rel}' is empty — nothing to summarize"));
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select an Ollama model first to summarize");
+            cx.notify();
+            return;
+        }
+
+        let msgs = build_chapter_summary_prompt(&rel, &content);
+        let api_base = self.api_base.clone();
+        let rt = self.rt.clone();
+        let session_id = self.active_session_id.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        self.busy = true;
+        self.status_text = SharedString::from(format!("Summarizing '{rel}' into outline/summaries.md…"));
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let Ok(client) = OllamaClient::new(api_base) else {
+                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
+                return;
+            };
+            let opts = ChatOptions {
+                num_ctx: Some(8192),
+                temperature: Some(0.3),
+                repeat_penalty: Some(1.05),
+            };
+            let _ = client
+                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
+                .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            let mut cancelled = false;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => acc.push_str(&s),
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.cancel_flag = None;
+                if cancelled {
+                    app.status_text = SharedString::from("Chapter summary cancelled");
+                } else if let Some(err) = err_msg {
+                    app.status_text = SharedString::from(format!("Summarize error: {err}"));
+                } else if !acc.trim().is_empty() {
+                    match upsert_chapter_summary(&root, &rel, &acc) {
+                        Ok(target_rel) => {
+                            app.refresh_workspace_files();
+                            let reply = format!(
+                                "### Updated `{target_rel}` — `{rel}`\n\n{}",
+                                acc.trim()
+                            );
+                            if let Ok(t) = app.store.append_turn(
+                                &session_id,
+                                "assistant",
+                                &reply,
+                                "",
+                                "Manuscript",
+                            ) {
+                                app.turns.push(t);
+                            }
+                            app.sync_results_views(None, cx);
+                            if app.results_autoscroll {
+                                app.results_scroll.scroll_to_bottom();
+                            }
+                            app.status_text = SharedString::from(format!(
+                                "Saved continuity summary for '{rel}' → {target_rel}"
+                            ));
+                        }
+                        Err(err) => {
+                            app.status_text =
+                                SharedString::from(format!("Failed to save summary: {err}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
@@ -6945,6 +7097,223 @@ impl JinraiApp {
                             cx.notify();
                             return;
                         }
+                        "/manuscript" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) first, then run `/manuscript init`",
+                                );
+                                cx.notify();
+                                return;
+                            };
+                            let sid = self.active_session_id.clone();
+                            let cmd_text = if arg.is_empty() {
+                                "/manuscript".to_string()
+                            } else {
+                                format!("/manuscript {arg}")
+                            };
+                            if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_text, "", "") {
+                                self.turns.push(u);
+                            }
+                            let reply = if arg.eq_ignore_ascii_case("init") {
+                                match scaffold_manuscript_workspace(&root) {
+                                    Ok(created) => {
+                                        self.refresh_workspace_files();
+                                        self.open_workspace_doc(
+                                            "chapters/01-opening.md",
+                                            Some(window),
+                                            cx,
+                                        );
+                                        if created.is_empty() {
+                                            "Manuscript structure already exists (`bible/`, `outline/`, `chapters/`).".to_string()
+                                        } else {
+                                            let list = created
+                                                .iter()
+                                                .map(|p| format!("- `{p}`"))
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            format!(
+                                                "### Manuscript Workspace Initialized\n\nCreated:\n{list}\n\n*Context Pack is now active automatically when chatting or running `/write`.*"
+                                            )
+                                        }
+                                    }
+                                    Err(err) => format!("Failed to scaffold manuscript: {err}"),
+                                }
+                            } else {
+                                self.refresh_workspace_files();
+                                let st = analyze_manuscript(&root);
+                                let delta_str = self
+                                    .manuscript_baseline_words
+                                    .as_ref()
+                                    .map(|(_, base)| {
+                                        let diff = st.total_words as isize - *base as isize;
+                                        if diff > 0 {
+                                            format!(" (+{diff} this session)")
+                                        } else if diff < 0 {
+                                            format!(" ({diff} this session)")
+                                        } else {
+                                            String::new()
+                                        }
+                                    })
+                                    .unwrap_or_default();
+                                let mut md = format!(
+                                    "### Manuscript Dashboard\n\n- **Total workspace words:** {}{delta_str} across {} docs\n- **Chapters:** {} ({} words) • **Story Bible files:** {} • **Style Guide:** {} • **Summaries:** {}\n",
+                                    st.total_words,
+                                    st.doc_count,
+                                    st.chapter_count,
+                                    st.chapter_words,
+                                    st.bible_files,
+                                    if st.has_style_guide { "yes" } else { "no" },
+                                    if st.has_summaries { "yes" } else { "no" }
+                                );
+                                if !st.chapters.is_empty() {
+                                    md.push_str("\n| Chapter | Words |\n| --- | ---: |\n");
+                                    for ch in &st.chapters {
+                                        md.push_str(&format!("| `{}` | {} |\n", ch.rel_path, ch.words));
+                                    }
+                                } else {
+                                    md.push_str("\n*Run `/manuscript init` to scaffold `bible/`, `outline/`, and `chapters/`.*\n");
+                                }
+                                md
+                            };
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &reply, "", "Manuscript")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from("Manuscript dashboard updated");
+                            cx.notify();
+                            return;
+                        }
+                        "/radar" => {
+                            let (label, target_text) = if let (Some(root), Some(rel)) =
+                                (self.workspace_dir.as_ref(), self.workspace_active_doc.as_deref())
+                            {
+                                let content = read_workspace_file(root, rel)
+                                    .map(|(_, c)| c)
+                                    .unwrap_or_else(|_| self.doc_content.to_string());
+                                (rel.to_string(), content)
+                            } else {
+                                ("Document Preview".to_string(), self.doc_content.to_string())
+                            };
+                            let banned = self
+                                .workspace_dir
+                                .as_deref()
+                                .and_then(read_style_guide)
+                                .map(|sg| parse_style_guide_banned_words(&sg))
+                                .unwrap_or_default();
+                            let report = analyze_prose(&target_text, &banned);
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(&sid, "user", "/radar", "", "") {
+                                self.turns.push(u);
+                            }
+                            let md = report.format_markdown(&label);
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &md, "", "Prose Radar")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from(format!(
+                                "Prose Radar ({label}): {} echoes • {} filter verbs • {} banned",
+                                report.echoes.len(),
+                                report.filter_words.len(),
+                                report.banned_hits.len()
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                        "/summarize" => {
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(&sid, "user", "/summarize", "", "") {
+                                self.turns.push(u);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            self.summarize_active_chapter(cx);
+                            return;
+                        }
+                        "/continuity" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder first: /continuity <term>",
+                                );
+                                cx.notify();
+                                return;
+                            };
+                            if arg.is_empty() {
+                                self.status_text = SharedString::from("Usage: /continuity <name, item, or phrase>");
+                                cx.notify();
+                                return;
+                            }
+                            let hits = search_manuscript_continuity(&root, &arg, 40);
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(
+                                &sid,
+                                "user",
+                                &format!("/continuity {arg}"),
+                                "",
+                                "",
+                            ) {
+                                self.turns.push(u);
+                            }
+                            let reply = if hits.is_empty() {
+                                format!("No mentions of **`{arg}`** found across this workspace.")
+                            } else {
+                                let mut md = format!(
+                                    "### Continuity Search — `{arg}` ({} mentions)\n\n",
+                                    hits.len()
+                                );
+                                for h in &hits {
+                                    md.push_str(&format!(
+                                        "- **`{}`** *(L{})*: {}\n",
+                                        h.rel_path, h.line_no, h.snippet
+                                    ));
+                                }
+                                md
+                            };
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &reply, "", "Continuity")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from(format!(
+                                "Continuity: {} mention(s) of '{arg}'",
+                                hits.len()
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                        "/export" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from("Attach a Workspace folder first to export");
+                                cx.notify();
+                                return;
+                            };
+                            match export_manuscript_markdown(&root, &arg) {
+                                Ok((out_rel, ch_n, words)) => {
+                                    self.refresh_workspace_files();
+                                    self.open_workspace_doc(&out_rel, Some(window), cx);
+                                    self.status_text = SharedString::from(format!(
+                                        "Exported {ch_n} chapters ({words} words) → {out_rel}"
+                                    ));
+                                }
+                                Err(err) => {
+                                    self.status_text = SharedString::from(format!("Export failed: {err}"));
+                                }
+                            }
+                            cx.notify();
+                            return;
+                        }
                         "/vim" => {
                             self.toggle_vim_mode(window, cx);
                             return;
@@ -7165,9 +7534,39 @@ impl JinraiApp {
                 .as_deref()
                 .and_then(|rel| read_workspace_file(root, rel).ok())
                 .map(|(_, c)| c);
+
+            // Structured novel / long-form project: inject KV-cache-ordered Context Pack
+            // (stable prefix FIRST: style-guide + prior chapter summaries; then scene-matched bible + active doc)
+            let effective_ctx = self.ctx_override.unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+            let pack_budget = (effective_ctx / 2).clamp(4000, 12_000);
+            if let Some(pack) = build_manuscript_context_pack(
+                root,
+                target_ws_doc.as_deref(),
+                active_content.as_deref().unwrap_or(""),
+                &prompt,
+                pack_budget,
+            ) {
+                if !pack.stable_prefix.is_empty() {
+                    messages.push(ChatMessage {
+                        role: "system".to_string(),
+                        content: pack.stable_prefix,
+                    });
+                }
+                if !pack.scene_context.is_empty() {
+                    messages.push(ChatMessage {
+                        role: "system".to_string(),
+                        content: pack.scene_context,
+                    });
+                }
+            }
+
             let sys_prompt = build_workspace_system_prompt(
                 target_ws_doc.as_deref(),
-                active_content.as_deref(),
+                if is_manuscript_workspace(root) {
+                    None
+                } else {
+                    active_content.as_deref()
+                },
                 &self.workspace_files,
                 ws_write_armed,
             );
@@ -7689,6 +8088,31 @@ impl JinraiApp {
         } else {
             "Raw"
         };
+        if let Some(ms) = self.manuscript_stats.as_ref()
+            && (ms.is_structured || ms.chapter_count > 0)
+        {
+            let delta = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(_, base)| ms.total_words as isize - *base as isize)
+                .unwrap_or(0);
+            let delta_str = if delta > 0 {
+                format!(" (+{delta})")
+            } else if delta < 0 {
+                format!(" ({delta})")
+            } else {
+                String::new()
+            };
+            let ch_part = if ms.chapter_count > 0 {
+                format!(" • {} ch", ms.chapter_count)
+            } else {
+                String::new()
+            };
+            return format!(
+                "{view} • {words} words • Book: {} words{delta_str}{ch_part}",
+                ms.chapter_words.max(ms.total_words)
+            );
+        }
         format!("{view} • {lines} lines • {words} words • ~{est_tok} tok")
     }
 
@@ -12800,13 +13224,23 @@ impl JinraiApp {
                             .child(stats),
                     )
                     .when(has_ws, |el| {
+                        let ctx_pack = self
+                            .manuscript_stats
+                            .as_ref()
+                            .map(|m| m.is_structured)
+                            .unwrap_or(false);
+                        let mode_str = match self.workspace_mode {
+                            WorkspaceMode::Approval => "Approval / Diff",
+                            WorkspaceMode::Yolo => "YOLO",
+                        };
                         el.child(
                             div()
                                 .text_xs()
                                 .text_color(muted_fg)
-                                .child(match self.workspace_mode {
-                                    WorkspaceMode::Approval => "Approval / Diff",
-                                    WorkspaceMode::Yolo => "YOLO",
+                                .child(if ctx_pack {
+                                    format!("Context Pack • {mode_str}")
+                                } else {
+                                    mode_str.to_string()
                                 }),
                         )
                     }),
@@ -17155,6 +17589,139 @@ mod tests {
                 app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
                 expected.as_str()
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-manuscript-ui-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("novel");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. /manuscript init scaffolds bible/, outline/, chapters/ and opens chapters/01-opening.md
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/manuscript init".to_string(), 16, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_dir.join("bible/style-guide.md").exists());
+            assert!(ws_dir.join("outline/summaries.md").exists());
+            assert!(ws_dir.join("chapters/01-opening.md").exists());
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("chapters/01-opening.md")
+            );
+            assert!(app_entity.read(cx).manuscript_stats.is_some());
+            assert!(app_entity.read(cx).doc_stats_label().contains("Book:"));
+
+            // 2. Style-guide Register: Literary syncs lexicon_register on workspace refresh
+            std::fs::write(
+                ws_dir.join("bible/style-guide.md"),
+                "# Style Guide\n\n- Register: Literary\n- Banned words: suddenly, orbs\n",
+            )
+            .unwrap();
+            std::fs::write(
+                ws_dir.join("bible/characters.md"),
+                "# Characters\n\n## Mara Vance\nArchivist of Storm Harbor carrying a brass astrolabe.\n",
+            )
+            .unwrap();
+            std::fs::write(
+                ws_dir.join("chapters/01-opening.md"),
+                concat!(
+                    "# Chapter 1: Storm Harbor\n\n",
+                    "Mara saw the lantern gleam. She felt the lantern sway suddenly across the lantern pier. ",
+                    "Quickly she checked the brass astrolabe. \"Hold fast,\" Mara whispered softly.\n"
+                ),
+            )
+            .unwrap();
+            app_entity.update(cx, |app, cx| {
+                app.refresh_workspace_files();
+                app.open_workspace_doc("chapters/01-opening.md", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Literary);
+            let footer = app_entity.read(cx).doc_stats_label();
+            assert!(footer.contains("Book:"), "footer was: {footer}");
+            assert!(footer.contains("(+"), "expected positive session delta in footer: {footer}");
+
+            // 3. /radar runs instant zero-token Prose Radar on active chapter
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/radar".to_string(), 6, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            let last_turn = app_entity.read(cx).turns.last().unwrap().content.clone();
+            assert!(last_turn.contains("Prose Radar"));
+            assert!(last_turn.contains("lantern"), "expected echo 'lantern': {last_turn}");
+            assert!(last_turn.contains("suddenly"), "expected banned word 'suddenly': {last_turn}");
+
+            // 4. /continuity Mara finds mentions across bible/ and chapters/
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/continuity Mara".to_string(), 16, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            let cont_turn = app_entity.read(cx).turns.last().unwrap().content.clone();
+            assert!(cont_turn.contains("Continuity"));
+            assert!(cont_turn.contains("bible/characters.md"));
+            assert!(cont_turn.contains("chapters/01-opening.md"));
+
+            // 5. /export stitches chapters into manuscript-export.md
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/export".to_string(), 7, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            let export_path = ws_dir.join("manuscript-export.md");
+            assert!(export_path.exists());
+            let exported = std::fs::read_to_string(&export_path).unwrap();
+            assert!(exported.contains("# Chapter 1: Storm Harbor"));
+            assert!(exported.contains("brass astrolabe"));
         })
         .unwrap();
 
