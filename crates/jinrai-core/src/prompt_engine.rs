@@ -238,12 +238,13 @@ pub fn search_prompt_history(history: &[String], query: &str, limit: usize) -> V
         .collect()
 }
 
-/// Source tag for predictive completions so the UI can display crisp `[spell]`/`[hist]`/`[doc]`/`[img]`/`[word]`/`[dict]` badges.
+/// Source tag for predictive completions so the UI can display crisp `[spell]`/`[hist]`/`[doc]`/`[node]`/`[img]`/`[word]`/`[dict]` badges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionSource {
     Spelling,
     History,
     WorkspaceDoc,
+    DocStructure,
     ComfyImage,
     SessionWord,
     Dictionary,
@@ -256,6 +257,7 @@ impl SuggestionSource {
             Self::Spelling => "spell",
             Self::History => "hist",
             Self::WorkspaceDoc => "doc",
+            Self::DocStructure => "node",
             Self::ComfyImage => "img",
             Self::SessionWord => "word",
             Self::Dictionary => "dict",
@@ -285,6 +287,9 @@ pub struct PredictiveContext<'a> {
     pub session_vocab: &'a [String],
     /// Pass non-empty ONLY when the Document column is open!
     pub workspace_docs: &'a [String],
+    /// Structural symbols from the active focused document (keys, paths, XML tags, table sheets/columns, headings).
+    /// Pass non-empty ONLY when the Document column is open and a document is active!
+    pub doc_structures: &'a [String],
     /// Pass non-empty ONLY when Diffusion is enabled!
     pub comfy_images: &'a [String],
     /// Spelling corrections for the active word at `cursor` (when spellcheck flags it).
@@ -523,6 +528,54 @@ fn expects_comfy_image_arg(before_tok: &str) -> bool {
         });
     }
     false
+}
+
+fn has_structural_cue(tok: &str) -> bool {
+    tok.contains('.')
+        || tok.contains('_')
+        || tok.contains('[')
+        || tok.contains('<')
+        || tok.contains('/')
+        || tok.contains('!')
+}
+
+fn expects_doc_structure_arg(before_tok: &str) -> bool {
+    let trimmed = before_tok.trim();
+    if trimmed == "/path" || trimmed == "/table sheet" {
+        return true;
+    }
+    let last = trimmed
+        .split_whitespace()
+        .last()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
+    matches!(
+        last.as_deref(),
+        Some("path" | "node" | "key" | "field" | "tag" | "column" | "col" | "sheet" | "section")
+    )
+}
+
+/// True when `sym` starts with `typed` and the very next character is a structural separator
+/// (`_`, `.`, `[`, `/`, `!`, `>`, `:`) — enabling Fish-style progressive completion:
+/// `colu` -> `column` (English first) -> `Tab` -> `column_1` (delimiter extension).
+fn is_delimiter_extension(sym: &str, typed: &str) -> bool {
+    if typed.len() < 3 || sym.len() <= typed.len() {
+        return false;
+    }
+    let sym_low = sym.to_lowercase();
+    let typed_low = typed.to_lowercase();
+    if !sym_low.starts_with(&typed_low) || !sym.is_char_boundary(typed.len()) {
+        return false;
+    }
+    matches!(
+        sym[typed.len()..].chars().next(),
+        Some('_' | '.' | '[' | '/' | '!' | '>' | ':')
+    )
+}
+
+fn structural_segment_depth(sym: &str) -> usize {
+    sym.chars()
+        .filter(|&c| matches!(c, '.' | '[' | '/' | '!'))
+        .count()
 }
 
 /// Computes ranked predictive completions for both Fish-style ghost text and `Ctrl+Space`.
@@ -792,6 +845,71 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
+    // 5.5. Focus-scoped active-document structural symbols (English-first progressive completion!):
+    // - Tier 1 (before English words): ONLY when user explicitly typed a structural separator (`_`, `.`, `[`, `<`, `/`, `!`),
+    //   OR already completed the stem right before a separator (e.g. `column` -> `column_1`, `pricing` -> `pricing.tiers`),
+    //   OR after `/path` / `sheet` / `column` cues with empty token.
+    // - Tier 2 (AFTER English dictionary words): plain prefix matches (`colu` -> English `column` wins first, `column_1` follows).
+    let struct_cue = has_structural_cue(typed_tok);
+    let allow_empty_struct_list =
+        typed_tok.is_empty() && expects_doc_structure_arg(before_tok);
+    let mut deferred_structures: Vec<(u8, usize, &String)> = Vec::new();
+    if !ctx.doc_structures.is_empty()
+        && !has_at_prefix
+        && (!typed_low.is_empty() || allow_empty_struct_list)
+    {
+        let mut tier1: Vec<(u8, usize, &String)> = Vec::new();
+        for sym in ctx.doc_structures {
+            if sym == typed_tok {
+                continue;
+            }
+            let sym_low = sym.to_lowercase();
+            let is_prefix = !typed_low.is_empty() && sym_low.starts_with(&typed_low);
+            let is_sub = !is_prefix && typed_low.len() >= 2 && sym_low.contains(&typed_low);
+            let depth = structural_segment_depth(sym);
+
+            if allow_empty_struct_list {
+                tier1.push((2, depth, sym));
+            } else if is_prefix {
+                if struct_cue || is_delimiter_extension(sym, typed_tok) {
+                    tier1.push((0, depth, sym));
+                } else {
+                    deferred_structures.push((0, depth, sym));
+                }
+            } else if is_sub && struct_cue {
+                tier1.push((1, depth, sym));
+            } else if is_sub {
+                deferred_structures.push((1, depth, sym));
+            }
+        }
+        tier1.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| a.2.cmp(b.2)));
+        for (rank, _, sym) in tier1 {
+            let sym_low = sym.to_lowercase();
+            let full_text = format!("{before_tok}{sym}{after_tok}");
+            let cur_after = word_start + sym.len();
+            let ghost_suffix = if at_end
+                && rank == 0
+                && !typed_low.is_empty()
+                && (typed_tok.len() >= 2 || typed_tok.starts_with('<'))
+                && sym_low.starts_with(&typed_low)
+                && sym.is_char_boundary(typed_tok.len())
+            {
+                sym[typed_tok.len()..].to_string()
+            } else {
+                String::new()
+            };
+            if seen_full.insert(full_text.clone()) {
+                results.push(CompletionItem {
+                    label: sym.clone(),
+                    full_text,
+                    cursor_after: cur_after,
+                    ghost_suffix,
+                    source: SuggestionSource::DocStructure,
+                });
+            }
+        }
+    }
+
     // 6. Session vocabulary word completions (strictly prefix-filtered by typed chars >= 1)
     if !core_typed.is_empty() && !has_at_prefix {
         for word in ctx.session_vocab {
@@ -821,6 +939,40 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 SuggestionSource::Dictionary,
                 core_typed.chars().count() >= 3,
             );
+        }
+    }
+
+    // 7.5. Deferred active-document structural symbols (strictly AFTER English dictionary words so prose stays calm!)
+    if !deferred_structures.is_empty() {
+        deferred_structures.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.len().cmp(&b.2.len()))
+                .then_with(|| a.2.cmp(b.2))
+        });
+        for (rank, _, sym) in deferred_structures {
+            let sym_low = sym.to_lowercase();
+            let full_text = format!("{before_tok}{sym}{after_tok}");
+            let cur_after = word_start + sym.len();
+            let ghost_suffix = if at_end
+                && rank == 0
+                && typed_tok.len() >= 3
+                && sym_low.starts_with(&typed_low)
+                && sym.is_char_boundary(typed_tok.len())
+            {
+                sym[typed_tok.len()..].to_string()
+            } else {
+                String::new()
+            };
+            if seen_full.insert(full_text.clone()) {
+                results.push(CompletionItem {
+                    label: sym.clone(),
+                    full_text,
+                    cursor_after: cur_after,
+                    ghost_suffix,
+                    source: SuggestionSource::DocStructure,
+                });
+            }
         }
     }
 
@@ -903,6 +1055,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &docs,
+            doc_structures: &[],
             comfy_images: &imgs,
             spell_suggestions: &[],
             dict_completions: &[],
@@ -920,6 +1073,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &docs,
+            doc_structures: &[],
             comfy_images: &imgs,
             spell_suggestions: &[],
             dict_completions: &[],
@@ -932,6 +1086,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &docs,
+            doc_structures: &[],
             comfy_images: &imgs,
             spell_suggestions: &[],
             dict_completions: &[],
@@ -946,6 +1101,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &docs,
+            doc_structures: &[],
             comfy_images: &imgs,
             spell_suggestions: &spell_suggs,
             dict_completions: &[],
@@ -964,6 +1120,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
+            doc_structures: &[],
             comfy_images: &[],
             spell_suggestions: &[],
             dict_completions: &dict_wonder,
@@ -981,6 +1138,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
+            doc_structures: &[],
             comfy_images: &[],
             spell_suggestions: &[],
             dict_completions: &[],
@@ -994,6 +1152,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
+            doc_structures: &[],
             comfy_images: &imgs,
             spell_suggestions: &[],
             dict_completions: &[],
@@ -1009,6 +1168,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
+            doc_structures: &[],
             comfy_images: &[],
             spell_suggestions: &[],
             dict_completions: &[],
@@ -1022,6 +1182,7 @@ mod tests {
             history: &history,
             session_vocab: &vocab,
             workspace_docs: &[],
+            doc_structures: &[],
             comfy_images: &[],
             spell_suggestions: &[],
             dict_completions: &[],
@@ -1029,5 +1190,100 @@ mod tests {
         let hist_ghost = compute_ghost_suggestion(&hist_ctx).unwrap();
         assert_eq!(hist_ghost.source, SuggestionSource::History);
         assert_eq!(hist_ghost.ghost_suffix, "arize roadmap.md for Q4");
+    }
+
+    #[test]
+    fn english_first_progressive_structural_completion_and_focus_clearing() {
+        let structs = vec![
+            "column_1".to_string(),
+            "column_2".to_string(),
+            "pricing".to_string(),
+            "pricing.tiers".to_string(),
+            "pricing.tiers[0]".to_string(),
+            "pricing.tiers[1]".to_string(),
+            "pricing.tiers[1].price".to_string(),
+            "<shipping>".to_string(),
+            "Projections!".to_string(),
+        ];
+        let dict_colu = vec!["column".to_string(), "columns".to_string()];
+        let dict_column = vec!["columns".to_string(), "columnist".to_string()];
+        let dict_prici = vec!["pricing".to_string(), "pricings".to_string()];
+        let dict_pricing = vec!["pricings".to_string()];
+
+        // 1. Typing `colu`: English word `column` MUST win first (not `column_1`)!
+        let step1 = PredictiveContext {
+            prompt: "Check colu",
+            doc_structures: &structs,
+            dict_completions: &dict_colu,
+            ..Default::default()
+        };
+        let g1 = compute_ghost_suggestion(&step1).unwrap();
+        assert_eq!(g1.source, SuggestionSource::Dictionary);
+        assert_eq!(g1.label, "column");
+        assert_eq!(g1.ghost_suffix, "mn");
+
+        // 2. After hitting Tab -> `Check column`: next ghost immediately offers `column_1` (`_1`) ahead of `columns`!
+        let step2 = PredictiveContext {
+            prompt: "Check column",
+            doc_structures: &structs,
+            dict_completions: &dict_column,
+            ..Default::default()
+        };
+        let g2 = compute_ghost_suggestion(&step2).unwrap();
+        assert_eq!(g2.source, SuggestionSource::DocStructure);
+        assert_eq!(g2.label, "column_1");
+        assert_eq!(g2.ghost_suffix, "_1");
+
+        // 3. Progressive JSON path: `prici` -> `pricing` (English) -> `pricing.tiers` (shallowest) -> `pricing.tiers[0]`
+        let p1 = PredictiveContext {
+            prompt: "Update prici",
+            doc_structures: &structs,
+            dict_completions: &dict_prici,
+            ..Default::default()
+        };
+        assert_eq!(compute_ghost_suggestion(&p1).unwrap().label, "pricing");
+        assert_eq!(
+            compute_ghost_suggestion(&p1).unwrap().source,
+            SuggestionSource::Dictionary
+        );
+
+        let p2 = PredictiveContext {
+            prompt: "Update pricing",
+            doc_structures: &structs,
+            dict_completions: &dict_pricing,
+            ..Default::default()
+        };
+        let gp2 = compute_ghost_suggestion(&p2).unwrap();
+        assert_eq!(gp2.source, SuggestionSource::DocStructure);
+        assert_eq!(gp2.label, "pricing.tiers");
+        assert_eq!(gp2.ghost_suffix, ".tiers");
+
+        let p3 = PredictiveContext {
+            prompt: "Update pricing.tiers",
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let gp3 = compute_ghost_suggestion(&p3).unwrap();
+        assert_eq!(gp3.label, "pricing.tiers[0]");
+        assert_eq!(gp3.ghost_suffix, "[0]");
+
+        // 4. Explicit XML tag cue `<shi` -> `<shipping>` immediately
+        let xml_ctx = PredictiveContext {
+            prompt: "Update <shi",
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let g_xml = compute_ghost_suggestion(&xml_ctx).unwrap();
+        assert_eq!(g_xml.source, SuggestionSource::DocStructure);
+        assert_eq!(g_xml.label, "<shipping>");
+        assert_eq!(g_xml.ghost_suffix, "pping>");
+
+        // 5. Once unfocused/closed (empty doc_structures), structural ghosts vanish immediately
+        let unfocused = PredictiveContext {
+            prompt: "Update pricing",
+            doc_structures: &[],
+            ..Default::default()
+        };
+        assert!(compute_ghost_suggestion(&unfocused).is_none());
     }
 }

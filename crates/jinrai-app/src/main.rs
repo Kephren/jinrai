@@ -544,6 +544,7 @@ struct PredictiveSnapshot {
     session_vocab: Vec<String>,
     doc_col_open: bool,
     workspace_docs: Vec<String>,
+    doc_structures: Vec<String>,
     diffusion_enabled: bool,
     comfy_images: Vec<String>,
 }
@@ -623,6 +624,9 @@ impl CompletionProvider for JinraiCompletionProvider {
                 && !raw_tok.contains('/')
                 && !raw_tok.contains('_')
                 && !raw_tok.contains('.')
+                && !raw_tok.contains('<')
+                && !raw_tok.contains('[')
+                && !raw_tok.contains('!')
                 && core.chars().count() >= 3
                 && core.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '’')
             {
@@ -641,6 +645,11 @@ impl CompletionProvider for JinraiCompletionProvider {
             session_vocab: &snap.session_vocab,
             workspace_docs: if snap.doc_col_open {
                 &snap.workspace_docs
+            } else {
+                &[]
+            },
+            doc_structures: if snap.doc_col_open {
+                &snap.doc_structures
             } else {
                 &[]
             },
@@ -1524,6 +1533,7 @@ pub struct JinraiApp {
     ghost_suggestion: Option<CompletionItem>,
     session_vocab: Vec<String>,
     cached_workspace_docs: Vec<String>,
+    cached_doc_structures: Vec<String>,
     cached_comfy_images: Vec<String>,
     spell_enabled: bool,
     spell_checker: Arc<Mutex<JinraiSpellChecker>>,
@@ -2376,6 +2386,7 @@ impl JinraiApp {
             ghost_suggestion: None,
             session_vocab,
             cached_workspace_docs: Vec::new(),
+            cached_doc_structures: Vec::new(),
             cached_comfy_images: Vec::new(),
             spell_enabled,
             spell_checker,
@@ -4005,6 +4016,7 @@ impl JinraiApp {
             self.doc_col_open = false;
             self.persist_session_layout();
         }
+        self.refresh_predictive_sources();
     }
 
     fn attach_workspace_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4151,6 +4163,7 @@ impl JinraiApp {
             self.doc_title = SharedString::from(norm_rel);
             self.doc_content = SharedString::from(content);
             self.sync_doc_views(window, cx);
+            self.refresh_predictive_sources();
         }
     }
 
@@ -4214,6 +4227,9 @@ impl JinraiApp {
                     self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
                 }
                 self.refresh_predictive_sources();
+                if self.editing_ws_file.is_none() {
+                    self.on_prompt_changed(cx);
+                }
                 cx.notify();
             }
             Err(err) => {
@@ -4386,6 +4402,9 @@ impl JinraiApp {
         self.active_table = Some(wb);
         self.active_table_loading = false;
         self.refresh_predictive_sources();
+        if self.editing_ws_file.is_none() {
+            self.on_prompt_changed(cx);
+        }
         self.status_text = SharedString::from(format!(
             "Loaded {rel} ({rows} rows × {cols} cols • {ms:.1} ms)"
         ));
@@ -5442,8 +5461,128 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Extracts a breadth-first, capped (<= 260) structural symbol list from ONLY the
+    /// currently focused & visible Document Column file (JSON/YAML/TOML/XML paths & tags,
+    /// CSV/TSV/Excel sheets & column keys, Markdown headings). Purged when unfocused/closed.
+    fn build_active_doc_structures(&self) -> Vec<String> {
+        const MAX_DOC_STRUCTURES: usize = 260;
+        if !self.doc_col_open || self.workspace_active_doc.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut push = |raw: &str, cap: usize| -> bool {
+            let s = raw.trim();
+            if s.len() < 2 || s.len() > 72 || s.chars().any(char::is_whitespace) {
+                return out.len() < cap;
+            }
+            if out.len() < cap && seen.insert(s.to_ascii_lowercase()) {
+                out.push(s.to_string());
+            }
+            out.len() < cap
+        };
+
+        if let Some(wb) = self.active_table.as_ref() {
+            // Active sheet's column keys first (lowercase underscore keys like col_1, gross_margin_pct)
+            if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
+                for col in &sheet.columns {
+                    push(&col.key, MAX_DOC_STRUCTURES);
+                }
+            }
+            // Sheet names with Excel range prefix (`Projections!`) + other sheets' columns
+            for (idx, sheet) in wb.sheets.iter().enumerate() {
+                if !sheet.name.contains(char::is_whitespace) {
+                    push(&format!("{}!", sheet.name), MAX_DOC_STRUCTURES);
+                }
+                if idx != self.active_table_sheet {
+                    for col in &sheet.columns {
+                        push(&col.key, MAX_DOC_STRUCTURES);
+                        if !sheet.name.contains(char::is_whitespace) {
+                            push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        if let Some(doc) = self.active_structured.as_ref() {
+            // 1. Prioritize currently selected node & its immediate children
+            if let Some(sel) = self
+                .active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+            {
+                push(&sel.path, MAX_DOC_STRUCTURES);
+                if let Some(alt) = sel.alt_path.as_deref() {
+                    push(alt, MAX_DOC_STRUCTURES);
+                }
+                if doc.format == StructuredFormat::Xml {
+                    push(&format!("<{}>", sel.key), MAX_DOC_STRUCTURES);
+                }
+                let child_prefix_dot = format!("{}.", sel.path);
+                let child_prefix_idx = format!("{}[", sel.path);
+                let child_prefix_slash = format!("{}/", sel.path);
+                for n in &doc.nodes {
+                    if n.depth == sel.depth + 1
+                        && (n.path.starts_with(&child_prefix_dot)
+                            || n.path.starts_with(&child_prefix_idx)
+                            || n.path.starts_with(&child_prefix_slash))
+                    {
+                        push(&n.path, MAX_DOC_STRUCTURES);
+                        if doc.format == StructuredFormat::Xml {
+                            push(&format!("<{}>", n.key), MAX_DOC_STRUCTURES);
+                        }
+                    }
+                }
+            }
+
+            // 2. Breadth-first scan across all indexed nodes (shallower paths first so Fish steps cleanly!)
+            let mut order: Vec<usize> = (0..doc.nodes.len()).collect();
+            order.sort_by_key(|&i| (doc.nodes[i].depth, doc.nodes[i].line_start));
+            for i in order {
+                let n = &doc.nodes[i];
+                if !push(&n.path, MAX_DOC_STRUCTURES) {
+                    break;
+                }
+                if let Some(alt) = n.alt_path.as_deref() {
+                    push(alt, MAX_DOC_STRUCTURES);
+                }
+                if doc.format == StructuredFormat::Xml {
+                    push(&format!("<{}>", n.key), MAX_DOC_STRUCTURES);
+                } else if n.key.contains('_') || n.key.contains('-') {
+                    push(&n.key, MAX_DOC_STRUCTURES);
+                }
+            }
+            return out;
+        }
+
+        // 3. Markdown headings (slugified single-token identifiers for section references)
+        for line in self.doc_content.lines().take(600) {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                let heading = trimmed.trim_start_matches('#').trim();
+                if !heading.is_empty() && heading.len() <= 48 {
+                    let slug: String = heading
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect();
+                    let collapsed = slug
+                        .split('-')
+                        .filter(|p| !p.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("-");
+                    if collapsed.len() >= 3 && !push(&format!("#{collapsed}"), 60) {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Rebuilds the gated predictive sources for all assets in the active session:
-    /// - Workspace docs ONLY when Document column is open and workspace_dir is attached
+    /// - Workspace docs & active document structural symbols ONLY when Document column is open
     /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
     fn refresh_predictive_sources(&mut self) {
         if self.doc_col_open {
@@ -5460,8 +5599,10 @@ impl JinraiApp {
                 .and_then(|root| list_workspace_files(&root, 200).ok())
                 .map(|entries| entries.into_iter().map(|e| e.rel).collect())
                 .unwrap_or_default();
+            self.cached_doc_structures = self.build_active_doc_structures();
         } else {
             self.cached_workspace_docs.clear();
+            self.cached_doc_structures.clear();
         }
 
         if self.diffusion_enabled {
@@ -5488,6 +5629,11 @@ impl JinraiApp {
             snap.doc_col_open = self.doc_col_open;
             snap.workspace_docs = if self.doc_col_open {
                 self.cached_workspace_docs.clone()
+            } else {
+                Vec::new()
+            };
+            snap.doc_structures = if self.doc_col_open {
+                self.cached_doc_structures.clone()
             } else {
                 Vec::new()
             };
@@ -5565,6 +5711,9 @@ impl JinraiApp {
             || raw_tok.contains("://")
             || raw_tok.contains('/')
             || raw_tok.contains('_')
+            || raw_tok.contains('<')
+            || raw_tok.contains('[')
+            || raw_tok.contains('!')
         {
             return Vec::new();
         }
@@ -5603,6 +5752,9 @@ impl JinraiApp {
             || raw_tok.contains("://")
             || raw_tok.contains('/')
             || raw_tok.contains('_')
+            || raw_tok.contains('<')
+            || raw_tok.contains('[')
+            || raw_tok.contains('!')
         {
             return Vec::new();
         }
@@ -5686,6 +5838,11 @@ impl JinraiApp {
             session_vocab: &self.session_vocab,
             workspace_docs: if self.doc_col_open {
                 &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            doc_structures: if self.doc_col_open {
+                &self.cached_doc_structures
             } else {
                 &[]
             },
@@ -5862,6 +6019,11 @@ impl JinraiApp {
             session_vocab: &self.session_vocab,
             workspace_docs: if self.doc_col_open {
                 &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            doc_structures: if self.doc_col_open {
+                &self.cached_doc_structures
             } else {
                 &[]
             },
@@ -7039,6 +7201,7 @@ impl JinraiApp {
                     self.active_table_page = 0;
                     self.active_table_selected_col = None;
                     self.table_scroll.scroll_to_item(0);
+                    self.refresh_predictive_sources();
                     self.status_text = SharedString::from(format!("Worksheet: {name}"));
                 }
             }
@@ -7068,6 +7231,7 @@ impl JinraiApp {
                             line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
                         self.structured_scroll
                             .scroll_to_item(line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE);
+                        self.refresh_predictive_sources();
                         self.status_text =
                             SharedString::from(format!("Jumped to {path} ({span})"));
                     }
@@ -13012,6 +13176,8 @@ impl JinraiApp {
                 theme.primary_foreground.opacity(0.85)
             } else if item.source == SuggestionSource::Spelling {
                 theme.warning
+            } else if item.source == SuggestionSource::DocStructure {
+                theme.primary
             } else {
                 theme.muted_foreground
             };
@@ -24974,6 +25140,68 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_structured_page, 0);
             assert!(app_entity.read(cx).status_text.contains("Jumped to L15"));
+
+            // 8. Focus-scoped structural autopredict: English-first progressive ghost + clears on file switch & Alt+D!
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("model.json", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .cached_doc_structures
+                    .iter()
+                    .any(|s| s == "pricing.tiers[1]"),
+                "Focused model.json must populate cached_doc_structures"
+            );
+            // English word `pricing` -> next progressive ghost offers `pricing.currency` or `pricing.tiers`
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("Update pricing".to_string(), 14, true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            {
+                let ghost = app_entity.read(cx).ghost_suggestion.clone().unwrap();
+                assert_eq!(ghost.source, SuggestionSource::DocStructure);
+                assert!(ghost.label.starts_with("pricing."));
+            }
+            // Switching to order.xml purges model.json paths and loads `<shipping>`
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("order.xml", Some(window), cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                assert!(
+                    !app.cached_doc_structures
+                        .iter()
+                        .any(|s| s.starts_with("pricing.")),
+                    "Switching away from model.json must purge its structural symbols"
+                );
+                assert!(app.cached_doc_structures.iter().any(|s| s == "<shipping>"));
+                assert!(
+                    app.ghost_suggestion.is_none(),
+                    "Old model.json ghost must clear immediately on file switch"
+                );
+            }
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("Update <shi".to_string(), 11, true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .map(|g| g.label.as_str()),
+                Some("<shipping>")
+            );
+            // Closing Document Column (Alt+D) clears all doc structures immediately
+            window.press("alt-d", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).cached_doc_structures.is_empty());
+            assert!(app_entity.read(cx).ghost_suggestion.is_none());
         })
         .unwrap();
 
