@@ -193,6 +193,37 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      ```
    - Ollama emits a surgical `jinrai-table` patch block. Jinrai applies it in memory and opens a clear unified diff in the Document Column **Approval Queue**—press **`Alt+Y`** to approve and write a real `.xlsx` workbook (with bold headers, typed numbers, live Excel formulas, auto-fit column widths, and a rolling `.jinrai-backups/` backup of the previous file), or **`Alt+N`** to reject.
    - Need a quick text snapshot or export? Run `/table` to print the full schema + column stats to Results, or `/table export summary.csv` to export the active sheet to CSV.
+3. **Direct Cell / Row / Column / Range Snippet Editing on Excel (`.xlsx`) & CSV/TSV (`Alt+Shift+E` / `/edit` / `/path`):**
+   - For Excel workbooks, the **worksheet is part of the structure/path** (`Projections/D2`, `Projections!D2`, or `Projections.D2` all resolve identically, and focus-scoped autopredict offers `Projections`, `Projections/revenue`, `Projections!revenue`, etc. while the workbook is open).
+   - Click any row `#` cell to select a row, click any column header to select a column, or jump directly with `/path`:
+     ```text
+     /path Projections/D2
+     /path Projections/row 2
+     /path Projections/row 2/revenue
+     /path Projections/col revenue
+     /path Projections/A1:D4
+     ```
+   - Press **`Alt+Shift+E`** (or click **`Pluck row N`** / **`Pluck col B`** in the summary bar, or run `/edit <coord>`):
+     - **Single cell (`/edit Projections/D2` or `/edit D2`):** pulls the exact raw value or live Excel formula (e.g. `=B2-C2`) into the Prompt.
+     - **Full row (click row `#` → `Alt+Shift+E` or `/edit Projections/row 2`):** pulls clean `column_key: raw_value` lines (`month: 2026-02`, `revenue: 46500`, `gross_profit: =B3-C3`).
+     - **Full column (click header → `Alt+Shift+E` or `/edit Projections/col revenue`):** pulls A1-keyed lines (`B1: Revenue`, `B2: 42000`, `B3: 46500`).
+     - **Rectangular range (`/edit Projections/A1:D4`):** pulls a clean tab-separated raw grid.
+   - Edit with full Prompt / Vim controls and press **`Ctrl+Enter`** (`:wq`) to commit back to `.xlsx` / `.csv` / `.tsv` with a rolling `.jinrai-backups/` backup and instant live grid reload (`Ctrl+S`/`:w` saves in place, `Ctrl+L`/`:q!` discards).
+
+### Navigating & Section-Splicing Markdown Documents (`.md`)
+1. **Inline Markdown Dataspace Breadcrumb & `/path`:**
+   - Open any Markdown file with `#` headings (`Ctrl+P`). The Document Column header automatically shows the **Dataspace Breadcrumb** (`[ design_concept.md ▼ ] / [ All sections (4) ▼ ]`, cleanly ignoring `# comments` inside fenced code blocks).
+   - Pick any heading from the dropdown—or jump with `/path`:
+     ```text
+     /path #visual-themes
+     /path dark mode
+     /path L24
+     /path all
+     ```
+   - Focusing a section displays ONLY that section in the Document Column with **`Pluck`** (`Alt+Shift+E`) and **`Show All`** (`/path all`) buttons.
+2. **Pluck & Splice a Markdown Section (`Alt+Shift+E` / `/edit <#heading>`):**
+   - Press **`Alt+Shift+E`** on the focused section (or run `/edit #dark-mode`) to pull ONLY that section into the Prompt editor while keeping the rest of the file untouched.
+   - Press **`Ctrl+Enter`** (`:wq`) to splice the edited section cleanly back into the full file on disk (preserving surrounding sections, blank separators, and rolling `.jinrai-backups/`).
 
 ### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
 1. **Open any structured file & navigate its Dataspace Breadcrumb:**
@@ -355,13 +386,13 @@ Type `/` in the Prompt for live autocomplete:
 | `/new <f1> [f2 ...]` | Create one or multiple empty Workspace files in one shot |
 | `/scaffold <kind>` | Scaffold a workspace: `story` (short story), `business` (business plan), or `novel` |
 | `/read <file>` | Discuss a Workspace document with Ollama |
-| `/edit <file\|path>` | Load a Workspace document into the Prompt editor, or pluck a structured node path/tag |
+| `/edit <file\|target>` | Edit a Workspace file, or pluck a Markdown `#heading`, Table cell/row/col/range (`B2`, `row 2`, `col B`, `A1:D4`), or structured node |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
 | `/table [subcmd]` | Inspect active CSV/Excel stats, switch `sheet`, set `delim`/`header`/`quotes`/`write-quotes`, or `export` |
 | `/validate` | Validate active JSON/YAML/TOML/XML file with exact `line:col` error reporting & jump |
 | `/format` | Pretty-format active JSON/YAML/TOML/XML file (respects Approval Queue / YOLO) |
-| `/path <target\|L42>` | Jump Document Column to a JSON/YAML/TOML key path, XML `<tag>`/XPath, or line number |
+| `/path <target>` | Unified Dataspace jump: Markdown `#heading`/`all`, Table cell/row/col/sheet, JSON/YAML/TOML/XML node/`L42`, or PDF/HTML page/section |
 | `/page <N\|section>` | Jump active PDF to page `N` (`next`/`prev`/`first`/`last`) or HTML doc to a section (`all`) |
 | `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
 | `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
@@ -469,7 +500,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
 | `Alt+E` | Edit active Workspace file in Prompt |
-| `Alt+Shift+E` | Pluck highlighted structured snippet into Prompt (`Ctrl+Enter` validates & splices back) |
+| `Alt+Shift+E` | Pluck focused snippet (MD section, Table row/col/cell, or JSON/YAML/TOML/XML node) into Prompt |
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+Y` | Approve inline Workspace diff |

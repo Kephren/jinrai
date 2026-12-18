@@ -43,13 +43,15 @@ use jinrai_core::{
     JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack, LexiconProgress,
     LexiconRegister, LexiconStore, LexiconSynonym, LoadedHtmlDoc, LoadedPdfDoc,
     LoadedStructuredDoc, LoadedWorkbook,
-    ManuscriptStats, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
+    ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
     PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
     ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
     SlashCommandSpec, StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation,
-    SuggestionSource, TableFileKind, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
+    SuggestionSource, TableFileKind, TableSnippetTarget, TurnRecord, VimEffect, VimEngine,
+    VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
-    analyze_structured_doc, apply_structured_splice, apply_table_patch, auto_feature_skills,
+    analyze_structured_doc, apply_structured_splice, apply_table_patch, apply_table_snippet,
+    auto_feature_skills,
     build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
     build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_pdf_context_for_llm,
@@ -62,20 +64,24 @@ use jinrai_core::{
     export_workbook_to_path, extract_file_proposals, extract_file_proposals_with_fallback,
     extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
-    extract_structured_splices, extract_table_patches, filter_slash_commands,
+    extract_structured_splices, extract_table_patches, extract_table_snippet,
+    filter_slash_commands, find_markdown_section,
     find_mentioned_workspace_file, format_rendered_images_markdown, format_structured_document,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
+    index_markdown_sections,
     install_lexicon, is_excel_path, is_html_path, is_manuscript_workspace, is_pdf_path,
     is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
     list_comfy_workflows, list_workspace_files, load_html_file, load_omarchy_palette,
     load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_html_document,
     parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
-    parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
+    parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
+    read_style_guide,
     read_workspace_file, relative_luminance, render_pdf_page_image, resolve_comfy_workflow,
     resolve_structured_targets, resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
-    search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
+    search_prompt_history, splice_markdown_section, suggest_completions, token_at_cursor,
+    unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
     write_workspace_file,
 };
@@ -379,7 +385,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
-| `Alt+Shift+E` | Pluck highlighted structured snippet into Prompt (`Ctrl+Enter` validates & splices back) |
+| `Alt+Shift+E` | Pluck focused snippet (MD section, Table row/col/cell, or JSON/YAML/TOML/XML node) into Prompt |
 | `Alt+Y` | Approve inline Workspace diff |
 | `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
@@ -1087,6 +1093,32 @@ enum HelpModalKind {
     Vim,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveSnippetEdit {
+    Structured(String),
+    MarkdownSection(String),
+    Table(TableSnippetTarget),
+}
+
+impl ActiveSnippetEdit {
+    fn display_label(&self, active_table: Option<&LoadedWorkbook>) -> String {
+        match self {
+            Self::Structured(path) => path.clone(),
+            Self::MarkdownSection(slug) => slug.clone(),
+            Self::Table(target) => active_table
+                .map(|wb| target.display_label(wb))
+                .unwrap_or_else(|| format!("{target:?}")),
+        }
+    }
+
+    fn as_structured_path(&self) -> Option<&str> {
+        match self {
+            Self::Structured(path) => Some(path.as_str()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PickerKind {
     Session,
@@ -1105,6 +1137,7 @@ enum PickerKind {
     StructuredPath,
     PdfPage,
     HtmlSection,
+    MarkdownSection,
 }
 
 impl PickerKind {
@@ -1145,6 +1178,7 @@ impl PickerKind {
             Self::StructuredPath => "Jump to key, path, tag, or line…",
             Self::PdfPage => "Jump to PDF page…",
             Self::HtmlSection => "Jump to HTML section…",
+            Self::MarkdownSection => "Jump to Markdown heading…",
         }
     }
 
@@ -1166,6 +1200,7 @@ impl PickerKind {
             Self::StructuredPath => "Structural Outline",
             Self::PdfPage => "PDF Pages",
             Self::HtmlSection => "HTML Sections",
+            Self::MarkdownSection => "Markdown Sections",
         }
     }
 
@@ -1183,6 +1218,7 @@ impl PickerKind {
             Self::StructuredPath => 360.0,
             Self::PdfPage => 320.0,
             Self::HtmlSection => 320.0,
+            Self::MarkdownSection => 340.0,
         }
     }
 }
@@ -1633,7 +1669,7 @@ pub struct JinraiApp {
     pending_ws_approvals: Vec<PendingWsApproval>,
     pending_ws_idx: usize,
     editing_ws_file: Option<String>,
-    editing_ws_snippet: Option<String>,
+    editing_ws_snippet: Option<ActiveSnippetEdit>,
     ws_edit_saved_draft: String,
     ws_edit_original_content: String,
     manuscript_stats: Option<ManuscriptStats>,
@@ -1645,6 +1681,7 @@ pub struct JinraiApp {
     active_table: Option<LoadedWorkbook>,
     active_table_sheet: usize,
     active_table_selected_col: Option<usize>,
+    active_table_selected_row: Option<usize>,
     active_table_page: usize,
     active_table_loading: bool,
     active_table_load_seq: u64,
@@ -1656,6 +1693,10 @@ pub struct JinraiApp {
     active_structured_node: Option<usize>,
     active_structured_page: usize,
     structured_scroll: ScrollHandle,
+
+    // Markdown Heading Dataspace Index (for unified /path, /edit, Alt+Shift+E & Breadcrumb)
+    active_md_sections: Vec<MarkdownSection>,
+    active_md_section: Option<usize>,
 
     // Phase 11: Read-Only PDF & HTML Rendering + Page/Section Indexing
     active_pdf: Option<LoadedPdfDoc>,
@@ -1816,6 +1857,7 @@ impl JinraiApp {
             PickerKind::StructuredPath,
             PickerKind::PdfPage,
             PickerKind::HtmlSection,
+            PickerKind::MarkdownSection,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -2499,6 +2541,7 @@ impl JinraiApp {
             active_table: None,
             active_table_sheet: 0,
             active_table_selected_col: None,
+            active_table_selected_row: None,
             active_table_page: 0,
             active_table_loading: false,
             active_table_load_seq: 0,
@@ -2508,6 +2551,8 @@ impl JinraiApp {
             active_structured_node: None,
             active_structured_page: 0,
             structured_scroll: ScrollHandle::new(),
+            active_md_sections: Vec::new(),
+            active_md_section: None,
             active_pdf: None,
             active_pdf_page: 0,
             active_pdf_loading: false,
@@ -2639,7 +2684,18 @@ impl JinraiApp {
     }
 
     fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let md_content = self.doc_content.to_string();
+        let md_content = if self.active_table.is_none()
+            && self.active_structured.is_none()
+            && self.active_pdf.is_none()
+            && self.active_html.is_none()
+            && let Some(sec) = self
+                .active_md_section
+                .and_then(|i| self.active_md_sections.get(i))
+        {
+            sec.snippet(self.doc_content.as_ref()).to_string()
+        } else {
+            self.doc_content.to_string()
+        };
         self.doc_md_state.update(cx, |st, cx| {
             st.set_text(&md_content, cx);
         });
@@ -4064,11 +4120,14 @@ impl JinraiApp {
         self.active_table = None;
         self.active_table_sheet = 0;
         self.active_table_selected_col = None;
+        self.active_table_selected_row = None;
         self.active_table_page = 0;
         self.active_table_loading = false;
         self.active_structured = None;
         self.active_structured_node = None;
         self.active_structured_page = 0;
+        self.active_md_sections.clear();
+        self.active_md_section = None;
         self.active_pdf = None;
         self.active_pdf_page = 0;
         self.active_pdf_loading = false;
@@ -4272,6 +4331,7 @@ impl JinraiApp {
                 self.active_table = None;
                 self.active_table_sheet = 0;
                 self.active_table_selected_col = None;
+                self.active_table_selected_row = None;
                 self.active_table_page = 0;
                 self.active_table_loading = false;
                 self.active_pdf = None;
@@ -4279,6 +4339,8 @@ impl JinraiApp {
                 self.active_pdf_page_image = None;
                 self.active_html = None;
                 self.active_html_section = None;
+                let switching_doc =
+                    self.workspace_active_doc.as_deref() != Some(norm_rel.as_str());
                 // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
                 if self.zen_mode
                     && let Some(prev_rel) = self.editing_ws_file.clone()
@@ -4293,6 +4355,10 @@ impl JinraiApp {
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
+                if switching_doc {
+                    self.active_md_section = None;
+                }
+                self.refresh_active_md_sections(&norm_rel, &content);
                 self.doc_content = SharedString::from(content.clone());
                 if !self.zen_mode {
                     self.doc_col_open = true;
@@ -4375,6 +4441,8 @@ impl JinraiApp {
         self.active_structured = None;
         self.active_structured_node = None;
         self.active_structured_page = 0;
+        self.active_md_sections.clear();
+        self.active_md_section = None;
         self.active_pdf = None;
         self.active_pdf_loading = false;
         self.active_pdf_page_image = None;
@@ -4389,6 +4457,7 @@ impl JinraiApp {
         if !same_doc {
             self.active_table_sheet = 0;
             self.active_table_selected_col = None;
+            self.active_table_selected_row = None;
             self.active_table_page = 0;
         }
         self.persist_active_workspace();
@@ -4633,10 +4702,31 @@ impl JinraiApp {
             return;
         };
         if is_excel_path(std::path::Path::new(&rel)) {
-            self.status_text = SharedString::from(
-                "Excel workbooks are binary — ask Ollama (/write) for surgical cell/sheet edits, or run `/table export file.csv`",
-            );
-            cx.notify();
+            if self
+                .workspace_active_doc
+                .as_deref()
+                .map(|cur| !cur.eq_ignore_ascii_case(&rel))
+                .unwrap_or(true)
+            {
+                self.open_workspace_doc(&rel, Some(window), cx);
+            }
+            if let Some(wb) = self.active_table.as_ref() {
+                if wb.kind.is_writable() {
+                    self.start_edit_ws_snippet_in_prompt(None, window, cx);
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "{} is read-only ({}) — export to .xlsx or .csv first (`/table export out.xlsx`)",
+                        wb.rel_path,
+                        wb.kind.label()
+                    ));
+                    cx.notify();
+                }
+            } else {
+                self.status_text = SharedString::from(
+                    "Wait for workbook to finish loading, then press Alt+Shift+E or run `/edit row 1` / `/edit B2`",
+                );
+                cx.notify();
+            }
             return;
         }
         if is_readonly_doc_path(std::path::Path::new(&rel)) {
@@ -4661,6 +4751,7 @@ impl JinraiApp {
                 self.doc_col_open = true;
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
+                self.refresh_active_md_sections(&norm_rel, &content);
                 self.doc_content = SharedString::from(content.clone());
                 self.prompt_input.update(cx, |ed, cx| {
                     ed.set_value(content, window, cx);
@@ -4692,86 +4783,277 @@ impl JinraiApp {
         // Quick-undo toggle when pressing Alt+Shift+E again while already editing a snippet
         if let Some(active_snip) = self.editing_ws_snippet.clone()
             && let Some(active_file) = self.editing_ws_file.clone()
-            && (target_opt.is_none() || target_opt == Some(active_snip.as_str()))
         {
-            let cur_text = self.prompt_input.read(cx).value().to_string();
-            if cur_text == self.ws_edit_original_content {
-                self.editing_ws_file = None;
-                self.editing_ws_snippet = None;
-                self.ws_edit_original_content.clear();
-                let restored = std::mem::take(&mut self.ws_edit_saved_draft);
-                self.prompt_input.update(cx, |ed, cx| {
-                    ed.set_value(restored, window, cx);
-                    ed.focus(window, cx);
-                });
-                self.status_text = SharedString::from(format!(
-                    "Closed snippet editor for {active_file} :: {active_snip} (no changes)"
-                ));
-            } else {
-                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
-                self.status_text = SharedString::from(format!(
-                    "Unsaved snippet edits in {active_snip} — press Ctrl+Enter to splice back or Ctrl+L to discard"
-                ));
+            let active_lbl = active_snip.display_label(self.active_table.as_ref());
+            let same_target = target_opt.is_none()
+                || target_opt.is_some_and(|t| t.trim().eq_ignore_ascii_case(&active_lbl));
+            if same_target {
+                let cur_text = self.prompt_input.read(cx).value().to_string();
+                if cur_text == self.ws_edit_original_content {
+                    self.editing_ws_file = None;
+                    self.editing_ws_snippet = None;
+                    self.ws_edit_original_content.clear();
+                    let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(restored, window, cx);
+                        ed.focus(window, cx);
+                    });
+                    self.status_text = SharedString::from(format!(
+                        "Closed snippet editor for {active_file} :: {active_lbl} (no changes)"
+                    ));
+                } else {
+                    self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    self.status_text = SharedString::from(format!(
+                        "Unsaved snippet edits in {active_lbl} — press Ctrl+Enter to commit or Ctrl+L to discard"
+                    ));
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
         }
 
-        let Some(doc) = self.active_structured.as_ref().cloned() else {
-            self.status_text = SharedString::from(
-                "Open a .json, .yaml/.yml, .toml, or .xml file first to pluck a snippet (Alt+Shift+E)",
-            );
-            cx.notify();
-            return;
-        };
-        let node = if let Some(tgt) = target_opt {
-            doc.find_node_by_target(tgt).cloned()
-        } else {
-            self.active_structured_node
-                .and_then(|i| doc.nodes.get(i))
-                .or_else(|| doc.nodes.first())
-                .cloned()
-        };
-        let Some(node) = node else {
+        // 1. Structured Data (JSON / YAML / TOML / XML)
+        if let Some(doc) = self.active_structured.as_ref().cloned() {
+            let node = if let Some(tgt) = target_opt {
+                doc.find_node_by_target(tgt).cloned()
+            } else {
+                self.active_structured_node
+                    .and_then(|i| doc.nodes.get(i))
+                    .or_else(|| doc.nodes.first())
+                    .cloned()
+            };
+            let Some(node) = node else {
+                self.status_text = SharedString::from(if let Some(tgt) = target_opt {
+                    format!("No structural node matching '{tgt}' in {}", doc.rel_path)
+                } else {
+                    format!("No selectable structural node found in {}", doc.rel_path)
+                });
+                cx.notify();
+                return;
+            };
+            if node.entry_start >= node.byte_end || node.byte_end > doc.raw.len() {
+                self.status_text = SharedString::from("Could not resolve node byte range");
+                cx.notify();
+                return;
+            }
+            let snippet = doc.raw[node.entry_start..node.byte_end]
+                .strip_suffix('\n')
+                .unwrap_or(&doc.raw[node.entry_start..node.byte_end])
+                .to_string();
+
+            if self.editing_ws_file.is_none() {
+                self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+            }
+            self.editing_turn = None;
+            self.clear_pending_ws_approvals();
+            self.ws_panel_open = false;
+            self.doc_col_open = true;
+            self.editing_ws_file = Some(doc.rel_path.clone());
+            self.editing_ws_snippet = Some(ActiveSnippetEdit::Structured(node.path.clone()));
+            self.ws_edit_original_content = snippet.clone();
+            self.focus_structured_post_save(Some(&node.path), Some(node.line_start), cx);
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(snippet, window, cx);
+                ed.focus(window, cx);
+            });
             self.status_text = SharedString::from(format!(
-                "No selectable structural node found in {}",
-                doc.rel_path
+                "Editing snippet {} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
+                doc.rel_path,
+                node.path,
+                node.line_span_label()
             ));
             cx.notify();
             return;
-        };
-        if node.entry_start >= node.byte_end || node.byte_end > doc.raw.len() {
-            self.status_text = SharedString::from("Could not resolve node byte range");
+        }
+
+        // 2. Tabular Data (CSV / TSV / Excel .xlsx) — extrapolates cells, rows, columns, and ranges to raw values & live formulas!
+        if let Some(wb) = self.active_table.as_ref().cloned() {
+            if !wb.kind.is_writable() {
+                self.status_text = SharedString::from(format!(
+                    "{} is read-only ({}) — export to .xlsx or .csv first (`/table export out.xlsx`)",
+                    wb.rel_path,
+                    wb.kind.label()
+                ));
+                cx.notify();
+                return;
+            }
+            let target = if let Some(tgt) = target_opt {
+                parse_table_snippet_target(&wb, self.active_table_sheet, tgt)
+            } else if let Some(r_idx) = self.active_table_selected_row {
+                Some(TableSnippetTarget::Row {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    row_idx: r_idx,
+                })
+            } else if let Some(c_idx) = self.active_table_selected_col {
+                Some(TableSnippetTarget::Column {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    col_idx: c_idx,
+                })
+            } else {
+                Some(TableSnippetTarget::Row {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    row_idx: 0,
+                })
+            };
+            let Some(target) = target else {
+                self.status_text = SharedString::from(format!(
+                    "No cell/row/column matching '{}' in {} (try B2, row 2, col B, or A1:D4)",
+                    target_opt.unwrap_or(""),
+                    wb.rel_path
+                ));
+                cx.notify();
+                return;
+            };
+            let (label, snippet) = match extract_table_snippet(&wb, &target) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Snippet extract failed: {err}"));
+                    cx.notify();
+                    return;
+                }
+            };
+            if self.editing_ws_file.is_none() {
+                self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+            }
+            self.editing_turn = None;
+            self.clear_pending_ws_approvals();
+            self.ws_panel_open = false;
+            self.doc_col_open = true;
+            self.active_table_sheet = target.sheet_idx();
+            if let Some(r) = target.focus_data_row(&wb) {
+                self.active_table_selected_row = Some(r);
+                self.active_table_page = r / TABLE_PAGE_SIZE;
+                self.table_scroll.scroll_to_item(r % TABLE_PAGE_SIZE);
+            }
+            if let Some(c) = target.focus_col() {
+                self.active_table_selected_col = Some(c);
+            }
+            self.editing_ws_file = Some(wb.rel_path.clone());
+            self.editing_ws_snippet = Some(ActiveSnippetEdit::Table(target));
+            self.ws_edit_original_content = snippet.clone();
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(snippet, window, cx);
+                ed.focus(window, cx);
+            });
+            self.status_text = SharedString::from(format!(
+                "Editing table snippet {} :: {} — Ctrl+Enter writes back (raw values & =formulas) • Alt+Shift+E / Ctrl+L cancels",
+                wb.rel_path, label
+            ));
             cx.notify();
             return;
         }
 
-        let snippet = doc.raw[node.entry_start..node.byte_end]
-            .strip_suffix('\n')
-            .unwrap_or(&doc.raw[node.entry_start..node.byte_end])
-            .to_string();
-
-        if self.editing_ws_file.is_none() {
-            self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        // 3. Read-Only PDF & HTML guard
+        if self.active_pdf.is_some() || self.active_html.is_some() {
+            self.status_text = SharedString::from(
+                "PDF & HTML files are read-only — use `/path` or `/page` to navigate, or ask Ollama to extract into a new .md/.csv",
+            );
+            cx.notify();
+            return;
         }
-        self.editing_turn = None;
-        self.clear_pending_ws_approvals();
-        self.ws_panel_open = false;
-        self.doc_col_open = true;
-        self.editing_ws_file = Some(doc.rel_path.clone());
-        self.editing_ws_snippet = Some(node.path.clone());
-        self.ws_edit_original_content = snippet.clone();
-        self.focus_structured_post_save(Some(&node.path), Some(node.line_start), cx);
-        self.prompt_input.update(cx, |ed, cx| {
-            ed.set_value(snippet, window, cx);
-            ed.focus(window, cx);
+
+        // 4. Markdown / Prose Documents (Section-level plucking via ATX # headings!)
+        if let Some(rel) = self.workspace_active_doc.clone() {
+            if self.active_md_sections.is_empty() {
+                let raw_doc = self.doc_content.clone();
+                self.refresh_active_md_sections(&rel, raw_doc.as_ref());
+            }
+            if !self.active_md_sections.is_empty() {
+                let sec = if let Some(tgt) = target_opt {
+                    find_markdown_section(&self.active_md_sections, tgt).cloned()
+                } else {
+                    self.active_md_section
+                        .and_then(|i| self.active_md_sections.get(i))
+                        .or_else(|| self.active_md_sections.first())
+                        .cloned()
+                };
+                let Some(sec) = sec else {
+                    self.status_text = SharedString::from(format!(
+                        "No Markdown section matching '{}' in {rel}",
+                        target_opt.unwrap_or("")
+                    ));
+                    cx.notify();
+                    return;
+                };
+                let snippet = sec.snippet(self.doc_content.as_ref()).to_string();
+                if self.editing_ws_file.is_none() {
+                    self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                }
+                self.editing_turn = None;
+                self.clear_pending_ws_approvals();
+                self.ws_panel_open = false;
+                self.doc_col_open = true;
+                self.active_md_section = Some(sec.index);
+                self.sync_doc_views(Some(window), cx);
+                self.editing_ws_file = Some(rel.clone());
+                self.editing_ws_snippet = Some(ActiveSnippetEdit::MarkdownSection(sec.slug.clone()));
+                self.ws_edit_original_content = snippet.clone();
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(snippet, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "Editing section {rel} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
+                    sec.slug,
+                    sec.line_span_label()
+                ));
+                cx.notify();
+                return;
+            }
+            self.status_text = SharedString::from(format!(
+                "No # headings found in {rel} — press Alt+E to edit the full document"
+            ));
+            cx.notify();
+            return;
+        }
+
+        self.status_text = SharedString::from(
+            "Open a Workspace document first (Ctrl+P) to pluck a snippet (Alt+Shift+E)",
+        );
+        cx.notify();
+    }
+
+    fn refresh_active_md_sections(&mut self, rel: &str, content: &str) {
+        if StructuredFormat::from_path(std::path::Path::new(rel)).is_some()
+            || is_table_path(std::path::Path::new(rel))
+            || is_readonly_doc_path(std::path::Path::new(rel))
+        {
+            self.active_md_sections.clear();
+            self.active_md_section = None;
+            return;
+        }
+        let prev_slug = self
+            .active_md_section
+            .and_then(|i| self.active_md_sections.get(i))
+            .map(|s| s.slug.clone());
+        self.active_md_sections = index_markdown_sections(content);
+        self.active_md_section = prev_slug.and_then(|slug| {
+            self.active_md_sections
+                .iter()
+                .position(|s| s.slug == slug)
         });
-        self.status_text = SharedString::from(format!(
-            "Editing snippet {} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
-            doc.rel_path,
-            node.path,
-            node.line_span_label()
-        ));
+    }
+
+    fn select_md_section(
+        &mut self,
+        section_idx: Option<usize>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let valid_idx = section_idx.filter(|&i| i < self.active_md_sections.len());
+        self.active_md_section = valid_idx;
+        self.sync_doc_views(window, cx);
+        let label = valid_idx
+            .and_then(|i| self.active_md_sections.get(i))
+            .map(|s| {
+                format!(
+                    "Section: {} ({}) — Alt+Shift+E to pluck & edit",
+                    s.slug,
+                    s.line_span_label()
+                )
+            })
+            .unwrap_or_else(|| format!("All sections ({})", self.active_md_sections.len()));
+        self.status_text = SharedString::from(label);
         cx.notify();
     }
 
@@ -4829,55 +5111,183 @@ impl JinraiApp {
 
     fn jump_to_structured_target(&mut self, raw_query: &str, cx: &mut Context<Self>) -> bool {
         let q = raw_query.trim();
-        let Some(doc) = self.active_structured.as_ref() else {
-            self.status_text = SharedString::from(
-                "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
-            );
-            cx.notify();
-            return false;
-        };
-        if q.is_empty() {
+
+        // 1. Structured Data (JSON / YAML / TOML / XML)
+        if let Some(doc) = self.active_structured.as_ref().cloned() {
+            if q.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "Usage: /path <key|path|<tag>|L42> ({} indexed nodes in {})",
+                    doc.nodes.len(),
+                    doc.rel_path
+                ));
+                cx.notify();
+                return false;
+            }
+            let stripped = q
+                .strip_prefix('L')
+                .or_else(|| q.strip_prefix('l'))
+                .unwrap_or(q);
+            if let Ok(line_num) = stripped.parse::<usize>()
+                && line_num >= 1
+            {
+                self.jump_to_structured_line(line_num, cx);
+                return true;
+            }
+            if let Some(node) = doc.find_node_by_target(q).cloned() {
+                let idx = doc.nodes.iter().position(|n| {
+                    n.path == node.path
+                        && n.line_start == node.line_start
+                        && n.entry_start == node.entry_start
+                });
+                self.active_structured_node = idx;
+                let page = node.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+                let local_idx = node.line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE;
+                self.active_structured_page = page;
+                self.structured_scroll.scroll_to_item(local_idx);
+                self.status_text = SharedString::from(format!(
+                    "Jumped to {} ({})",
+                    node.path,
+                    node.line_span_label()
+                ));
+                cx.notify();
+                return true;
+            }
             self.status_text = SharedString::from(format!(
-                "Usage: /path <key|path|<tag>|L42> ({} indexed nodes in {})",
-                doc.nodes.len(),
+                "No node matching '{q}' in {}",
                 doc.rel_path
             ));
             cx.notify();
             return false;
         }
-        let stripped = q
-            .strip_prefix('L')
-            .or_else(|| q.strip_prefix('l'))
-            .unwrap_or(q);
-        if let Ok(line_num) = stripped.parse::<usize>()
-            && line_num >= 1
-        {
-            self.jump_to_structured_line(line_num, cx);
-            return true;
-        }
-        if let Some(node) = doc.find_node_by_target(q).cloned() {
-            let idx = doc.nodes.iter().position(|n| {
-                n.path == node.path
-                    && n.line_start == node.line_start
-                    && n.entry_start == node.entry_start
-            });
-            self.active_structured_node = idx;
-            let page = node.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
-            let local_idx = node.line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE;
-            self.active_structured_page = page;
-            self.structured_scroll.scroll_to_item(local_idx);
+
+        // 2. Tabular Data (CSV / TSV / Excel .xlsx / .xls / .ods)
+        if let Some(wb) = self.active_table.as_ref().cloned() {
+            if q.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "Usage: /path <Sheet/B2 | Sheet/row 2 | Sheet/col revenue | Sheet/A1:D4 | Sheet> in {}",
+                    wb.rel_path
+                ));
+                cx.notify();
+                return false;
+            }
+            let bare_sheet = q.trim_end_matches(['/', '!', '.']);
+            if let Some(sheet_idx) = wb.sheet_index_by_name(bare_sheet) {
+                let name = wb.sheets[sheet_idx].name.clone();
+                self.active_table_sheet = sheet_idx;
+                self.active_table_page = 0;
+                self.active_table_selected_row = None;
+                self.active_table_selected_col = None;
+                self.table_scroll.scroll_to_item(0);
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!("Jumped to worksheet '{name}'"));
+                cx.notify();
+                return true;
+            }
+            if let Some(target) = parse_table_snippet_target(&wb, self.active_table_sheet, q) {
+                let label = target.display_label(&wb);
+                self.active_table_sheet = target.sheet_idx();
+                match &target {
+                    TableSnippetTarget::Column { col_idx, .. } => {
+                        self.active_table_selected_col = Some(*col_idx);
+                        self.active_table_selected_row = None;
+                    }
+                    TableSnippetTarget::Row { row_idx, .. } => {
+                        self.active_table_selected_row = Some(*row_idx);
+                        self.active_table_page = row_idx / TABLE_PAGE_SIZE;
+                        self.table_scroll.scroll_to_item(row_idx % TABLE_PAGE_SIZE);
+                    }
+                    TableSnippetTarget::Cell {
+                        row_idx, col_idx, ..
+                    } => {
+                        self.active_table_selected_col = Some(*col_idx);
+                        self.active_table_selected_row = *row_idx;
+                        if let Some(r) = row_idx {
+                            self.active_table_page = r / TABLE_PAGE_SIZE;
+                            self.table_scroll.scroll_to_item(r % TABLE_PAGE_SIZE);
+                        }
+                    }
+                    TableSnippetTarget::Range { c1, .. } => {
+                        self.active_table_selected_col = Some(*c1);
+                        let focus_r = target.focus_data_row(&wb);
+                        self.active_table_selected_row = focus_r;
+                        if let Some(r) = focus_r {
+                            self.active_table_page = r / TABLE_PAGE_SIZE;
+                            self.table_scroll.scroll_to_item(r % TABLE_PAGE_SIZE);
+                        }
+                    }
+                }
+                let val_preview = if matches!(target, TableSnippetTarget::Cell { .. }) {
+                    extract_table_snippet(&wb, &target)
+                        .ok()
+                        .map(|(_, v)| {
+                            if v.is_empty() {
+                                " = (empty)".to_string()
+                            } else {
+                                format!(" = {v}")
+                            }
+                        })
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Jumped to {label}{val_preview} — Alt+Shift+E or `/edit {q}` to pluck"
+                ));
+                cx.notify();
+                return true;
+            }
             self.status_text = SharedString::from(format!(
-                "Jumped to {} ({})",
-                node.path,
-                node.line_span_label()
+                "No sheet, cell, row, or column matching '{q}' in {}",
+                wb.rel_path
             ));
             cx.notify();
+            return false;
+        }
+
+        // 3. Read-Only PDF & HTML (unified with `/page`)
+        if self.active_pdf.is_some() || self.active_html.is_some() {
+            self.jump_to_page_or_section(q, None, cx);
             return true;
         }
-        self.status_text = SharedString::from(format!(
-            "No node matching '{q}' in {}",
-            doc.rel_path
-        ));
+
+        // 4. Markdown / Prose Documents (ATX # heading sections!)
+        if let Some(rel) = self.workspace_active_doc.clone() {
+            if self.active_md_sections.is_empty() {
+                let raw_doc = self.doc_content.clone();
+                self.refresh_active_md_sections(&rel, raw_doc.as_ref());
+            }
+            if self.active_md_sections.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "No # headings indexed in {rel} — press Alt+E to edit full file"
+                ));
+                cx.notify();
+                return false;
+            }
+            if q.is_empty() {
+                self.status_text = SharedString::from(format!(
+                    "Usage: /path <#heading | title | L42 | all> ({} indexed sections in {rel})",
+                    self.active_md_sections.len()
+                ));
+                cx.notify();
+                return false;
+            }
+            if q.eq_ignore_ascii_case("all") || q == "0" {
+                self.select_md_section(None, None, cx);
+                return true;
+            }
+            if let Some(sec) = find_markdown_section(&self.active_md_sections, q).cloned() {
+                self.select_md_section(Some(sec.index), None, cx);
+                return true;
+            }
+            self.status_text = SharedString::from(format!(
+                "No Markdown section matching '{q}' in {rel} (use `/path all` to show full doc)"
+            ));
+            cx.notify();
+            return false;
+        }
+
+        self.status_text = SharedString::from("Open a Workspace document first (Ctrl+P)");
         cx.notify();
         false
     }
@@ -5010,9 +5420,12 @@ impl JinraiApp {
 
         let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
         self.active_table = None;
+        self.active_table_selected_row = None;
         self.active_table_loading = false;
         self.active_structured = None;
         self.active_structured_node = None;
+        self.active_md_sections.clear();
+        self.active_md_section = None;
         self.active_html = None;
         self.active_html_section = None;
         self.editing_ws_file = None;
@@ -5207,9 +5620,12 @@ impl JinraiApp {
         match load_html_file(&canon, &norm_rel) {
             Ok(doc) => {
                 self.active_table = None;
+                self.active_table_selected_row = None;
                 self.active_table_loading = false;
                 self.active_structured = None;
                 self.active_structured_node = None;
+                self.active_md_sections.clear();
+                self.active_md_section = None;
                 self.active_pdf = None;
                 self.active_pdf_loading = false;
                 self.active_pdf_page_image = None;
@@ -5344,74 +5760,223 @@ impl JinraiApp {
             return;
         };
         let new_content = self.prompt_input.read(cx).value().to_string();
-        if let Some(target_path) = self.editing_ws_snippet.clone() {
-            let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(&rel)) else {
-                self.status_text = SharedString::from(format!(
-                    "Cannot splice snippet into unsupported file {rel}"
-                ));
-                cx.notify();
-                return;
-            };
-            let base_doc = match read_workspace_file(&root, &rel) {
-                Ok((norm_rel, disk_raw)) => analyze_structured_doc(&norm_rel, &disk_raw, fmt),
-                Err(err) => {
-                    self.status_text = SharedString::from(format!("Read failed: {err}"));
-                    cx.notify();
-                    return;
-                }
-            };
-            let splice = ProposedStructuredSplice {
-                rel_path: base_doc.rel_path.clone(),
-                target: Some(target_path.clone()),
-                line_range: None,
-                replacement: new_content.clone(),
-            };
-            let spliced_full = match apply_structured_splice(&base_doc, &splice) {
-                Ok((full_text, _)) => full_text,
-                Err(err) => {
-                    self.status_text = SharedString::from(format!(
-                        "Snippet splice blocked: {err} — fix syntax or press Ctrl+L to discard"
-                    ));
-                    cx.notify();
-                    return;
-                }
-            };
-            match write_workspace_file(&root, &rel, &spliced_full, true) {
-                Ok((norm_rel, diff)) => {
-                    self.doc_title = SharedString::from(norm_rel.clone());
-                    self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
-                    self.doc_content = SharedString::from(spliced_full);
-                    self.sync_doc_views(Some(window), cx);
-                    self.focus_structured_post_save(Some(&target_path), None, cx);
-                    self.refresh_workspace_files();
-                    self.refresh_predictive_sources();
-                    if close_after {
-                        self.editing_ws_file = None;
-                        self.editing_ws_snippet = None;
-                        self.ws_edit_original_content.clear();
-                        let next_prompt = if discuss {
-                            format!("Let's discuss {target_path} in {norm_rel}: ")
-                        } else {
-                            std::mem::take(&mut self.ws_edit_saved_draft)
-                        };
-                        self.ws_edit_saved_draft.clear();
-                        self.prompt_input.update(cx, |ed, cx| {
-                            ed.set_value(next_prompt, window, cx);
-                        });
+        if let Some(active_snip) = self.editing_ws_snippet.clone() {
+            match active_snip {
+                ActiveSnippetEdit::Structured(target_path) => {
+                    let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(&rel)) else {
                         self.status_text = SharedString::from(format!(
-                            "Spliced {norm_rel} :: {target_path} (+{} / -{})",
-                            diff.added, diff.removed
+                            "Cannot splice snippet into unsupported file {rel}"
                         ));
-                    } else {
-                        self.ws_edit_original_content = new_content;
-                        self.status_text = SharedString::from(format!(
-                            "Saved snippet {norm_rel} :: {target_path} (+{} / -{}) — still editing",
-                            diff.added, diff.removed
-                        ));
+                        cx.notify();
+                        return;
+                    };
+                    let base_doc = match read_workspace_file(&root, &rel) {
+                        Ok((norm_rel, disk_raw)) => {
+                            analyze_structured_doc(&norm_rel, &disk_raw, fmt)
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let splice = ProposedStructuredSplice {
+                        rel_path: base_doc.rel_path.clone(),
+                        target: Some(target_path.clone()),
+                        line_range: None,
+                        replacement: new_content.clone(),
+                    };
+                    let spliced_full = match apply_structured_splice(&base_doc, &splice) {
+                        Ok((full_text, _)) => full_text,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!(
+                                "Snippet splice blocked: {err} — fix syntax or press Ctrl+L to discard"
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    match write_workspace_file(&root, &rel, &spliced_full, true) {
+                        Ok((norm_rel, diff)) => {
+                            self.doc_title = SharedString::from(norm_rel.clone());
+                            self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
+                            self.doc_content = SharedString::from(spliced_full);
+                            self.sync_doc_views(Some(window), cx);
+                            self.focus_structured_post_save(Some(&target_path), None, cx);
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {target_path} in {norm_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {norm_rel} :: {target_path} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved snippet {norm_rel} :: {target_path} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
                     }
                 }
-                Err(err) => {
-                    self.status_text = SharedString::from(format!("Save failed: {err}"));
+                ActiveSnippetEdit::MarkdownSection(slug) => {
+                    let (norm_rel, disk_raw) = match read_workspace_file(&root, &rel) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let fresh_sections = index_markdown_sections(&disk_raw);
+                    let Some(sec) = find_markdown_section(&fresh_sections, &slug).cloned() else {
+                        self.status_text = SharedString::from(format!(
+                            "Section '{slug}' no longer exists in {norm_rel} — press Ctrl+L to cancel"
+                        ));
+                        cx.notify();
+                        return;
+                    };
+                    let (spliced_full, _) = match splice_markdown_section(
+                        &disk_raw,
+                        &norm_rel,
+                        &sec,
+                        &new_content,
+                    ) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Section splice failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    match write_workspace_file(&root, &norm_rel, &spliced_full, true) {
+                        Ok((written_rel, diff)) => {
+                            self.doc_title = SharedString::from(written_rel.clone());
+                            self.doc_content = SharedString::from(spliced_full.clone());
+                            self.refresh_active_md_sections(&written_rel, &spliced_full);
+                            if let Some(updated_sec) =
+                                find_markdown_section(&self.active_md_sections, &slug)
+                            {
+                                self.active_md_section = Some(updated_sec.index);
+                            }
+                            self.sync_doc_views(Some(window), cx);
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {slug} in {written_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {written_rel} :: {slug} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved section {written_rel} :: {slug} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
+                    }
+                }
+                ActiveSnippetEdit::Table(target) => {
+                    let cfg_override = self.table_delim_configs.get(&rel).copied();
+                    let base_wb = match resolve_workspace_path(&root, &rel, true)
+                        .and_then(|(canon, norm_rel)| {
+                            load_workbook_file(&canon, &norm_rel, cfg_override)
+                        }) {
+                        Ok(wb) => wb,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Workbook reload failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let label = target.display_label(&base_wb);
+                    let (updated_wb, diff) =
+                        match apply_table_snippet(&base_wb, &target, &new_content) {
+                            Ok(res) => res,
+                            Err(err) => {
+                                self.status_text = SharedString::from(format!(
+                                    "Table snippet blocked: {err} — fix syntax or press Ctrl+L to discard"
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                        };
+                    match write_workbook_file_with_backup(&root, &rel, &updated_wb, true) {
+                        Ok((written_rel, _bytes)) => {
+                            let keep_sheet = target.sheet_idx();
+                            let keep_row = target.focus_data_row(&updated_wb);
+                            let keep_col = target.focus_col();
+                            self.active_table_sheet = keep_sheet;
+                            self.active_table_selected_row = keep_row;
+                            if let Some(c) = keep_col {
+                                self.active_table_selected_col = Some(c);
+                            }
+                            if let Ok((canon, _)) = resolve_workspace_path(&root, &written_rel, true) {
+                                self.apply_loaded_workbook(updated_wb, &canon, Some(window), cx);
+                            }
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {label} in {written_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Committed {written_rel} :: {label} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved table snippet {written_rel} :: {label} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Workbook write failed: {err}"));
+                        }
+                    }
                 }
             }
             cx.notify();
@@ -5421,6 +5986,7 @@ impl JinraiApp {
             Ok((norm_rel, diff)) => {
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.refresh_active_structured_from_doc(&norm_rel, &new_content);
+                self.refresh_active_md_sections(&norm_rel, &new_content);
                 self.doc_content = SharedString::from(new_content);
                 self.sync_doc_views(Some(window), cx);
                 self.refresh_workspace_files();
@@ -5468,10 +6034,13 @@ impl JinraiApp {
         });
         // Reload original on-disk content back into Column 2
         self.open_workspace_doc(&rel, Some(window), cx);
-        if let Some(tgt) = was_snippet {
-            self.focus_structured_post_save(Some(&tgt), None, cx);
+        if let Some(snip) = was_snippet {
+            let lbl = snip.display_label(self.active_table.as_ref());
+            if let Some(path) = snip.as_structured_path() {
+                self.focus_structured_post_save(Some(path), None, cx);
+            }
             self.status_text = SharedString::from(format!(
-                "Discarded unsaved snippet edits to {rel} :: {tgt}"
+                "Discarded unsaved snippet edits to {rel} :: {lbl}"
             ));
         } else {
             self.status_text = SharedString::from(format!("Discarded unsaved edits to {rel}"));
@@ -6267,24 +6836,38 @@ impl JinraiApp {
         };
 
         if let Some(wb) = self.active_table.as_ref() {
-            // Active sheet's column keys first (lowercase underscore keys like col_1, gross_margin_pct)
+            let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+            // Active sheet first: worksheet name + worksheet-prefixed structure paths (`Projections/revenue`, `Projections!revenue`) + bare column keys
             if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
+                if include_sheet && !sheet.name.contains(char::is_whitespace) {
+                    push(&sheet.name, MAX_DOC_STRUCTURES);
+                    push(&format!("{}/", sheet.name), MAX_DOC_STRUCTURES);
+                    push(&format!("{}!", sheet.name), MAX_DOC_STRUCTURES);
+                    for col in &sheet.columns {
+                        push(&format!("{}/{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
+                        push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
+                    }
+                }
                 for col in &sheet.columns {
                     push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
-            // Sheet names with Excel range prefix (`Projections!`) + other sheets' columns
+            // Other worksheets and their worksheet-prefixed structure paths
             for (idx, sheet) in wb.sheets.iter().enumerate() {
+                if idx == self.active_table_sheet {
+                    continue;
+                }
                 if !sheet.name.contains(char::is_whitespace) {
+                    push(&sheet.name, MAX_DOC_STRUCTURES);
+                    push(&format!("{}/", sheet.name), MAX_DOC_STRUCTURES);
                     push(&format!("{}!", sheet.name), MAX_DOC_STRUCTURES);
                 }
-                if idx != self.active_table_sheet {
-                    for col in &sheet.columns {
-                        push(&col.key, MAX_DOC_STRUCTURES);
-                        if !sheet.name.contains(char::is_whitespace) {
-                            push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
-                        }
+                for col in &sheet.columns {
+                    if !sheet.name.contains(char::is_whitespace) {
+                        push(&format!("{}/{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
+                        push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
                     }
+                    push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
             return out;
@@ -6361,26 +6944,10 @@ impl JinraiApp {
             return out;
         }
 
-        // 3. Markdown headings (slugified single-token identifiers for section references)
-        for line in self.doc_content.lines().take(600) {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('#') {
-                let heading = trimmed.trim_start_matches('#').trim();
-                if !heading.is_empty() && heading.len() <= 48 {
-                    let slug: String = heading
-                        .to_ascii_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                        .collect();
-                    let collapsed = slug
-                        .split('-')
-                        .filter(|p| !p.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("-");
-                    if collapsed.len() >= 3 && !push(&format!("#{collapsed}"), 60) {
-                        break;
-                    }
-                }
+        // 3. Markdown headings (indexed cleanly ignoring code fences!)
+        for sec in self.active_md_sections.iter().take(80) {
+            if !push(&sec.slug, MAX_DOC_STRUCTURES) {
+                break;
             }
         }
         out
@@ -7442,6 +8009,17 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sections…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::MarkdownSection => {
+                let lbl = if let Some(sec) = self
+                    .active_md_section
+                    .and_then(|i| self.active_md_sections.get(i))
+                {
+                    sec.picker_label()
+                } else {
+                    format!("All sections ({})", self.active_md_sections.len())
+                };
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -7811,6 +8389,27 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::MarkdownSection => {
+                if !self.active_md_sections.is_empty() {
+                    let mut items = vec![SharedString::from(format!(
+                        "All sections ({})",
+                        self.active_md_sections.len()
+                    ))];
+                    items.extend(
+                        self.active_md_sections
+                            .iter()
+                            .map(|s| SharedString::from(s.picker_label())),
+                    );
+                    let idx = self
+                        .active_md_section
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
         }
     }
 
@@ -8143,6 +8742,21 @@ impl JinraiApp {
                     {
                         self.select_html_section(Some(idx), Some(window), cx);
                     }
+                }
+            }
+            PickerKind::MarkdownSection => {
+                if chosen.as_ref().starts_with("All sections") {
+                    self.select_md_section(None, Some(window), cx);
+                } else if let Some(idx) = self
+                    .active_md_sections
+                    .iter()
+                    .position(|s| s.picker_label() == chosen.as_ref())
+                    .or_else(|| {
+                        find_markdown_section(&self.active_md_sections, chosen.as_ref())
+                            .map(|s| s.index)
+                    })
+                {
+                    self.select_md_section(Some(idx), Some(window), cx);
                 }
             }
         }
@@ -11062,15 +11676,40 @@ impl JinraiApp {
                                     .workspace_files
                                     .iter()
                                     .any(|f| f.rel.eq_ignore_ascii_case(&arg));
-                            if !arg.is_empty()
-                                && !is_known_file
-                                && self
+                            if !arg.is_empty() && !is_known_file {
+                                let is_structured_target = self
                                     .active_structured
                                     .as_ref()
-                                    .is_some_and(|d| d.find_node_by_target(&arg).is_some())
-                            {
-                                self.start_edit_ws_snippet_in_prompt(Some(&arg), window, cx);
-                                return;
+                                    .is_some_and(|d| d.find_node_by_target(&arg).is_some());
+                                let is_table_target = self.active_table.as_ref().is_some_and(|wb| {
+                                    parse_table_snippet_target(wb, self.active_table_sheet, &arg)
+                                        .is_some()
+                                });
+                                let is_md_target = !self.active_md_sections.is_empty()
+                                    && find_markdown_section(&self.active_md_sections, &arg)
+                                        .is_some();
+                                let looks_like_file_path = arg.contains('/')
+                                    || arg.ends_with(".md")
+                                    || arg.ends_with(".txt")
+                                    || arg.ends_with(".json")
+                                    || arg.ends_with(".yaml")
+                                    || arg.ends_with(".yml")
+                                    || arg.ends_with(".toml")
+                                    || arg.ends_with(".xml")
+                                    || arg.ends_with(".csv")
+                                    || arg.ends_with(".tsv")
+                                    || arg.ends_with(".xlsx");
+                                if is_structured_target
+                                    || is_table_target
+                                    || is_md_target
+                                    || (!looks_like_file_path
+                                        && (self.active_structured.is_some()
+                                            || self.active_table.is_some()
+                                            || !self.active_md_sections.is_empty()))
+                                {
+                                    self.start_edit_ws_snippet_in_prompt(Some(&arg), window, cx);
+                                    return;
+                                }
                             }
                             let rel = (!arg.is_empty()).then_some(arg);
                             self.start_edit_ws_file_in_prompt(rel, window, cx);
@@ -15531,7 +16170,8 @@ impl JinraiApp {
                                 .xsmall()
                                 .icon(Icon::new(IconName::ExternalLink))
                                 .label(if let Some(ref snip) = self.editing_ws_snippet {
-                                    format!("Editing snippet: {rel} :: {snip}")
+                                    let lbl = snip.display_label(self.active_table.as_ref());
+                                    format!("Editing snippet: {rel} :: {lbl}")
                                 } else {
                                     format!("Editing {rel}")
                                 })
@@ -18510,6 +19150,7 @@ impl JinraiApp {
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.active_table_selected_col = Some(ci);
+                            this.active_table_selected_row = None;
                             cx.notify();
                         }),
                     )
@@ -18553,9 +19194,14 @@ impl JinraiApp {
                     .child("No data rows in this sheet yet. Ask Ollama to populate it with `/write`."),
             );
         } else {
+            let selected_row_idx = self.active_table_selected_row;
             for (offset, row) in visible_rows.iter().enumerate() {
-                let r_num = start_row + offset + 1;
-                let row_bg = if offset % 2 == 1 {
+                let data_row_idx = start_row + offset;
+                let r_num = data_row_idx + 1;
+                let is_row_sel = selected_row_idx == Some(data_row_idx);
+                let row_bg = if is_row_sel {
+                    primary.opacity(0.14)
+                } else if offset % 2 == 1 {
                     secondary.opacity(0.32)
                 } else {
                     bg
@@ -18570,18 +19216,38 @@ impl JinraiApp {
                     .border_color(border.opacity(0.45))
                     .child(
                         div()
+                            .id(SharedString::from(format!("table-row-num-{data_row_idx}")))
+                            .test_support()
                             .w(px(48.))
                             .flex_shrink_0()
                             .px_1p5()
                             .py_1()
                             .border_r_1()
                             .border_color(border.opacity(0.65))
+                            .bg(if is_row_sel {
+                                primary.opacity(0.22)
+                            } else {
+                                row_bg
+                            })
+                            .hover(|s| s.bg(primary.opacity(0.14)))
+                            .cursor_pointer()
                             .flex()
                             .items_center()
                             .justify_end()
                             .text_xs()
                             .font_family(mono_font.clone())
-                            .text_color(muted_fg)
+                            .text_color(if is_row_sel { primary } else { muted_fg })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    if this.active_table_selected_row == Some(data_row_idx) {
+                                        this.active_table_selected_row = None;
+                                    } else {
+                                        this.active_table_selected_row = Some(data_row_idx);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
                             .child(r_num.to_string()),
                     );
 
@@ -18621,11 +19287,21 @@ impl JinraiApp {
             }
         }
 
-        // 5. Instant Column Summary Bar + Pagination Controls
+        // 5. Instant Column Summary Bar + Pluck Snippet + Pagination Controls
         let summary_text = selected_col_idx
             .and_then(|ci| sheet.columns.get(ci))
             .map(|c| c.format_summary())
-            .unwrap_or_else(|| "Click any column header to inspect summary stats".to_string());
+            .unwrap_or_else(|| "Click any column header or row # to inspect & pluck".to_string());
+        let table_pluck_label = if let Some(r) = self.active_table_selected_row {
+            format!("Pluck row {}", r + 1)
+        } else if let Some(ci) = selected_col_idx
+            && let Some(col) = sheet.columns.get(ci)
+        {
+            format!("Pluck col {}", col.excel_col)
+        } else {
+            "Pluck".to_string()
+        };
+        let table_writable = wb.kind.is_writable();
 
         let summary_bar = div()
             .id("jinrai-table-summary-bar")
@@ -18650,6 +19326,21 @@ impl JinraiApp {
                     .truncate()
                     .child(summary_text),
             )
+            .when(table_writable, |bar| {
+                let pluck_btn = Button::new("table-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .label(table_pluck_label)
+                    .tooltip("Pluck selected row/column as raw values & =formulas into Prompt (Alt+Shift+E • or `/edit B2`, `/edit row 2`, `/edit col B`, `/edit A1:D4`)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                bar.child(if self.editing_ws_snippet.is_some() {
+                    pluck_btn.primary()
+                } else {
+                    pluck_btn.outline()
+                })
+            })
             .when(total_pages > 1, |bar| {
                 bar.child(
                     div()
@@ -19389,6 +20080,12 @@ impl JinraiApp {
                                 .active_html
                                 .as_ref()
                                 .is_some_and(|h| !h.sections.is_empty());
+                        let show_md_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && !show_html_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && !self.active_md_sections.is_empty();
                         let file_crumb = if has_ws && !self.workspace_files.is_empty() {
                             div()
                                 .flex_1()
@@ -19506,6 +20203,29 @@ impl JinraiApp {
                                         .child(self.render_picker_trigger(
                                             PickerKind::HtmlSection,
                                             "html-section-select",
+                                            "Section…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_md_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(210.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::MarkdownSection,
+                                            "md-section-select",
                                             "Section…",
                                             false,
                                             cx,
@@ -19857,11 +20577,91 @@ impl JinraiApp {
                         .child(body_wrap.child(doc_view))
                         .into_any_element()
                 } else {
+                    let focused_md = self
+                        .active_md_section
+                        .and_then(|i| self.active_md_sections.get(i))
+                        .cloned();
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
                     if let Some(fam) = doc_font_override {
                         body_wrap = body_wrap.font_family(fam);
                     }
-                    body_wrap.child(doc_view).into_any_element()
+                    if let Some(sec) = focused_md
+                        && self.pending_ws_approvals.is_empty()
+                        && self.markdown_formatted
+                    {
+                        let pluck_btn = Button::new("md-pluck-btn")
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowDownToLine))
+                            .label("Pluck")
+                            .tooltip("Pluck focused Markdown section into Prompt editor (Alt+Shift+E)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            }));
+                        div()
+                            .id("jinrai-md-section-viewer")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_2()
+                                    .py_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .bg(secondary.opacity(0.65))
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_xs()
+                                            .text_color(fg)
+                                            .truncate()
+                                            .child(format!(
+                                                "{}  ({})",
+                                                sec.picker_label(),
+                                                sec.slug
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .flex_shrink_0()
+                                            .child(if self.editing_ws_snippet.is_some() {
+                                                pluck_btn.primary()
+                                            } else {
+                                                pluck_btn.outline()
+                                            })
+                                            .child(
+                                                Button::new("md-show-all-btn")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label("Show All")
+                                                    .tooltip("Show full Markdown document (/path all)")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.select_md_section(
+                                                            None,
+                                                            Some(window),
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .child(body_wrap.child(doc_view))
+                            .into_any_element()
+                    } else {
+                        body_wrap.child(doc_view).into_any_element()
+                    }
                 }
             })
             .child(
@@ -26722,7 +27522,10 @@ mod tests {
             window.render_frame(cx);
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.editing_ws_snippet.as_deref(), Some("pricing.tiers[1]"));
+                assert_eq!(
+                    app.editing_ws_snippet.as_ref().and_then(|s| s.as_structured_path()),
+                    Some("pricing.tiers[1]")
+                );
                 let pval = app.prompt_input.read(cx).value().to_string();
                 assert!(pval.contains("\"price\": 69"));
                 assert!(
@@ -26746,7 +27549,11 @@ mod tests {
             });
             window.render_frame(cx);
             assert_eq!(
-                app_entity.read(cx).editing_ws_snippet.as_deref(),
+                app_entity
+                    .read(cx)
+                    .editing_ws_snippet
+                    .as_ref()
+                    .and_then(|s| s.as_structured_path()),
                 Some("pricing.tiers[1]")
             );
             // Invalid JSON must be blocked without closing snippet editor or corrupting disk
@@ -26756,7 +27563,11 @@ mod tests {
             });
             window.render_frame(cx);
             assert_eq!(
-                app_entity.read(cx).editing_ws_snippet.as_deref(),
+                app_entity
+                    .read(cx)
+                    .editing_ws_snippet
+                    .as_ref()
+                    .and_then(|s| s.as_structured_path()),
                 Some("pricing.tiers[1]")
             );
             assert!(
@@ -27037,6 +27848,246 @@ mod tests {
             assert!(window.find("jinrai-html-viewer").visible());
         })
         .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn unified_dataspace_markdown_and_excel_snippet_editing(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-unified-dataspace-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        // 1. Markdown fixture with headings + fenced code block containing `# fake`
+        let md_src = "\
+# Design Concept
+
+High-level vision.
+
+## Visual Themes
+
+Palette overview.
+
+```bash
+# not a heading
+echo ok
+```
+
+### Dark Mode
+
+Deep navy surfaces.
+
+## Roadmap
+
+Launch Q3.
+";
+        std::fs::write(ws_dir.join("design_concept.md"), md_src).unwrap();
+
+        // 2. Real Excel .xlsx fixture with live formulas (=B2-C2)
+        let csv_seed = "Month,Revenue,COGS,Gross Profit\n2026-01,42000,14700,=B2-C2\n2026-02,46500,16275,=B3-C3\n";
+        let mut wb = jinrai_core::load_delimited_str(
+            "budget.xlsx",
+            csv_seed,
+            TableFileKind::Xlsx,
+            None,
+        )
+        .unwrap();
+        wb.sheets[0].name = "Projections".to_string();
+        wb.delimited = None;
+        write_workbook_file_with_backup(&ws_dir, "budget.xlsx", &wb, false).unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Dataspace", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+                app_entity.update(cx, |app, cx| {
+                    app.open_workspace_doc("design_concept.md", Some(window), cx);
+                });
+                window.render_frame(cx);
+
+                // Markdown Breadcrumb is visible and ignores `# not a heading` inside ```bash
+                assert!(window.find("md-section-select").visible());
+                {
+                    let app = app_entity.read(cx);
+                    assert_eq!(app.active_md_sections.len(), 4);
+                    assert!(app.cached_doc_structures.iter().any(|s| s == "#visual-themes"));
+                    assert!(!app.cached_doc_structures.iter().any(|s| s == "#not-a-heading"));
+                }
+
+                // `/path #visual-themes` focuses the section & shows Pluck + Show All
+                app_entity.update(cx, |app, cx| {
+                    app.set_prompt_text_at("/path #visual-themes".to_string(), 20, true, window, cx);
+                    app.send_prompt(window, cx);
+                });
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+                assert!(window.find("jinrai-md-section-viewer").visible());
+                assert!(window.find("md-pluck-btn").visible());
+                assert!(window.find("md-show-all-btn").visible());
+
+                // `/edit #dark-mode` plucks ONLY `### Dark Mode`, commits splice cleanly without touching other sections!
+                app_entity.update(cx, |app, cx| {
+                    app.set_prompt_text_at("/edit #dark-mode".to_string(), 16, true, window, cx);
+                    app.send_prompt(window, cx);
+                });
+                window.render_frame(cx);
+                {
+                    let app = app_entity.read(cx);
+                    assert_eq!(
+                        app.editing_ws_snippet,
+                        Some(ActiveSnippetEdit::MarkdownSection("#dark-mode".into()))
+                    );
+                    assert_eq!(
+                        app.prompt_input.read(cx).value().as_ref(),
+                        "### Dark Mode\n\nDeep navy surfaces."
+                    );
+                }
+                app_entity.update(cx, |app, cx| {
+                    let next = "### Dark Mode\n\nObsidian surfaces with cyan accents.".to_string();
+                    app.set_prompt_text_at(next.clone(), next.len(), true, window, cx);
+                    app.save_ws_file_from_prompt(true, false, window, cx);
+                });
+                window.render_frame(cx);
+                assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+                let updated_md = std::fs::read_to_string(ws_dir.join("design_concept.md")).unwrap();
+                assert!(updated_md.contains("Obsidian surfaces with cyan accents.\n\n## Roadmap\n"));
+                assert!(updated_md.contains("High-level vision."));
+
+                // `/path all` restores full Markdown view
+                app_entity.update(cx, |app, cx| {
+                    app.set_prompt_text_at("/path all".to_string(), 9, true, window, cx);
+                    app.send_prompt(window, cx);
+                });
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).active_md_section, None);
+
+                // Now test Excel `.xlsx` unified `/path`, row selection, `Pluck`, cell/row/col snippet editing!
+                app_entity.update(cx, |app, cx| {
+                    app.open_workspace_doc("budget.xlsx", Some(window), cx);
+                });
+                window.render_frame(cx);
+                assert!(window.find("jinrai-table-viewer").visible());
+                assert!(window.find("table-pluck-btn").visible());
+
+                // Verify worksheet is part of focus-scoped structure/path symbols (`Projections`, `Projections/revenue`, `Projections!revenue`)!
+                {
+                    let app = app_entity.read(cx);
+                    assert!(app.cached_doc_structures.iter().any(|s| s == "Projections"));
+                    assert!(
+                        app.cached_doc_structures
+                            .iter()
+                            .any(|s| s == "Projections/revenue")
+                    );
+                    assert!(
+                        app.cached_doc_structures
+                            .iter()
+                            .any(|s| s == "Projections!revenue")
+                    );
+                }
+
+                // `/path Projections/D2` highlights cell D2 and previews its live formula `=B2-C2` with worksheet path!
+                app_entity.update(cx, |app, cx| {
+                    app.set_prompt_text_at("/path Projections/D2".to_string(), 20, true, window, cx);
+                    app.send_prompt(window, cx);
+                });
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).active_table_selected_row, Some(0));
+                assert_eq!(app_entity.read(cx).active_table_selected_col, Some(3));
+                assert!(app_entity.read(cx).status_text.contains("Projections/D2"));
+                assert!(app_entity.read(cx).status_text.contains("=B2-C2"));
+
+                // `/edit Projections/D2` plucks raw formula `=B2-C2`, edits to `=B2-C2-250`, writes real `.xlsx` with backup!
+                app_entity.update(cx, |app, cx| {
+                    app.set_prompt_text_at("/edit Projections/D2".to_string(), 20, true, window, cx);
+                    app.send_prompt(window, cx);
+                });
+                window.render_frame(cx);
+                assert_eq!(
+                    app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                    "=B2-C2"
+                );
+                app_entity.update(cx, |app, cx| {
+                    let f = "=B2-C2-250".to_string();
+                    app.set_prompt_text_at(f.clone(), f.len(), true, window, cx);
+                    app.save_ws_file_from_prompt(true, false, window, cx);
+                });
+                window.render_frame(cx);
+                assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+                assert!(ws_dir.join(".jinrai-backups").exists());
+
+                // Click row 2 `#` cell (`table-row-num-1`) -> press `Alt+Shift+E` -> plucks `row 2` as `key: value`!
+                window.click("table-row-num-1", cx);
+                window.render_frame(cx);
+                assert_eq!(app_entity.read(cx).active_table_selected_row, Some(1));
+                window.press("alt-shift-e", cx);
+                window.render_frame(cx);
+                {
+                    let app = app_entity.read(cx);
+                    let val = app.prompt_input.read(cx).value().to_string();
+                    assert!(val.contains("month: 2026-02"));
+                    assert!(val.contains("revenue: 46500"));
+                    assert!(val.contains("gross_profit: =B3-C3"));
+                }
+                app_entity.update(cx, |app, cx| {
+                    let edited = app
+                        .prompt_input
+                        .read(cx)
+                        .value()
+                        .to_string()
+                        .replace("46500", "51000");
+                    app.set_prompt_text_at(edited.clone(), edited.len(), true, window, cx);
+                    app.save_ws_file_from_prompt(true, false, window, cx);
+                });
+                window.render_frame(cx);
+
+                // Verify both `.xlsx` edits persisted cleanly on disk!
+                let disk_wb = load_workbook_file(&ws_dir.join("budget.xlsx"), "budget.xlsx", None)
+                    .unwrap();
+                assert!(matches!(
+                    disk_wb.sheets[0].rows[0][3],
+                    CellValue::Formula { ref expr, .. } if expr == "=B2-C2-250"
+                ));
+                assert_eq!(disk_wb.sheets[0].rows[1][1].as_number(), Some(51000.0));
+            })
+            .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

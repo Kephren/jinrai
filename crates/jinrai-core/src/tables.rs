@@ -227,10 +227,19 @@ pub fn parse_excel_col_letter(s: &str) -> Option<usize> {
 /// Parses an Excel A1 cell coordinate like "B4" -> (row_1based = 4, col_0based = 1).
 pub fn parse_a1_cell(coord: &str) -> Option<(usize, usize)> {
     let s = coord.trim().trim_start_matches('$');
+    if s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
     let split = s.find(|c: char| c.is_ascii_digit())?;
     let col_part = s[..split].trim_end_matches('$');
+    if col_part.is_empty() || col_part.len() > 3 {
+        return None;
+    }
     let row_part = &s[split..];
     let col = parse_excel_col_letter(col_part)?;
+    if col >= 16_384 {
+        return None;
+    }
     let row: usize = row_part.parse().ok()?;
     if row == 0 {
         return None;
@@ -1160,7 +1169,7 @@ pub fn parse_table_slice_requests(prompt: &str, wb: &LoadedWorkbook) -> Vec<Tabl
     static SINGLE_ROW_RE: OnceLock<Regex> = OnceLock::new();
 
     let a1_re = A1_RANGE_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:([A-Za-z0-9_ -]{1,31})!)?\$?([A-Za-z]{1,3})\$?(\d{1,6})(?::\$?([A-Za-z]{1,3})\$?(\d{1,6}))?").unwrap()
+        Regex::new(r"(?i)(?:([A-Za-z0-9_ -]{1,31})[!/.])?\$?([A-Za-z]{1,3})\$?(\d{1,6})(?::\$?([A-Za-z]{1,3})\$?(\d{1,6}))?").unwrap()
     });
     let row_re = ROW_RANGE_RE.get_or_init(|| {
         Regex::new(r"(?i)\brows?\s+(\d{1,6})\s*(?:\.\.|-|to|through)\s*(\d{1,6})\b").unwrap()
@@ -1172,7 +1181,10 @@ pub fn parse_table_slice_requests(prompt: &str, wb: &LoadedWorkbook) -> Vec<Tabl
     let mut out = Vec::new();
 
     for cap in a1_re.captures_iter(prompt) {
-        let sheet = cap.get(1).map(|m| m.as_str().trim().to_string());
+        let sheet = cap
+            .get(1)
+            .map(|m| m.as_str().trim().to_string())
+            .filter(|s| wb.sheet_index_by_name(s).is_some());
         let c1_str = &cap[2];
         let r1: usize = cap[3].parse().unwrap_or(0);
         // Require either a sheet!, a `:range`, or a short plausible Excel col (avoid matching random words like "Q1" unless it's a range or explicit sheet!)
@@ -1807,6 +1819,637 @@ fn workbook_diff_representation(wb: &LoadedWorkbook) -> String {
     out
 }
 
+/// Addressable snippet target for CSV, TSV, and Excel (`.xlsx`) workbooks.
+/// Allows plucking raw values & live formulas (`=B2-C2`) into the Prompt editor and committing back cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableSnippetTarget {
+    /// Single cell (`B2`, `Projections!D5`, `row 2 revenue`). `row_idx == None` targets the header cell (`B1`) when `has_header`.
+    Cell {
+        sheet_idx: usize,
+        row_idx: Option<usize>,
+        col_idx: usize,
+    },
+    /// Full data row (`row 2`, `r2`, `Projections!row 3`), formatted as `col_key: raw_value` lines.
+    Row {
+        sheet_idx: usize,
+        row_idx: usize,
+    },
+    /// Full column (`col B`, `col revenue`, `revenue`), formatted as `B1: Header` / `B2: raw_value` lines.
+    Column {
+        sheet_idx: usize,
+        col_idx: usize,
+    },
+    /// Rectangular range in Excel 1-based rows (`A1:D4`, `Projections!B2:C5`), formatted as tab-separated raw values/formulas.
+    Range {
+        sheet_idx: usize,
+        excel_r1: usize,
+        c1: usize,
+        excel_r2: usize,
+        c2: usize,
+    },
+}
+
+impl TableSnippetTarget {
+    pub fn sheet_idx(&self) -> usize {
+        match *self {
+            Self::Cell { sheet_idx, .. }
+            | Self::Row { sheet_idx, .. }
+            | Self::Column { sheet_idx, .. }
+            | Self::Range { sheet_idx, .. } => sheet_idx,
+        }
+    }
+
+    pub fn focus_data_row(&self, wb: &LoadedWorkbook) -> Option<usize> {
+        let sheet = wb.sheets.get(self.sheet_idx())?;
+        match *self {
+            Self::Cell { row_idx, .. } => row_idx,
+            Self::Row { row_idx, .. } => Some(row_idx),
+            Self::Column { .. } => None,
+            Self::Range { excel_r1, .. } => {
+                if sheet.has_header {
+                    Some(excel_r1.saturating_sub(2))
+                } else {
+                    Some(excel_r1.saturating_sub(1))
+                }
+            }
+        }
+    }
+
+    pub fn focus_col(&self) -> Option<usize> {
+        match *self {
+            Self::Cell { col_idx, .. } | Self::Column { col_idx, .. } => Some(col_idx),
+            Self::Row { .. } => None,
+            Self::Range { c1, .. } => Some(c1),
+        }
+    }
+
+    pub fn display_label(&self, wb: &LoadedWorkbook) -> String {
+        let sheet = wb.active_sheet(self.sheet_idx());
+        let prefix = if !wb.kind.is_delimited() || wb.sheets.len() > 1 {
+            sheet
+                .map(|s| format!("{}/", s.name))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        match *self {
+            Self::Cell {
+                row_idx, col_idx, ..
+            } => {
+                let col_let = excel_col_letter(col_idx);
+                let excel_row = match row_idx {
+                    None => 1,
+                    Some(r) => {
+                        if sheet.is_some_and(|s| s.has_header) {
+                            r + 2
+                        } else {
+                            r + 1
+                        }
+                    }
+                };
+                format!("{prefix}{col_let}{excel_row}")
+            }
+            Self::Row { row_idx, .. } => format!("{prefix}row {}", row_idx + 1),
+            Self::Column { col_idx, .. } => {
+                let col_let = excel_col_letter(col_idx);
+                if let Some(col) = sheet.and_then(|s| s.columns.get(col_idx)) {
+                    format!("{prefix}col {col_let} ({})", col.key)
+                } else {
+                    format!("{prefix}col {col_let}")
+                }
+            }
+            Self::Range {
+                excel_r1,
+                c1,
+                excel_r2,
+                c2,
+                ..
+            } => {
+                format!(
+                    "{prefix}{}{excel_r1}:{}{excel_r2}",
+                    excel_col_letter(c1),
+                    excel_col_letter(c2)
+                )
+            }
+        }
+    }
+}
+
+/// Parses a human-friendly table coordinate into a `TableSnippetTarget`:
+/// - Worksheet prefixes: `Sheet!target`, `Sheet/target`, or `Sheet.target` (e.g. `Projections/D2`, `Projections!row 2`, `Projections.revenue`)
+/// - `B2`, `Projections/D5`, `$B$2` -> `Cell`
+/// - `A1:D4`, `Projections/B2:C5` -> `Range`
+/// - `row 2`, `r2`, `row_2`, `L2`, `2` -> `Row` (1-based data row matching the Table Grid `#` column)
+/// - `row 2 revenue`, `row 2/revenue`, `row_2.revenue`, `r2 B`, `row 2 col revenue` -> `Cell`
+/// - `col B`, `col revenue`, `column monthly_revenue`, `revenue`, `B` -> `Column`
+pub fn parse_table_snippet_target(
+    wb: &LoadedWorkbook,
+    active_sheet: usize,
+    query: &str,
+) -> Option<TableSnippetTarget> {
+    if wb.sheets.is_empty() {
+        return None;
+    }
+    let trimmed = query.trim().trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut sheet_idx = active_sheet.min(wb.sheets.len() - 1);
+    let mut rest = trimmed;
+    let mut explicit_sheet = false;
+
+    for sep in ['!', '/', '.'] {
+        if let Some((left, right)) = trimmed.split_once(sep) {
+            let s_name = left.trim().trim_matches('\'').trim_matches('"');
+            if let Some(idx) = wb.sheet_index_by_name(s_name) {
+                sheet_idx = idx;
+                rest = right.trim();
+                explicit_sheet = true;
+                break;
+            }
+        }
+    }
+    if !explicit_sheet && trimmed.contains('!') {
+        // Explicit `UnknownSheet!B2` must NOT silently fall back to active sheet
+        return None;
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    let sheet = wb.sheets.get(sheet_idx)?;
+
+    // Normalize nested `row 2/revenue` or `row_2.revenue` into space-separated tokens for step 3
+    let normalized_nested = if !rest.contains(':') {
+        if let Some((a, b)) = rest.split_once('/').or_else(|| rest.split_once('.')) {
+            format!("{} {}", a.trim(), b.trim())
+        } else {
+            rest.to_string()
+        }
+    } else {
+        rest.to_string()
+    };
+    let rest_str = normalized_nested.as_str();
+
+    // 1. Range (`A1:D4` or `$B$2:$C$5`)
+    if let Some((a, b)) = rest.split_once(':')
+        && let (Some((r1, c1)), Some((r2, c2))) = (parse_a1_cell(a), parse_a1_cell(b))
+    {
+        return Some(TableSnippetTarget::Range {
+            sheet_idx,
+            excel_r1: r1.min(r2),
+            c1: c1.min(c2),
+            excel_r2: r1.max(r2),
+            c2: c1.max(c2),
+        });
+    }
+
+    // 2. Single A1 cell (`B2`, `B1`, `$D$5`) — skip explicit row shortcuts (`row2`, `r2`/`L2` when sheet has no R/L column)
+    let low_rest = rest.to_ascii_lowercase();
+    let is_explicit_row_shortcut = low_rest.starts_with("row")
+        || (low_rest.starts_with('r')
+            && low_rest[1..].bytes().all(|b| b.is_ascii_digit())
+            && !low_rest[1..].is_empty()
+            && sheet.columns.len() < 18)
+        || (low_rest.starts_with('l')
+            && low_rest[1..].bytes().all(|b| b.is_ascii_digit())
+            && !low_rest[1..].is_empty()
+            && sheet.columns.len() < 12);
+    if !is_explicit_row_shortcut
+        && let Some((excel_row, col_idx)) = parse_a1_cell(rest)
+    {
+        let row_idx = if sheet.has_header {
+            if excel_row == 1 {
+                None
+            } else {
+                Some(excel_row - 2)
+            }
+        } else {
+            Some(excel_row - 1)
+        };
+        return Some(TableSnippetTarget::Cell {
+            sheet_idx,
+            row_idx,
+            col_idx,
+        });
+    }
+
+    // 3. Explicit row / row+col (`row 2`, `row 2 revenue`, `row 2/revenue`, `row 2 col B`, `r2`, `r2 revenue`, `row_2`, `L2`)
+    let tokens: Vec<&str> = rest_str.split_whitespace().collect();
+    if !tokens.is_empty() {
+        let first_low = tokens[0].to_ascii_lowercase();
+        let row_num_and_tail: Option<(usize, &[&str])> = if matches!(first_low.as_str(), "row" | "r")
+            && tokens.len() >= 2
+        {
+            tokens[1].parse::<usize>().ok().map(|n| (n, &tokens[2..]))
+        } else if let Some(num_str) = first_low
+            .strip_prefix("row_")
+            .or_else(|| first_low.strip_prefix("row"))
+            .or_else(|| first_low.strip_prefix('r'))
+            .or_else(|| first_low.strip_prefix('l'))
+            && !num_str.is_empty()
+            && num_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            num_str.parse::<usize>().ok().map(|n| (n, &tokens[1..]))
+        } else if tokens.len() == 1 && first_low.bytes().all(|b| b.is_ascii_digit()) {
+            first_low.parse::<usize>().ok().map(|n| (n, &tokens[1..]))
+        } else {
+            None
+        };
+
+        if let Some((r_one_based, tail)) = row_num_and_tail
+            && r_one_based >= 1
+        {
+            let row_idx = r_one_based - 1;
+            if tail.is_empty() {
+                return Some(TableSnippetTarget::Row { sheet_idx, row_idx });
+            }
+            let col_tokens = if matches!(tail[0].to_ascii_lowercase().as_str(), "col" | "column")
+                && tail.len() >= 2
+            {
+                &tail[1..]
+            } else {
+                tail
+            };
+            let col_spec = col_tokens.join(" ");
+            if let Some(col_idx) = sheet
+                .resolve_column_index(&col_spec)
+                .or_else(|| parse_excel_col_letter(&col_spec))
+            {
+                return Some(TableSnippetTarget::Cell {
+                    sheet_idx,
+                    row_idx: Some(row_idx),
+                    col_idx,
+                });
+            }
+        }
+    }
+
+    // 4. Explicit column (`col B`, `col revenue`, `column monthly_revenue`)
+    if tokens.len() >= 2 && matches!(tokens[0].to_ascii_lowercase().as_str(), "col" | "column") {
+        let col_spec = tokens[1..].join(" ");
+        if let Some(col_idx) = sheet
+            .resolve_column_index(&col_spec)
+            .or_else(|| parse_excel_col_letter(&col_spec))
+        {
+            return Some(TableSnippetTarget::Column { sheet_idx, col_idx });
+        }
+    }
+
+    // 5. Bare column key, header, or Excel column letter (`revenue`, `col_2`, `B`)
+    if let Some(col_idx) = sheet.resolve_column_index(rest) {
+        return Some(TableSnippetTarget::Column { sheet_idx, col_idx });
+    }
+
+    None
+}
+
+/// Extracts a clean, raw-value / live-formula editable text snippet for any `TableSnippetTarget`.
+pub fn extract_table_snippet(
+    wb: &LoadedWorkbook,
+    target: &TableSnippetTarget,
+) -> Result<(String, String)> {
+    let sheet = wb
+        .sheets
+        .get(target.sheet_idx())
+        .ok_or_else(|| anyhow!("sheet index {} out of bounds", target.sheet_idx()))?;
+    let label = target.display_label(wb);
+
+    let text = match *target {
+        TableSnippetTarget::Cell {
+            row_idx, col_idx, ..
+        } => match row_idx {
+            None => sheet
+                .columns
+                .get(col_idx)
+                .map(|c| c.header.clone())
+                .unwrap_or_default(),
+            Some(r) => sheet
+                .rows
+                .get(r)
+                .and_then(|row| row.get(col_idx))
+                .map(CellValue::raw_for_delimited)
+                .unwrap_or_default(),
+        },
+        TableSnippetTarget::Row { row_idx, .. } => {
+            let num_cols = sheet
+                .columns
+                .len()
+                .max(sheet.rows.get(row_idx).map_or(0, Vec::len));
+            let mut lines = Vec::with_capacity(num_cols);
+            for c in 0..num_cols {
+                let key = sheet
+                    .columns
+                    .get(c)
+                    .map(|col| col.key.clone())
+                    .unwrap_or_else(|| format!("col_{}", c + 1));
+                let val = sheet
+                    .rows
+                    .get(row_idx)
+                    .and_then(|row| row.get(c))
+                    .map(CellValue::raw_for_delimited)
+                    .unwrap_or_default();
+                if val.is_empty() {
+                    lines.push(format!("{key}:"));
+                } else {
+                    lines.push(format!("{key}: {val}"));
+                }
+            }
+            lines.join("\n")
+        }
+        TableSnippetTarget::Column { col_idx, .. } => {
+            let col_let = excel_col_letter(col_idx);
+            let mut lines = Vec::with_capacity(sheet.rows.len() + 1);
+            if sheet.has_header {
+                let hdr = sheet
+                    .columns
+                    .get(col_idx)
+                    .map(|c| c.header.as_str())
+                    .unwrap_or("");
+                lines.push(format!("{col_let}1: {hdr}"));
+            }
+            for (r_idx, row) in sheet.rows.iter().enumerate() {
+                let excel_r = if sheet.has_header { r_idx + 2 } else { r_idx + 1 };
+                let val = row
+                    .get(col_idx)
+                    .map(CellValue::raw_for_delimited)
+                    .unwrap_or_default();
+                if val.is_empty() {
+                    lines.push(format!("{col_let}{excel_r}:"));
+                } else {
+                    lines.push(format!("{col_let}{excel_r}: {val}"));
+                }
+            }
+            lines.join("\n")
+        }
+        TableSnippetTarget::Range {
+            excel_r1,
+            c1,
+            excel_r2,
+            c2,
+            ..
+        } => {
+            let mut lines = Vec::with_capacity(excel_r2.saturating_sub(excel_r1) + 1);
+            for excel_r in excel_r1..=excel_r2 {
+                let mut cells = Vec::with_capacity(c2.saturating_sub(c1) + 1);
+                for c in c1..=c2 {
+                    let val = if sheet.has_header && excel_r == 1 {
+                        sheet
+                            .columns
+                            .get(c)
+                            .map(|col| col.header.clone())
+                            .unwrap_or_default()
+                    } else {
+                        let data_r = if sheet.has_header {
+                            excel_r.saturating_sub(2)
+                        } else {
+                            excel_r.saturating_sub(1)
+                        };
+                        sheet
+                            .rows
+                            .get(data_r)
+                            .and_then(|row| row.get(c))
+                            .map(CellValue::raw_for_delimited)
+                            .unwrap_or_default()
+                    };
+                    cells.push(val);
+                }
+                lines.push(cells.join("\t"));
+            }
+            lines.join("\n")
+        }
+    };
+
+    Ok((label, text))
+}
+
+/// Applies a user-edited table snippet back onto a cloned `LoadedWorkbook`, recomputes column
+/// profiles, preserves formulas (`=B2-C2`), and returns `(updated_workbook, DiffSummary)`.
+pub fn apply_table_snippet(
+    wb: &LoadedWorkbook,
+    target: &TableSnippetTarget,
+    edited_text: &str,
+) -> Result<(LoadedWorkbook, DiffSummary)> {
+    if !wb.kind.is_writable() {
+        return Err(anyhow!(
+            "{} is read-only ({}) — export to .xlsx or .csv first",
+            wb.rel_path,
+            wb.kind.label()
+        ));
+    }
+    let before = workbook_diff_representation(wb);
+    let mut updated = wb.clone();
+    let sheet_idx = target.sheet_idx();
+    let sheet = updated
+        .sheets
+        .get_mut(sheet_idx)
+        .ok_or_else(|| anyhow!("sheet index {sheet_idx} out of bounds"))?;
+
+    let mut headers: Vec<String> = sheet.columns.iter().map(|c| c.header.clone()).collect();
+    let mut headers_changed = false;
+    let mut max_col_touched = sheet.columns.len();
+
+    let set_header = |headers: &mut Vec<String>,
+                      headers_changed: &mut bool,
+                      max_col_touched: &mut usize,
+                      c: usize,
+                      val: &str| {
+        if headers.len() <= c {
+            for i in headers.len()..=c {
+                headers.push(format!("col_{}", i + 1));
+            }
+        }
+        headers[c] = val.trim().to_string();
+        *headers_changed = true;
+        *max_col_touched = (*max_col_touched).max(c + 1);
+    };
+
+    match *target {
+        TableSnippetTarget::Cell {
+            row_idx, col_idx, ..
+        } => {
+            let clean = edited_text.trim_end_matches(['\r', '\n']);
+            match row_idx {
+                None => {
+                    if !sheet.has_header {
+                        return Err(anyhow!("sheet has no header row to edit"));
+                    }
+                    set_header(
+                        &mut headers,
+                        &mut headers_changed,
+                        &mut max_col_touched,
+                        col_idx,
+                        clean,
+                    );
+                }
+                Some(r) => {
+                    ensure_sheet_cell_bounds(sheet, r, col_idx);
+                    sheet.rows[r][col_idx] = CellValue::parse_raw(clean);
+                    max_col_touched = max_col_touched.max(col_idx + 1);
+                }
+            }
+        }
+        TableSnippetTarget::Row { row_idx, .. } => {
+            let mut applied_any = false;
+            for raw_line in edited_text.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((k, v)) = line.split_once(':') else {
+                    return Err(anyhow!(
+                        "Row snippet lines must use `column_key: value` format (got: `{line}`)"
+                    ));
+                };
+                let key = k.trim();
+                let col_idx = sheet
+                    .resolve_column_index(key)
+                    .or_else(|| parse_excel_col_letter(key))
+                    .ok_or_else(|| anyhow!("Unknown column `{key}` in sheet `{}`", sheet.name))?;
+                ensure_sheet_cell_bounds(sheet, row_idx, col_idx);
+                sheet.rows[row_idx][col_idx] = CellValue::parse_raw(v.trim());
+                max_col_touched = max_col_touched.max(col_idx + 1);
+                applied_any = true;
+            }
+            if !applied_any {
+                return Err(anyhow!("Row snippet is empty — enter `column_key: value` lines"));
+            }
+        }
+        TableSnippetTarget::Column { col_idx, .. } => {
+            let mut applied_any = false;
+            for raw_line in edited_text.lines() {
+                let line = raw_line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let Some((coord_raw, val_raw)) = line.split_once(':') else {
+                    return Err(anyhow!(
+                        "Column snippet lines must use `B2: value` (or `row 2: value`) format (got: `{line}`)"
+                    ));
+                };
+                let coord = coord_raw.trim();
+                let val = val_raw.trim();
+                if coord.eq_ignore_ascii_case("header") && sheet.has_header {
+                    set_header(
+                        &mut headers,
+                        &mut headers_changed,
+                        &mut max_col_touched,
+                        col_idx,
+                        val,
+                    );
+                    applied_any = true;
+                    continue;
+                }
+                if let Some((excel_row, parsed_col)) = parse_a1_cell(coord) {
+                    if sheet.has_header && excel_row == 1 {
+                        set_header(
+                            &mut headers,
+                            &mut headers_changed,
+                            &mut max_col_touched,
+                            parsed_col,
+                            val,
+                        );
+                    } else {
+                        let data_r = if sheet.has_header {
+                            excel_row - 2
+                        } else {
+                            excel_row - 1
+                        };
+                        ensure_sheet_cell_bounds(sheet, data_r, parsed_col);
+                        sheet.rows[data_r][parsed_col] = CellValue::parse_raw(val);
+                        max_col_touched = max_col_touched.max(parsed_col + 1);
+                    }
+                    applied_any = true;
+                    continue;
+                }
+                let low = coord.to_ascii_lowercase();
+                let data_row_1based = low
+                    .strip_prefix("row ")
+                    .or_else(|| low.strip_prefix('r'))
+                    .unwrap_or(&low)
+                    .trim()
+                    .parse::<usize>()
+                    .ok();
+                if let Some(r1) = data_row_1based
+                    && r1 >= 1
+                {
+                    let data_r = r1 - 1;
+                    ensure_sheet_cell_bounds(sheet, data_r, col_idx);
+                    sheet.rows[data_r][col_idx] = CellValue::parse_raw(val);
+                    max_col_touched = max_col_touched.max(col_idx + 1);
+                    applied_any = true;
+                    continue;
+                }
+                return Err(anyhow!(
+                    "Unrecognized coordinate `{coord}` in column snippet (expected e.g. `{}2: value`)",
+                    excel_col_letter(col_idx)
+                ));
+            }
+            if !applied_any {
+                return Err(anyhow!("Column snippet is empty"));
+            }
+        }
+        TableSnippetTarget::Range {
+            excel_r1,
+            c1,
+            excel_r2: _,
+            c2,
+            ..
+        } => {
+            let raw_lines: Vec<&str> = edited_text
+                .trim_end_matches(['\r', '\n'])
+                .lines()
+                .collect();
+            if raw_lines.is_empty() {
+                return Err(anyhow!("Range snippet is empty"));
+            }
+            let use_tabs = raw_lines.iter().any(|l| l.contains('\t')) || c1 == c2;
+            for (r_off, line) in raw_lines.iter().enumerate() {
+                let excel_r = excel_r1 + r_off;
+                let fields: Vec<String> = if use_tabs {
+                    line.split('\t').map(|s| s.to_string()).collect()
+                } else {
+                    let mut rdr = csv::ReaderBuilder::new()
+                        .has_headers(false)
+                        .flexible(true)
+                        .from_reader(line.as_bytes());
+                    match rdr.records().next() {
+                        Some(Ok(rec)) => rec.iter().map(|s| s.to_string()).collect(),
+                        _ => line.split(',').map(|s| s.to_string()).collect(),
+                    }
+                };
+                for (c_off, val) in fields.iter().enumerate() {
+                    let col_idx = c1 + c_off;
+                    if sheet.has_header && excel_r == 1 {
+                        set_header(
+                            &mut headers,
+                            &mut headers_changed,
+                            &mut max_col_touched,
+                            col_idx,
+                            val,
+                        );
+                    } else {
+                        let data_r = if sheet.has_header {
+                            excel_r.saturating_sub(2)
+                        } else {
+                            excel_r.saturating_sub(1)
+                        };
+                        ensure_sheet_cell_bounds(sheet, data_r, col_idx);
+                        sheet.rows[data_r][col_idx] = CellValue::parse_raw(val);
+                        max_col_touched = max_col_touched.max(col_idx + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    let explicit = headers_changed.then_some(headers);
+    sheet.recompute_profiles(explicit, max_col_touched);
+    let after = workbook_diff_representation(&updated);
+    let diff = unified_diff(&before, &after, &wb.rel_path);
+    Ok((updated, diff))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NumFmt {
     Plain,
@@ -2016,5 +2659,83 @@ mod tests {
         assert!(ctx.contains("Addressed Slice"));
         assert!(ctx.contains("jinrai-table"));
         assert!(ctx.contains("net_profit"));
+    }
+
+    #[test]
+    fn extracts_and_commits_excel_and_csv_cell_row_column_and_range_snippets() {
+        let dir = tempdir().unwrap();
+        let csv_src = "Month,Revenue,COGS,Gross Profit\n2026-01,42000,14700,=B2-C2\n2026-02,46500,16275,=B3-C3\n";
+        let mut wb = load_delimited_str("budget.xlsx", csv_src, TableFileKind::Xlsx, None).unwrap();
+        wb.sheets[0].name = "Projections".to_string();
+        wb.delimited = None;
+
+        // 1. Single cell formula pluck & commit (`Projections/D2` and `D2` -> label includes worksheet!)
+        let t_cell = parse_table_snippet_target(&wb, 0, "Projections/D2").unwrap();
+        let (lbl_cell, raw_cell) = extract_table_snippet(&wb, &t_cell).unwrap();
+        assert_eq!(lbl_cell, "Projections/D2");
+        assert_eq!(raw_cell, "=B2-C2");
+        let (wb, diff) = apply_table_snippet(&wb, &t_cell, "=B2-C2-500").unwrap();
+        assert!(diff.added > 0);
+        assert!(matches!(
+            wb.sheets[0].rows[0][3],
+            CellValue::Formula { ref expr, .. } if expr == "=B2-C2-500"
+        ));
+
+        // Also verify nested `Sheet/row 2/revenue` & `Sheet.row_2.revenue` cell addressing!
+        assert_eq!(
+            parse_table_snippet_target(&wb, 0, "Projections/row 2/revenue"),
+            Some(TableSnippetTarget::Cell {
+                sheet_idx: 0,
+                row_idx: Some(1),
+                col_idx: 1,
+            })
+        );
+        assert_eq!(
+            parse_table_snippet_target(&wb, 0, "Projections.row_2.revenue"),
+            Some(TableSnippetTarget::Cell {
+                sheet_idx: 0,
+                row_idx: Some(1),
+                col_idx: 1,
+            })
+        );
+
+        // 2. Row pluck & commit (`row 2` -> `key: value` format)
+        let t_row = parse_table_snippet_target(&wb, 0, "Projections!row 2").unwrap();
+        let (_, raw_row) = extract_table_snippet(&wb, &t_row).unwrap();
+        assert!(raw_row.contains("month: 2026-02"));
+        assert!(raw_row.contains("revenue: 46500"));
+        assert!(raw_row.contains("gross_profit: =B3-C3"));
+        let edited_row = raw_row.replace("46500", "49000");
+        let (wb, _) = apply_table_snippet(&wb, &t_row, &edited_row).unwrap();
+        assert_eq!(wb.sheets[0].rows[1][1].as_number(), Some(49000.0));
+
+        // 3. Column pluck & commit (`col revenue` -> `B1: Header` / `B2: val`)
+        let t_col = parse_table_snippet_target(&wb, 0, "col revenue").unwrap();
+        let (_, raw_col) = extract_table_snippet(&wb, &t_col).unwrap();
+        assert!(raw_col.contains("B1: Revenue"));
+        assert!(raw_col.contains("B2: 42000"));
+        assert!(raw_col.contains("B3: 49000"));
+        let edited_col = raw_col.replace("B2: 42000", "B2: 44000");
+        let (wb, _) = apply_table_snippet(&wb, &t_col, &edited_col).unwrap();
+        assert_eq!(wb.sheets[0].rows[0][1].as_number(), Some(44000.0));
+
+        // 4. Range pluck & commit (`A1:D3` TSV grid)
+        let t_range = parse_table_snippet_target(&wb, 0, "A1:D3").unwrap();
+        let (_, raw_range) = extract_table_snippet(&wb, &t_range).unwrap();
+        assert!(raw_range.contains("Month\tRevenue\tCOGS\tGross Profit"));
+        assert!(raw_range.contains("2026-01\t44000\t14700\t=B2-C2-500"));
+        let edited_range = raw_range.replace("14700", "15000");
+        let (wb, _) = apply_table_snippet(&wb, &t_range, &edited_range).unwrap();
+        assert_eq!(wb.sheets[0].rows[0][2].as_number(), Some(15000.0));
+
+        // 5. Persist back to real .xlsx on disk and verify round-trip!
+        write_workbook_file_with_backup(dir.path(), "budget.xlsx", &wb, true).unwrap();
+        let reloaded = load_workbook_file(&dir.path().join("budget.xlsx"), "budget.xlsx", None).unwrap();
+        assert_eq!(reloaded.sheets[0].rows[0][1].as_number(), Some(44000.0));
+        assert_eq!(reloaded.sheets[0].rows[0][2].as_number(), Some(15000.0));
+        assert!(matches!(
+            reloaded.sheets[0].rows[0][3],
+            CellValue::Formula { ref expr, .. } if expr == "=B2-C2-500"
+        ));
     }
 }

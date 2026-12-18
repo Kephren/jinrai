@@ -64,7 +64,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/edit",
-        description: "Load a Workspace document into Prompt editor (/edit <file>)",
+        description: "Edit a file or pluck a snippet (/edit <file | #heading | path | B2 | row 2 | col B | A1:D4>)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -94,7 +94,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/path",
-        description: "Jump to a key path, XML tag, or line in active structured file (/path pricing.tiers[1] | L42)",
+        description: "Jump inside active doc: key/path/tag, #heading, cell/row/col/sheet, or page (/path <target>)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -546,7 +546,7 @@ fn has_structural_cue(tok: &str) -> bool {
 
 fn expects_doc_structure_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
-    if trimmed == "/path" || trimmed == "/table sheet" {
+    if trimmed == "/path" || trimmed == "/edit" || trimmed == "/page" || trimmed == "/table sheet" {
         return true;
     }
     let last = trimmed

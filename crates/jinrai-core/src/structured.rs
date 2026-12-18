@@ -1857,6 +1857,260 @@ fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// An indexed Markdown ATX heading section (`#`, `##`, ..., `######`) with exact line & byte spans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkdownSection {
+    pub index: usize,
+    pub level: usize,
+    pub title: String,
+    pub slug: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+impl MarkdownSection {
+    pub fn line_span_label(&self) -> String {
+        if self.line_start == self.line_end {
+            format!("L{}", self.line_start)
+        } else {
+            format!("L{}–L{}", self.line_start, self.line_end)
+        }
+    }
+
+    pub fn picker_label(&self) -> String {
+        let hashes = "#".repeat(self.level.clamp(1, 6));
+        format!("{hashes} {}  ({})", self.title, self.line_span_label())
+    }
+
+    pub fn snippet<'a>(&self, raw: &'a str) -> &'a str {
+        let start = self.byte_start.min(raw.len());
+        let end = self.byte_end.min(raw.len()).max(start);
+        raw[start..end].trim_end_matches(['\r', '\n'])
+    }
+}
+
+/// Indexes ATX Markdown headings (`#`..`######`) while ignoring headings inside fenced code blocks.
+/// Each section spans until the next heading of equal or higher level (`level <= cur.level`),
+/// excluding trailing blank separator lines so splice-back never drops or duplicates spacing.
+pub fn index_markdown_sections(raw: &str) -> Vec<MarkdownSection> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<(usize, usize, &str)> = Vec::new(); // (byte_start, byte_end_excl_nl, text)
+    let mut offset = 0usize;
+    for chunk in raw.split_inclusive('\n') {
+        let start = offset;
+        offset += chunk.len();
+        let text = chunk.trim_end_matches(['\r', '\n']);
+        lines.push((start, offset, text));
+    }
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    struct RawHeading {
+        line_idx: usize,
+        level: usize,
+        title: String,
+        slug: String,
+    }
+
+    let mut headings: Vec<RawHeading> = Vec::new();
+    let mut seen_slugs: HashMap<String, usize> = HashMap::new();
+    let mut in_fence: Option<(char, usize)> = None;
+
+    for (idx, &(_, _, text)) in lines.iter().enumerate() {
+        let trimmed = text.trim_start();
+        if let Some((fch, flen)) = in_fence {
+            let run = trimmed.chars().take_while(|&c| c == fch).count();
+            if run >= flen && trimmed[run..].trim().is_empty() {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let fch = trimmed.chars().next().unwrap();
+            let flen = trimmed.chars().take_while(|&c| c == fch).count();
+            if flen >= 3 {
+                in_fence = Some((fch, flen));
+                continue;
+            }
+        }
+        if let Some((level, title)) = parse_atx_heading(trimmed) {
+            let base = markdown_heading_slug(&title);
+            let count = seen_slugs.entry(base.clone()).or_insert(0);
+            *count += 1;
+            let slug = if *count == 1 {
+                format!("#{base}")
+            } else {
+                format!("#{base}-{count}")
+            };
+            headings.push(RawHeading {
+                line_idx: idx,
+                level,
+                title,
+                slug,
+            });
+        }
+    }
+
+    let mut sections = Vec::with_capacity(headings.len());
+    for (i, h) in headings.iter().enumerate() {
+        let end_line_excl = headings[i + 1..]
+            .iter()
+            .find(|next| next.level <= h.level)
+            .map_or(lines.len(), |next| next.line_idx);
+        let mut last_line_idx = end_line_excl.saturating_sub(1);
+        while last_line_idx > h.line_idx && lines[last_line_idx].2.trim().is_empty() {
+            last_line_idx -= 1;
+        }
+        let byte_start = lines[h.line_idx].0;
+        let byte_end = lines[last_line_idx].1;
+        sections.push(MarkdownSection {
+            index: i,
+            level: h.level,
+            title: h.title.clone(),
+            slug: h.slug.clone(),
+            line_start: h.line_idx + 1,
+            line_end: last_line_idx + 1,
+            byte_start,
+            byte_end,
+        });
+    }
+    sections
+}
+
+fn parse_atx_heading(trimmed: &str) -> Option<(usize, String)> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    let mut title = rest.trim();
+    // Strip optional closing ` ###` sequence per CommonMark
+    if let Some(without_hashes) = title.strip_suffix('#') {
+        let stripped = without_hashes.trim_end_matches('#');
+        if stripped.is_empty() || stripped.ends_with(' ') || stripped.ends_with('\t') {
+            title = stripped.trim();
+        }
+    }
+    if title.is_empty() {
+        return None;
+    }
+    Some((hashes, title.to_string()))
+}
+
+fn markdown_heading_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "section".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Resolves a Markdown section by `#slug`, bare slug, title (exact or substring), or line number (`L42`, `line 42`).
+pub fn find_markdown_section<'a>(
+    sections: &'a [MarkdownSection],
+    query: &str,
+) -> Option<&'a MarkdownSection> {
+    let q = query.trim();
+    if q.is_empty() || sections.is_empty() {
+        return None;
+    }
+    let low = q.to_ascii_lowercase();
+    // Line number query (`L12`, `line 12`, `12`)
+    let line_num = low
+        .strip_prefix("line ")
+        .or_else(|| low.strip_prefix('l'))
+        .unwrap_or(&low)
+        .trim()
+        .parse::<usize>()
+        .ok();
+    if let Some(lnum) = line_num
+        && lnum >= 1
+    {
+        // Pick the deepest / most specific section containing `lnum`
+        if let Some(sec) = sections
+            .iter()
+            .filter(|s| lnum >= s.line_start && lnum <= s.line_end)
+            .max_by_key(|s| (s.line_start, s.level))
+        {
+            return Some(sec);
+        }
+    }
+
+    let q_no_hash = low.trim_start_matches('#').trim();
+    let q_slug = format!("#{}", markdown_heading_slug(q_no_hash));
+
+    // 1. Exact slug match
+    if let Some(s) = sections
+        .iter()
+        .find(|s| s.slug.eq_ignore_ascii_case(&low) || s.slug.eq_ignore_ascii_case(&q_slug))
+    {
+        return Some(s);
+    }
+    // 2. Exact title match
+    if let Some(s) = sections
+        .iter()
+        .find(|s| s.title.eq_ignore_ascii_case(q_no_hash))
+    {
+        return Some(s);
+    }
+    // 3. Prefix match on slug or title
+    if let Some(s) = sections.iter().find(|s| {
+        s.slug.trim_start_matches('#').starts_with(q_no_hash)
+            || s.title.to_ascii_lowercase().starts_with(q_no_hash)
+    }) {
+        return Some(s);
+    }
+    // 4. Substring match on slug or title
+    sections.iter().find(|s| {
+        s.slug.to_ascii_lowercase().contains(q_no_hash)
+            || s.title.to_ascii_lowercase().contains(q_no_hash)
+    })
+}
+
+/// Splices an edited Markdown section back into `raw`, preserving surrounding sections and blank separators.
+pub fn splice_markdown_section(
+    raw: &str,
+    rel_path: &str,
+    section: &MarkdownSection,
+    replacement: &str,
+) -> Result<(String, DiffSummary)> {
+    let start = section.byte_start.min(raw.len());
+    let end = section.byte_end.min(raw.len()).max(start);
+    let ends_nl = raw[start..end].ends_with('\n');
+    let cleaned = trim_trailing_blank_lines(replacement);
+
+    let mut next = String::with_capacity(raw.len() + cleaned.len());
+    next.push_str(&raw[..start]);
+    next.push_str(cleaned);
+    if ends_nl && !cleaned.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(&raw[end..]);
+
+    let diff = unified_diff(raw, &next, rel_path);
+    Ok((next, diff))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2060,5 +2314,71 @@ milestones:
         )
         .unwrap();
         assert_eq!(spliced_clean, spliced);
+    }
+
+    #[test]
+    fn indexes_finds_and_splices_markdown_sections_ignoring_code_fences() {
+        let md = "\
+# Design Concept
+
+Intro paragraph.
+
+## Visual Themes
+
+Palette notes here.
+
+```bash
+# not a heading inside code fence
+echo ok
+```
+
+### Dark Mode
+
+Deep navy surfaces.
+
+## Roadmap
+
+Launch Q3.
+";
+        let sections = index_markdown_sections(md);
+        assert_eq!(sections.len(), 4);
+        assert_eq!(sections[0].slug, "#design-concept");
+        assert_eq!(sections[1].slug, "#visual-themes");
+        assert_eq!(sections[1].line_start, 5);
+        assert_eq!(sections[1].line_end, 16);
+        assert_eq!(sections[2].slug, "#dark-mode");
+        assert_eq!(sections[2].line_start, 14);
+        assert_eq!(sections[2].line_end, 16);
+        assert_eq!(sections[3].slug, "#roadmap");
+        assert_eq!(sections[3].line_start, 18);
+        assert_eq!(sections[3].line_end, 20);
+
+        // Slug, bare slug, title, and line queries all resolve cleanly
+        assert_eq!(
+            find_markdown_section(&sections, "#dark-mode").unwrap().title,
+            "Dark Mode"
+        );
+        assert_eq!(
+            find_markdown_section(&sections, "visual-themes").unwrap().slug,
+            "#visual-themes"
+        );
+        assert_eq!(
+            find_markdown_section(&sections, "L15").unwrap().slug,
+            "#dark-mode"
+        );
+
+        // Splice Dark Mode while preserving surrounding sections and blank separators!
+        let dark = find_markdown_section(&sections, "#dark-mode").unwrap();
+        assert_eq!(dark.snippet(md), "### Dark Mode\n\nDeep navy surfaces.");
+        let (updated, diff) = splice_markdown_section(
+            md,
+            "design_concept.md",
+            dark,
+            "### Dark Mode\n\nObsidian surfaces with cyan accents.\n\n  \n",
+        )
+        .unwrap();
+        assert!(diff.added > 0 && diff.removed > 0);
+        assert!(updated.contains("Obsidian surfaces with cyan accents.\n\n## Roadmap\n"));
+        assert!(updated.contains("# not a heading inside code fence"));
     }
 }
