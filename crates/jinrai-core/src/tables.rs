@@ -89,7 +89,7 @@ impl QuoteWritePolicy {
     pub fn label(self) -> &'static str {
         match self {
             Self::Minimal => "Minimal",
-            Self::Always => "Always",
+            Self::Always => "All",
             Self::Never => "Never",
         }
     }

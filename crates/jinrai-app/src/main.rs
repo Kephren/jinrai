@@ -1079,6 +1079,7 @@ enum PickerKind {
     MonoFont,
     DocFont,
     TableDelimiter,
+    TableWriteQuotes,
 }
 
 impl PickerKind {
@@ -1114,6 +1115,7 @@ impl PickerKind {
             Self::MonoFont => "Filter monospace / prompt fonts…",
             Self::DocFont => "Filter document / prose fonts…",
             Self::TableDelimiter => "Filter or type any single delimiter…",
+            Self::TableWriteQuotes => "Filter quote-on-write policy…",
         }
     }
 
@@ -1130,6 +1132,7 @@ impl PickerKind {
             Self::MonoFont => "Prompt / Mono Font",
             Self::DocFont => "Document / Prose Font",
             Self::TableDelimiter => "Delimiter",
+            Self::TableWriteQuotes => "Quote on Write",
         }
     }
 
@@ -1142,6 +1145,7 @@ impl PickerKind {
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
             Self::TableDelimiter => 220.0,
+            Self::TableWriteQuotes => 170.0,
         }
     }
 }
@@ -1570,6 +1574,7 @@ impl JinraiApp {
             PickerKind::MonoFont,
             PickerKind::DocFont,
             PickerKind::TableDelimiter,
+            PickerKind::TableWriteQuotes,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -5893,6 +5898,15 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Comma (,)".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::TableWriteQuotes => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.quote_on_write.label())
+                    .unwrap_or("Minimal");
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -6177,6 +6191,25 @@ impl JinraiApp {
                 };
                 (items, idx)
             }
+            PickerKind::TableWriteQuotes => {
+                let cur = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.quote_on_write)
+                    .unwrap_or(QuoteWritePolicy::Minimal);
+                let items = vec![
+                    SharedString::from("All"),
+                    SharedString::from("Minimal"),
+                    SharedString::from("Never"),
+                ];
+                let idx = match cur {
+                    QuoteWritePolicy::Always => 0,
+                    QuoteWritePolicy::Minimal => 1,
+                    QuoteWritePolicy::Never => 2,
+                };
+                (items, idx)
+            }
         }
     }
 
@@ -6414,6 +6447,15 @@ impl JinraiApp {
                 if let Some(delim) = parse_delim_picker_label(chosen.as_ref()) {
                     self.update_active_table_delim_config(
                         |c| c.delimiter = delim,
+                        Some(window),
+                        cx,
+                    );
+                }
+            }
+            PickerKind::TableWriteQuotes => {
+                if let Some(pol) = QuoteWritePolicy::parse(chosen.as_ref()) {
+                    self.update_active_table_delim_config(
+                        |c| c.quote_on_write = pol,
                         Some(window),
                         cx,
                     );
@@ -16324,13 +16366,13 @@ impl JinraiApp {
             };
             let write_quote_tip = match cfg.quote_on_write {
                 QuoteWritePolicy::Minimal => {
-                    "Quote on write: Minimal — quotes fields only when needed (click to cycle)"
+                    "Quote on write: Minimal — quotes fields only when needed (All / Minimal / Never)"
                 }
                 QuoteWritePolicy::Always => {
-                    "Quote on write: Always — double-quotes every field on write (click to cycle)"
+                    "Quote on write: All — double-quotes every field on write (All / Minimal / Never)"
                 }
                 QuoteWritePolicy::Never => {
-                    "Quote on write: Never — writes fields unquoted (click to cycle)"
+                    "Quote on write: Never — writes fields unquoted (All / Minimal / Never)"
                 }
             };
 
@@ -16360,7 +16402,7 @@ impl JinraiApp {
                                 .build(window, cx)
                         })
                         .child(
-                            Icon::new(IconName::Heading)
+                            Icon::new(IconName::PanelTop)
                                 .xsmall()
                                 .text_color(if cfg.has_header { primary } else { muted_fg }),
                         ),
@@ -16398,24 +16440,39 @@ impl JinraiApp {
                         ),
                 );
 
-            let write_quote_btn = {
-                let b = Button::new("table-cycle-write-quote-btn")
-                    .xsmall()
-                    .icon(Icon::new(IconName::TextQuote))
-                    .tooltip(write_quote_tip)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.update_active_table_delim_config(
-                            |c| c.quote_on_write = c.quote_on_write.next(),
-                            Some(window),
+            let write_quote_dropdown = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("table-write-quote-icon-tip")
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(write_quote_tip)
+                                .build(window, cx)
+                        })
+                        .child(
+                            Icon::new(IconName::TextQuote)
+                                .xsmall()
+                                .text_color(if cfg.quote_on_write == QuoteWritePolicy::Never {
+                                    muted_fg
+                                } else {
+                                    primary
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(94.))
+                        .flex_shrink_0()
+                        .child(self.render_picker_trigger(
+                            PickerKind::TableWriteQuotes,
+                            "table-write-quote-select",
+                            "Minimal",
+                            false,
                             cx,
-                        );
-                    }));
-                match cfg.quote_on_write {
-                    QuoteWritePolicy::Always => b.primary(),
-                    QuoteWritePolicy::Minimal => b.outline(),
-                    QuoteWritePolicy::Never => b.ghost(),
-                }
-            };
+                        )),
+                );
 
             div()
                 .id("jinrai-table-delim-bar")
@@ -16449,7 +16506,7 @@ impl JinraiApp {
                         .gap_3()
                         .child(header_toggle)
                         .child(quotes_toggle)
-                        .child(write_quote_btn),
+                        .child(write_quote_dropdown),
                 )
         });
 
@@ -23418,7 +23475,18 @@ mod tests {
                     .unwrap()
                     .has_header
             );
-            window.click("table-cycle-write-quote-btn", cx);
+            window.click("table-write-quote-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_picker,
+                Some(PickerKind::TableWriteQuotes)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input
+                    .update(cx, |inp, cx| inp.set_value("All", window, cx));
+                app.recompute_picker_matches(cx);
+            });
+            window.press("enter", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity
