@@ -675,6 +675,32 @@ fn resolve_markdown_image_source(
     ImageSource::from(uri.clone())
 }
 
+/// Ensures legacy single-newline ComfyUI image+caption blocks (`[![...](...)](...)\n*...*`)
+/// have a full blank line before the caption so CommonMark renders the info below the image.
+fn normalize_image_caption_breaks(content: &str) -> String {
+    if !content.contains("![") {
+        return content.to_string();
+    }
+    let lines: Vec<&str> = content.split('\n').collect();
+    let mut out = String::with_capacity(content.len() + 16);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            let prev = lines[i - 1].trim();
+            let cur = line.trim();
+            let prev_is_img = (prev.starts_with("[![") || prev.starts_with("!["))
+                && prev.ends_with(')');
+            let cur_is_meta = cur.starts_with('*') && cur.ends_with('*') && cur.len() > 2;
+            if prev_is_img && cur_is_meta {
+                out.push_str("\n\n");
+            } else {
+                out.push('\n');
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn strip_markdown_images_to_links(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let bytes = md.as_bytes();
@@ -7243,7 +7269,7 @@ impl JinraiApp {
                         md.push_str("\n\n");
                     }
                 }
-                md.push_str(&t.content);
+                md.push_str(&normalize_image_caption_breaks(&t.content));
                 md.push_str("\n\n---\n\n");
             }
             idx += 1;

@@ -1180,26 +1180,75 @@ pub fn detect_natural_render_intent(prompt: &str) -> bool {
 }
 
 pub fn format_rendered_images_markdown(images: &[RenderedImage], prompt: &str) -> String {
+    if images.is_empty() {
+        return String::new();
+    }
     let mut out = String::new();
-    for (idx, img) in images.iter().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        let abs = img.path.to_string_lossy();
-        let file_uri = format!("file://{abs}");
-        out.push_str(&format!("[![{}]({})]({})\n", img.filename, file_uri, file_uri));
 
-        let mut meta = vec![img.workflow.clone()];
-        if img.width > 0 && img.height > 0 {
-            meta.push(format!("{}×{}", img.width, img.height));
+    // Render all image(s) cleanly on the image line, followed by a blank line (`\n\n`)
+    // so CommonMark ALWAYS places the metadata line below the image(s) on its own line.
+    let img_links: Vec<String> = images
+        .iter()
+        .map(|img| {
+            let abs = img.path.to_string_lossy();
+            let file_uri = format!("file://{abs}");
+            format!("[![{}]({})]({})", img.filename, file_uri, file_uri)
+        })
+        .collect();
+    out.push_str(&img_links.join(" "));
+    out.push_str("\n\n");
+
+    let first = &images[0];
+    let uniform_batch = images.len() > 1
+        && images.iter().all(|im| {
+            im.workflow == first.workflow
+                && im.width == first.width
+                && im.height == first.height
+                && im.aspect_ratio == first.aspect_ratio
+        });
+
+    if images.len() == 1 {
+        let mut meta = vec![first.workflow.clone()];
+        if first.width > 0 && first.height > 0 {
+            meta.push(format!("{}×{}", first.width, first.height));
         }
-        if let Some(ref ar) = img.aspect_ratio {
+        if let Some(ref ar) = first.aspect_ratio {
             meta.push(ar.clone());
         }
-        meta.push(format!("seed {}", img.seed));
-        meta.push(format!("{:.1}s", img.elapsed_secs));
+        meta.push(format!("seed {}", first.seed));
+        meta.push(format!("{:.1}s", first.elapsed_secs));
         out.push_str(&format!("*{}*\n", meta.join(" • ")));
+    } else if uniform_batch {
+        let mut meta = vec![first.workflow.clone()];
+        if first.width > 0 && first.height > 0 {
+            meta.push(format!("{}×{}", first.width, first.height));
+        }
+        if let Some(ref ar) = first.aspect_ratio {
+            meta.push(ar.clone());
+        }
+        let seeds: Vec<String> = images.iter().map(|im| im.seed.to_string()).collect();
+        meta.push(format!("seeds {}", seeds.join(", ")));
+        let total_secs: f32 = images.iter().map(|im| im.elapsed_secs).sum();
+        meta.push(format!("{total_secs:.1}s"));
+        out.push_str(&format!("*{}*\n", meta.join(" • ")));
+    } else {
+        for (idx, img) in images.iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            let mut meta = vec![img.workflow.clone()];
+            if img.width > 0 && img.height > 0 {
+                meta.push(format!("{}×{}", img.width, img.height));
+            }
+            if let Some(ref ar) = img.aspect_ratio {
+                meta.push(ar.clone());
+            }
+            meta.push(format!("seed {}", img.seed));
+            meta.push(format!("{:.1}s", img.elapsed_secs));
+            out.push_str(&format!("*{}*\n", meta.join(" • ")));
+        }
     }
+
     let trimmed = prompt.trim();
     if !trimmed.is_empty() {
         out.push_str("\n```prompt\n");
@@ -2039,6 +2088,48 @@ mod tests {
         assert_eq!(
             parse_image_prompt_update("Update the title in notes.md to new title.", &known),
             None
+        );
+    }
+
+    #[test]
+    fn format_rendered_images_places_metadata_below_images_in_own_paragraph() {
+        let single = vec![RenderedImage {
+            path: PathBuf::from("/tmp/moss_01.png"),
+            thumb_path: PathBuf::from("/tmp/moss_01_thumb.png"),
+            filename: "moss_01.png".to_string(),
+            seed: 42,
+            width: 1024,
+            height: 1024,
+            megapixels: Some(1.0),
+            aspect_ratio: Some("1:1".to_string()),
+            workflow: "moss-turbo".to_string(),
+            elapsed_secs: 4.5,
+        }];
+        let md1 = format_rendered_images_markdown(&single, "misty pines");
+        assert!(
+            md1.contains("[![moss_01.png](file:///tmp/moss_01.png)](file:///tmp/moss_01.png)\n\n*moss-turbo • 1024×1024 • 1:1 • seed 42 • 4.5s*"),
+            "Single image metadata must be separated by blank line: {md1:?}"
+        );
+
+        let batch = vec![
+            single[0].clone(),
+            RenderedImage {
+                path: PathBuf::from("/tmp/moss_02.png"),
+                thumb_path: PathBuf::from("/tmp/moss_02_thumb.png"),
+                filename: "moss_02.png".to_string(),
+                seed: 43,
+                width: 1024,
+                height: 1024,
+                megapixels: Some(1.0),
+                aspect_ratio: Some("1:1".to_string()),
+                workflow: "moss-turbo".to_string(),
+                elapsed_secs: 4.0,
+            },
+        ];
+        let md2 = format_rendered_images_markdown(&batch, "misty pines");
+        assert!(
+            md2.contains("[![moss_01.png](file:///tmp/moss_01.png)](file:///tmp/moss_01.png) [![moss_02.png](file:///tmp/moss_02.png)](file:///tmp/moss_02.png)\n\n*moss-turbo • 1024×1024 • 1:1 • seeds 42, 43 • 8.5s*"),
+            "Batch images must sit together with metadata below on its own line: {md2:?}"
         );
     }
 }
