@@ -118,49 +118,101 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | Key | Action |
 | --- | --- |
 | `Esc` | Return to Normal mode (or cancel pending count/operator) |
-| `i` / `a` | Insert before / append after cursor |
-| `I` / `A` | Insert at first non-blank / append at end of line |
-| `o` / `O` | Open new line below / above and enter Insert |
-| `s` / `S` | Substitute char(s) / change whole line(s) |
-| `v` / `V` | Visual (character) / Visual Line selection |
+| `i` | Insert before cursor |
+| `a` | Append after cursor |
+| `I` | Insert at first non-blank of line |
+| `A` | Append at end of line |
+| `o` | Open new line below and enter Insert |
+| `O` | Open new line above and enter Insert |
+| `s` | Substitute character(s) and enter Insert |
+| `S` | Change whole line(s) and enter Insert |
+| `v` | Character-wise Visual selection |
+| `V` | Line-wise Visual selection |
 | `:` | Open Vim Ex command bar inside Prompt |
-| `?` or `:help` | Open this Prompt Vim Reference |
+| `?` | Open this Prompt Vim Reference |
 
 ## Motions & Jumping *(all support `[N]` count)*
 | Key | Action |
 | --- | --- |
-| `h` / `j` / `k` / `l` | Left / down / up / right |
-| `w` / `b` / `e` | Next word / prev word / end of word |
-| `W` / `B` / `E` | Next / prev / end of WORD (skips punctuation & URLs) |
-| `0` / `^` / `$` | Line start / first non-blank / line end |
-| `gg` / `G` | Top / bottom of prompt (`5gg` or `5G` → jump to line 5) |
-| `{` / `}` | Jump backward / forward by paragraph |
+| `h` | Move left |
+| `j` | Move down |
+| `k` | Move up |
+| `l` | Move right |
+| `w` | Next word start |
+| `b` | Previous word start |
+| `e` | End of word |
+| `W` | Next WORD (whitespace-delimited) |
+| `B` | Previous WORD |
+| `E` | End of WORD |
+| `0` | Start of line |
+| `^` | First non-blank of line |
+| `$` | End of line |
+| `gg` | Top of prompt (`5gg` → jump to line 5) |
+| `G` | Bottom of prompt (`5G` → jump to line 5) |
+| `{` | Previous paragraph |
+| `}` | Next paragraph |
 | `%` | Jump to matching bracket `( ) [ ] { }` |
-| `f` / `t` / `F` / `T` + ch | Find / till char forward or backward on line |
-| `;` / `,` | Repeat last `f`/`t`/`F`/`T` forward / in reverse |
+| `f{c}` | Find char forward on line |
+| `t{c}` | Till char forward on line |
+| `F{c}` | Find char backward on line |
+| `T{c}` | Till char backward on line |
+| `;` | Repeat last `f`/`t`/`F`/`T` forward |
+| `,` | Repeat last `f`/`t`/`F`/`T` in reverse |
 
 ## Operators, Text Objects & Edits *(clipboard-synced)*
 | Key | Action |
 | --- | --- |
-| `dd` / `yy` / `cc` | Delete / yank / change line (`2dd` = 2 lines, `3yy` = 3) |
-| `D` / `C` / `Y` | Delete / change to line end; yank full line(s) |
-| `d` / `c` / `y` + motion | Operate over motion (`dw`, `dW`, `cw`, `cW`, `dG`, `d}`) |
-| `iw` / `aw` / `iW` / `aW` | Inner / around word or WORD (`ciw`, `daw`, `diW`) |
-| `i"` / `a"` `i'` `i(` `i[` `i{` | Inner / around quotes or brackets (`ci"`, `da(`) |
-| `x` / `X` / `r<ch>` / `~` | Delete char / replace char / toggle case |
-| `>>` / `<<` / `J` | Indent / dedent lines by 2 spaces / join lines |
-| `p` / `P` | Paste register/clipboard after / before cursor |
-| `u` / `U` | Undo / Redo (keeps `Ctrl+R` free for Reverse History!) |
+| `dd` | Delete line (`2dd` = 2 lines) |
+| `yy` | Yank line (`3yy` = 3 lines) |
+| `cc` | Change line & enter Insert |
+| `D` | Delete to end of line |
+| `C` | Change to end of line |
+| `Y` | Yank full line(s) |
+| `d{motion}` | Delete over motion (`dw`, `dW`, `dG`, `d}`) |
+| `c{motion}` | Change over motion (`cw`, `cW`) |
+| `y{motion}` | Yank over motion (`yw`, `y$`) |
+| `iw` | Inner word text object (`ciw`) |
+| `aw` | Around word text object (`daw`) |
+| `iW` | Inner WORD text object (`diW`) |
+| `aW` | Around WORD text object |
+| `i"` | Inner double quotes (`ci"`) |
+| `a"` | Around double quotes (`da"`) |
+| `i'` | Inner single quotes |
+| `i(` | Inner parentheses (`da(` for around) |
+| `i[` | Inner square brackets |
+| `i{` | Inner curly braces |
+| `x` | Delete character under cursor |
+| `X` | Delete character before cursor |
+| `r{c}` | Replace single character |
+| `~` | Toggle case of character |
+| `>>` | Indent line(s) by 2 spaces |
+| `<<` | Dedent line(s) by 2 spaces |
+| `J` | Join current line with next line |
+| `p` | Paste register/clipboard after cursor |
+| `P` | Paste register/clipboard before cursor |
+| `u` | Undo |
+| `U` | Redo (keeps `Ctrl+R` free for Reverse History) |
 
 ## Ex Commands (`:`)
 | Command | Action |
 | --- | --- |
-| `:w` / `:wq` / `:x` / `:send` | Send prompt (or save / commit Workspace file in Phase 4) |
-| `:q` / `:q!` / `:clear` | Clear prompt (or discard edit) |
-| `:s/a/b/[gi]` / `:%s/a/b/[gi]` | Regex substitute on current line / entire prompt |
+| `:w` | Save Workspace file without exiting |
+| `:wq` | Send prompt (or Commit Workspace file & return to chat) |
+| `:x` | Send prompt (or Commit Workspace file & return to chat) |
+| `:send` | Send prompt |
+| `:q` | Clear prompt (or exit file editor) |
+| `:q!` | Clear prompt (or discard unsaved doc edits) |
+| `:clear` | Clear prompt |
+| `:s/a/b/g` | Regex substitute on current line |
+| `:%s/a/b/g` | Regex substitute on entire prompt |
 | `:<N>` | Jump to line `N` |
-| `:set spell` / `nospell` / `novim` | Toggle spellcheck or disable Vim mode |
-| `:copy` / `:compact` / `:ws` | Delegate slash commands directly from `:` bar |
+| `:set spell` | Enable live Hunspell spellcheck |
+| `:set nospell` | Disable live Hunspell spellcheck |
+| `:set novim` | Disable Prompt Vim mode |
+| `:help` | Open this Prompt Vim Reference |
+| `:copy` | Delegate to `/copy` slash command |
+| `:compact` | Delegate to `/compact` slash command |
+| `:ws` | Delegate to `/ws` slash command |
 "#;
 
 impl VimEngine {

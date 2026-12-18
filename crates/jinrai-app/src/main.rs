@@ -284,45 +284,69 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 ## Keyboard Shortcuts
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send prompt (or Update & re-run while editing) |
+| `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
 | `Ctrl+Shift+Enter` | Direct Web Search + Ollama stream (when Online is ON) |
+| `Alt+Enter` | Send exact prompt directly to ComfyUI (skips Ollama LLM) |
+| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI (`/render`) |
 | `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
 | `Ctrl+L` | Clear prompt (press again to undo / restore; `:q!` in file editor) |
 | `Ctrl+R` | Reverse prompt history search (active session) |
-| `Ctrl+Up` / `Ctrl+Down` | Step backward / forward in prompt history |
-| `Ctrl+Space` / `Tab` | Predictive completions / Accept ghost or slash suggestion |
+| `Ctrl+Up` | Recall previous prompt in session history |
+| `Ctrl+Down` | Recall next prompt in session history |
+| `Ctrl+Space` | Open floating predictive completions menu |
+| `Tab` | Accept Fish ghost, slash, or predictive suggestion |
+| `Right` | Accept Fish ghost suggestion at end of line |
+| `Ctrl+Shift+V` | Paste into Prompt or active input |
+| `/` | Open live slash-command autocomplete in Prompt |
 | `Alt+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy latest `` ```prompt `` card (or latest reply) |
 | `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
-| `Ctrl+Shift+A` / `/compact` | Compact older turns into a summary |
-| `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
-| `Alt+A` / `Alt+M` | Focus API URL / Focus Model dropdown |
+| `Ctrl+Shift+A` | Compact older turns into a summary (`/compact`) |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
 | `Esc` | Close active modal, Find bar, Global Search, Rename, or Entry Edit |
 | `Ctrl+Shift+S` | Toggle Sessions sidebar |
-| `Ctrl+PageUp` / `Ctrl+PageDown` | Switch to previous / next Session |
-| `Ctrl+Shift+N` / `Ctrl+Shift+D` | New / Duplicate session |
-| `F2` / `Alt+Up` / `Alt+Down` | Rename / Reorder session |
+| `Alt+S` | Open Session picker dropdown |
+| `Ctrl+PageUp` | Switch to previous Session |
+| `Ctrl+PageDown` | Switch to next Session |
+| `Ctrl+Shift+N` | New session |
+| `Ctrl+Shift+D` | Duplicate active session |
+| `Ctrl+Shift+Backspace` | Delete active session |
+| `F2` | Rename active session inline |
+| `Alt+Up` | Move active session up in sidebar |
+| `Alt+Down` | Move active session down in sidebar |
 | `Ctrl+M` | Toggle Markdown (OFF = raw text) |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
-| `Alt+D` | Toggle Document column |
-| `Alt+W` / `Alt+F` | Workspace Manager modal & file switcher |
-| `Alt+[` / `Alt+]` | Cycle previous / next Workspace document |
-| `Alt+Shift+E` | Edit active Workspace file in Prompt (live preview, `Ctrl+Enter` commits, `Ctrl+L` discards) |
-| `Alt+Y` / `Alt+N` | Approve / Reject inline Workspace diff |
-| `Ctrl+Shift+T` / `G` / `W` | Toggle Thinking / Diffusion / Online |
+| `Ctrl+Shift+T` | Toggle Thinking mode |
+| `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
+| `Ctrl+Shift+W` | Toggle Online web & Wikimedia photos |
+| `Alt+A` | Focus API URL input |
+| `Alt+M` | Focus Model dropdown |
+| `Alt+P` | Preload active model into VRAM |
+| `F5` | Refresh models & GPU VRAM |
+| `Alt+C` | Cycle Context size (`Ctx`) |
+| `Alt+Shift+C` | Reset Context size to Auto |
+| `Alt+T` | Cycle Temperature (`Temp`) |
+| `Alt+Shift+T` | Reset Temperature to Auto |
+| `Alt+R` | Cycle Repeat penalty (`Rep`) |
+| `Alt+Shift+R` | Reset Repeat penalty to Auto |
+| `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
 | `Alt+G` | Open ComfyUI Settings modal (URL, Workflow, Batch, Thumb px, Max MP) |
-| `Alt+Enter` | Send exact prompt directly to ComfyUI (skips Ollama LLM) |
-| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI |
-| `Alt+C` / `Alt+Shift+C` | Cycle / Reset Context size (`Ctx`) |
-| `Alt+T` / `Alt+Shift+T` | Cycle / Reset Temperature (`Temp`) |
-| `Alt+R` / `Alt+Shift+R` | Cycle / Reset Repeat penalty (`Rep`) |
-| `Alt+P` / `F5` | Preload model / Refresh models & GPU VRAM |
+| `Alt+D` | Toggle Document column |
+| `Alt+W` | Open Workspace Manager modal |
+| `Alt+F` | Open Workspace file switcher |
+| `Alt+[` | Cycle to previous Workspace document |
+| `Alt+]` | Cycle to next Workspace document |
+| `Alt+Shift+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
+| `Alt+Y` | Approve inline Workspace diff |
+| `Alt+N` | Reject inline Workspace diff |
 | `Ctrl+,` | Toggle Dark / Light theme |
-| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset font size |
+| `Ctrl+=` | Zoom font in |
+| `Ctrl+-` | Zoom font out |
+| `Ctrl+0` | Reset font size |
 | `Ctrl+/` | Open / close Keyboard Shortcuts modal |
+| `Ctrl+Q` | Quit Jinr.ai |
 "#;
 
 fn hex_to_hsla(hex: &str) -> Option<Hsla> {
@@ -10670,10 +10694,10 @@ impl JinraiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .child(
                             div()
-                                .min_w(px(148.))
+                                .min_w(px(126.))
                                 .px_1p5()
                                 .py(px(1.))
                                 .rounded_sm()
@@ -10698,8 +10722,8 @@ impl JinraiApp {
             }
             div()
                 .w_full()
-                .p_2p5()
-                .gap_1p5()
+                .p_2()
+                .gap_1()
                 .flex()
                 .flex_col()
                 .rounded_md()
@@ -10716,165 +10740,238 @@ impl JinraiApp {
                 .child(body)
         };
 
-        let (title, subtitle, icon, left_col, right_col, switch_label, switch_target) = match kind {
+        let (title, subtitle, icon, col1, col2, col3, switch_label, switch_target) = match kind {
             HelpModalKind::Shortcuts => {
-                let left = div()
+                let c1 = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap_2()
                     .child(render_card(
-                        "Core Chat & Universal",
+                        "Prompt, Send & History",
                         &[
-                            ("Ctrl + Enter", "Send prompt (or Commit doc / Update entry)"),
-                            ("Ctrl + Shift + Enter", "Direct web search + AI summary (Online)"),
-                            ("Alt + Enter", "Direct ComfyUI render — skips LLM (Diffusion)"),
-                            ("Alt + Shift + Enter", "Render latest ```prompt card (/render)"),
-                            ("/  (in Prompt)", "Open live slash-command autocomplete"),
-                            ("Ctrl + M", "Toggle Markdown / Raw text view"),
-                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
-                            ("Ctrl + Shift + F", "Global FTS5 search across all sessions"),
+                            ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
+                            ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
+                            ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
+                            ("Alt + Shift + Enter", "Render latest ```prompt card"),
                             ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
-                            ("Esc", "Close popup / cancel edit / Vim Normal"),
-                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
-                            ("Ctrl + ,", "Toggle Dark / Light theme"),
-                            ("Ctrl + = / - / 0", "Zoom font in / out / reset"),
-                            ("F2 / F5", "Rename session / Refresh models & VRAM"),
-                            ("Ctrl + PgUp / PgDn", "Previous / next session"),
+                            ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
+                            ("Ctrl + R", "Reverse prompt history search"),
+                            ("Ctrl + ↑", "Recall previous prompt in history"),
+                            ("Ctrl + ↓", "Recall next prompt in history"),
+                            ("Ctrl + Space", "Open floating predictive menu"),
+                            ("Tab", "Accept ghost, slash, or predictive item"),
+                            ("→", "Accept Fish ghost at end of line"),
+                            ("Ctrl + Shift + V", "Paste into Prompt or input"),
                         ],
                     ))
                     .child(render_card(
-                        "Sessions & Mode Toggles  (Ctrl + Shift)",
+                        "Results, Search & View",
                         &[
-                            ("Ctrl + Shift + S", "Toggle Sessions sidebar"),
-                            ("Ctrl + Shift + N / D", "New / Duplicate session"),
-                            ("Ctrl + Shift + BkSp", "Delete active session"),
-                            ("Ctrl + Shift + A", "Compact / archive older context (/compact)"),
-                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
-                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI (LAN)"),
-                            ("Ctrl + Shift + W", "Toggle Online web & Wikimedia photos"),
-                            ("Ctrl + Shift + I / H", "Toggle Images / Brief view"),
+                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
+                            ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
+                            ("Ctrl + M", "Toggle Markdown / Raw view"),
+                            ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
+                            ("Ctrl + Shift + I", "Toggle inline Images"),
                             ("Ctrl + Shift + C", "Copy latest ```prompt card or reply"),
-                            ("Ctrl + Shift + ↑", "Pull latest ```prompt card or reply into Prompt"),
+                            ("Ctrl + Shift + ↑", "Pull latest card or reply into Prompt"),
+                            ("Alt + E", "Edit last user entry in place"),
+                            ("Ctrl + Shift + A", "Compact older context (/compact)"),
                         ],
                     ));
 
-                let right = div()
+                let c2 = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap_2()
                     .child(render_card(
-                        "Model Bar, Server & Pickers  (Alt)",
+                        "Sessions",
                         &[
-                            ("Alt + M / Alt + P", "Focus Model dropdown / Preload VRAM"),
-                            ("Alt + C / Alt+Shift+C", "Cycle Context size / Reset Auto (✦)"),
-                            ("Alt + T / Alt+Shift+T", "Cycle Temperature / Reset Auto (✦)"),
-                            ("Alt + R / Alt+Shift+R", "Cycle Repeat penalty / Reset Auto (✦)"),
-                            ("Alt + A / Alt + S", "Focus API URL / Open Session dropdown"),
-                            ("Alt + K / Alt + G", "Open Skills modal / ComfyUI modal"),
-                            ("Alt + W / Alt + D", "Open Workspace modal / Toggle Doc pane"),
-                            ("Alt + F / Alt + [ / ]", "Workspace file switcher / Prev & Next doc"),
-                            ("Alt + Shift + E", "Pull active Workspace file into Prompt"),
-                            ("Alt + Y / Alt + N", "Approve / Reject inline Workspace diff"),
-                            ("Alt + E", "Edit last entry in place (Esc cancels)"),
-                            ("Alt + Up / Down", "Reorder active session in sidebar"),
+                            ("Ctrl + Shift + S", "Toggle Sessions sidebar"),
+                            ("Alt + S", "Open Session picker dropdown"),
+                            ("Ctrl + Shift + N", "New session"),
+                            ("Ctrl + Shift + D", "Duplicate active session"),
+                            ("Ctrl + Shift + BkSp", "Delete active session"),
+                            ("F2", "Rename active session inline"),
+                            ("Ctrl + PgUp", "Switch to previous session"),
+                            ("Ctrl + PgDn", "Switch to next session"),
+                            ("Alt + ↑", "Move session up in sidebar"),
+                            ("Alt + ↓", "Move session down in sidebar"),
                         ],
                     ))
                     .child(render_card(
-                        "Prompt Editor, History & Vim",
+                        "Modes & App",
                         &[
-                            ("Ctrl + R", "Reverse prompt history search (active session)"),
-                            ("Ctrl + L", "Clear Prompt (twice restores; :q! in file edit)"),
-                            ("Ctrl + Up / Down", "Recall previous / next prompt in session"),
-                            ("Tab / Ctrl + Space", "Accept Fish ghost / Floating predictive menu"),
-                            ("Right-click (Prompt)", "Hunspell suggestions & Learn Spelling"),
-                            ("Right Rail Icons", "Toggle Vim (/vim), Spell (/spell), History"),
-                            ("Vim ?  or  :help", "Open Prompt Vim Reference cheatsheet"),
+                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
+                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
+                            ("Ctrl + Shift + W", "Toggle Online web & photos"),
+                            ("Ctrl + ,", "Toggle Dark / Light theme"),
+                            ("Ctrl + =", "Zoom font in"),
+                            ("Ctrl + -", "Zoom font out"),
+                            ("Ctrl + 0", "Reset font zoom"),
+                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
+                            ("Esc", "Close popup / cancel edit / Vim Normal"),
+                            ("/", "Open live slash-command menu"),
+                            ("Ctrl + Q", "Quit Jinr.ai"),
+                        ],
+                    ));
+
+                let c3 = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(render_card(
+                        "Model Bar, Server & Modals (Alt)",
+                        &[
+                            ("Alt + A", "Focus API URL input"),
+                            ("Alt + M", "Focus Model dropdown"),
+                            ("Alt + P", "Preload active model into VRAM"),
+                            ("F5", "Refresh models & GPU VRAM"),
+                            ("Alt + C", "Cycle Context size (Ctx)"),
+                            ("Alt + Shift + C", "Reset Context size to Auto"),
+                            ("Alt + T", "Cycle Temperature (Temp)"),
+                            ("Alt + Shift + T", "Reset Temperature to Auto"),
+                            ("Alt + R", "Cycle Repeat penalty (Rep)"),
+                            ("Alt + Shift + R", "Reset Repeat penalty to Auto"),
+                            ("Alt + K", "Open Skills Manager modal"),
+                            ("Alt + G", "Open ComfyUI Settings modal"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Workspace & Document Column (Alt)",
+                        &[
+                            ("Alt + D", "Toggle Document column"),
+                            ("Alt + W", "Open Workspace Manager modal"),
+                            ("Alt + F", "Open Workspace file switcher"),
+                            ("Alt + [", "Previous Workspace document"),
+                            ("Alt + ]", "Next Workspace document"),
+                            ("Alt + Shift + E", "Edit active Workspace file in Prompt"),
+                            ("Alt + Y", "Approve inline Workspace diff"),
+                            ("Alt + N", "Reject inline Workspace diff"),
                         ],
                     ));
 
                 (
                     "Keyboard Shortcuts",
-                    "Conflict-free 3-plane layout — zero scrolling cheatsheet",
+                    "One shortcut per line — zero-scroll 3-column cheatsheet",
                     IconName::Zap,
-                    left,
-                    right,
+                    c1,
+                    c2,
+                    c3,
                     "Vim Help (?)",
                     HelpModalKind::Vim,
                 )
             }
             HelpModalKind::Vim => {
-                let left = div()
+                let c1 = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap_2()
                     .child(render_card(
-                        "Modes & Cursor",
+                        "Modes & Entry",
                         &[
                             ("Esc", "Normal mode (block cursor)"),
-                            ("i / a / I / A", "Insert before / after / line start / end (bar)"),
-                            ("o / O", "Open new line below / above & Insert"),
-                            ("v / V", "Character-wise / Line-wise Visual selection"),
-                            (":", "Ex command bar (:w, :wq, :q!, :%s/a/b/g)"),
-                            ("?  or  :help", "Open this Prompt Vim cheatsheet"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Motions, Counts & Text Objects",
-                        &[
-                            ("h / j / k / l", "Move left / down / up / right (supports 5j)"),
-                            ("w / b / e", "Word forward / backward / end"),
-                            ("W / B / E", "WORD (whitespace-delimited) motions"),
-                            ("0 / ^ / $", "Start of line / first non-blank / end"),
-                            ("gg / G / 5G", "Top / bottom / jump to line 5"),
-                            ("f{c} / t{c} / %", "Find char / till char / matching bracket"),
-                            ("iw / aw / iW", "Inner / around word or WORD text object"),
-                            ("i\" / a\" / i( / i{", "Inner / around quotes, parens, braces"),
+                            ("i", "Insert before cursor (bar cursor)"),
+                            ("a", "Append after cursor"),
+                            ("I", "Insert at first non-blank of line"),
+                            ("A", "Append at end of line"),
+                            ("o", "Open new line below & Insert"),
+                            ("O", "Open new line above & Insert"),
+                            ("s", "Substitute char & Insert"),
+                            ("S", "Change whole line & Insert"),
+                            ("v", "Character-wise Visual selection"),
+                            ("V", "Line-wise Visual selection"),
+                            (":", "Open Vim Ex command bar"),
+                            ("?", "Open this Prompt Vim cheatsheet"),
+                            ("Ctrl + Enter", "Send prompt / Commit doc (any mode)"),
                         ],
                     ));
 
-                let right = div()
+                let c2 = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
+                    .gap_2()
                     .child(render_card(
-                        "Editing, Yank / Paste & Undo",
+                        "Motions (support [N] count)",
                         &[
-                            ("x / r{c}", "Delete char under block / replace single char"),
-                            ("dd / 2dd / D", "Delete line / N lines / to end of line"),
-                            ("dw / cw / ciw", "Delete word / change word / change inner word"),
-                            ("yy / yw / y", "Yank line / word / visual to system clipboard"),
-                            ("p / P", "Paste clipboard after / before cursor"),
-                            ("u / U", "Undo / Redo (keeps Ctrl+R free for History)"),
-                            ("Ctrl + Enter", "Send prompt (or Commit doc) from ANY mode"),
+                            ("h", "Move left"),
+                            ("j", "Move down (supports 5j)"),
+                            ("k", "Move up"),
+                            ("l", "Move right"),
+                            ("w", "Next word start"),
+                            ("b", "Previous word start"),
+                            ("e", "End of word"),
+                            ("W", "Next WORD (whitespace-delimited)"),
+                            ("B", "Previous WORD"),
+                            ("E", "End of WORD"),
+                            ("0", "Start of line"),
+                            ("^", "First non-blank of line"),
+                            ("$", "End of line"),
+                            ("gg", "Top of prompt (5gg → line 5)"),
+                            ("G", "Bottom of prompt (5G → line 5)"),
+                            ("{", "Previous paragraph"),
+                            ("}", "Next paragraph"),
+                            ("%", "Jump to matching bracket"),
+                            ("f{c}", "Find char forward on line"),
+                            ("t{c}", "Till char forward on line"),
+                        ],
+                    ));
+
+                let c3 = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(render_card(
+                        "Edits, Clipboard & Text Objects",
+                        &[
+                            ("x", "Delete char under cursor"),
+                            ("r{c}", "Replace single char"),
+                            ("dd", "Delete line (2dd → 2 lines)"),
+                            ("D", "Delete to end of line"),
+                            ("cc", "Change line & Insert"),
+                            ("C", "Change to end of line"),
+                            ("yy", "Yank line to system clipboard"),
+                            ("p", "Paste clipboard after cursor"),
+                            ("P", "Paste clipboard before cursor"),
+                            ("u", "Undo"),
+                            ("U", "Redo (keeps Ctrl+R for History)"),
+                            ("iw", "Inner word text object (ciw)"),
+                            ("aw", "Around word text object (daw)"),
+                            ("i\"", "Inner quotes (also i', i(, i[, i{)"),
                         ],
                     ))
                     .child(render_card(
                         "Ex Commands (:)",
                         &[
-                            (":w", "Save Workspace file without exiting"),
-                            (":wq  or  :x", "Send prompt (or Commit doc & return to chat)"),
-                            (":q  or  :q!", "Clear prompt (or discard unsaved doc edits)"),
-                            (":s/a/b/g  :%s/a/b/g", "Substitute on line / entire prompt"),
-                            (":set spell / nospell", "Enable / disable live Hunspell spellcheck"),
+                            (":w", "Save Workspace file (stay in editor)"),
+                            (":wq", "Send prompt (or Commit doc)"),
+                            (":x", "Send prompt (or Commit doc)"),
+                            (":q!", "Clear prompt (or discard doc edits)"),
+                            (":%s/a/b/g", "Regex substitute entire prompt"),
+                            (":set spell", "Enable Hunspell spellcheck"),
                             (":set novim", "Exit Prompt Vim mode"),
-                            (":compact / :copy", "Delegates directly to Jinrai /slash commands"),
+                            (":help", "Open this Prompt Vim cheatsheet"),
                         ],
                     ));
 
                 (
                     "Prompt Vim Reference",
-                    "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
+                    "Block cursor = Normal • Bar cursor = Insert • One command per line",
                     IconName::Terminal,
-                    left,
-                    right,
+                    c1,
+                    c2,
+                    c3,
                     "All Shortcuts (Ctrl+/)",
                     HelpModalKind::Shortcuts,
                 )
@@ -10899,10 +10996,10 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-help-panel")
-                    .w(px(940.))
-                    .max_w(px(1020.))
+                    .w(px(1160.))
+                    .max_w(px(1220.))
                     .p_3()
-                    .gap_2p5()
+                    .gap_2()
                     .flex()
                     .flex_col()
                     .rounded_lg()
@@ -10965,9 +11062,10 @@ impl JinraiApp {
                             .flex()
                             .flex_row()
                             .items_start()
-                            .gap_2p5()
-                            .child(left_col)
-                            .child(right_col),
+                            .gap_2()
+                            .child(col1)
+                            .child(col2)
+                            .child(col3),
                     )
                     .child(
                         div()
