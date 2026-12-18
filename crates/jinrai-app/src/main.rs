@@ -3773,6 +3773,8 @@ impl JinraiApp {
                     self.persist_active_workspace();
                 }
                 self.refresh_predictive_sources();
+                self.ws_panel_open = false;
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                 self.status_text = SharedString::from(format!(
                     "Attached workspace: {} ({} files)",
                     canon_str,
@@ -5220,6 +5222,15 @@ impl JinraiApp {
         }
         let key = ev.keystroke.key.as_str();
         let key_char = ev.keystroke.key_char.as_deref();
+        // Never let Vim swallow Esc when Lexicon or another transient popover is open!
+        if key == "escape"
+            && (self.lexicon_open
+                || self.history_popup_open
+                || self.predictive_popup_open
+                || !self.slash_matches.is_empty())
+        {
+            return;
+        }
         if self.vim.mode == VimMode::Insert && key != "escape" {
             return;
         }
@@ -6017,6 +6028,17 @@ impl JinraiApp {
         self.lexicon_search_input.focus_handle(cx).is_focused(window)
     }
 
+    /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
+    /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
+    fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.lexicon_replace_span || self.lexicon_span.is_none() {
+            self.lexicon_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+    }
+
     fn open_lexicon_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Close competing transient prompt popups so keys belong cleanly to Lexicon
         self.history_popup_open = false;
@@ -6549,6 +6571,10 @@ impl JinraiApp {
             changed = true;
         } else if self.pending_delete_turn.take().is_some() {
             changed = true;
+        } else if self.lexicon_open {
+            self.lexicon_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
         } else if self.help_modal.is_some() {
             self.help_modal = None;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -6574,10 +6600,6 @@ impl JinraiApp {
             changed = true;
         } else if self.ws_panel_open {
             self.ws_panel_open = false;
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
-            changed = true;
-        } else if self.lexicon_open {
-            self.lexicon_open = false;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.history_popup_open {
@@ -11551,9 +11573,26 @@ impl JinraiApp {
             .border_1()
             .border_color(theme.primary)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.key == "escape"
+                    || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "[")
+                {
+                    this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.lexicon_search_focused(window, cx)
+                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                    {
+                        this.refocus_lexicon_popover(window, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -11640,8 +11679,9 @@ impl JinraiApp {
                 "Register lens: {} — press 'r' to cycle",
                 self.lexicon_register.description()
             ))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.cycle_lexicon_register(cx);
+                this.refocus_lexicon_popover(window, cx);
             }));
 
         let tab_btn = Button::new("lexicon-tab-btn")
@@ -11653,8 +11693,9 @@ impl JinraiApp {
                 "Full Def"
             })
             .tooltip("Toggle Sense-Glossed Thesaurus / Full Definitions & Etymology (Tab)")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                this.refocus_lexicon_popover(window, cx);
                 cx.notify();
             }));
 
@@ -11664,8 +11705,9 @@ impl JinraiApp {
             .disabled(self.lexicon_ai_busy || !has_store || !has_entry)
             .label("Ask AI")
             .tooltip("Ask local Ollama for tone, connotation & example usage (press 'n')")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.run_lexicon_ask_ai(cx);
+                this.refocus_lexicon_popover(window, cx);
             }));
 
         let ai_btn = Button::new("lexicon-ai-fit-btn")
@@ -11678,8 +11720,9 @@ impl JinraiApp {
                 "AI Fit"
             })
             .tooltip("Rank verified local synonyms for your active sentence with Ollama (press 'a')")
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.run_lexicon_ai_fit(cx);
+                this.refocus_lexicon_popover(window, cx);
             }));
 
         let mut body = div()
@@ -11884,6 +11927,7 @@ impl JinraiApp {
                                     MouseButton::Left,
                                     cx.listener(move |this, _, window, cx| {
                                         this.accept_lexicon_suggestion(idx, window, cx);
+                                        this.refocus_lexicon_popover(window, cx);
                                         cx.stop_propagation();
                                     }),
                                 )
@@ -12061,6 +12105,7 @@ impl JinraiApp {
                                                             window,
                                                             cx,
                                                         );
+                                                        this.refocus_lexicon_popover(window, cx);
                                                         cx.stop_propagation();
                                                     }),
                                                 )
@@ -12196,9 +12241,26 @@ impl JinraiApp {
             .border_1()
             .border_color(theme.primary)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.key == "escape"
+                    || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "[")
+                {
+                    this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.lexicon_search_focused(window, cx)
+                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                    {
+                        this.refocus_lexicon_popover(window, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -12289,6 +12351,7 @@ impl JinraiApp {
                                     .tooltip("Return to previous looked-up word (press 'b')")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.lexicon_go_back(window, cx);
+                                        this.refocus_lexicon_popover(window, cx);
                                     })),
                             )
                         })
@@ -12317,6 +12380,7 @@ impl JinraiApp {
                                         this.lexicon_replace_span = false;
                                         this.lookup_lexicon_word_scratch(val, true, window, cx);
                                     }
+                                    this.refocus_lexicon_popover(window, cx);
                                 })),
                         ),
                 )
@@ -12446,9 +12510,26 @@ impl JinraiApp {
             .border_1()
             .border_color(theme.primary)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.key == "escape"
+                    || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "[")
+                {
+                    this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.lexicon_search_focused(window, cx)
+                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                    {
+                        this.refocus_lexicon_popover(window, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -12815,6 +12896,11 @@ impl JinraiApp {
                                     && !ks.modifiers.platform
                                 {
                                     match ks.key.as_str() {
+                                        "escape" => {
+                                            this.close_overlays(window, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
                                         "/" => {
                                             this.lexicon_search_input.update(cx, |inp, cx| {
                                                 inp.focus(window, cx);
@@ -15759,6 +15845,11 @@ impl JinraiApp {
                     && !ks.modifiers.platform
                 {
                     match ks.key.as_str() {
+                        "escape" => {
+                            this.close_overlays(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
                         "/" => {
                             this.lexicon_search_input.update(cx, |inp, cx| {
                                 inp.focus(window, cx);
@@ -16708,12 +16799,31 @@ impl Render for JinraiApp {
             .flex_col()
             .key_context("Jinrai")
             .track_focus(&self.root_focus_handle)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if this.lexicon_open
+                    && (ks.key == "escape"
+                        || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
+                {
+                    this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
+                    let mut changed = false;
+                    if this.lexicon_open {
+                        this.lexicon_open = false;
+                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                        changed = true;
+                    }
                     if this.predictive_popup_open {
                         this.predictive_popup_open = false;
                         this.predictive_items.clear();
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -18260,10 +18370,15 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(app_entity.read(cx).workspace_dir.is_some());
+            // Selecting a workspace directory drops cleanly back to the main window
+            assert!(!app_entity.read(cx).ws_panel_open);
             // Attaching an empty workspace empties and auto-closes the Document column
             assert!(!app_entity.read(cx).doc_col_open);
             assert!(app_entity.read(cx).doc_content.is_empty());
 
+            // Reopen Workspace modal to create a new file
+            window.click("workspace-btn", cx);
+            assert!(window.find("jinrai-ws-panel").visible());
             app_entity.update(cx, |app, cx| {
                 app.ws_new_name_input
                     .update(cx, |inp, cx| inp.set_value("notes/plan", window, cx));
@@ -21786,6 +21901,46 @@ mod tests {
             window.press("ctrl-l", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).editing_ws_file.is_none());
+
+            // 8. Alt+L focus & Esc reliability: clicking buttons inside popover OR opening in Vim Insert/Normal
+            //    must always close cleanly on Esc without needing the mouse!
+            app_entity.update(cx, |app, cx| {
+                app.vim_enabled = true;
+                app.vim.mode = VimMode::Insert;
+                app.set_prompt_text_at("bright".to_string(), 3, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).lexicon_open);
+            // Click buttons inside the popover (register + tab), then press Esc -> must close!
+            window.click("lexicon-register-btn", cx);
+            window.render_frame(cx);
+            window.click("lexicon-tab-btn", cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(
+                !app_entity.read(cx).lexicon_open,
+                "Esc must close Lexicon popover even after clicking popover buttons in Vim Insert mode"
+            );
+            // Also verify Esc closes when opened on empty prompt (search input focused) after clicking Lookup
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_search_input
+                    .update(cx, |inp, cx| inp.set_value("bright", window, cx));
+            });
+            window.click("lexicon-lookup-btn", cx);
+            window.render_frame(cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(
+                !app_entity.read(cx).lexicon_open,
+                "Esc must close Lexicon popover after clicking Lookup button"
+            );
         })
         .unwrap();
 
