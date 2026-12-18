@@ -333,8 +333,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
 | `Ctrl+B` | Toggle Sessions sidebar |
 | `Alt+S` | Open Session picker dropdown |
-| `Ctrl+PageUp` | Switch to previous Session |
-| `Ctrl+PageDown` | Switch to next Session |
+| `Ctrl+Shift+[` | Switch to previous Session (also `Ctrl+PageUp`) |
+| `Ctrl+Shift+]` | Switch to next Session (also `Ctrl+PageDown`) |
 | `Ctrl+Shift+N` | New session |
 | `Ctrl+Shift+D` | Duplicate active session |
 | `Ctrl+Shift+Backspace` | Delete active session |
@@ -13902,8 +13902,8 @@ impl JinraiApp {
                             ("Ctrl + Shift + D", "Duplicate active session"),
                             ("Ctrl + Shift + BkSp", "Delete active session"),
                             ("F2", "Rename active session inline"),
-                            ("Ctrl + PgUp", "Switch to previous session"),
-                            ("Ctrl + PgDn", "Switch to next session"),
+                            ("Ctrl + Shift + [", "Switch to previous session (or Ctrl+PgUp)"),
+                            ("Ctrl + Shift + ]", "Switch to next session (or Ctrl+PgDn)"),
                             ("Alt + ↑", "Move session up in sidebar"),
                             ("Alt + ↓", "Move session down in sidebar"),
                         ],
@@ -16174,7 +16174,13 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", RenameSession, None),
         KeyBinding::new("alt-up", MoveSessionUp, None),
         KeyBinding::new("alt-down", MoveSessionDown, None),
+        KeyBinding::new("ctrl-shift-[", PrevSession, None),
+        KeyBinding::new("ctrl-shift-{", PrevSession, None),
+        KeyBinding::new("ctrl-{", PrevSession, None),
         KeyBinding::new("ctrl-pageup", PrevSession, None),
+        KeyBinding::new("ctrl-shift-]", NextSession, None),
+        KeyBinding::new("ctrl-shift-}", NextSession, None),
+        KeyBinding::new("ctrl-}", NextSession, None),
         KeyBinding::new("ctrl-pagedown", NextSession, None),
         KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("f5", RefreshModels, None),
@@ -17528,12 +17534,14 @@ mod tests {
             });
             assert!(!app_entity.read(cx).skills_modal_open);
 
-            // 3. Session cycling (Ctrl+PageDown / Ctrl+PageUp) + Zoom + Theme toggle
+            // 3. Session cycling (Ctrl+Shift+] / Ctrl+Shift+[) + Zoom + Theme toggle
             let initial_name = app_entity.read(cx).active_session_name();
-            app_entity.update(cx, |app, cx| {
-                app.cycle_session(1, window, cx);
-            });
+            window.press("ctrl-shift-]", cx);
+            window.render_frame(cx);
             assert_ne!(app_entity.read(cx).active_session_name(), initial_name);
+            window.press("ctrl-shift-[", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_session_name(), initial_name);
 
             app_entity.update(cx, |app, cx| {
                 app.adjust_font_size(Some(2.0), window, cx);

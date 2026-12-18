@@ -258,8 +258,8 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Shift+Z` | Toggle Focus / Zen Writing Mode (also `F11`) |
 | `Ctrl+I` | Open floating inline AI Command Drawer |
 | `Ctrl+S` | Save active Workspace file in place (`:w` in Vim) |
-| `Ctrl+PageUp` | Switch to previous session |
-| `Ctrl+PageDown` | Switch to next session |
+| `Ctrl+Shift+[` | Switch to previous session (also `Ctrl+PageUp`) |
+| `Ctrl+Shift+]` | Switch to next session (also `Ctrl+PageDown`) |
 | `Ctrl+=` | Zoom font in |
 | `Ctrl+-` | Zoom font out |
 | `Ctrl+0` | Reset font zoom |
