@@ -1735,6 +1735,7 @@ pub struct JinraiApp {
     discovered_skills: Vec<SkillEntry>,
     manual_skills: Vec<String>,
     help_modal: Option<HelpModalKind>,
+    help_search_input: Entity<InputState>,
 
     // Focus / Zen Writing Mode (Ctrl+Shift+Z / F11) & Floating Inline AI Command Drawer (Ctrl+I)
     zen_mode: bool,
@@ -1833,6 +1834,9 @@ impl JinraiApp {
         });
         let lexicon_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Look up any word… (Enter)")
+        });
+        let help_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter shortcuts, keys, or commands…")
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -2175,6 +2179,14 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.recompute_picker_matches(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &help_search_input,
+            |_this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
                 }
             },
         ));
@@ -2585,6 +2597,7 @@ impl JinraiApp {
             discovered_skills,
             manual_skills,
             help_modal: None,
+            help_search_input,
             zen_mode: false,
             zen_preview_open: false,
             zen_auto_opened_doc: false,
@@ -7549,12 +7562,16 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn show_vim_help_doc(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.help_modal = Some(HelpModalKind::Vim);
         self.ws_panel_open = false;
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
         self.font_modal_open = false;
+        self.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -9518,9 +9535,10 @@ impl JinraiApp {
         }
     }
 
-    fn show_shortcuts_doc(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn show_shortcuts_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.help_modal == Some(HelpModalKind::Shortcuts) {
             self.help_modal = None;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             cx.notify();
             return;
         }
@@ -9529,6 +9547,10 @@ impl JinraiApp {
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
         self.font_modal_open = false;
+        self.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
         cx.notify();
     }
 
@@ -18173,14 +18195,250 @@ impl JinraiApp {
             )
     }
 
-    /// Clean zero-scroll 2-column Cheatsheet Modal for Keyboard Shortcuts (Ctrl+/)
-    /// and Prompt Vim Reference (? / :help) — 1:1 with ollama-gui!
+    /// Filterable 3-column Cheatsheet Modal for Keyboard Shortcuts (Ctrl+/)
+    /// and Prompt Vim Reference (? / :help), with live cross-tab search.
     fn render_help_modal(&self, kind: HelpModalKind, cx: &mut Context<Self>) -> impl IntoElement {
+        type HelpCardSpec = (&'static str, &'static [(&'static str, &'static str)]);
+
+        const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
+            &[
+                (
+                    "Prompt, Send & History  (Ctrl)",
+                    &[
+                        ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
+                        ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
+                        ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
+                        ("Alt + Shift + Enter", "Render latest snippet in ComfyUI"),
+                        ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
+                        ("Esc", "Close popup / Vim Normal / stop stream"),
+                        ("Ctrl + [", "Alias for Esc (Vim Normal / close)"),
+                        ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
+                        ("Ctrl + W", "Delete previous word (Insert mode)"),
+                        ("Ctrl + U", "Delete to start of line (Insert mode)"),
+                        ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
+                        ("Ctrl + ↑", "Recall previous prompt in history"),
+                        ("Ctrl + ↓", "Recall next prompt in history"),
+                        ("Ctrl + Space", "Open predictive menu (words, docs, [node])"),
+                        ("Ctrl + J", "Next item in active popup / picker / search"),
+                        ("Ctrl + K", "Prev item in active popup / picker / search"),
+                        ("Tab", "Accept ghost, slash, or predictive item"),
+                        ("→", "Accept Fish ghost at end of line"),
+                        ("Ctrl + Shift + V", "Paste into Prompt or input"),
+                    ],
+                ),
+                (
+                    "Focus, Zoom & App  (Ctrl)",
+                    &[
+                        ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
+                        ("Ctrl + I", "Open floating AI Command Drawer"),
+                        ("Ctrl + S", "Save active file or snippet in place (:w)"),
+                        ("Ctrl + =", "Zoom font in"),
+                        ("Ctrl + -", "Zoom font out"),
+                        ("Ctrl + 0", "Reset font zoom"),
+                        ("Ctrl + Q", "Quit Jinr.ai"),
+                    ],
+                ),
+            ],
+            &[
+                (
+                    "Toggles & Latest Result  (Ctrl + Shift)",
+                    &[
+                        ("Ctrl + Shift + M", "Toggle Formatted / Grid / Structured vs Raw"),
+                        ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
+                        ("Ctrl + Shift + I", "Toggle inline Images"),
+                        ("Ctrl + Shift + T", "Toggle Thinking mode"),
+                        ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
+                        ("Ctrl + Shift + W", "Toggle Online web & photos"),
+                        ("Ctrl + Shift + L", "Toggle Dark / Light theme"),
+                        ("Ctrl + Shift + E", "Edit last user entry in place"),
+                        ("Ctrl + Shift + C", "Copy selection (or latest snippet / reply)"),
+                        ("Ctrl + Shift + Y", "Yank latest snippet or reply"),
+                        ("Ctrl + Shift + ↑", "Pull latest snippet or reply into Prompt"),
+                        ("Ctrl + Shift + ↓", "Jump Results to bottom & resume autoscroll"),
+                        ("Ctrl + Shift + K", "Compact older context (/compact)"),
+                    ],
+                ),
+                (
+                    "Sessions & Search",
+                    &[
+                        ("Ctrl + B", "Toggle Sessions sidebar"),
+                        ("Alt + S", "Open Session picker dropdown"),
+                        ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
+                        ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
+                        ("Ctrl + Shift + N", "New session"),
+                        ("Ctrl + Shift + D", "Duplicate active session"),
+                        ("Ctrl + Shift + BkSp", "Delete active session"),
+                        ("F2", "Rename active session inline"),
+                        ("Ctrl + Shift + [", "Switch to previous session (or Ctrl+PgUp)"),
+                        ("Ctrl + Shift + ]", "Switch to next session (or Ctrl+PgDn)"),
+                        ("Alt + ↑", "Move session up in sidebar"),
+                        ("Alt + ↓", "Move session down in sidebar"),
+                    ],
+                ),
+            ],
+            &[
+                (
+                    "Model Bar, Server & Modals  (Alt)",
+                    &[
+                        ("Alt + A", "Focus API URL input"),
+                        ("Alt + M", "Focus Model dropdown"),
+                        ("Alt + P", "Preload active model into VRAM"),
+                        ("F5", "Refresh models & GPU VRAM"),
+                        ("Alt + C", "Cycle Context size (Ctx)"),
+                        ("Alt + Shift + C", "Reset Context size to Auto"),
+                        ("Alt + T", "Cycle Temperature (Temp)"),
+                        ("Alt + Shift + T", "Reset Temperature to Auto"),
+                        ("Alt + R", "Cycle Repeat penalty (Rep)"),
+                        ("Alt + Shift + R", "Reset Repeat penalty to Auto"),
+                        ("Alt + K", "Open Skills Manager modal"),
+                        ("Alt + G", "Open ComfyUI Settings modal"),
+                        ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
+                    ],
+                ),
+                (
+                    "Workspace, Docs & Help",
+                    &[
+                        ("Alt + D", "Toggle Document column"),
+                        ("Alt + W", "Open Workspace Manager modal"),
+                        ("Ctrl + P", "Open Workspace file switcher"),
+                        ("Alt + E", "Edit active Workspace file (or Excel snippet) in Prompt"),
+                        ("Alt + Shift + E", "Pluck focused snippet (MD section, Table row/col/cell, or node)"),
+                        ("Alt + [", "Previous Workspace document"),
+                        ("Alt + ]", "Next Workspace document"),
+                        ("Alt + Y", "Approve inline Workspace diff"),
+                        ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
+                        ("Alt + N", "Reject inline Workspace diff"),
+                        ("/", "Open live slash-command menu (/path, /edit, /table, /page…)"),
+                        ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
+                    ],
+                ),
+            ],
+        ];
+
+        const VIM_COLS: [&[HelpCardSpec]; 3] = [
+            &[(
+                "Modes & Entry",
+                &[
+                    ("Esc", "Normal mode (block cursor)"),
+                    ("Ctrl + [", "Alias for Esc (Normal mode)"),
+                    ("Ctrl + W", "Delete previous word (Insert mode)"),
+                    ("Ctrl + U", "Delete to start of line (Insert mode)"),
+                    ("i", "Insert before cursor (bar cursor)"),
+                    ("a", "Append after cursor"),
+                    ("I", "Insert at first non-blank of line"),
+                    ("A", "Append at end of line"),
+                    ("o", "Open new line below & Insert"),
+                    ("O", "Open new line above & Insert"),
+                    ("s", "Substitute char & Insert"),
+                    ("S", "Change whole line & Insert"),
+                    ("v", "Character-wise Visual selection"),
+                    ("V", "Line-wise Visual selection"),
+                    (":", "Open Vim Ex command bar"),
+                    ("K", "Dictionary & Thesaurus for cursor word"),
+                    ("?", "Open this Prompt Vim cheatsheet"),
+                    ("Ctrl + Enter", "Send prompt / Commit doc (any mode)"),
+                ],
+            )],
+            &[(
+                "Motions (support [N] count)",
+                &[
+                    ("h", "Move left"),
+                    ("j", "Move down (supports 5j)"),
+                    ("k", "Move up"),
+                    ("l", "Move right"),
+                    ("w", "Next word start"),
+                    ("b", "Previous word start"),
+                    ("e", "End of word"),
+                    ("W", "Next WORD (whitespace-delimited)"),
+                    ("B", "Previous WORD"),
+                    ("E", "End of WORD"),
+                    ("0", "Start of line"),
+                    ("^", "First non-blank of line"),
+                    ("$", "End of line"),
+                    ("gg", "Top of prompt (5gg → line 5)"),
+                    ("G", "Bottom of prompt (5G → line 5)"),
+                    ("{", "Previous paragraph"),
+                    ("}", "Next paragraph"),
+                    ("%", "Jump to matching bracket"),
+                    ("f{c}", "Find char forward on line"),
+                    ("t{c}", "Till char forward on line"),
+                ],
+            )],
+            &[
+                (
+                    "Edits, Clipboard & Text Objects",
+                    &[
+                        ("x", "Delete char under cursor"),
+                        ("r{c}", "Replace single char"),
+                        ("dd", "Delete line (2dd → 2 lines)"),
+                        ("D", "Delete to end of line"),
+                        ("cc", "Change line & Insert"),
+                        ("C", "Change to end of line"),
+                        ("yy", "Yank line to system clipboard"),
+                        ("p", "Paste clipboard after cursor"),
+                        ("P", "Paste clipboard before cursor"),
+                        ("u", "Undo"),
+                        ("Ctrl + R", "Redo in Normal (History in Insert)"),
+                        ("U", "Redo (alternative)"),
+                        ("iw", "Inner word text object (ciw)"),
+                        ("aw", "Around word text object (daw)"),
+                        ("i\"", "Inner quotes (also i', i(, i[, i{)"),
+                    ],
+                ),
+                (
+                    "Ex Commands (:)",
+                    &[
+                        (":w", "Save Workspace file or snippet (stay in editor)"),
+                        (":wq", "Send prompt (or Commit doc / snippet)"),
+                        (":x", "Send prompt (or Commit doc / snippet)"),
+                        (":q!", "Clear prompt (or discard doc edits)"),
+                        (":%s/a/b/g", "Regex substitute entire prompt"),
+                        (":set spell", "Enable Hunspell spellcheck"),
+                        (":set novim", "Exit Prompt Vim mode"),
+                        (":help", "Open this Prompt Vim cheatsheet"),
+                    ],
+                ),
+            ],
+        ];
+
+        let query = self.help_search_input.read(cx).value().trim().to_string();
+        let has_query = !query.is_empty();
+
+        let row_matches = |card_title: &str, combo: &str, desc: &str| -> bool {
+            if !has_query {
+                return true;
+            }
+            let hay = format!("{card_title} {combo} {desc}").to_ascii_lowercase();
+            let hay_compact = hay.replace(" + ", "+");
+            query.split_whitespace().all(|tok| {
+                let low = tok.to_ascii_lowercase();
+                let compact = low.replace(" + ", "+");
+                hay.contains(&low) || hay_compact.contains(&compact)
+            })
+        };
+
+        let count_cols = |cols: &[&[HelpCardSpec]; 3]| -> (usize, usize) {
+            let mut matched = 0usize;
+            let mut total = 0usize;
+            for col in cols {
+                for &(card_title, rows) in *col {
+                    total += rows.len();
+                    for &(combo, desc) in rows {
+                        if row_matches(card_title, combo, desc) {
+                            matched += 1;
+                        }
+                    }
+                }
+            }
+            (matched, total)
+        };
+
         let theme = cx.theme();
         let bg = theme.background;
         let panel = theme.secondary;
         let border = theme.border;
         let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
         let accent = theme.primary;
 
         let mono_font = theme.mono_font_family.clone();
@@ -18188,13 +18446,23 @@ impl JinraiApp {
         let help_row_lh = (help_row_px + 3.5).round();
         let badge_w = (help_row_px * 13.2).round().max(178.0);
 
-        let render_card = |title: &'static str, rows: &[(&'static str, &'static str)]| {
+        let render_card = |card_title: &'static str, rows: &[(&'static str, &'static str)]| {
+            let filtered: Vec<(usize, (&'static str, &'static str))> = rows
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, (combo, desc))| row_matches(card_title, combo, desc))
+                .collect();
+            if filtered.is_empty() {
+                return None;
+            }
             let mut body = div().flex().flex_col().gap(px(1.5));
-            for (row_idx, &(combo, desc)) in rows.iter().enumerate() {
+            for (row_idx, (combo, desc)) in filtered {
                 let tip = SharedString::from(format!("{combo} — {desc}"));
                 body = body.child(
                     div()
-                        .id(SharedString::from(format!("help-row-{title}-{row_idx}")))
+                        .id(SharedString::from(format!("help-row-{card_title}-{row_idx}")))
+                        .test_support()
                         .w_full()
                         .rounded_sm()
                         .hover(|s| s.bg(bg.opacity(0.45)))
@@ -18214,7 +18482,11 @@ impl JinraiApp {
                                 .rounded_sm()
                                 .bg(bg)
                                 .border_1()
-                                .border_color(border)
+                                .border_color(if has_query {
+                                    accent.opacity(0.55)
+                                } else {
+                                    border
+                                })
                                 .text_size(px(help_row_px))
                                 .line_height(px(help_row_lh))
                                 .font_family(mono_font.clone())
@@ -18234,281 +18506,143 @@ impl JinraiApp {
                         ),
                 );
             }
+            Some(
+                div()
+                    .w_full()
+                    .p_2()
+                    .gap_1()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .bg(panel)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_base()
+                            .line_height(px(help_row_lh + 1.0))
+                            .font_semibold()
+                            .text_color(accent)
+                            .child(card_title),
+                    )
+                    .child(body),
+            )
+        };
+
+        let (
+            title,
+            subtitle,
+            icon,
+            active_cols,
+            other_cols,
+            switch_base_label,
+            other_tab_name,
+            switch_target,
+        ) = match kind {
+            HelpModalKind::Shortcuts => (
+                "Keyboard Shortcuts",
+                "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & Vim",
+                None,
+                &SHORTCUTS_COLS,
+                &VIM_COLS,
+                "Vim Help (?)",
+                "Prompt Vim Reference",
+                HelpModalKind::Vim,
+            ),
+            HelpModalKind::Vim => (
+                "Prompt Vim Reference",
+                "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
+                Some(IconName::Terminal),
+                &VIM_COLS,
+                &SHORTCUTS_COLS,
+                "All Shortcuts (Ctrl+/)",
+                "Keyboard Shortcuts",
+                HelpModalKind::Shortcuts,
+            ),
+        };
+
+        let (active_matched, active_total) = count_cols(active_cols);
+        let (other_matched, _) = count_cols(other_cols);
+
+        let switch_label = if has_query && other_matched > 0 {
+            format!("{switch_base_label} • {other_matched}")
+        } else {
+            switch_base_label.to_string()
+        };
+
+        let count_badge = if has_query {
+            format!("{active_matched} / {active_total}")
+        } else {
+            format!("{active_total} keys")
+        };
+
+        let mut rendered_cols = Vec::new();
+        for col_cards in active_cols {
+            let cards: Vec<_> = col_cards
+                .iter()
+                .filter_map(|&(card_title, rows)| render_card(card_title, rows))
+                .collect();
+            if !cards.is_empty() {
+                let mut col_div = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2();
+                for card in cards {
+                    col_div = col_div.child(card);
+                }
+                rendered_cols.push(col_div);
+            }
+        }
+
+        let body_el = if rendered_cols.is_empty() {
             div()
+                .id("jinrai-help-empty")
+                .test_support()
                 .w_full()
-                .p_2()
-                .gap_1()
+                .py_8()
                 .flex()
                 .flex_col()
-                .rounded_md()
-                .bg(panel)
-                .border_1()
-                .border_color(border)
+                .items_center()
+                .justify_center()
+                .gap_2()
                 .child(
                     div()
                         .text_base()
-                        .line_height(px(help_row_lh + 1.0))
-                        .font_semibold()
-                        .text_color(accent)
-                        .child(title),
+                        .text_color(muted_fg)
+                        .child(format!("No matches for \"{query}\" in {title}.")),
                 )
-                .child(body)
-        };
-
-        let (title, subtitle, icon, col1, col2, col3, switch_label, switch_target) = match kind {
-            HelpModalKind::Shortcuts => {
-                let c1 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Prompt, Send & History  (Ctrl)",
-                        &[
-                            ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
-                            ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
-                            ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
-                            ("Alt + Shift + Enter", "Render latest snippet in ComfyUI"),
-                            ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
-                            ("Esc", "Close popup / Vim Normal / stop stream"),
-                            ("Ctrl + [", "Alias for Esc (Vim Normal / close)"),
-                            ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
-                            ("Ctrl + W", "Delete previous word (Insert mode)"),
-                            ("Ctrl + U", "Delete to start of line (Insert mode)"),
-                            ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
-                            ("Ctrl + ↑", "Recall previous prompt in history"),
-                            ("Ctrl + ↓", "Recall next prompt in history"),
-                            ("Ctrl + Space", "Open predictive menu (words, docs, [node])"),
-                            ("Ctrl + J", "Next item in active popup / picker / search"),
-                            ("Ctrl + K", "Prev item in active popup / picker / search"),
-                            ("Tab", "Accept ghost, slash, or predictive item"),
-                            ("→", "Accept Fish ghost at end of line"),
-                            ("Ctrl + Shift + V", "Paste into Prompt or input"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Focus, Zoom & App  (Ctrl)",
-                        &[
-                            ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
-                            ("Ctrl + I", "Open floating AI Command Drawer"),
-                            ("Ctrl + S", "Save active file or snippet in place (:w)"),
-                            ("Ctrl + =", "Zoom font in"),
-                            ("Ctrl + -", "Zoom font out"),
-                            ("Ctrl + 0", "Reset font zoom"),
-                            ("Ctrl + Q", "Quit Jinr.ai"),
-                        ],
-                    ));
-
-                let c2 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Toggles & Latest Result  (Ctrl + Shift)",
-                        &[
-                            ("Ctrl + Shift + M", "Toggle Formatted / Grid / Structured vs Raw"),
-                            ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
-                            ("Ctrl + Shift + I", "Toggle inline Images"),
-                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
-                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
-                            ("Ctrl + Shift + W", "Toggle Online web & photos"),
-                            ("Ctrl + Shift + L", "Toggle Dark / Light theme"),
-                            ("Ctrl + Shift + E", "Edit last user entry in place"),
-                            ("Ctrl + Shift + C", "Copy selection (or latest snippet / reply)"),
-                            ("Ctrl + Shift + Y", "Yank latest snippet or reply"),
-                            ("Ctrl + Shift + ↑", "Pull latest snippet or reply into Prompt"),
-                            ("Ctrl + Shift + ↓", "Jump Results to bottom & resume autoscroll"),
-                            ("Ctrl + Shift + K", "Compact older context (/compact)"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Sessions & Search",
-                        &[
-                            ("Ctrl + B", "Toggle Sessions sidebar"),
-                            ("Alt + S", "Open Session picker dropdown"),
-                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
-                            ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
-                            ("Ctrl + Shift + N", "New session"),
-                            ("Ctrl + Shift + D", "Duplicate active session"),
-                            ("Ctrl + Shift + BkSp", "Delete active session"),
-                            ("F2", "Rename active session inline"),
-                            ("Ctrl + Shift + [", "Switch to previous session (or Ctrl+PgUp)"),
-                            ("Ctrl + Shift + ]", "Switch to next session (or Ctrl+PgDn)"),
-                            ("Alt + ↑", "Move session up in sidebar"),
-                            ("Alt + ↓", "Move session down in sidebar"),
-                        ],
-                    ));
-
-                let c3 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Model Bar, Server & Modals  (Alt)",
-                        &[
-                            ("Alt + A", "Focus API URL input"),
-                            ("Alt + M", "Focus Model dropdown"),
-                            ("Alt + P", "Preload active model into VRAM"),
-                            ("F5", "Refresh models & GPU VRAM"),
-                            ("Alt + C", "Cycle Context size (Ctx)"),
-                            ("Alt + Shift + C", "Reset Context size to Auto"),
-                            ("Alt + T", "Cycle Temperature (Temp)"),
-                            ("Alt + Shift + T", "Reset Temperature to Auto"),
-                            ("Alt + R", "Cycle Repeat penalty (Rep)"),
-                            ("Alt + Shift + R", "Reset Repeat penalty to Auto"),
-                            ("Alt + K", "Open Skills Manager modal"),
-                            ("Alt + G", "Open ComfyUI Settings modal"),
-                            ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Workspace, Docs & Help",
-                        &[
-                            ("Alt + D", "Toggle Document column"),
-                            ("Alt + W", "Open Workspace Manager modal"),
-                            ("Ctrl + P", "Open Workspace file switcher"),
-                            ("Alt + E", "Edit full Workspace file in Prompt"),
-                            ("Alt + Shift + E", "Pluck highlighted snippet into Prompt (Ctrl+Enter splices)"),
-                            ("Alt + [", "Previous Workspace document"),
-                            ("Alt + ]", "Next Workspace document"),
-                            ("Alt + Y", "Approve inline Workspace diff"),
-                            ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
-                            ("Alt + N", "Reject inline Workspace diff"),
-                            ("/", "Open live slash-command menu"),
-                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
-                        ],
-                    ));
-
-                (
-                    "Keyboard Shortcuts",
-                    "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & Vim",
-                    None,
-                    c1,
-                    c2,
-                    c3,
-                    "Vim Help (?)",
-                    HelpModalKind::Vim,
-                )
+                .when(other_matched > 0, |el| {
+                    el.child(
+                        Button::new("help-empty-switch")
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::Terminal))
+                            .label(format!(
+                                "Show {other_matched} match{} in {other_tab_name}",
+                                if other_matched == 1 { "" } else { "es" }
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.help_modal = Some(switch_target);
+                                this.help_search_input
+                                    .update(cx, |inp, cx| inp.focus(window, cx));
+                                cx.notify();
+                            })),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let mut row = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2();
+            for col in rendered_cols {
+                row = row.child(col);
             }
-            HelpModalKind::Vim => {
-                let c1 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Modes & Entry",
-                        &[
-                            ("Esc", "Normal mode (block cursor)"),
-                            ("Ctrl + [", "Alias for Esc (Normal mode)"),
-                            ("Ctrl + W", "Delete previous word (Insert mode)"),
-                            ("Ctrl + U", "Delete to start of line (Insert mode)"),
-                            ("i", "Insert before cursor (bar cursor)"),
-                            ("a", "Append after cursor"),
-                            ("I", "Insert at first non-blank of line"),
-                            ("A", "Append at end of line"),
-                            ("o", "Open new line below & Insert"),
-                            ("O", "Open new line above & Insert"),
-                            ("s", "Substitute char & Insert"),
-                            ("S", "Change whole line & Insert"),
-                            ("v", "Character-wise Visual selection"),
-                            ("V", "Line-wise Visual selection"),
-                            (":", "Open Vim Ex command bar"),
-                            ("K", "Dictionary & Thesaurus for cursor word"),
-                            ("?", "Open this Prompt Vim cheatsheet"),
-                            ("Ctrl + Enter", "Send prompt / Commit doc (any mode)"),
-                        ],
-                    ));
-
-                let c2 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Motions (support [N] count)",
-                        &[
-                            ("h", "Move left"),
-                            ("j", "Move down (supports 5j)"),
-                            ("k", "Move up"),
-                            ("l", "Move right"),
-                            ("w", "Next word start"),
-                            ("b", "Previous word start"),
-                            ("e", "End of word"),
-                            ("W", "Next WORD (whitespace-delimited)"),
-                            ("B", "Previous WORD"),
-                            ("E", "End of WORD"),
-                            ("0", "Start of line"),
-                            ("^", "First non-blank of line"),
-                            ("$", "End of line"),
-                            ("gg", "Top of prompt (5gg → line 5)"),
-                            ("G", "Bottom of prompt (5G → line 5)"),
-                            ("{", "Previous paragraph"),
-                            ("}", "Next paragraph"),
-                            ("%", "Jump to matching bracket"),
-                            ("f{c}", "Find char forward on line"),
-                            ("t{c}", "Till char forward on line"),
-                        ],
-                    ));
-
-                let c3 = div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(render_card(
-                        "Edits, Clipboard & Text Objects",
-                        &[
-                            ("x", "Delete char under cursor"),
-                            ("r{c}", "Replace single char"),
-                            ("dd", "Delete line (2dd → 2 lines)"),
-                            ("D", "Delete to end of line"),
-                            ("cc", "Change line & Insert"),
-                            ("C", "Change to end of line"),
-                            ("yy", "Yank line to system clipboard"),
-                            ("p", "Paste clipboard after cursor"),
-                            ("P", "Paste clipboard before cursor"),
-                            ("u", "Undo"),
-                            ("Ctrl + R", "Redo in Normal (History in Insert)"),
-                            ("U", "Redo (alternative)"),
-                            ("iw", "Inner word text object (ciw)"),
-                            ("aw", "Around word text object (daw)"),
-                            ("i\"", "Inner quotes (also i', i(, i[, i{)"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Ex Commands (:)",
-                        &[
-                            (":w", "Save Workspace file (stay in editor)"),
-                            (":wq", "Send prompt (or Commit doc)"),
-                            (":x", "Send prompt (or Commit doc)"),
-                            (":q!", "Clear prompt (or discard doc edits)"),
-                            (":%s/a/b/g", "Regex substitute entire prompt"),
-                            (":set spell", "Enable Hunspell spellcheck"),
-                            (":set novim", "Exit Prompt Vim mode"),
-                            (":help", "Open this Prompt Vim cheatsheet"),
-                        ],
-                    ));
-
-                (
-                    "Prompt Vim Reference",
-                    "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
-                    Some(IconName::Terminal),
-                    c1,
-                    c2,
-                    c3,
-                    "All Shortcuts (Ctrl+/)",
-                    HelpModalKind::Shortcuts,
-                )
-            }
+            row.into_any_element()
         };
 
         div()
@@ -18521,8 +18655,9 @@ impl JinraiApp {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.help_modal = None;
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }),
             )
@@ -18548,7 +18683,8 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .pb_1()
+                            .gap_3()
+                            .pb_1p5()
                             .border_b_1()
                             .border_color(border)
                             .child(
@@ -18556,6 +18692,7 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    .min_w_0()
                                     .child(match icon {
                                         Some(ic) => Icon::new(ic)
                                             .small()
@@ -18571,44 +18708,124 @@ impl JinraiApp {
                                             .flex()
                                             .items_baseline()
                                             .gap_2()
+                                            .min_w_0()
                                             .child(
                                                 div()
                                                     .text_lg()
                                                     .font_semibold()
                                                     .text_color(fg)
+                                                    .flex_shrink_0()
                                                     .child(title),
                                             )
                                             .child(
                                                 div()
-                                                    .text_base()
-                                                    .text_color(fg.opacity(0.82))
+                                                    .text_sm()
+                                                    .text_color(fg.opacity(0.78))
+                                                    .truncate()
                                                     .child(subtitle),
                                             ),
                                     ),
                             )
                             .child(
-                                Button::new("help-modal-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::X))
-                                    .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.help_modal = None;
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .id("jinrai-help-search-wrap")
+                                            .test_support()
+                                            .w(px(290.))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2()
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(panel)
+                                            .border_1()
+                                            .border_color(if has_query { accent } else { border })
+                                            .child(
+                                                Icon::new(IconName::Search)
+                                                    .xsmall()
+                                                    .text_color(if has_query {
+                                                        accent
+                                                    } else {
+                                                        muted_fg
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .child(
+                                                        Input::new(&self.help_search_input)
+                                                            .xsmall()
+                                                            .appearance(false),
+                                                    ),
+                                            )
+                                            .when(has_query, |wrap| {
+                                                wrap.child(
+                                                    Button::new("help-search-clear")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::X))
+                                                        .tooltip("Clear filter")
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.help_search_input.update(
+                                                                    cx,
+                                                                    |inp, cx| {
+                                                                        inp.set_value(
+                                                                            "", window, cx,
+                                                                        );
+                                                                        inp.focus(window, cx);
+                                                                    },
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("jinrai-help-match-count")
+                                            .test_support()
+                                            .px_1p5()
+                                            .py(px(2.))
+                                            .rounded_sm()
+                                            .bg(panel)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_xs()
+                                            .font_family(mono_font.clone())
+                                            .text_color(if has_query && active_matched == 0 {
+                                                theme.danger
+                                            } else if has_query {
+                                                accent
+                                            } else {
+                                                muted_fg
+                                            })
+                                            .child(count_badge),
+                                    )
+                                    .child(
+                                        Button::new("help-modal-close")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Close (Esc)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.help_modal = None;
+                                                this.prompt_input
+                                                    .update(cx, |ed, cx| ed.focus(window, cx));
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap_2()
-                            .child(col1)
-                            .child(col2)
-                            .child(col3),
-                    )
+                    .child(body_el)
                     .child(
                         div()
                             .flex()
@@ -18628,8 +18845,10 @@ impl JinraiApp {
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .label("Close")
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
                                                 this.help_modal = None;
+                                                this.prompt_input
+                                                    .update(cx, |ed, cx| ed.focus(window, cx));
                                                 cx.notify();
                                             })),
                                     )
@@ -18639,17 +18858,19 @@ impl JinraiApp {
                                             .xsmall()
                                             .icon(Icon::new(IconName::Terminal))
                                             .label(switch_label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.help_modal = Some(switch_target);
+                                                this.help_search_input
+                                                    .update(cx, |inp, cx| inp.focus(window, cx));
                                                 cx.notify();
                                             })),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_base()
-                                    .text_color(fg.opacity(0.82))
-                                    .child("Double-click any pane divider to reset its default size • Ctrl+= / - / 0 adjusts font size • /font opens Typography"),
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.80))
+                                    .child("Type to filter • Hover any row for full description • Ctrl+= / - / 0 zooms • /font opens Typography"),
                             ),
                     )
                     .test_support(),
@@ -21764,7 +21985,7 @@ impl Render for JinraiApp {
             .track_focus(&self.root_focus_handle)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                if this.lexicon_open
+                if (this.lexicon_open || this.help_modal.is_some())
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
@@ -23664,13 +23885,49 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Floating Shortcuts modal (Ctrl+/) does not clobber Document column
+            // 1. Floating Shortcuts modal (Ctrl+/) does not clobber Document column + live filter/search across Shortcuts & Vim!
             window.click("brand-shortcuts", cx);
+            window.render_frame(cx);
             assert_eq!(
                 app_entity.read(cx).help_modal,
                 Some(HelpModalKind::Shortcuts)
             );
             assert!(window.find("jinrai-help-panel").visible());
+            assert!(window.find("jinrai-help-search-wrap").visible());
+            assert!(window.find("jinrai-help-match-count").visible());
+
+            // Compact-key query ("ctrl+shift+z") filters to Zen Mode and hides unrelated rows
+            app_entity.update(cx, |app, cx| {
+                app.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("ctrl+shift+z", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            assert!(window.find("help-row-Focus, Zoom & App  (Ctrl)-0").visible());
+            assert!(window.try_find("help-row-Sessions & Search-0").is_none());
+
+            // Vim-only query ("ciw") shows empty state on Shortcuts tab with 1-click cross-tab switch to Vim!
+            app_entity.update(cx, |app, cx| {
+                app.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("ciw", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-help-empty").visible());
+            assert!(window.find("help-empty-switch").visible());
+            window.click("help-empty-switch", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+            assert!(window.find("help-row-Edits, Clipboard & Text Objects-12").visible());
+
+            // Clear button resets filter cleanly, and close button dismisses modal
+            window.click("help-search-clear", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).help_search_input.read(cx).value().as_str(),
+                ""
+            );
+            assert!(window.find("help-row-Modes & Entry-0").visible());
             window.click("help-modal-close", cx);
             assert!(app_entity.read(cx).help_modal.is_none());
 
