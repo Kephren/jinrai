@@ -41,7 +41,8 @@ use jinrai_core::{
     ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
     JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack, LexiconProgress,
-    LexiconRegister, LexiconStore, LexiconSynonym, LoadedStructuredDoc, LoadedWorkbook,
+    LexiconRegister, LexiconStore, LexiconSynonym, LoadedHtmlDoc, LoadedPdfDoc,
+    LoadedStructuredDoc, LoadedWorkbook,
     ManuscriptStats, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
     PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
     ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
@@ -50,9 +51,10 @@ use jinrai_core::{
     WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
     analyze_structured_doc, apply_structured_splice, apply_table_patch, auto_feature_skills,
     build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
-    build_draw_system_prompt, build_effective_skill_system_message, build_lexicon_nuance_prompt,
-    build_manuscript_context_pack, build_prompt_draft_system_prompt,
-    build_structured_context_for_llm, build_table_context_for_llm, build_workspace_system_prompt,
+    build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
+    build_lexicon_nuance_prompt, build_manuscript_context_pack, build_pdf_context_for_llm,
+    build_prompt_draft_system_prompt, build_structured_context_for_llm,
+    build_table_context_for_llm, build_workspace_system_prompt,
     compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
     default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
     detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
@@ -62,14 +64,16 @@ use jinrai_core::{
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patches, filter_slash_commands,
     find_mentioned_workspace_file, format_rendered_images_markdown, format_structured_document,
-    format_web_search_context_for_llm, format_wikimedia_photos_markdown, install_lexicon,
-    is_excel_path, is_manuscript_workspace, is_structured_path, is_table_path, list_comfy_session_images, list_comfy_workflows, list_workspace_files,
-    load_omarchy_palette, load_workbook_file, lookup_cached_thumbnail, match_word_case,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_image_prompt_update,
-    parse_render_overrides, parse_search_snippet, parse_slash_command,
+    format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
+    install_lexicon, is_excel_path, is_html_path, is_manuscript_workspace, is_pdf_path,
+    is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
+    list_comfy_workflows, list_workspace_files, load_html_file, load_omarchy_palette,
+    load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_html_document,
+    parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
-    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_structured_targets,
-    resolve_workspace_path,
+    read_workspace_file, relative_luminance, render_pdf_page_image, resolve_comfy_workflow,
+    resolve_structured_targets, resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
@@ -1099,6 +1103,8 @@ enum PickerKind {
     TableWriteQuotes,
     TableSheet,
     StructuredPath,
+    PdfPage,
+    HtmlSection,
 }
 
 impl PickerKind {
@@ -1137,6 +1143,8 @@ impl PickerKind {
             Self::TableWriteQuotes => "Filter quote-on-write policy…",
             Self::TableSheet => "Filter worksheets…",
             Self::StructuredPath => "Jump to key, path, tag, or line…",
+            Self::PdfPage => "Jump to PDF page…",
+            Self::HtmlSection => "Jump to HTML section…",
         }
     }
 
@@ -1156,6 +1164,8 @@ impl PickerKind {
             Self::TableWriteQuotes => "Quote on Write",
             Self::TableSheet => "Worksheets",
             Self::StructuredPath => "Structural Outline",
+            Self::PdfPage => "PDF Pages",
+            Self::HtmlSection => "HTML Sections",
         }
     }
 
@@ -1171,6 +1181,8 @@ impl PickerKind {
             Self::TableWriteQuotes => 170.0,
             Self::TableSheet => 220.0,
             Self::StructuredPath => 360.0,
+            Self::PdfPage => 320.0,
+            Self::HtmlSection => 320.0,
         }
     }
 }
@@ -1645,6 +1657,18 @@ pub struct JinraiApp {
     active_structured_page: usize,
     structured_scroll: ScrollHandle,
 
+    // Phase 11: Read-Only PDF & HTML Rendering + Page/Section Indexing
+    active_pdf: Option<LoadedPdfDoc>,
+    active_pdf_page: usize,
+    active_pdf_loading: bool,
+    active_pdf_load_seq: u64,
+    active_pdf_image_mode: bool,
+    active_pdf_page_image: Option<(usize, PathBuf)>,
+    active_pdf_image_seq: u64,
+    pdf_scroll: ScrollHandle,
+    active_html: Option<LoadedHtmlDoc>,
+    active_html_section: Option<usize>,
+
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
     comfy_workflows_dir: Option<PathBuf>,
@@ -1790,6 +1814,8 @@ impl JinraiApp {
             PickerKind::TableWriteQuotes,
             PickerKind::TableSheet,
             PickerKind::StructuredPath,
+            PickerKind::PdfPage,
+            PickerKind::HtmlSection,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -2482,6 +2508,16 @@ impl JinraiApp {
             active_structured_node: None,
             active_structured_page: 0,
             structured_scroll: ScrollHandle::new(),
+            active_pdf: None,
+            active_pdf_page: 0,
+            active_pdf_loading: false,
+            active_pdf_load_seq: 0,
+            active_pdf_image_mode: has_pdftoppm(),
+            active_pdf_page_image: None,
+            active_pdf_image_seq: 0,
+            pdf_scroll: ScrollHandle::new(),
+            active_html: None,
+            active_html_section: None,
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -2587,17 +2623,33 @@ impl JinraiApp {
         }
     }
 
+    fn active_doc_raw_text(&self) -> String {
+        if self.pending_ws_approvals.is_empty() {
+            if let Some(html) = self.active_html.as_ref() {
+                return html.raw_html.clone();
+            }
+            if let Some(pdf) = self.active_pdf.as_ref() {
+                return pdf
+                    .page(self.active_pdf_page)
+                    .map(|p| p.text.clone())
+                    .unwrap_or_default();
+            }
+        }
+        self.doc_content.to_string()
+    }
+
     fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let content = self.doc_content.to_string();
+        let md_content = self.doc_content.to_string();
         self.doc_md_state.update(cx, |st, cx| {
-            st.set_text(&content, cx);
+            st.set_text(&md_content, cx);
         });
         self.doc_raw_dirty = true;
         if !self.markdown_formatted
             && let Some(win) = window
         {
+            let raw_content = self.active_doc_raw_text();
             self.doc_raw_state.update(cx, |st, cx| {
-                st.set_value(content, win, cx);
+                st.set_value(raw_content, win, cx);
             });
             self.doc_raw_dirty = false;
         }
@@ -3643,7 +3695,7 @@ impl JinraiApp {
         self.markdown_formatted = !self.markdown_formatted;
         self.ensure_active_results_view_synced(Some(window), cx);
         if !self.markdown_formatted && self.doc_raw_dirty {
-            let doc_raw = self.doc_content.to_string();
+            let doc_raw = self.active_doc_raw_text();
             self.doc_raw_state.update(cx, |st, cx| {
                 st.set_value(doc_raw, window, cx);
             });
@@ -4017,6 +4069,12 @@ impl JinraiApp {
         self.active_structured = None;
         self.active_structured_node = None;
         self.active_structured_page = 0;
+        self.active_pdf = None;
+        self.active_pdf_page = 0;
+        self.active_pdf_loading = false;
+        self.active_pdf_page_image = None;
+        self.active_html = None;
+        self.active_html_section = None;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
         self.sync_doc_views(window, cx);
@@ -4163,9 +4221,22 @@ impl JinraiApp {
             self.load_table_workspace_doc(rel, false, window, cx);
             return;
         }
+        if is_pdf_path(std::path::Path::new(rel)) {
+            self.load_pdf_workspace_doc(rel, false, window, cx);
+            return;
+        }
+        if is_html_path(std::path::Path::new(rel)) {
+            self.load_html_workspace_doc(rel, false, window, cx);
+            return;
+        }
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
             self.active_table = None;
             self.active_table_loading = false;
+            self.active_pdf = None;
+            self.active_pdf_loading = false;
+            self.active_pdf_page_image = None;
+            self.active_html = None;
+            self.active_html_section = None;
             self.refresh_active_structured_from_doc(&norm_rel, &content);
             self.workspace_active_doc = Some(norm_rel.clone());
             self.doc_title = SharedString::from(norm_rel);
@@ -4188,6 +4259,14 @@ impl JinraiApp {
             self.load_table_workspace_doc(rel, true, window, cx);
             return;
         }
+        if is_pdf_path(std::path::Path::new(rel)) {
+            self.load_pdf_workspace_doc(rel, true, window, cx);
+            return;
+        }
+        if is_html_path(std::path::Path::new(rel)) {
+            self.load_html_workspace_doc(rel, true, window, cx);
+            return;
+        }
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
                 self.active_table = None;
@@ -4195,6 +4274,11 @@ impl JinraiApp {
                 self.active_table_selected_col = None;
                 self.active_table_page = 0;
                 self.active_table_loading = false;
+                self.active_pdf = None;
+                self.active_pdf_loading = false;
+                self.active_pdf_page_image = None;
+                self.active_html = None;
+                self.active_html_section = None;
                 // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
                 if self.zen_mode
                     && let Some(prev_rel) = self.editing_ws_file.clone()
@@ -4291,6 +4375,11 @@ impl JinraiApp {
         self.active_structured = None;
         self.active_structured_node = None;
         self.active_structured_page = 0;
+        self.active_pdf = None;
+        self.active_pdf_loading = false;
+        self.active_pdf_page_image = None;
+        self.active_html = None;
+        self.active_html_section = None;
         self.workspace_active_doc = Some(norm_rel.clone());
         self.doc_title = SharedString::from(norm_rel.clone());
         if open_column && !self.zen_mode {
@@ -4546,6 +4635,13 @@ impl JinraiApp {
         if is_excel_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(
                 "Excel workbooks are binary — ask Ollama (/write) for surgical cell/sheet edits, or run `/table export file.csv`",
+            );
+            cx.notify();
+            return;
+        }
+        if is_readonly_doc_path(std::path::Path::new(&rel)) {
+            self.status_text = SharedString::from(
+                "PDF & HTML files are read-only — ask Ollama to summarize, cite pages/sections, or extract into a new .md/.csv file",
             );
             cx.notify();
             return;
@@ -4890,6 +4986,347 @@ impl JinraiApp {
             doc.rel_path,
             doc.validation.badge(doc.format)
         ));
+        cx.notify();
+    }
+
+    fn load_pdf_workspace_doc(
+        &mut self,
+        rel: &str,
+        open_column: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot open '{rel}': {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
+        self.active_table = None;
+        self.active_table_loading = false;
+        self.active_structured = None;
+        self.active_structured_node = None;
+        self.active_html = None;
+        self.active_html_section = None;
+        self.editing_ws_file = None;
+        self.editing_ws_snippet = None;
+        self.workspace_active_doc = Some(norm_rel.clone());
+        self.doc_title = SharedString::from(norm_rel.clone());
+        if open_column && !self.zen_mode {
+            self.doc_col_open = true;
+        }
+        self.clear_pending_ws_approvals();
+        if !same_doc {
+            self.active_pdf_page = 0;
+            self.active_pdf_page_image = None;
+        }
+        self.persist_active_workspace();
+
+        let file_bytes = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+        // Compact PDFs (<= 512 KiB) parse in <5 ms synchronously for instant opening;
+        // larger PDFs ALWAYS parse off the UI thread via spawn_blocking!
+        if file_bytes <= 512 * 1024 {
+            match load_pdf_file(&canon, &norm_rel) {
+                Ok(doc) => {
+                    self.apply_loaded_pdf(doc, window, cx);
+                }
+                Err(err) => {
+                    self.active_pdf = None;
+                    self.active_pdf_loading = false;
+                    self.status_text = SharedString::from(format!("PDF load failed: {err}"));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        self.active_pdf_load_seq = self.active_pdf_load_seq.wrapping_add(1);
+        let my_seq = self.active_pdf_load_seq;
+        self.active_pdf_loading = true;
+        self.status_text = SharedString::from(format!("Extracting {norm_rel} off-thread…"));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let rel_bg = norm_rel.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rt.spawn_blocking(move || {
+            let _ = tx.send(load_pdf_file(&canon, &rel_bg));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    if app.active_pdf_load_seq != my_seq {
+                        return;
+                    }
+                    app.active_pdf_loading = false;
+                    match res {
+                        Ok(doc) => app.apply_loaded_pdf(doc, None, cx),
+                        Err(err) => {
+                            app.active_pdf = None;
+                            app.status_text =
+                                SharedString::from(format!("PDF load failed: {err}"));
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn apply_loaded_pdf(
+        &mut self,
+        doc: LoadedPdfDoc,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let total = doc.page_count().max(1);
+        if self.active_pdf_page >= total {
+            self.active_pdf_page = 0;
+        }
+        let rel = doc.rel_path.clone();
+        let words = doc.total_words;
+        let ms = doc.parse_ms;
+        let md = doc.page_markdown(self.active_pdf_page);
+        self.active_pdf = Some(doc);
+        self.active_pdf_loading = false;
+        self.active_pdf_page_image = None;
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.refresh_predictive_sources();
+        if self.editing_ws_file.is_none() {
+            self.on_prompt_changed(cx);
+        }
+        if self.active_pdf_image_mode && has_pdftoppm() {
+            self.request_pdf_page_raster(cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Opened {rel} ({total} pages • {words} words • {ms:.1} ms • Read-Only)"
+        ));
+        cx.notify();
+    }
+
+    fn request_pdf_page_raster(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) || !self.active_pdf_image_mode || !has_pdftoppm() {
+            return;
+        }
+        let Some(doc) = self.active_pdf.as_ref() else {
+            return;
+        };
+        let Some(cache_dir) = self.thumbs_dir.clone() else {
+            return;
+        };
+        let page_idx = self.active_pdf_page;
+        if self
+            .active_pdf_page_image
+            .as_ref()
+            .is_some_and(|(idx, p)| *idx == page_idx && p.is_file())
+        {
+            return;
+        }
+        let pdf_path = doc.canonical_path.clone();
+        let page_num = doc
+            .page(page_idx)
+            .map(|p| p.page_num)
+            .unwrap_or(page_idx + 1);
+        self.active_pdf_image_seq = self.active_pdf_image_seq.wrapping_add(1);
+        let my_seq = self.active_pdf_image_seq;
+        let rt = self.rt.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rt.spawn_blocking(move || {
+            let _ = tx.send(render_pdf_page_image(&pdf_path, &cache_dir, page_num, 144));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(png_path)) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    if app.active_pdf_image_seq != my_seq || app.active_pdf_page != page_idx {
+                        return;
+                    }
+                    app.active_pdf_page_image = Some((page_idx, png_path));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn select_pdf_page(
+        &mut self,
+        page_idx_0based: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.active_pdf.as_ref() else {
+            return;
+        };
+        if doc.pages.is_empty() {
+            return;
+        }
+        let clamped = page_idx_0based.min(doc.pages.len() - 1);
+        let md = doc.page_markdown(clamped);
+        let page_num = doc.pages[clamped].page_num;
+        let total = doc.pages.len();
+        self.active_pdf_page = clamped;
+        self.active_pdf_page_image = None;
+        self.pdf_scroll.scroll_to_item(0);
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        if self.active_pdf_image_mode && has_pdftoppm() {
+            self.request_pdf_page_raster(cx);
+        }
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from(format!("PDF Page {page_num} of {total}"));
+        cx.notify();
+    }
+
+    fn load_html_workspace_doc(
+        &mut self,
+        rel: &str,
+        open_column: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot open '{rel}': {err}"));
+                cx.notify();
+                return;
+            }
+        };
+        match load_html_file(&canon, &norm_rel) {
+            Ok(doc) => {
+                self.active_table = None;
+                self.active_table_loading = false;
+                self.active_structured = None;
+                self.active_structured_node = None;
+                self.active_pdf = None;
+                self.active_pdf_loading = false;
+                self.active_pdf_page_image = None;
+                self.editing_ws_file = None;
+                self.editing_ws_snippet = None;
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_title = SharedString::from(norm_rel.clone());
+                if open_column && !self.zen_mode {
+                    self.doc_col_open = true;
+                }
+                self.clear_pending_ws_approvals();
+                self.active_html_section = None;
+                let md = doc.full_markdown.clone();
+                let secs = doc.sections.len();
+                let words = doc.total_words;
+                let ms = doc.parse_ms;
+                self.active_html = Some(doc);
+                self.doc_content = SharedString::from(md);
+                self.persist_active_workspace();
+                self.sync_doc_views(window, cx);
+                self.refresh_predictive_sources();
+                if self.editing_ws_file.is_none() {
+                    self.on_prompt_changed(cx);
+                }
+                self.status_text = SharedString::from(format!(
+                    "Opened {norm_rel} ({secs} sections • {words} words • {ms:.1} ms • Read-Only)"
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("HTML load failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn select_html_section(
+        &mut self,
+        section_idx: Option<usize>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.active_html.as_ref() else {
+            return;
+        };
+        let valid_idx = section_idx.filter(|&i| i < doc.sections.len());
+        let md = doc.view_markdown(valid_idx);
+        let label = valid_idx
+            .and_then(|i| doc.sections.get(i))
+            .map(|s| format!("Section: {}", s.title))
+            .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
+        self.active_html_section = valid_idx;
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from(label);
+        cx.notify();
+    }
+
+    fn jump_to_page_or_section(
+        &mut self,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let q = raw_arg.trim();
+        if let Some(pdf) = self.active_pdf.as_ref() {
+            let total = pdf.page_count();
+            if total == 0 {
+                return;
+            }
+            let lower = q.to_ascii_lowercase();
+            let target_idx = match lower.as_str() {
+                "next" | "+" => Some((self.active_pdf_page + 1).min(total - 1)),
+                "prev" | "previous" | "-" => Some(self.active_pdf_page.saturating_sub(1)),
+                "first" => Some(0),
+                "last" => Some(total - 1),
+                _ => {
+                    let stripped = lower
+                        .strip_prefix("page")
+                        .or_else(|| lower.strip_prefix("p."))
+                        .or_else(|| lower.strip_prefix('p'))
+                        .unwrap_or(&lower)
+                        .trim();
+                    stripped
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|&n| n >= 1)
+                        .map(|n| (n - 1).min(total - 1))
+                }
+            };
+            if let Some(idx) = target_idx {
+                self.select_pdf_page(idx, window, cx);
+            } else {
+                self.status_text =
+                    SharedString::from(format!("Usage: /page <1..{total} | next | prev | first | last>"));
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(html) = self.active_html.as_ref() {
+            if q.eq_ignore_ascii_case("all") || q == "0" {
+                self.select_html_section(None, window, cx);
+                return;
+            }
+            if let Some(idx) = html.find_section_by_query(q) {
+                self.select_html_section(Some(idx), window, cx);
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "No HTML section matching '{q}' (use `/page all` or 1..{})",
+                    html.sections.len()
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        self.status_text = SharedString::from("Open a .pdf or .html file first (Ctrl+P)");
         cx.notify();
     }
 
@@ -5474,6 +5911,13 @@ impl JinraiApp {
         let mut blocked_err: Option<String> = None;
         let mut skipped_noop: Option<String> = None;
         for (proposal, focus_target, focus_line) in proposals {
+            if is_readonly_doc_path(std::path::Path::new(&proposal.rel_path)) {
+                blocked_err = Some(format!(
+                    "{} is read-only (Phase 11)",
+                    proposal.rel_path
+                ));
+                continue;
+            }
             match resolve_workspace_path(&root, &proposal.rel_path, false) {
                 Ok((target, norm_rel)) => {
                     let exists = target.is_file();
@@ -5891,6 +6335,27 @@ impl JinraiApp {
                     push(&format!("<{}>", n.key), MAX_DOC_STRUCTURES);
                 } else if n.key.contains('_') || n.key.contains('-') {
                     push(&n.key, MAX_DOC_STRUCTURES);
+                }
+            }
+            return out;
+        }
+
+        if let Some(pdf) = self.active_pdf.as_ref() {
+            for p in pdf.pages.iter().take(60) {
+                if !push(&format!("p.{}", p.page_num), MAX_DOC_STRUCTURES) {
+                    break;
+                }
+            }
+            return out;
+        }
+
+        if let Some(html) = self.active_html.as_ref() {
+            for sec in html.sections.iter().take(80) {
+                if let Some(id) = sec.id.as_deref() {
+                    push(&format!("#{id}"), MAX_DOC_STRUCTURES);
+                }
+                if !push(&format!("#{}", sec.slug), MAX_DOC_STRUCTURES) {
+                    break;
                 }
             }
             return out;
@@ -6946,6 +7411,37 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Path…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::PdfPage => {
+                let lbl = self
+                    .active_pdf
+                    .as_ref()
+                    .map(|doc| {
+                        let cur = doc
+                            .page(self.active_pdf_page)
+                            .map(|p| p.page_num)
+                            .unwrap_or(1);
+                        format!("Page {} / {}", cur, doc.page_count().max(1))
+                    })
+                    .unwrap_or_else(|| "Page 1".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::HtmlSection => {
+                let lbl = self
+                    .active_html
+                    .as_ref()
+                    .map(|doc| {
+                        if let Some(sec) = self
+                            .active_html_section
+                            .and_then(|i| doc.sections.get(i))
+                        {
+                            sec.breadcrumb_label()
+                        } else {
+                            format!("All sections ({})", doc.sections.len())
+                        }
+                    })
+                    .unwrap_or_else(|| "Sections…".to_string());
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -7280,6 +7776,41 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::PdfPage => {
+                if let Some(doc) = self.active_pdf.as_ref() {
+                    let total = doc.page_count();
+                    let items: Vec<SharedString> = doc
+                        .pages
+                        .iter()
+                        .map(|p| SharedString::from(p.breadcrumb_label(total)))
+                        .collect();
+                    let idx = self.active_pdf_page.min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::HtmlSection => {
+                if let Some(doc) = self.active_html.as_ref() {
+                    let mut items = vec![SharedString::from(format!(
+                        "All sections ({})",
+                        doc.sections.len()
+                    ))];
+                    items.extend(
+                        doc.sections
+                            .iter()
+                            .map(|s| SharedString::from(s.breadcrumb_label())),
+                    );
+                    let idx = self
+                        .active_html_section
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
         }
     }
 
@@ -7576,6 +8107,41 @@ impl JinraiApp {
                         self.refresh_predictive_sources();
                         self.status_text =
                             SharedString::from(format!("Jumped to {path} ({span})"));
+                    }
+                }
+            }
+            PickerKind::PdfPage => {
+                if let Some(doc) = self.active_pdf.as_ref() {
+                    let total = doc.page_count();
+                    let found_idx = doc
+                        .pages
+                        .iter()
+                        .position(|p| p.breadcrumb_label(total) == chosen.as_ref())
+                        .or_else(|| {
+                            chosen
+                                .as_ref()
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|&n| n >= 1 && n <= total)
+                                .map(|n| n - 1)
+                        });
+                    if let Some(idx) = found_idx {
+                        self.select_pdf_page(idx, Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::HtmlSection => {
+                if let Some(doc) = self.active_html.as_ref() {
+                    if chosen.as_ref().starts_with("All sections") {
+                        self.select_html_section(None, Some(window), cx);
+                    } else if let Some(idx) = doc
+                        .sections
+                        .iter()
+                        .position(|s| s.breadcrumb_label() == chosen.as_ref())
+                        .or_else(|| doc.find_section_by_query(chosen.as_ref()))
+                    {
+                        self.select_html_section(Some(idx), Some(window), cx);
                     }
                 }
             }
@@ -8722,6 +9288,11 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
+                "/page" => {
+                    self.jump_to_page_or_section(&arg, Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
                 "/scaffold" => {
                     let Some(root) = self.workspace_dir.clone() else {
                         self.set_ai_drawer_reply(
@@ -8886,6 +9457,42 @@ impl JinraiApp {
                     let struct_ctx =
                         build_structured_context_for_llm(&doc, &raw_cmd, sel_node, is_write_cmd);
                     sys_parts.push(struct_ctx);
+                } else if is_pdf_path(std::path::Path::new(rel))
+                    && let Some(pdf) = self
+                        .active_pdf
+                        .as_ref()
+                        .filter(|p| p.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
+                        })
+                {
+                    let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == *rel) {
+                        self.active_pdf_page
+                    } else {
+                        0
+                    };
+                    sys_parts.push(build_pdf_context_for_llm(&pdf, &raw_cmd, page_idx));
+                } else if is_html_path(std::path::Path::new(rel))
+                    && let Some(html) = self
+                        .active_html
+                        .as_ref()
+                        .filter(|h| h.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_html_file(&p, &r).ok())
+                        })
+                {
+                    let sec_idx = self
+                        .active_html
+                        .as_ref()
+                        .filter(|h| h.rel_path == *rel)
+                        .and_then(|_| self.active_html_section);
+                    sys_parts.push(build_html_context_for_llm(&html, &raw_cmd, sec_idx));
                 } else {
                     let ws_sys = build_workspace_system_prompt(
                         Some(rel.as_str()),
@@ -8906,7 +9513,7 @@ impl JinraiApp {
 
         let active_is_specialized = active_rel.as_deref().is_some_and(|r| {
             let p = std::path::Path::new(r);
-            is_structured_path(p) || is_table_path(p)
+            is_structured_path(p) || is_table_path(p) || is_readonly_doc_path(p)
         });
         if is_write_cmd && !active_is_specialized && let Some(ref rel) = active_rel {
             sys_parts.push(format!(
@@ -10694,6 +11301,10 @@ impl JinraiApp {
                             self.jump_to_structured_target(&arg, cx);
                             return;
                         }
+                        "/page" => {
+                            self.jump_to_page_or_section(&arg, Some(window), cx);
+                            return;
+                        }
                         "/manuscript" => {
                             let Some(root) = self.workspace_dir.clone() else {
                                 self.status_text = SharedString::from(
@@ -11142,7 +11753,13 @@ impl JinraiApp {
             let is_target_structured = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_structured_path(std::path::Path::new(rel)));
-            let active_content = if is_target_table {
+            let is_target_pdf = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_pdf_path(std::path::Path::new(rel)));
+            let is_target_html = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_html_path(std::path::Path::new(rel)));
+            let active_content = if is_target_table || is_target_pdf {
                 None
             } else {
                 target_ws_doc
@@ -11246,8 +11863,57 @@ impl JinraiApp {
                 structured_surgical_handled = true;
             }
 
-            // Skip redundant generic `jinrai-file` workspace prompt when structured surgical context
-            // already supplied exact live snippet + `jinrai-splice` instructions (avoids conflicting formats & token bloat!)
+            if is_target_pdf
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(pdf) = self
+                    .active_pdf
+                    .as_ref()
+                    .filter(|p| p.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
+                    })
+            {
+                let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == rel) {
+                    self.active_pdf_page
+                } else {
+                    0
+                };
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_pdf_context_for_llm(&pdf, &prompt, page_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            if is_target_html
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(html) = self
+                    .active_html
+                    .as_ref()
+                    .filter(|h| h.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let raw = active_content.as_deref()?;
+                        Some(parse_html_document(rel, raw))
+                    })
+            {
+                let sec_idx = self
+                    .active_html
+                    .as_ref()
+                    .filter(|h| h.rel_path == rel)
+                    .and_then(|_| self.active_html_section);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_html_context_for_llm(&html, &prompt, sec_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            // Skip redundant generic `jinrai-file` workspace prompt when structured/PDF/HTML context
+            // already supplied exact live slices (avoids conflicting formats & token bloat!)
             if !structured_surgical_handled {
                 let sys_prompt = build_workspace_system_prompt(
                     target_ws_doc.as_deref(),
@@ -11815,6 +12481,42 @@ impl JinraiApp {
                 doc.nodes.len(),
                 doc.validation.badge(doc.format),
                 doc.parse_ms
+            );
+        }
+        if let Some(pdf) = self.active_pdf.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let cur = pdf
+                .page(self.active_pdf_page)
+                .map(|p| p.page_num)
+                .unwrap_or(1);
+            let mode = if !self.markdown_formatted {
+                "Extracted Text"
+            } else if self.active_pdf_image_mode && has_pdftoppm() {
+                "Page Image"
+            } else {
+                "Formatted Text"
+            };
+            return format!(
+                "PDF • Page {cur}/{} • {} words • {mode} • Read-Only • {:.1} ms",
+                pdf.page_count().max(1),
+                pdf.total_words,
+                pdf.parse_ms
+            );
+        }
+        if let Some(html) = self.active_html.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let view = if self.markdown_formatted {
+                "Rendered"
+            } else {
+                "Raw HTML"
+            };
+            return format!(
+                "HTML ({view}) • {} sections • {} words • Read-Only • {:.1} ms",
+                html.sections.len(),
+                html.total_words,
+                html.parse_ms
             );
         }
         let text = self.doc_content.as_ref();
@@ -18374,6 +19076,217 @@ impl JinraiApp {
             .into_any_element()
     }
 
+    fn render_pdf_viewer(
+        &self,
+        doc_px: f32,
+        doc_view: gpui_kit::gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(pdf) = self.active_pdf.as_ref() else {
+            return div()
+                .id("jinrai-pdf-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No PDF loaded.")
+                .into_any_element();
+        };
+
+        let total = pdf.page_count().max(1);
+        let page_idx = self.active_pdf_page.min(total - 1);
+        let page = pdf.page(page_idx);
+        let page_num = page.map(|p| p.page_num).unwrap_or(1);
+        let hint = page.map(|p| p.title_hint.as_str()).unwrap_or("");
+        let can_image = has_pdftoppm();
+        let showing_image = self.active_pdf_image_mode && can_image;
+        let cached_png = self
+            .active_pdf_page_image
+            .as_ref()
+            .filter(|(idx, p)| *idx == page_idx && p.is_file())
+            .map(|(_, p)| p.clone());
+
+        let toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("pdf-readonly-badge")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(primary.opacity(0.45))
+                            .bg(primary.opacity(0.12))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(primary)
+                            .child("Read-Only PDF"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(if hint.is_empty() {
+                                pdf.title.clone()
+                            } else {
+                                hint.to_string()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .when(can_image, |row| {
+                        row.child(
+                            Button::new("pdf-mode-toggle-btn")
+                                .xsmall()
+                                .outline()
+                                .icon(Icon::new(if showing_image {
+                                    IconName::FileText
+                                } else {
+                                    IconName::Image
+                                }))
+                                .label(if showing_image { "Text" } else { "Image" })
+                                .tooltip(if showing_image {
+                                    "Switch to selectable extracted Markdown text"
+                                } else {
+                                    "Switch to rendered PDF page image"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.active_pdf_image_mode = !this.active_pdf_image_mode;
+                                    if this.active_pdf_image_mode {
+                                        this.request_pdf_page_raster(cx);
+                                    } else {
+                                        this.sync_doc_views(Some(window), cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("pdf-page-prev-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(page_idx == 0)
+                            .label("«")
+                            .tooltip("Previous PDF page (/page prev)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.active_pdf_page > 0 {
+                                    this.select_pdf_page(this.active_pdf_page - 1, Some(window), cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .font_family(mono_font)
+                            .text_color(fg.opacity(0.85))
+                            .child(format!("{page_num} / {total}")),
+                    )
+                    .child(
+                        Button::new("pdf-page-next-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(page_idx + 1 >= total)
+                            .label("»")
+                            .tooltip("Next PDF page (/page next)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active_pdf_page + 1 < total {
+                                    this.select_pdf_page(this.active_pdf_page + 1, Some(window), cx);
+                                }
+                            })),
+                    ),
+            );
+
+        let body = if showing_image {
+            if let Some(png_path) = cached_png {
+                div()
+                    .id("jinrai-pdf-image-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.pdf_scroll)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(border)
+                            .bg(gpui_kit::gpui::white())
+                            .child(img(png_path).w_full()),
+                    )
+                    .into_any_element()
+            } else {
+                // While `pdftoppm` renders on background thread, show selectable extracted Markdown immediately!
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .text_size(px(doc_px))
+                    .child(doc_view)
+                    .into_any_element()
+            }
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .text_size(px(doc_px))
+                .child(doc_view)
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-pdf-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .child(body)
+            .into_any_element()
+    }
+
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -18464,6 +19377,18 @@ impl JinraiApp {
                                 .active_structured
                                 .as_ref()
                                 .is_some_and(|d| !d.nodes.is_empty());
+                        let show_pdf_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self.active_pdf.is_some();
+                        let show_html_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self
+                                .active_html
+                                .as_ref()
+                                .is_some_and(|h| !h.sections.is_empty());
                         let file_crumb = if has_ws && !self.workspace_files.is_empty() {
                             div()
                                 .flex_1()
@@ -18541,6 +19466,52 @@ impl JinraiApp {
                                         )),
                                 )
                             })
+                            .when(show_pdf_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(148.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::PdfPage,
+                                            "pdf-page-select",
+                                            "Page…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_html_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(196.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::HtmlSection,
+                                            "html-section-select",
+                                            "Section…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
                     })
                     .child({
                         let table_export_info = self.active_table.as_ref().and_then(|wb| {
@@ -18597,6 +19568,8 @@ impl JinraiApp {
                                 }
                             })
                             .when(has_active_ws_doc, |el| {
+                                let is_readonly =
+                                    self.active_pdf.is_some() || self.active_html.is_some();
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Pencil))
@@ -18604,27 +19577,29 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_edit_ws_file_in_prompt(None, window, cx);
                                     }));
-                                el.child(if self.editing_ws_file.is_some() {
-                                    edit_btn.primary()
-                                } else {
-                                    edit_btn.outline()
+                                el.when(!is_readonly, |row| {
+                                    row.child(if self.editing_ws_file.is_some() {
+                                        edit_btn.primary()
+                                    } else {
+                                        edit_btn.outline()
+                                    })
+                                    .child(
+                                        Button::new("ws-doc-zen-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Maximize2))
+                                            .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_zen_mode(window, cx);
+                                            })),
+                                    )
                                 })
-                                .child(
-                                    Button::new("ws-doc-zen-btn")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Maximize2))
-                                        .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_zen_mode(window, cx);
-                                        })),
-                                )
                                 .child(
                                     Button::new("ws-doc-open-ext-btn")
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::ExternalLink))
-                                        .tooltip("Open file in default OS editor")
+                                        .tooltip("Open file in default OS app")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_active_ws_doc_external(cx);
                                         })),
@@ -18767,6 +19742,15 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Parsing table off-thread…")
                         .into_any_element()
+                } else if self.active_pdf_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Extracting PDF pages off-thread…")
+                        .into_any_element()
                 } else if self.active_table.is_some()
                     && self.pending_ws_approvals.is_empty()
                     && self.markdown_formatted
@@ -18786,6 +19770,91 @@ impl JinraiApp {
                         .min_h_0()
                         .w_full()
                         .child(self.render_structured_viewer(doc_px, cx))
+                        .into_any_element()
+                } else if self.active_pdf.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_pdf_viewer(doc_px, doc_view, cx))
+                        .into_any_element()
+                } else if let Some(html) = self.active_html.as_ref()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    let title = html.title.clone();
+                    let focused_sec = self.active_html_section.is_some();
+                    let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    if let Some(fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam);
+                    }
+                    div()
+                        .id("jinrai-html-viewer")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .bg(secondary.opacity(0.65))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(primary.opacity(0.45))
+                                                .bg(primary.opacity(0.12))
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(primary)
+                                                .child("Read-Only HTML"),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(title),
+                                        ),
+                                )
+                                .when(focused_sec, |row| {
+                                    row.child(
+                                        Button::new("html-show-all-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("Show All")
+                                            .tooltip("Show all HTML sections (/page all)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.select_html_section(None, Some(window), cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(body_wrap.child(doc_view))
                         .into_any_element()
                 } else {
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
@@ -25721,6 +26790,251 @@ mod tests {
                     .validation
                     .is_valid()
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-phase11-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        // Build a valid 3-page PDF 1.4 fixture
+        let pdf_bytes = {
+            let pages = [
+                "Executive Overview - Launch Plan 2026",
+                "Financial Highlights: Year 1 Revenue $1,010,400",
+                "Go-to-Market Roadmap: Q4 Holiday Campaign",
+            ];
+            let mut objs: Vec<Vec<u8>> = Vec::new();
+            objs.push(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec());
+            objs.push(
+                b"2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>\nendobj\n"
+                    .to_vec(),
+            );
+            objs.push(
+                b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+                    .to_vec(),
+            );
+            for (i, text) in pages.iter().enumerate() {
+                let p_id = 4 + i * 2;
+                let c_id = p_id + 1;
+                let stream = format!("BT /F1 12 Tf 54 740 Td ({text}) Tj ET\n");
+                objs.push(
+                    format!(
+                        "{p_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {c_id} 0 R >>\nendobj\n"
+                    )
+                    .into_bytes(),
+                );
+                objs.push(
+                    format!(
+                        "{c_id} 0 obj\n<< /Length {} >>\nstream\n{stream}endstream\nendobj\n",
+                        stream.len()
+                    )
+                    .into_bytes(),
+                );
+            }
+            let mut out = b"%PDF-1.4\n".to_vec();
+            let mut offsets = vec![0usize];
+            for o in &objs {
+                offsets.push(out.len());
+                out.extend_from_slice(o);
+            }
+            let xref = out.len();
+            out.extend_from_slice(
+                format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+            );
+            for off in &offsets[1..] {
+                out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+            }
+            out.extend_from_slice(
+                format!(
+                    "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                    offsets.len()
+                )
+                .as_bytes(),
+            );
+            out
+        };
+        std::fs::write(ws_dir.join("summary.pdf"), pdf_bytes).unwrap();
+
+        let html_doc = r#"<!DOCTYPE html>
+<html>
+<head><title>PNW Coffee Brief</title></head>
+<body>
+  <h1>Market Brief &mdash; 2026</h1>
+  <section id="takeaways">
+    <h2>Executive Takeaways</h2>
+    <ul><li>Growth hit <strong>14.8% YoY</strong>.</li></ul>
+  </section>
+  <section id="competitors">
+    <h2>Competitor Snapshot</h2>
+    <table>
+      <thead><tr><th>Roaster</th><th>Price</th></tr></thead>
+      <tbody><tr><td>Aether</td><td>$21.00</td></tr></tbody>
+    </table>
+  </section>
+</body>
+</html>"#;
+        std::fs::write(ws_dir.join("brief.html"), html_doc).unwrap();
+
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Reader", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open read-only 3-page PDF -> viewer, Dataspace Breadcrumb, page navigation, read-only guard
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("summary.pdf", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-pdf-viewer").visible());
+            assert!(window.find("pdf-page-select").visible());
+            assert!(
+                window.try_find("ws-doc-edit-btn").is_none(),
+                "Read-only PDF must hide Edit button"
+            );
+            {
+                let app = app_entity.read(cx);
+                let pdf = app.active_pdf.as_ref().unwrap();
+                assert_eq!(pdf.page_count(), 3);
+                assert_eq!(app.active_pdf_page, 0);
+                assert!(app.cached_doc_structures.iter().any(|s| s == "p.2"));
+            }
+
+            // Next page button -> Page 2; `/page 3` -> Page 3
+            window.click("pdf-page-next-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_pdf_page, 1);
+            assert!(app_entity.read(cx).doc_content.contains("1,010,400"));
+
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/page 3".to_string(), 7, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_pdf_page, 2);
+            assert!(app_entity.read(cx).doc_content.contains("Go-to-Market"));
+
+            // Dataspace Breadcrumb picker (`summary.pdf / Page 1 / 3`) jumps back to Page 1
+            window.click("pdf-page-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_picker,
+                Some(PickerKind::PdfPage)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input
+                    .update(cx, |inp, cx| inp.set_value("Page 1", window, cx));
+                app.recompute_picker_matches(cx);
+            });
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_pdf_page, 0);
+
+            // Read-only guard blocks Alt+E and LLM write proposals on PDF
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "summary.pdf".into(),
+                        new_content: "overwrite".into(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+            assert!(app_entity.read(cx).status_text.contains("read-only"));
+
+            // 2. Open read-only HTML -> Rendered view, Dataspace Breadcrumb sections, Raw HTML flip
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("brief.html", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-html-viewer").visible());
+            assert!(window.find("html-section-select").visible());
+            assert!(window.try_find("ws-doc-edit-btn").is_none());
+            {
+                let app = app_entity.read(cx);
+                let html = app.active_html.as_ref().unwrap();
+                assert_eq!(html.sections.len(), 3);
+                assert!(app.doc_content.contains("| Roaster | Price |"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "#competitors"));
+                assert!(!app.cached_doc_structures.iter().any(|s| s == "p.2"));
+            }
+
+            // `/page competitors` focuses just Competitor Snapshot and reveals Show All button
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/page competitors".to_string(), 17, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_html_section, Some(2));
+            assert!(window.find("html-show-all-btn").visible());
+            window.click("html-show-all-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_html_section, None);
+
+            // Unified Markdown toggle (`Ctrl+Shift+M`) flips Rendered HTML <-> Raw HTML source!
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("jinrai-html-viewer").is_none());
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_raw_state
+                    .read(cx)
+                    .value()
+                    .contains("<!DOCTYPE html>")
+            );
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-html-viewer").visible());
         })
         .unwrap();
 

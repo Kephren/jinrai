@@ -5,6 +5,7 @@ pub mod manuscript;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
+pub mod reader;
 pub mod skills;
 pub mod spell;
 pub mod storage;
@@ -61,6 +62,12 @@ pub use prompt_engine::{
     compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
     filter_slash_commands, list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions, token_at_cursor,
+};
+pub use reader::{
+    HtmlSection, LoadedHtmlDoc, LoadedPdfDoc, PdfPage, ReadOnlyDocKind, build_html_context_for_llm,
+    build_pdf_context_for_llm, decode_html_entities, has_pdftoppm, is_html_path, is_pdf_path,
+    is_readonly_doc_path, load_html_file, load_pdf_file, parse_html_document,
+    render_pdf_page_image, resolve_pdf_prompt_pages,
 };
 pub use skills::{
     SkillEntry, auto_feature_skills, build_effective_skill_system_message, bundled_skills_dir,

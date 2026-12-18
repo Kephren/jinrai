@@ -98,6 +98,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/page",
+        description: "Jump active PDF to page N or HTML doc to a section (/page 2 | /page summary)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
         needs_arg: false,

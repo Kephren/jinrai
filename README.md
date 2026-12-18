@@ -91,6 +91,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   - **YOLO:** Applies single or multi-file LLM edits directly to disk while still preserving rolling `.jinrai-backups/`.
 - **High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx` Read & Write; `.xls`/`.ods` Read-Only):** Pure-Rust streaming parser (`csv` + `calamine` + `rust_xlsxwriter`) with off-thread parsing for large files, windowed 200-row GPUI grid rendering (switching cleanly to Raw view via the **Markdown** / `Ctrl+Shift+M` toggle), unified Document Column **Dataspace Breadcrumb** (`file.xlsx / Sheet (N)`), clickable column summary stats (`count / sum / avg / min / max` or `unique / empty`), full delimited controls (searchable delimiter dropdown `,` / `Tab` / `|` / `;` / custom, `Header` & `Quotes` toggles with `col_1`, `col_2`, … lowercase keys, tri-state `All / Minimal / Never` quote-on-write dropdown), non-overwriting `→ .xlsx` / `→ .csv` quick export, budgeted LLM table context with addressable slicing (`Sheet!A1:D20`, `rows 10..30`, column keys), and surgical `jinrai-table` diff edits routed through the Approval Queue with rolling backups.
 - **Structured Data Formats & Multidimensional Dataspace Indexing (`.json`, `.yaml`/`.yml`, `.toml`, `.xml` — Read & Write):** Pure-Rust parser, validator, formatter, and `<1 ms` Structural Address Index (`serde_json` + `yaml-rust2` + `toml` + `quick-xml`). Opens in a windowed 300-line monospace viewer with right-aligned line numbers, syntax highlighting, live validation badge (`Valid JSON ✓` or clickable `JSON error at L42:12`), inline **Dataspace Breadcrumb** (`[ model.json ▼ ] / [ pricing.tiers[1] ▼ ]`), and unified **Markdown** (`Ctrl+Shift+M`) Structured ↔ Raw view toggle. When you mention a key path, XML `<tag>` / XPath, or line range (`L12–L28`), Jinrai sends Ollama only a compact top-level outline plus the addressed subtree, validates the returned `jinrai-splice` locally, splices it into the exact byte span without disturbing the rest of the file, and queues a crisp unified diff (`Alt+Y` / `Alt+N`). Includes `/validate`, `/format`, and `/path`.
+- **Read-Only PDF & HTML Rendering + Page/Section-Indexed LLM Context (`.pdf`, `.html`, `.htm`):** Pure-Rust page-indexed PDF extraction (`lopdf`, off-thread `spawn_blocking` for large PDFs up to 50 MiB, optional `pdftoppm` crisp page-image preview with 1-click **Image / Text** toggle and `pdftotext` fallback) plus pure-Rust HTML → structured Markdown & section-indexed rendering (headings, lists, links, tables, code blocks — zero browser/WebKit bloat). Integrates into the unified **Dataspace Breadcrumb** (`[ report.pdf ▼ ] / [ Page 1 / 3 ▼ ]` and `[ brief.html ▼ ] / [ All sections ▼ ]`), `/page <N|section>` jump, focus-scoped `p.1..N` / `#section` autopredict, unified **`Ctrl+Shift+M`** Formatted ↔ Extracted Text / Raw HTML flip, and strictly budgeted page/section-sliced LLM context (never dumping a 200-page PDF raw into VRAM).
 - **Batch File Creation & Project Scaffolds (`/new`, `/scaffold`):** Create multiple files in one shot (`/new pitch.md financials.csv glossary.md`) or scaffold ready-to-write workspaces with `/scaffold story` (Short Story pack with reading time & target word-count progress), `/scaffold business` (Business Plan pack with KV-cache pinned `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md`), or `/scaffold novel` (full Manuscript structure).
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
 - **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
@@ -241,6 +242,29 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Ollama emits a surgical ```` ```jinrai-splice path="..." target="..." ```` block. Jinrai validates the spliced document locally (auto-preserving YAML/TOML scalar indentation and blocking malformed syntax), skips no-op edits cleanly (`Already up to date: <target>`), and opens a crisp unified diff in the **Approval Queue**.
    - Press **`Alt+Y`** to commit (or **`Alt+N`** to reject)—Column 2 immediately reloads, re-indexes, and **auto-jumps to highlight the updated line**.
 
+### Reading & Querying PDFs and HTML Reports (`.pdf`, `.html`, `.htm` — Read-Only)
+1. **Page-by-page PDF reading & visual previews:**
+   - Open any `.pdf` in your attached Workspace (`Ctrl+P`, e.g., `executive_summary.pdf`). PDFs larger than 512 KiB parse automatically off the UI thread so the window never stutters.
+   - Use the inline **Dataspace Breadcrumb** (`[ executive_summary.pdf ▼ ] / [ Page 1 / 3 ▼ ]`), the **`«` / `»`** toolbar buttons, or **`/page`** commands to navigate:
+     ```text
+     /page 2
+     /page next
+     /page last
+     ```
+   - When Poppler (`pdftoppm`) is installed, Jinrai renders crisp cached **Page Images** off-thread; click **`Text`** in the PDF toolbar anytime to switch to selectable/copyable Markdown text, or press **`Ctrl+Shift+M`** to view plain extracted page text.
+2. **Section-indexed HTML reading:**
+   - Open any `.html` / `.htm` file (`Ctrl+P`, e.g., `market_brief.html`). Jinrai converts headings, lists, links, tables, and code blocks into clean readable Markdown in `<1 ms` (stripping `<script>`/`<style>` noise).
+   - Pick any heading from the **Dataspace Breadcrumb** (`[ market_brief.html ▼ ] / [ ## Competitor Snapshot ▼ ]`) or run `/page competitors` to focus a single section (click **Show All** or `/page all` to return to the full document), and press **`Ctrl+Shift+M`** to toggle between Rendered view and Raw HTML source.
+3. **Smart budgeted LLM Q&A & extraction into new workspace files:**
+   - Ask Ollama targeted questions citing specific pages or sections (autopredicted via `p.1`, `p.2`, `#competitors`):
+     ```text
+     Summarize the financial highlights on page 2 of executive_summary.pdf
+     ```
+     ```text
+     Compare pages 1..3 of executive_summary.pdf and write key takeaways into notes/summary.md
+     ```
+   - For large multi-page PDFs or long HTML docs, Jinrai never dumps the entire file raw into context—it injects a compact Page/Section Index plus **only** the explicitly requested pages/sections (or your active visible page + top keyword-matched pages). Read-only PDF/HTML files are strictly protected against accidental overwrites (`Alt+E` and LLM writes are blocked).
+
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
 2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
@@ -338,6 +362,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/validate` | Validate active JSON/YAML/TOML/XML file with exact `line:col` error reporting & jump |
 | `/format` | Pretty-format active JSON/YAML/TOML/XML file (respects Approval Queue / YOLO) |
 | `/path <target\|L42>` | Jump Document Column to a JSON/YAML/TOML key path, XML `<tag>`/XPath, or line number |
+| `/page <N\|section>` | Jump active PDF to page `N` (`next`/`prev`/`first`/`last`) or HTML doc to a section (`all`) |
 | `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
 | `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |

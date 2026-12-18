@@ -8,10 +8,11 @@ use std::sync::OnceLock;
 
 pub const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rst", "org", "log", "json", "yaml", "yml", "toml", "csv", "tsv",
-    "xlsx", "xls", "ods", "ini", "conf", "xml",
+    "xlsx", "xls", "ods", "ini", "conf", "xml", "pdf", "html", "htm",
 ];
 
-pub const MAX_WORKSPACE_FILE_BYTES: u64 = 1_048_576; // 1 MiB
+pub const MAX_WORKSPACE_FILE_BYTES: u64 = 1_048_576; // 1 MiB for text docs
+pub const MAX_PDF_FILE_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB for read-only PDFs
 pub const BACKUP_DIR_NAME: &str = ".jinrai-backups";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
