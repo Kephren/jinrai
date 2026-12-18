@@ -11740,7 +11740,7 @@ impl JinraiApp {
                                 .xsmall()
                                 .icon(Icon::new(IconName::ExternalLink))
                                 .label(format!("Editing {rel}"))
-                                .tooltip("Open full canonical file path in default OS editor")
+                                .tooltip("Open file in default OS editor")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_active_ws_doc_external(cx);
                                 })),
@@ -14492,7 +14492,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::ExternalLink))
-                                        .tooltip("Open canonical file in default OS editor")
+                                        .tooltip("Open file in default OS editor")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_active_ws_doc_external(cx);
                                         })),
