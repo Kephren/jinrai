@@ -3650,6 +3650,24 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn clear_doc_panel(
+        &mut self,
+        close_panel: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_active_doc = None;
+        self.pending_ws_approval = None;
+        self.editing_ws_file = None;
+        self.doc_title = SharedString::from("No document open");
+        self.doc_content = SharedString::from("");
+        self.sync_doc_views(window, cx);
+        if close_panel && self.doc_col_open {
+            self.doc_col_open = false;
+            self.persist_session_layout();
+        }
+    }
+
     fn attach_workspace_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.ws_dir_input.read(cx).value().trim().to_string();
         if raw.is_empty() {
@@ -3669,15 +3687,16 @@ impl JinraiApp {
             Ok(canon) if canon.is_dir() => {
                 let canon_str = canon.to_string_lossy().to_string();
                 self.workspace_dir = Some(canon);
-                self.doc_col_open = true;
                 self.ws_dir_input.update(cx, |inp, cx| {
                     inp.set_value(canon_str.clone(), window, cx);
                 });
                 self.refresh_workspace_files();
                 if let Some(first) = self.workspace_files.first().map(|f| f.rel.clone()) {
+                    self.doc_col_open = true;
                     self.open_workspace_doc(&first, Some(window), cx);
+                    self.persist_session_layout();
                 } else {
-                    self.workspace_active_doc = None;
+                    self.clear_doc_panel(true, Some(window), cx);
                     self.persist_active_workspace();
                 }
                 self.refresh_predictive_sources();
@@ -3700,12 +3719,11 @@ impl JinraiApp {
     fn detach_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace_dir = None;
         self.workspace_files.clear();
-        self.workspace_active_doc = None;
-        self.pending_ws_approval = None;
-        self.editing_ws_file = None;
         self.ws_dir_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
+        self.refresh_workspace_files();
+        self.clear_doc_panel(true, Some(window), cx);
         self.persist_active_workspace();
         self.refresh_predictive_sources();
         self.status_text = SharedString::from("Detached session workspace");
@@ -6296,6 +6314,8 @@ impl JinraiApp {
             self.refresh_workspace_files();
             if let Some(rel) = self.workspace_active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
+            } else {
+                self.clear_doc_panel(false, Some(window), cx);
             }
             self.editing_turn = None;
             self.thinking_overrides.clear();
@@ -6351,6 +6371,14 @@ impl JinraiApp {
             self.repeat_penalty = rec.repeat_penalty;
             self.param_selects_dirty = true;
             self.apply_session_layout(&rec);
+            self.workspace_dir = None;
+            self.workspace_files.clear();
+            self.ws_dir_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.ws_panel_open = false;
+            self.refresh_workspace_files();
+            self.clear_doc_panel(true, Some(window), cx);
             self.editing_turn = None;
             self.thinking_overrides.clear();
             self.last_tok_per_sec = None;
@@ -15613,6 +15641,9 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(app_entity.read(cx).workspace_dir.is_some());
+            // Attaching an empty workspace empties and auto-closes the Document column
+            assert!(!app_entity.read(cx).doc_col_open);
+            assert!(app_entity.read(cx).doc_content.is_empty());
 
             app_entity.update(cx, |app, cx| {
                 app.ws_new_name_input
