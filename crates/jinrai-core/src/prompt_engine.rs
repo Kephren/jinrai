@@ -14,7 +14,7 @@ pub struct SlashCommandSpec {
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/render",
-        description: "Render latest prompt in ComfyUI (optional: 2mp, 16:9, x4, workflow)",
+        description: "Render latest snippet in ComfyUI (optional: 2mp, 16:9, x4, workflow)",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -29,7 +29,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/prompt",
-        description: "Draft/refine a ```prompt card only (ComfyUI locked off)",
+        description: "Draft/refine a snippet only (ComfyUI locked off)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -104,7 +104,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/copy",
-        description: "Copy latest prompt card (or last reply) to clipboard",
+        description: "Copy latest snippet (or last reply) to clipboard",
         needs_arg: false,
     },
     SlashCommandSpec {

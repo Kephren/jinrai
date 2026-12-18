@@ -17,7 +17,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Local-First & Private by Default:** Everything lives on your machine—SQLite WAL + FTS5 for sessions, human-readable TOML for configuration, and plain local files for your workspace documents and rendered PNGs. Online web/photo lookups are strictly opt-in per session and SSRF-guarded.
 - **Keyboard-Driven Power Editing:** Fish-style inline ghost predictions, cursor-anchored `Ctrl+Space` completions (session vocabulary, workspace files, rendered images, and Hunspell typo suggestions), reverse prompt history (`Ctrl+R`), live `/` slash commands, and a full modal **Vim** engine with line numbers and `:` Ex commands.
 - **Planning Workspaces with Safe Inline Diffs:** Attach a local folder per session, preview documents in a dedicated full-height Document Column, edit files directly in the Prompt with live preview, or ask Ollama to propose edits reviewed via Tree-sitter unified diffs (`Alt+Y` approve / `Alt+N` reject) with automatic rolling backups.
-- **First-Class LAN ComfyUI Diffusion:** Drop your ComfyUI API-format workflow JSONs into `~/.config/jinrai/comfy-workflows/`, switch workflows per session, craft or render `` ```prompt `` cards with one keystroke, run sequential VRAM-friendly batches (`×1..×4`), and watch live WebSocket node/step progress directly in the status bar.
+- **First-Class LAN ComfyUI Diffusion:** Drop your ComfyUI API-format workflow JSONs into `~/.config/jinrai/comfy-workflows/`, switch workflows per session, craft or render snippets with one keystroke, run sequential VRAM-friendly batches (`×1..×4`), and watch live WebSocket node/step progress directly in the status bar.
 
 ---
 
@@ -104,7 +104,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Ask, iterate, and pull results back into the prompt:**
   1. Type a prompt and press `Ctrl+Enter` to stream a response.
   2. Toggle **Brief** (`Ctrl+Shift+H`) to collapse long `<think>` blocks into clickable expandable summaries showing live elapsed seconds while thinking and word/token counts when done.
-  3. Press `Ctrl+Shift+↑` to pull the latest `` ```prompt `` card (or latest reply) straight into your Prompt input for fast refinement, or `Ctrl+Shift+Y` to copy it to your clipboard.
+  3. Press `Ctrl+Shift+↑` to pull the latest snippet (or latest reply) straight into your Prompt input for fast refinement, or `Ctrl+Shift+Y` to copy it to your clipboard.
   4. Made a typo in your last prompt? Press `Ctrl+Shift+E` to edit it in place and hit `Ctrl+Enter` to re-run without cluttering the thread.
   5. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
 
@@ -132,15 +132,15 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 ### Crafting & Rendering Images with LAN ComfyUI
 1. Put one or more API-format workflow JSON files into `~/.config/jinrai/comfy-workflows/` (for example `moss-turbo.json` and `moss-quality.json`).
 2. Press `Alt+G` (or click **ComfyUI**), enter your LAN ComfyUI URL (e.g., `http://192.168.1.50:8188`), click **Test**, pick your default workflow, batch size, and resolution cap, then toggle **Diffusion** ON (`Ctrl+Shift+G`).
-3. **Draft a prompt card with Ollama (without rendering yet):**
+3. **Draft a render snippet with Ollama (without rendering yet):**
    ```text
    /prompt stormy mountain peak at night with electric blue lightning
    ```
-4. **Render the latest `` ```prompt `` card with on-the-fly overrides:**
+4. **Render the latest snippet with on-the-fly overrides:**
    ```text
    /render 2mp 16:9 x2 seed=424242 moss-quality
    ```
-   Or press `Alt+Shift+Enter` (or click the **Render** button on any `` ```prompt `` code block) to render immediately using the session's selected workflow.
+   Or press `Alt+Shift+Enter` (or click the **Render** button on any snippet block) to render immediately using the session's selected workflow.
 5. **Send a literal prompt directly to ComfyUI (skipping Ollama completely):**
    Type your visual caption and press `Alt+Enter`, or use:
    ```text
@@ -186,10 +186,10 @@ Type `/` in the Prompt for live autocomplete:
 
 | Command | Description |
 | --- | --- |
-| `/render [opts]` | Render latest `` ```prompt `` card in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
+| `/render [opts]` | Render latest snippet in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
 | `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips Ollama LLM) |
-| `/draw <idea>` | Ask Ollama to craft a prompt and auto-render once in ComfyUI |
-| `/prompt <idea>` | Draft or refine a `` ```prompt `` card only (ComfyUI locked off) |
+| `/draw <idea>` | Ask Ollama to craft a snippet and auto-render once in ComfyUI |
+| `/prompt <idea>` | Draft or refine a snippet only (ComfyUI locked off) |
 | `/workflow <name>` | Switch active session's ComfyUI workflow preset |
 | `/web <query>` | Search the live web & read pages (never triggers diffusion) |
 | `/pic <query>` | Look up real photos on Wikipedia/Wikimedia Commons (never draws) |
@@ -205,7 +205,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |
 | `/continuity <term>` | Search every mention of a character, place, or item across `bible/`, `outline/`, and `chapters/` |
 | `/export [file.md]` | Stitch all `chapters/*.md` in natural order into a single Markdown manuscript |
-| `/copy` | Copy latest `` ```prompt `` card (or last reply) to clipboard |
+| `/copy` | Copy latest snippet (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
 | `/font` | Open Typography & Fonts modal (UI, Prompt/Mono, Document font & scale) |
 | `/zen` | Toggle distraction-free Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`) |
@@ -229,7 +229,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
 | `Ctrl+Shift+Enter` | Direct web search + AI summary (when Online is ON) |
 | `Alt+Enter` | Direct ComfyUI render (skips Ollama LLM) |
-| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI (`/render`) |
+| `Alt+Shift+Enter` | Render latest snippet in ComfyUI (`/render`) |
 | `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
 | `Esc` | Close popup / cancel edit / Vim Normal / stop active job |
 | `Ctrl+[` | Alias for `Esc` (Vim Normal / close overlay / stop active job) |
@@ -277,9 +277,9 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Shift+W` | Toggle Online web & Wikimedia photos |
 | `Ctrl+Shift+L` | Toggle Dark / Light theme |
 | `Ctrl+Shift+E` | Edit immediate last user entry in place |
-| `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
-| `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
-| `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
+| `Ctrl+Shift+C` | Copy selected text (or latest snippet / reply if none) |
+| `Ctrl+Shift+Y` | Yank latest snippet (or latest reply) |
+| `Ctrl+Shift+Up` | Pull latest snippet (or latest reply) into Prompt |
 | `Ctrl+Shift+Down` | Jump Results to bottom & resume autoscroll |
 | `Ctrl+Shift+K` | Compact older context into summary (`/compact`) |
 | `Ctrl+Shift+N` | New session |

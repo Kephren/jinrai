@@ -305,7 +305,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
 | `Ctrl+Shift+Enter` | Direct Web Search + Ollama stream (when Online is ON) |
 | `Alt+Enter` | Send exact prompt directly to ComfyUI (skips Ollama LLM) |
-| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI (`/render`) |
+| `Alt+Shift+Enter` | Render latest snippet in ComfyUI (`/render`) |
 | `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
 | `Esc` | Close popup / cancel edit / Vim Normal / stop active stream |
 | `Ctrl+[` | Alias for `Esc` (Vim Normal / close overlay / stop stream) |
@@ -324,9 +324,9 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+V` | Paste into Prompt or active input |
 | `/` | Open live slash-command autocomplete in Prompt |
 | `Ctrl+Shift+E` | Edit immediate last user entry in place |
-| `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
-| `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
-| `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
+| `Ctrl+Shift+C` | Copy selected text (or latest snippet / reply if none) |
+| `Ctrl+Shift+Y` | Yank latest snippet (or latest reply) |
+| `Ctrl+Shift+Up` | Pull latest snippet (or latest reply) into Prompt |
 | `Ctrl+Shift+Down` | Jump Results to bottom & resume autoscroll |
 | `Ctrl+Shift+K` | Compact older turns into a summary (`/compact`) |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
@@ -2839,7 +2839,7 @@ impl JinraiApp {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.status_text = SharedString::from(if is_card {
-            "Copied latest prompt card to clipboard"
+            "Copied latest snippet to clipboard"
         } else {
             "Copied latest reply to clipboard"
         });
@@ -3088,7 +3088,7 @@ impl JinraiApp {
         self.on_prompt_changed(cx);
         self.sync_vim_cursor(cx);
         self.status_text = SharedString::from(if is_card {
-            "Pulled latest prompt card into Prompt"
+            "Pulled latest snippet into Prompt"
         } else {
             "Pulled latest reply into Prompt"
         });
@@ -7603,7 +7603,7 @@ impl JinraiApp {
             .or_else(|| extract_latest_prompt_card(&self.turns))
         else {
             self.status_text = SharedString::from(
-                "No ```prompt card found in this session — use /draw <idea> or /comfy <prompt>",
+                "No snippet found in this session — use /draw <idea> or /comfy <prompt>",
             );
             cx.notify();
             return;
@@ -13827,7 +13827,7 @@ impl JinraiApp {
                             ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
                             ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
                             ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
-                            ("Alt + Shift + Enter", "Render latest ```prompt card"),
+                            ("Alt + Shift + Enter", "Render latest snippet in ComfyUI"),
                             ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
                             ("Esc", "Close popup / Vim Normal / stop stream"),
                             ("Ctrl + [", "Alias for Esc (Vim Normal / close)"),
@@ -13875,9 +13875,9 @@ impl JinraiApp {
                             ("Ctrl + Shift + W", "Toggle Online web & photos"),
                             ("Ctrl + Shift + L", "Toggle Dark / Light theme"),
                             ("Ctrl + Shift + E", "Edit last user entry in place"),
-                            ("Ctrl + Shift + C", "Copy selection (or latest card / reply)"),
-                            ("Ctrl + Shift + Y", "Yank latest ```prompt card or reply"),
-                            ("Ctrl + Shift + ↑", "Pull latest card or reply into Prompt"),
+                            ("Ctrl + Shift + C", "Copy selection (or latest snippet / reply)"),
+                            ("Ctrl + Shift + Y", "Yank latest snippet or reply"),
+                            ("Ctrl + Shift + ↑", "Pull latest snippet or reply into Prompt"),
                             ("Ctrl + Shift + ↓", "Jump Results to bottom & resume autoscroll"),
                             ("Ctrl + Shift + K", "Compact older context (/compact)"),
                         ],
@@ -17444,7 +17444,7 @@ mod tests {
                     .update(cx, |ed, cx| ed.set_value("/copy", window, cx));
                 app.send_prompt(window, cx);
             });
-            assert!(app_entity.read(cx).status_text.contains("prompt card"));
+            assert!(app_entity.read(cx).status_text.contains("snippet"));
         })
         .unwrap();
 
