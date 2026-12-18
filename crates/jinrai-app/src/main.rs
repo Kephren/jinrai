@@ -412,6 +412,146 @@ fn fnv1a_hash(s: &str) -> u64 {
     h
 }
 
+/// Optimal string alignment (Damerau-Levenshtein) distance supporting insertions,
+/// deletions, substitutions, and adjacent character transpositions (e.g. `shrotcut` -> `shortcut`).
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (m, n) = (a.len(), b.len());
+    if m == 0 {
+        return n;
+    }
+    if n == 0 {
+        return m;
+    }
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate().take(m + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate().take(n + 1) {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = best;
+        }
+    }
+    dp[m][n]
+}
+
+/// True when `needle` is a tight, first-char-anchored ordered subsequence of `word`
+/// (e.g. `plk` -> `pluck`, `wsp` -> `workspace`, `thsr` -> `thesaurus`).
+fn is_anchored_subsequence(needle: &str, word: &str) -> bool {
+    let n: Vec<char> = needle.chars().collect();
+    let w: Vec<char> = word.chars().collect();
+    if n.len() < 3 || n.len() > w.len() || n[0] != w[0] {
+        return false;
+    }
+    let mut ni = 0usize;
+    for (wi, &wc) in w.iter().enumerate() {
+        if wc == n[ni] {
+            ni += 1;
+            if ni == n.len() {
+                return wi + 1 <= n.len() * 2 + 2;
+            }
+        }
+    }
+    false
+}
+
+/// Fuzzy & typo-tolerant matcher for the Shortcuts / Vim Help modal.
+/// Every whitespace-separated token in `query` must match via:
+/// 1. Exact or compact-key substring (`ctrl+shift+z`, `:wq`, `ciw`)
+/// 2. Key-combo initials (`csz` -> `Ctrl + Shift + Z`, `ase` -> `Alt + Shift + E`)
+/// 3. Word/prefix Damerau-Levenshtein typo tolerance (1 edit for len 4..=5, 2 edits for len >= 6)
+/// 4. Tight anchored subsequence inside a word (`plk` -> `pluck`, `wsp` -> `workspace`)
+fn help_row_matches_fuzzy(card_title: &str, combo: &str, desc: &str, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{card_title} {combo} {desc}").to_ascii_lowercase();
+    let hay_compact = hay.replace(" + ", "+");
+    let combo_compact = combo.to_ascii_lowercase().replace(" + ", "+");
+    let combo_initials: String = combo_compact
+        .split('+')
+        .filter_map(|part| part.trim().chars().next())
+        .collect();
+    let words: Vec<&str> = hay
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
+        .filter(|w| !w.is_empty())
+        .collect();
+
+    q.split_whitespace().all(|raw_tok| {
+        let low = raw_tok.to_ascii_lowercase();
+        let compact = low.replace(" + ", "+");
+        // 1. Exact or compact substring
+        if hay.contains(&low) || hay_compact.contains(&compact) {
+            return true;
+        }
+        let tlen = low.chars().count();
+        // 2. Key-combo initials (`csz` -> `Ctrl + Shift + Z`)
+        if tlen >= 2
+            && combo_initials.len() >= 2
+            && low.chars().all(|c| c.is_ascii_alphanumeric())
+            && combo_initials == low
+        {
+            return true;
+        }
+        // 3. Word & word-prefix Damerau-Levenshtein typo tolerance (len >= 4)
+        if tlen >= 4 {
+            let max_dist = if tlen >= 6 { 2 } else { 1 };
+            for &word in &words {
+                let wlen = word.chars().count();
+                if wlen + max_dist < tlen {
+                    continue;
+                }
+                // Check full word when lengths are compatible
+                if wlen.abs_diff(tlen) <= max_dist && damerau_levenshtein(&low, word) <= max_dist {
+                    return true;
+                }
+                // Check prefix of longer words (e.g. `worksp` / `comfi` -> `workspace` / `comfyui`)
+                if wlen > tlen {
+                    let pref: String = word.chars().take(tlen).collect();
+                    if damerau_levenshtein(&low, &pref) <= 1 {
+                        return true;
+                    }
+                    if tlen >= 6 && wlen >= tlen + 1 {
+                        let pref1: String = word.chars().take(tlen + 1).collect();
+                        if damerau_levenshtein(&low, &pref1) <= max_dist {
+                            return true;
+                        }
+                    }
+                }
+            }
+            // Also check compact combo typo (e.g. `crtl+shift+z`)
+            if compact.contains('+')
+                && combo_compact.contains('+')
+                && combo_compact.chars().count().abs_diff(tlen) <= max_dist
+                && damerau_levenshtein(&compact, &combo_compact) <= max_dist
+            {
+                return true;
+            }
+        }
+        // 4. Anchored fuzzy subsequence inside a single word (`plk` -> `pluck`, `wsp` -> `workspace`)
+        if tlen >= 3 && low.chars().all(|c| c.is_ascii_alphanumeric()) {
+            for &word in &words {
+                if is_anchored_subsequence(&low, word) {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
 fn open_external_target(url: &str) {
     let target = if let Some(rest) = url.strip_prefix("file://") {
         percent_decode_path(rest)
@@ -18408,13 +18548,7 @@ impl JinraiApp {
             if !has_query {
                 return true;
             }
-            let hay = format!("{card_title} {combo} {desc}").to_ascii_lowercase();
-            let hay_compact = hay.replace(" + ", "+");
-            query.split_whitespace().all(|tok| {
-                let low = tok.to_ascii_lowercase();
-                let compact = low.replace(" + ", "+");
-                hay.contains(&low) || hay_compact.contains(&compact)
-            })
+            help_row_matches_fuzzy(card_title, combo, desc, &query)
         };
 
         let count_cols = |cols: &[&[HelpCardSpec]; 3]| -> (usize, usize) {
@@ -23905,6 +24039,49 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("help-row-Focus, Zoom & App  (Ctrl)-0").visible());
             assert!(window.try_find("help-row-Sessions & Search-0").is_none());
+
+            // Fuzzy & misspelled queries ("thesauras", "pluk", "csz") match cleanly!
+            assert!(help_row_matches_fuzzy(
+                "Model Bar, Server & Modals  (Alt)",
+                "Alt + L",
+                "Dictionary & Thesaurus (Vim Normal: K)",
+                "thesauras"
+            ));
+            assert!(help_row_matches_fuzzy(
+                "Workspace, Docs & Help",
+                "Alt + Shift + E",
+                "Pluck focused snippet (MD section, Table row/col/cell, or node)",
+                "pluk snipet"
+            ));
+            assert!(help_row_matches_fuzzy(
+                "Focus, Zoom & App  (Ctrl)",
+                "Ctrl + Shift + Z",
+                "Toggle Focus / Zen Mode (or F11)",
+                "csz"
+            ));
+            assert!(help_row_matches_fuzzy(
+                "Edits, Clipboard & Text Objects",
+                "yy",
+                "Yank line to system clipboard",
+                "clipbord"
+            ));
+            assert!(help_row_matches_fuzzy(
+                "Ex Commands (:)",
+                ":%s/a/b/g",
+                "Regex substitute entire prompt",
+                "subtitute"
+            ));
+            app_entity.update(cx, |app, cx| {
+                app.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("thesauras", window, cx);
+                });
+            });
+            window.render_frame(cx);
+            assert!(
+                window
+                    .find("help-row-Model Bar, Server & Modals  (Alt)-12")
+                    .visible()
+            );
 
             // Vim-only query ("ciw") shows empty state on Shortcuts tab with 1-click cross-tab switch to Vim!
             app_entity.update(cx, |app, cx| {
