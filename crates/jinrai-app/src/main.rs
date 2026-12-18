@@ -3484,6 +3484,7 @@ impl JinraiApp {
 
         let msgs = build_chapter_summary_prompt(&rel, &content);
         let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
         let session_id = self.active_session_id.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3500,7 +3501,7 @@ impl JinraiApp {
                 return;
             };
             let opts = ChatOptions {
-                num_ctx: Some(8192),
+                num_ctx: ctx_override,
                 temperature: Some(0.3),
                 repeat_penalty: Some(1.05),
             };
@@ -5741,6 +5742,7 @@ impl JinraiApp {
 
         let msgs = build_ai_fit_prompt(&word, &self.lexicon_sentence, &allowed, self.lexicon_register);
         let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
         self.lexicon_ai_busy = true;
         self.status_text = SharedString::from(format!("AI Fit ({model}): ranking synonyms for '{word}'…"));
@@ -5755,7 +5757,7 @@ impl JinraiApp {
                 return;
             };
             let opts = ChatOptions {
-                num_ctx: Some(4096),
+                num_ctx: ctx_override,
                 temperature: Some(0.25),
                 repeat_penalty: Some(1.05),
             };
