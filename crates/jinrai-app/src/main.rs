@@ -6941,7 +6941,19 @@ impl JinraiApp {
             self.last_prompt_tokens = None;
             self.reload_session_prompt_intelligence();
             self.sync_results_views(Some(window), cx);
-            self.status_text = SharedString::from(format!("Created '{name}'"));
+            // Enter inline rename mode immediately so the user can type a name right away;
+            // pressing Esc (or Enter on empty) keeps the default `Session <#>`.
+            self.sidebar_open = true;
+            self.renaming_session = true;
+            self.rename_input.update(cx, |inp, cx| {
+                inp.set_placeholder(name.clone(), window, cx);
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            self.persist_session_layout();
+            self.status_text = SharedString::from(format!(
+                "Created '{name}' — type a name and press Enter (or Esc to keep '{name}')"
+            ));
             cx.notify();
         }
     }
@@ -7070,6 +7082,7 @@ impl JinraiApp {
         self.renaming_session = true;
         self.sidebar_open = true;
         self.rename_input.update(cx, |inp, cx| {
+            inp.set_placeholder("New session name…", window, cx);
             inp.set_value(cur, window, cx);
             inp.focus(window, cx);
         });
@@ -19381,6 +19394,38 @@ mod tests {
             assert!(app.session_sort_asc);
             assert_eq!(app.sessions[0].name, "Alpha");
         });
+
+        // 5. Creating a new session enters inline rename focused; Esc keeps `Session <#>`, Enter applies typed name
+        cx.update_window(_w2.into(), |_, window, cx| {
+            window.press("ctrl-shift-n", cx);
+            window.render_frame(cx);
+            assert!(reopened.read(cx).renaming_session);
+            assert!(window.find("inline-rename-row").visible());
+            assert!(
+                gpui_kit::Focusable::focus_handle(reopened.read(cx).rename_input.read(cx), cx)
+                    .is_focused(window)
+            );
+            let default_name = reopened.read(cx).active_session_name();
+            assert!(default_name.starts_with("Session "));
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!reopened.read(cx).renaming_session);
+            assert_eq!(reopened.read(cx).active_session_name(), default_name);
+
+            // Second new session: type custom name + Enter
+            window.press("ctrl-shift-n", cx);
+            window.render_frame(cx);
+            assert!(reopened.read(cx).renaming_session);
+            reopened.update(cx, |app, cx| {
+                app.rename_input
+                    .update(cx, |inp, cx| inp.set_value("Novel Book 1", window, cx));
+            });
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!reopened.read(cx).renaming_session);
+            assert_eq!(reopened.read(cx).active_session_name(), "Novel Book 1");
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
