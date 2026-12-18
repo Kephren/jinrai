@@ -12,7 +12,7 @@ pub mod workspace;
 
 pub use comfy::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
-    ComfyPatchOptions, ComfyServerInfo, ComfyWorkflowSummary, DEFAULT_COMFY_MAX_MP,
+    ComfyPatchOptions, ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, DEFAULT_COMFY_MAX_MP,
     DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, PatchedWorkflowMeta, RenderOverrides,
     RenderedImage, WorkflowDefaults, WorkflowInfo, build_draw_system_prompt,
     build_prompt_draft_system_prompt, compute_dims_from_mp_and_ar, default_comfy_workflows_dir,

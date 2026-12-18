@@ -37,7 +37,8 @@ use gpui_kit::{
 };
 use jinrai_core::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ChatMessage,
-    ChatOptions, ComfyClient, ComfyPatchOptions, ComfyServerInfo, ComfyWorkflowSummary,
+    ChatOptions, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyServerInfo,
+    ComfyWorkflowSummary,
     CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, OllamaClient,
     OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProposedFileWrite,
     RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta,
@@ -1208,6 +1209,7 @@ pub struct JinraiApp {
     comfy_active_workflow: Option<String>,
     comfy_server_info: ComfyServerInfo,
     comfy_conn_status: SharedString,
+    comfy_progress: Option<ComfyProgress>,
     comfy_url_input: Entity<InputState>,
     comfy_out_input: Entity<InputState>,
     comfy_max_mp_input: Entity<InputState>,
@@ -1950,6 +1952,7 @@ impl JinraiApp {
             comfy_active_workflow,
             comfy_server_info: ComfyServerInfo::default(),
             comfy_conn_status: SharedString::default(),
+            comfy_progress: None,
             comfy_url_input,
             comfy_out_input,
             comfy_max_mp_input,
@@ -5964,19 +5967,24 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.busy = true;
-        self.status_text = SharedString::from(format!(
-            "ComfyUI ({}): {} {} image(s)…",
-            wf.stem,
-            if in_place_user_turn_id.is_some() {
-                "re-rendering"
+        let init_progress = ComfyProgress {
+            workflow: wf.stem.clone(),
+            batch_index: 1,
+            batch_total: batch_count,
+            stage: if in_place_user_turn_id.is_some() {
+                "re-rendering".to_string()
             } else {
-                "queuing"
+                "queuing".to_string()
             },
-            batch_count
-        ));
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_progress.format_status());
+        self.comfy_progress = Some(init_progress);
         cx.notify();
 
-        let (status_tx, mut status_rx) = mpsc::unbounded_channel::<String>();
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
         let wf_path = wf.path.clone();
         let wf_stem = wf.stem.clone();
         let rt = self.rt.clone();
@@ -5993,8 +6001,8 @@ impl JinraiApp {
                     &session_name,
                     thumb_px,
                     &cancel,
-                    |msg| {
-                        let _ = status_tx.send(msg);
+                    |prog| {
+                        let _ = progress_tx.send(prog);
                     },
                 )
                 .await
@@ -6002,10 +6010,11 @@ impl JinraiApp {
 
         let wf_label = wf.stem.clone();
         cx.spawn(async move |this, cx| {
-            while let Some(msg) = status_rx.recv().await {
+            while let Some(prog) = progress_rx.recv().await {
                 if this
                     .update(cx, |app, cx| {
-                        app.status_text = SharedString::from(msg);
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy_progress = Some(prog);
                         cx.notify();
                     })
                     .is_err()
@@ -6017,6 +6026,7 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 app.busy = false;
                 app.cancel_flag = None;
+                app.comfy_progress = None;
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
@@ -9792,14 +9802,63 @@ impl JinraiApp {
                     .gap_2()
                     .child(
                         div()
-                            .id("jinrai-status")
                             .flex_1()
-                            .text_xs()
-                            .text_color(muted_fg)
-                            .truncate()
-                            .test_support()
-                            .aria_label(self.status_text.clone())
-                            .child(self.status_text.clone()),
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(self.comfy_progress.as_ref(), |el, prog| {
+                                let track_w = 110.0_f32;
+                                let bar_fill = if let Some(frac) = prog.fraction() {
+                                    div()
+                                        .id("comfy-progress-fill")
+                                        .test_support()
+                                        .h_full()
+                                        .w(px((track_w * frac).clamp(4.0, track_w)))
+                                        .rounded_full()
+                                        .bg(cx.theme().primary)
+                                } else {
+                                    let phase = (prog.elapsed_secs % 4) as f32;
+                                    let seg_w = 34.0_f32;
+                                    let offset = (phase / 3.0) * (track_w - seg_w);
+                                    div()
+                                        .id("comfy-progress-fill")
+                                        .test_support()
+                                        .h_full()
+                                        .w(px(seg_w))
+                                        .ml(px(offset))
+                                        .rounded_full()
+                                        .bg(cx.theme().primary.opacity(0.75))
+                                };
+                                el.child(
+                                    div()
+                                        .id("comfy-progress-bar")
+                                        .test_support()
+                                        .w(px(track_w))
+                                        .h(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(border.opacity(0.65))
+                                        .overflow_hidden()
+                                        .child(bar_fill),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("jinrai-status")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(if self.comfy_progress.is_some() {
+                                        cx.theme().foreground
+                                    } else {
+                                        muted_fg
+                                    })
+                                    .truncate()
+                                    .test_support()
+                                    .aria_label(self.status_text.clone())
+                                    .child(self.status_text.clone()),
+                            ),
                     )
                     .child(
                         div()
@@ -15784,6 +15843,41 @@ mod tests {
                 "Esc when busy with no popups open must trigger stop_generation"
             );
             assert_eq!(app_entity.read(cx).status_text.as_ref(), "Stopping generation…");
+
+            // 9. ComfyUI live progress bar appears in status bar with proportional fill and hides on finish
+            assert!(window.try_find("comfy-progress-bar").is_none());
+            app_entity.update(cx, |app, cx| {
+                let p = ComfyProgress {
+                    workflow: "moss-turbo".to_string(),
+                    batch_index: 1,
+                    batch_total: 1,
+                    stage: "KSampler".to_string(),
+                    step: Some(10),
+                    max_steps: Some(20),
+                    elapsed_secs: 4,
+                };
+                app.status_text = SharedString::from(p.format_status());
+                app.comfy_progress = Some(p);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("comfy-progress-bar").visible());
+            let fill_w: f32 = window.find("comfy-progress-fill").bounds().size.width.into();
+            assert!(
+                (fill_w - 55.0).abs() <= 2.0,
+                "Expected 50% fill (~55px of 110px), got {fill_w}px"
+            );
+            assert_eq!(
+                app_entity.read(cx).status_text.as_ref(),
+                "ComfyUI (moss-turbo): KSampler — step 10/20 (50%) • 4s"
+            );
+
+            app_entity.update(cx, |app, cx| {
+                app.comfy_progress = None;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("comfy-progress-bar").is_none());
         })
         .unwrap();
 

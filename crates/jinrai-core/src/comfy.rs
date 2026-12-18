@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use crate::config::JinraiConfig;
@@ -1357,6 +1359,378 @@ pub fn format_comfy_error_payload(raw_body: &str) -> String {
     raw_body.trim().chars().take(200).collect()
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComfyProgress {
+    pub workflow: String,
+    pub batch_index: u8,
+    pub batch_total: u8,
+    pub stage: String,
+    pub step: Option<u32>,
+    pub max_steps: Option<u32>,
+    pub elapsed_secs: u64,
+}
+
+impl ComfyProgress {
+    /// Overall render progress in `0.0..=1.0` when deterministic step/download
+    /// progress is known, or `None` while waiting/loading before steps begin.
+    pub fn fraction(&self) -> Option<f32> {
+        let total = self.batch_total.max(1) as f32;
+        let done_batches = self.batch_index.saturating_sub(1) as f32;
+        if let (Some(step), Some(max)) = (self.step, self.max_steps)
+            && max > 0
+        {
+            let cur = (step as f32 / max as f32).clamp(0.0, 1.0);
+            return Some(((done_batches + cur) / total).clamp(0.0, 1.0));
+        }
+        if self.stage == "downloading" {
+            return Some((self.batch_index.max(1) as f32 / total).clamp(0.0, 1.0));
+        }
+        if self.batch_index > 1 {
+            return Some((done_batches / total).clamp(0.0, 1.0));
+        }
+        None
+    }
+
+    /// Compact single-line status text for Jinr.ai's status bar.
+    pub fn format_status(&self) -> String {
+        let tag = if self.batch_total > 1 {
+            format!("{} {}/{}", self.workflow, self.batch_index, self.batch_total)
+        } else {
+            self.workflow.clone()
+        };
+        if let (Some(step), Some(max)) = (self.step, self.max_steps)
+            && max > 0
+        {
+            let pct = ((step as f32 / max as f32) * 100.0).round().clamp(0.0, 100.0) as u32;
+            format!(
+                "ComfyUI ({tag}): {} — step {step}/{max} ({pct}%) • {}s",
+                self.stage, self.elapsed_secs
+            )
+        } else if self.elapsed_secs > 0 {
+            format!("ComfyUI ({tag}): {}… • {}s", self.stage, self.elapsed_secs)
+        } else {
+            format!("ComfyUI ({tag}): {}…", self.stage)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum ComfyWsEvent {
+    ExecutingNode(String),
+    ExecutionDone,
+    Progress {
+        node: Option<String>,
+        value: u32,
+        max: u32,
+    },
+    Error(String),
+    Interrupted,
+}
+
+fn workflow_node_label(patched_workflow: &Value, node_id: &str) -> String {
+    if let Some(node) = patched_workflow.get(node_id).and_then(Value::as_object) {
+        if let Some(title) = node
+            .get("_meta")
+            .and_then(|m| m.get("title"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return title.to_string();
+        }
+        if let Some(ct) = node
+            .get("class_type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return ct.to_string();
+        }
+    }
+    format!("Node {node_id}")
+}
+
+fn parse_comfy_ws_event(raw_json: &str, prompt_id: &str) -> Option<ComfyWsEvent> {
+    let val: Value = serde_json::from_str(raw_json).ok()?;
+    let ev_type = val.get("type").and_then(Value::as_str)?;
+    let data = val.get("data").and_then(Value::as_object)?;
+
+    // Ignore events explicitly tagged for a different prompt_id.
+    if let Some(ev_pid) = data.get("prompt_id").and_then(Value::as_str)
+        && !ev_pid.is_empty()
+        && ev_pid != prompt_id
+    {
+        return None;
+    }
+
+    match ev_type {
+        "executing" => match data.get("node") {
+            Some(Value::String(id)) if !id.trim().is_empty() => {
+                Some(ComfyWsEvent::ExecutingNode(id.trim().to_string()))
+            }
+            Some(Value::Null) => Some(ComfyWsEvent::ExecutionDone),
+            _ => None,
+        },
+        "progress" => {
+            let value = data.get("value").and_then(Value::as_u64)? as u32;
+            let max = data.get("max").and_then(Value::as_u64)? as u32;
+            if max == 0 {
+                return None;
+            }
+            let node = data
+                .get("node")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Some(ComfyWsEvent::Progress { node, value, max })
+        }
+        "progress_state" => {
+            let nodes = data.get("nodes").and_then(Value::as_object)?;
+            // Prefer a running node with max > 0; otherwise any running node.
+            let mut fallback_running: Option<String> = None;
+            for (nid, info) in nodes {
+                let Some(obj) = info.as_object() else {
+                    continue;
+                };
+                if obj.get("state").and_then(Value::as_str) != Some("running") {
+                    continue;
+                }
+                let max = obj.get("max").and_then(Value::as_u64).unwrap_or(0) as u32;
+                let value = obj.get("value").and_then(Value::as_u64).unwrap_or(0) as u32;
+                if max > 0 {
+                    return Some(ComfyWsEvent::Progress {
+                        node: Some(nid.clone()),
+                        value,
+                        max,
+                    });
+                }
+                if fallback_running.is_none() {
+                    fallback_running = Some(nid.clone());
+                }
+            }
+            fallback_running.map(ComfyWsEvent::ExecutingNode)
+        }
+        "execution_error" => {
+            let node_type = data
+                .get("node_type")
+                .and_then(Value::as_str)
+                .unwrap_or("node");
+            let msg = data
+                .get("exception_message")
+                .and_then(Value::as_str)
+                .unwrap_or("execution failed")
+                .trim();
+            let short: String = msg.chars().take(180).collect();
+            Some(ComfyWsEvent::Error(format!("{node_type}: {short}")))
+        }
+        "execution_interrupted" => Some(ComfyWsEvent::Interrupted),
+        _ => None,
+    }
+}
+
+/// Minimal zero-dependency RFC 6455 client for ComfyUI's LAN `ws://.../ws?clientId=...` stream.
+struct ComfyWsStream {
+    stream: TcpStream,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl ComfyWsStream {
+    async fn connect(base_url: &str, client_id: &str) -> Option<Self> {
+        let parsed = reqwest::Url::parse(base_url).ok()?;
+        if parsed.scheme() != "http" {
+            return None;
+        }
+        let host = parsed.host_str()?;
+        let port = parsed.port_or_known_default().unwrap_or(8188);
+        let addr = format!("{host}:{port}");
+        let mut stream = tokio::time::timeout(Duration::from_millis(1500), TcpStream::connect(&addr))
+            .await
+            .ok()?
+            .ok()?;
+
+        let base_path = parsed.path().trim_end_matches('/');
+        let req_path = format!("{base_path}/ws?clientId={client_id}");
+        let host_hdr = if port == 80 {
+            host.to_string()
+        } else {
+            format!("{host}:{port}")
+        };
+        let req = format!(
+            "GET {req_path} HTTP/1.1\r\n\
+             Host: {host_hdr}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        tokio::time::timeout(Duration::from_millis(1500), stream.write_all(req.as_bytes()))
+            .await
+            .ok()?
+            .ok()?;
+
+        let mut hdr_buf = Vec::with_capacity(512);
+        let mut tmp = [0u8; 512];
+        let header_end = loop {
+            if hdr_buf.len() > 8192 {
+                return None;
+            }
+            let n = tokio::time::timeout(Duration::from_millis(1500), stream.read(&mut tmp))
+                .await
+                .ok()?
+                .ok()?;
+            if n == 0 {
+                return None;
+            }
+            hdr_buf.extend_from_slice(&tmp[..n]);
+            if let Some(idx) = hdr_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break idx + 4;
+            }
+        };
+
+        let status_line = std::str::from_utf8(&hdr_buf[..header_end])
+            .ok()?
+            .lines()
+            .next()?;
+        if !status_line.contains(" 101") {
+            return None;
+        }
+
+        let leftover = hdr_buf[header_end..].to_vec();
+        Some(Self {
+            stream,
+            buf: leftover,
+            pos: 0,
+        })
+    }
+
+    async fn read_exact_bytes(&mut self, out: &mut [u8]) -> Result<()> {
+        let mut filled = 0usize;
+        while filled < out.len() {
+            let avail = self.buf.len().saturating_sub(self.pos);
+            if avail > 0 {
+                let take = avail.min(out.len() - filled);
+                out[filled..filled + take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+                self.pos += take;
+                filled += take;
+                if self.pos == self.buf.len() {
+                    self.buf.clear();
+                    self.pos = 0;
+                }
+            } else {
+                let n = self.stream.read(&mut out[filled..]).await?;
+                if n == 0 {
+                    return Err(anyhow!("ws eof"));
+                }
+                filled += n;
+            }
+        }
+        Ok(())
+    }
+
+    async fn discard_bytes(&mut self, mut remaining: usize) -> Result<()> {
+        let mut scratch = [0u8; 4096];
+        while remaining > 0 {
+            let chunk = remaining.min(scratch.len());
+            self.read_exact_bytes(&mut scratch[..chunk]).await?;
+            remaining -= chunk;
+        }
+        Ok(())
+    }
+
+    async fn send_pong(&mut self, payload: &[u8]) {
+        let len = payload.len().min(125);
+        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+        let mut frame = Vec::with_capacity(6 + len);
+        frame.push(0x8a); // FIN + Pong
+        frame.push(0x80 | (len as u8)); // Masked
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload[..len].iter().enumerate() {
+            frame.push(b ^ mask[i % 4]);
+        }
+        let _ = self.stream.write_all(&frame).await;
+    }
+
+    async fn next_text_message(&mut self) -> Option<String> {
+        let mut assembled: Vec<u8> = Vec::new();
+        let mut in_text_msg = false;
+        loop {
+            let mut hdr = [0u8; 2];
+            if self.read_exact_bytes(&mut hdr).await.is_err() {
+                return None;
+            }
+            let fin = (hdr[0] & 0x80) != 0;
+            let opcode = hdr[0] & 0x0f;
+            let masked = (hdr[1] & 0x80) != 0;
+            let mut len = (hdr[1] & 0x7f) as u64;
+            if len == 126 {
+                let mut ext = [0u8; 2];
+                if self.read_exact_bytes(&mut ext).await.is_err() {
+                    return None;
+                }
+                len = u16::from_be_bytes(ext) as u64;
+            } else if len == 127 {
+                let mut ext = [0u8; 8];
+                if self.read_exact_bytes(&mut ext).await.is_err() {
+                    return None;
+                }
+                len = u64::from_be_bytes(ext);
+            }
+            let mask_key = if masked {
+                let mut mk = [0u8; 4];
+                if self.read_exact_bytes(&mut mk).await.is_err() {
+                    return None;
+                }
+                Some(mk)
+            } else {
+                None
+            };
+
+            let payload_len = len as usize;
+            // Skip oversized frames or binary latent previews safely without buffering
+            if opcode == 0x2 || payload_len > 2 * 1024 * 1024 {
+                if self.discard_bytes(payload_len).await.is_err() {
+                    return None;
+                }
+                continue;
+            }
+
+            let mut payload = vec![0u8; payload_len];
+            if payload_len > 0 && self.read_exact_bytes(&mut payload).await.is_err() {
+                return None;
+            }
+            if let Some(mk) = mask_key {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mk[i % 4];
+                }
+            }
+
+            match opcode {
+                0x8 => return None, // Close
+                0x9 => {
+                    self.send_pong(&payload).await;
+                }
+                0xA => {} // Pong
+                0x1 => {
+                    assembled.clear();
+                    assembled.extend_from_slice(&payload);
+                    if fin {
+                        return String::from_utf8(assembled).ok();
+                    }
+                    in_text_msg = true;
+                }
+                0x0 if in_text_msg => {
+                    assembled.extend_from_slice(&payload);
+                    if fin {
+                        return String::from_utf8(assembled).ok();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ComfyClient {
     base_url: String,
@@ -1500,13 +1874,19 @@ impl ComfyClient {
         &self,
         patched_workflow: &Value,
         workflow_label: &str,
+        batch_index: u8,
+        batch_total: u8,
         cancel: &AtomicBool,
-        mut on_status: F,
+        mut on_progress: F,
     ) -> Result<(Vec<u8>, String, f32)>
     where
-        F: FnMut(String),
+        F: FnMut(ComfyProgress),
     {
-        let client_id = format!("jinrai-{}", std::process::id());
+        let client_id = format!("jinrai-{}-{}", std::process::id(), Uuid::new_v4().simple());
+
+        // Connect to ComfyUI's live WebSocket BEFORE POST /prompt so we never miss early node/step events.
+        let mut ws = ComfyWsStream::connect(&self.base_url, &client_id).await;
+
         let payload = serde_json::json!({
             "prompt": patched_workflow,
             "client_id": client_id,
@@ -1560,7 +1940,92 @@ impl ComfyClient {
         let mut last_emit = Instant::now() - Duration::from_secs(2);
         let mut history_entry: Option<Value> = None;
 
+        let mut current_stage = "queued".to_string();
+        let mut current_step: Option<u32> = None;
+        let mut current_max: Option<u32> = None;
+        let mut seen_ws_activity = false;
+
+        let make_progress = |stage: &str, step: Option<u32>, max_steps: Option<u32>| ComfyProgress {
+            workflow: workflow_label.to_string(),
+            batch_index,
+            batch_total,
+            stage: stage.to_string(),
+            step,
+            max_steps,
+            elapsed_secs: started.elapsed().as_secs(),
+        };
+
+        on_progress(make_progress(&current_stage, None, None));
+
+        let mut poll_tick = tokio::time::interval(Duration::from_millis(500));
+        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         while Instant::now() < deadline {
+            if cancel.load(Ordering::SeqCst) {
+                self.interrupt().await;
+                return Err(anyhow!("ComfyUI generation cancelled"));
+            }
+
+            let mut check_history_now = false;
+
+            if let Some(ws_stream) = ws.as_mut() {
+                tokio::select! {
+                    maybe_msg = ws_stream.next_text_message() => {
+                        match maybe_msg {
+                            Some(raw) => {
+                                if let Some(ev) = parse_comfy_ws_event(&raw, &prompt_id) {
+                                    seen_ws_activity = true;
+                                    match ev {
+                                        ComfyWsEvent::ExecutingNode(nid) => {
+                                            current_stage = workflow_node_label(patched_workflow, &nid);
+                                            current_step = None;
+                                            current_max = None;
+                                            last_emit = Instant::now();
+                                            on_progress(make_progress(&current_stage, None, None));
+                                        }
+                                        ComfyWsEvent::Progress { node, value, max } => {
+                                            if let Some(nid) = node {
+                                                current_stage = workflow_node_label(patched_workflow, &nid);
+                                            } else if current_stage == "queued" {
+                                                current_stage = "sampling".to_string();
+                                            }
+                                            current_step = Some(value);
+                                            current_max = Some(max);
+                                            last_emit = Instant::now();
+                                            on_progress(make_progress(&current_stage, current_step, current_max));
+                                        }
+                                        ComfyWsEvent::ExecutionDone => {
+                                            check_history_now = true;
+                                        }
+                                        ComfyWsEvent::Error(msg) => {
+                                            return Err(anyhow!("ComfyUI execution failed: {msg}"));
+                                        }
+                                        ComfyWsEvent::Interrupted => {
+                                            return Err(anyhow!("ComfyUI generation cancelled"));
+                                        }
+                                    }
+                                }
+                            }
+                            None => {
+                                // WS closed; seamlessly continue with HTTP polling
+                                ws = None;
+                                check_history_now = true;
+                            }
+                        }
+                    }
+                    _ = poll_tick.tick() => {
+                        check_history_now = true;
+                    }
+                }
+            } else {
+                poll_tick.tick().await;
+                check_history_now = true;
+            }
+
+            if !check_history_now {
+                continue;
+            }
+
             if cancel.load(Ordering::SeqCst) {
                 self.interrupt().await;
                 return Err(anyhow!("ComfyUI generation cancelled"));
@@ -1607,37 +2072,37 @@ impl ComfyClient {
 
             if last_emit.elapsed() >= Duration::from_secs(1) {
                 last_emit = Instant::now();
-                let mut state_txt = "rendering";
-                if let Ok(q_resp) = self
-                    .http
-                    .get(format!("{}/queue", self.base_url))
-                    .timeout(Duration::from_secs(4))
-                    .send()
-                    .await
-                    && let Ok(q_json) = q_resp.json::<Value>().await
-                    && let Some(pending) = q_json.get("queue_pending").and_then(Value::as_array)
-                {
-                    let is_pending = pending.iter().any(|item| {
-                        item.as_array()
-                            .and_then(|a| a.get(1))
-                            .and_then(Value::as_str)
-                            == Some(prompt_id.as_str())
-                    });
-                    if is_pending {
-                        state_txt = "queued";
+                if !seen_ws_activity {
+                    let mut state_txt = "rendering";
+                    if let Ok(q_resp) = self
+                        .http
+                        .get(format!("{}/queue", self.base_url))
+                        .timeout(Duration::from_secs(4))
+                        .send()
+                        .await
+                        && let Ok(q_json) = q_resp.json::<Value>().await
+                        && let Some(pending) = q_json.get("queue_pending").and_then(Value::as_array)
+                    {
+                        let is_pending = pending.iter().any(|item| {
+                            item.as_array()
+                                .and_then(|a| a.get(1))
+                                .and_then(Value::as_str)
+                                == Some(prompt_id.as_str())
+                        });
+                        if is_pending {
+                            state_txt = "queued";
+                        }
                     }
+                    current_stage = state_txt.to_string();
                 }
-                on_status(format!(
-                    "ComfyUI ({workflow_label}): {state_txt}… ({}s)",
-                    started.elapsed().as_secs()
-                ));
+                on_progress(make_progress(&current_stage, current_step, current_max));
             }
-
-            tokio::time::sleep(Duration::from_millis(550)).await;
         }
 
         let entry = history_entry
             .ok_or_else(|| anyhow!("Timed out waiting for ComfyUI to finish rendering"))?;
+
+        on_progress(make_progress("downloading", None, None));
 
         let chosen = pick_output_image(&entry)
             .ok_or_else(|| anyhow!("ComfyUI finished but produced no output images"))?;
@@ -1681,10 +2146,10 @@ impl ComfyClient {
         session_name: &str,
         thumb_px: u32,
         cancel: &AtomicBool,
-        mut on_status: F,
+        mut on_progress: F,
     ) -> Result<Vec<RenderedImage>>
     where
-        F: FnMut(String),
+        F: FnMut(ComfyProgress),
     {
         let raw_wf = std::fs::read_to_string(workflow_path)
             .with_context(|| format!("failed to read workflow {}", workflow_path.display()))?;
@@ -1713,15 +2178,26 @@ impl ComfyClient {
             item_opts.clean_cache = Some(idx + 1 == count);
 
             let (patched, meta) = patch_workflow_json(&workflow_json, &item_opts)?;
-            let batch_tag = if count > 1 {
-                format!("{workflow_label} {}/{count}", idx + 1)
-            } else {
-                workflow_label.to_string()
-            };
-            on_status(format!("ComfyUI ({batch_tag}): submitting…"));
+            let batch_index = idx + 1;
+            on_progress(ComfyProgress {
+                workflow: workflow_label.to_string(),
+                batch_index,
+                batch_total: count,
+                stage: "submitting".to_string(),
+                step: None,
+                max_steps: None,
+                elapsed_secs: 0,
+            });
 
             let (raw_bytes, _remote_name, elapsed_secs) = self
-                .run_single_workflow(&patched, &batch_tag, cancel, &mut on_status)
+                .run_single_workflow(
+                    &patched,
+                    workflow_label,
+                    batch_index,
+                    count,
+                    cancel,
+                    &mut on_progress,
+                )
                 .await?;
 
             let ts = Local::now().format("%Y%m%d_%H%M%S");
@@ -2131,5 +2607,121 @@ mod tests {
             md2.contains("[![moss_01.png](file:///tmp/moss_01.png)](file:///tmp/moss_01.png) [![moss_02.png](file:///tmp/moss_02.png)](file:///tmp/moss_02.png)\n\n*moss-turbo • 1024×1024 • 1:1 • seeds 42, 43 • 8.5s*"),
             "Batch images must sit together with metadata below on its own line: {md2:?}"
         );
+    }
+
+    #[test]
+    fn parses_comfy_ws_events_and_formats_live_progress() {
+        let wf = serde_json::json!({
+            "3": { "class_type": "KSampler", "_meta": { "title": "MOSS Sampler" } },
+            "8": { "class_type": "VAEDecode" }
+        });
+        assert_eq!(workflow_node_label(&wf, "3"), "MOSS Sampler");
+        assert_eq!(workflow_node_label(&wf, "8"), "VAEDecode");
+
+        // Executing node event
+        let ev1 = parse_comfy_ws_event(
+            r#"{"type":"executing","data":{"node":"3","prompt_id":"pid-1"}}"#,
+            "pid-1",
+        );
+        assert_eq!(ev1, Some(ComfyWsEvent::ExecutingNode("3".to_string())));
+
+        // Different prompt_id is ignored
+        assert_eq!(
+            parse_comfy_ws_event(
+                r#"{"type":"executing","data":{"node":"3","prompt_id":"other"}}"#,
+                "pid-1",
+            ),
+            None
+        );
+
+        // Progress event
+        let ev2 = parse_comfy_ws_event(
+            r#"{"type":"progress","data":{"value":12,"max":20,"prompt_id":"pid-1","node":"3"}}"#,
+            "pid-1",
+        );
+        assert_eq!(
+            ev2,
+            Some(ComfyWsEvent::Progress {
+                node: Some("3".to_string()),
+                value: 12,
+                max: 20,
+            })
+        );
+
+        // Newer progress_state event
+        let ev3 = parse_comfy_ws_event(
+            r#"{"type":"progress_state","data":{"prompt_id":"pid-1","nodes":{"3":{"state":"running","value":15,"max":20}}}}"#,
+            "pid-1",
+        );
+        assert_eq!(
+            ev3,
+            Some(ComfyWsEvent::Progress {
+                node: Some("3".to_string()),
+                value: 15,
+                max: 20,
+            })
+        );
+
+        // Execution done (node: null)
+        assert_eq!(
+            parse_comfy_ws_event(
+                r#"{"type":"executing","data":{"node":null,"prompt_id":"pid-1"}}"#,
+                "pid-1",
+            ),
+            Some(ComfyWsEvent::ExecutionDone)
+        );
+
+        // Formatting & batch fraction math
+        let p = ComfyProgress {
+            workflow: "moss-turbo".to_string(),
+            batch_index: 2,
+            batch_total: 4,
+            stage: "KSampler".to_string(),
+            step: Some(10),
+            max_steps: Some(20),
+            elapsed_secs: 6,
+        };
+        assert!((p.fraction().unwrap() - 0.375).abs() < 0.001);
+        assert_eq!(
+            p.format_status(),
+            "ComfyUI (moss-turbo 2/4): KSampler — step 10/20 (50%) • 6s"
+        );
+    }
+
+    #[tokio::test]
+    async fn comfy_ws_stream_decodes_text_and_skips_binary_frames() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = sock.read(&mut req).await.unwrap();
+            let msg1 = br#"{"type":"progress","data":{"value":4,"max":8,"prompt_id":"p1"}}"#;
+            let mut resp = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec();
+            // Binary preview frame (opcode 0x2, len 4) sent in same TCP packet as handshake
+            resp.push(0x82);
+            resp.push(4);
+            resp.extend_from_slice(&[1, 2, 3, 4]);
+            // Text frame (opcode 0x1)
+            resp.push(0x81);
+            resp.push(msg1.len() as u8);
+            resp.extend_from_slice(msg1);
+            sock.write_all(&resp).await.unwrap();
+        });
+
+        let mut ws = ComfyWsStream::connect(&format!("http://{addr}"), "test-client")
+            .await
+            .expect("ws connect");
+        let txt = ws.next_text_message().await.expect("text frame");
+        assert_eq!(
+            parse_comfy_ws_event(&txt, "p1"),
+            Some(ComfyWsEvent::Progress {
+                node: None,
+                value: 4,
+                max: 8,
+            })
+        );
+        server.await.unwrap();
     }
 }
