@@ -986,7 +986,7 @@ fn scan_yaml_nodes(raw: &str, li: &LineIndex) -> Vec<StructuralNode> {
         // Close any frames with indent >= current indent
         while let Some(&(top_indent, _, top_idx, _)) = stack.last() {
             if top_indent >= indent {
-                close_line_node(&mut nodes, top_idx, line_start_byte, line_idx, li);
+                close_line_node(raw, &mut nodes, top_idx, line_start_byte, li);
                 stack.pop();
             } else {
                 break;
@@ -1109,23 +1109,37 @@ fn scan_yaml_nodes(raw: &str, li: &LineIndex) -> Vec<StructuralNode> {
     }
 
     // Close all remaining open YAML blocks at EOF
-    let total_lines = li.line_count();
     while let Some((_, _, top_idx, _)) = stack.pop() {
-        close_line_node(&mut nodes, top_idx, raw.len(), total_lines, li);
+        close_line_node(raw, &mut nodes, top_idx, raw.len(), li);
     }
     nodes
 }
 
 fn close_line_node(
+    raw: &str,
     nodes: &mut [StructuralNode],
     idx: usize,
     next_byte: usize,
-    prev_line_1based: usize,
-    _li: &LineIndex,
+    li: &LineIndex,
 ) {
     if let Some(n) = nodes.get_mut(idx) {
-        n.byte_end = next_byte.max(n.entry_start);
-        n.line_end = prev_line_1based.max(n.line_start);
+        let mut end = next_byte.min(raw.len()).max(n.entry_start);
+        // Never swallow trailing blank or whitespace-only separator lines between YAML/TOML blocks.
+        while end > n.entry_start {
+            let slice = &raw[n.entry_start..end];
+            let without_last_nl = slice.strip_suffix('\n').unwrap_or(slice);
+            let line_start_rel = without_last_nl.rfind('\n').map_or(0, |p| p + 1);
+            let last_line = &without_last_nl[line_start_rel..];
+            if last_line.trim().is_empty() && line_start_rel > 0 {
+                end = n.entry_start + line_start_rel;
+            } else {
+                break;
+            }
+        }
+        n.byte_end = end;
+        let last_content_byte = end.saturating_sub(1).max(n.entry_start);
+        let (end_line, _) = li.byte_to_line_col(last_content_byte);
+        n.line_end = end_line.max(n.line_start);
     }
 }
 
@@ -1186,7 +1200,7 @@ fn scan_toml_nodes(raw: &str, li: &LineIndex) -> Vec<StructuralNode> {
 
         if trimmed.starts_with("[[") && trimmed.ends_with("]]") && trimmed.len() > 4 {
             if let Some(prev_idx) = active_section_idx {
-                close_line_node(&mut nodes, prev_idx, line_start_byte, line_idx, li);
+                close_line_node(raw, &mut nodes, prev_idx, line_start_byte, li);
             }
             let base = trimmed[2..trimmed.len() - 2].trim().to_string();
             let cnt = aot_counts.entry(base.clone()).or_insert(0);
@@ -1216,7 +1230,7 @@ fn scan_toml_nodes(raw: &str, li: &LineIndex) -> Vec<StructuralNode> {
             active_section_idx = Some(node_idx);
         } else if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 2 {
             if let Some(prev_idx) = active_section_idx {
-                close_line_node(&mut nodes, prev_idx, line_start_byte, line_idx, li);
+                close_line_node(raw, &mut nodes, prev_idx, line_start_byte, li);
             }
             let sec = trimmed[1..trimmed.len() - 1].trim().to_string();
             let leaf = sec.rsplit('.').next().unwrap_or(&sec).to_string();
@@ -1283,7 +1297,7 @@ fn scan_toml_nodes(raw: &str, li: &LineIndex) -> Vec<StructuralNode> {
     }
 
     if let Some(prev_idx) = active_section_idx {
-        close_line_node(&mut nodes, prev_idx, raw.len(), li.line_count(), li);
+        close_line_node(raw, &mut nodes, prev_idx, raw.len(), li);
     }
     nodes
 }
@@ -1986,5 +2000,30 @@ milestones:
         };
         let (out2, _) = apply_structured_splice(&doc, &unindented).unwrap();
         assert_eq!(out1, out2);
+
+        // Blank separator lines between YAML/TOML sections MUST be preserved across pluck & splice!
+        let yaml_with_blanks = "company:\n  name: Aether\n\nunit_economics:\n  margin: 68.4\n\nchannels:\n  - name: DTC\n";
+        let bdoc = analyze_structured_doc("assumptions.yaml", yaml_with_blanks, StructuredFormat::Yaml);
+        let ue = bdoc.find_node_by_target("unit_economics").unwrap();
+        assert_eq!(ue.line_start, 4);
+        assert_eq!(ue.line_end, 5);
+        let plucked = bdoc.raw[ue.entry_start..ue.byte_end]
+            .strip_suffix('\n')
+            .unwrap();
+        let edited = plucked.replace("68.4", "70.0");
+        let (spliced, _) = apply_structured_splice(
+            &bdoc,
+            &ProposedStructuredSplice {
+                rel_path: "assumptions.yaml".into(),
+                target: Some("unit_economics".into()),
+                line_range: None,
+                replacement: edited,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            spliced,
+            "company:\n  name: Aether\n\nunit_economics:\n  margin: 70.0\n\nchannels:\n  - name: DTC\n"
+        );
     }
 }
