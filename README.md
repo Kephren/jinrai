@@ -185,6 +185,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ model.json ▼ ] / [ pricing.tiers[1] (L6–L11) ▼ ]`.
    - Click the second breadcrumb dropdown (or type `/path pricing.tiers[1]`, `/path <shipping>`, or `/path L42`) to jump straight to any nested key, array item, TOML section, XML tag/XPath, or line number—the selected node's line span highlights automatically.
    - Click any line in the viewer to select its innermost structural node, or press `Ctrl+Shift+M` (the top **Markdown** toggle) anytime to switch between the line-numbered Structured Viewer and plain Raw text.
+   - **Pluck & Splice a highlighted snippet manually (`Alt+Shift+E`):** With any node highlighted (via click, Dataspace Breadcrumb, or `/path`), press **`Alt+Shift+E`** (or click **Pluck** in the toolbar, or run `/edit pricing.tiers[1]`) to pull **only** that subtree into the Prompt editor. Edit it with full Vim/Prompt ergonomics, then press **`Ctrl+Enter`** (or `:wq`) — Jinrai validates the full document locally (blocking broken syntax before touching disk), splices your snippet cleanly back into the exact byte span with a `.jinrai-backups/` backup, and restores your previous draft. Press `Alt+Shift+E` again with no edits for quick undo, or `Ctrl+L`/`:q!` to discard.
 2. **Validate syntax & pretty-format cleanly:**
    - If a file contains a syntax error, click the red validation badge (or run `/validate`) to jump directly to the failing line and post the exact `L{line}:C{col}` error + offending line excerpt to Results.
    - Click **Format** in the structured toolbar (or run `/format`) to pretty-format minified or messy JSON, XML, TOML, or YAML—the formatted result routes through the Approval Queue (`Alt+Y` to apply with a rolling `.jinrai-backups/` backup, or `Alt+N` to reject).
@@ -407,6 +408,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
 | `Alt+E` | Edit active Workspace file in Prompt |
+| `Alt+Shift+E` | Pluck highlighted structured snippet into Prompt (`Ctrl+Enter` validates & splices back) |
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+Y` | Approve inline Workspace diff |

@@ -110,6 +110,7 @@ gpui_kit::actions!(
         CycleWorkspaceDocPrev,
         CycleWorkspaceDocNext,
         EditActiveWorkspaceDoc,
+        EditActiveStructuredSnippet,
         ApproveWorkspaceEdit,
         ApproveAllWorkspaceEdits,
         RejectWorkspaceEdit,
@@ -374,6 +375,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
+| `Alt+Shift+E` | Pluck highlighted structured snippet into Prompt (`Ctrl+Enter` validates & splices back) |
 | `Alt+Y` | Approve inline Workspace diff |
 | `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
@@ -1619,6 +1621,7 @@ pub struct JinraiApp {
     pending_ws_approvals: Vec<PendingWsApproval>,
     pending_ws_idx: usize,
     editing_ws_file: Option<String>,
+    editing_ws_snippet: Option<String>,
     ws_edit_saved_draft: String,
     ws_edit_original_content: String,
     manuscript_stats: Option<ManuscriptStats>,
@@ -2460,6 +2463,7 @@ impl JinraiApp {
             pending_ws_approvals: Vec::new(),
             pending_ws_idx: 0,
             editing_ws_file: None,
+            editing_ws_snippet: None,
             ws_edit_saved_draft: String::new(),
             ws_edit_original_content: String::new(),
             manuscript_stats: None,
@@ -4004,6 +4008,7 @@ impl JinraiApp {
         self.workspace_active_doc = None;
         self.clear_pending_ws_approvals();
         self.editing_ws_file = None;
+        self.editing_ws_snippet = None;
         self.active_table = None;
         self.active_table_sheet = 0;
         self.active_table_selected_col = None;
@@ -4499,11 +4504,13 @@ impl JinraiApp {
             return;
         }
         if let Some(active_edit) = self.editing_ws_file.clone()
+            && self.editing_ws_snippet.is_none()
             && (rel_opt.is_none() || rel_opt.as_deref() == Some(active_edit.as_str()))
         {
             let cur_text = self.prompt_input.read(cx).value().to_string();
             if cur_text == self.ws_edit_original_content {
                 self.editing_ws_file = None;
+                self.editing_ws_snippet = None;
                 self.ws_edit_original_content.clear();
                 let restored = std::mem::take(&mut self.ws_edit_saved_draft);
                 self.prompt_input.update(cx, |ed, cx| {
@@ -4552,6 +4559,7 @@ impl JinraiApp {
                 self.clear_pending_ws_approvals();
                 self.ws_panel_open = false;
                 self.editing_ws_file = Some(norm_rel.clone());
+                self.editing_ws_snippet = None;
                 self.ws_edit_original_content = content.clone();
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_col_open = true;
@@ -4574,6 +4582,101 @@ impl JinraiApp {
                 cx.notify();
             }
         }
+    }
+
+    fn start_edit_ws_snippet_in_prompt(
+        &mut self,
+        target_opt: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        // Quick-undo toggle when pressing Alt+Shift+E again while already editing a snippet
+        if let Some(active_snip) = self.editing_ws_snippet.clone()
+            && let Some(active_file) = self.editing_ws_file.clone()
+            && (target_opt.is_none() || target_opt == Some(active_snip.as_str()))
+        {
+            let cur_text = self.prompt_input.read(cx).value().to_string();
+            if cur_text == self.ws_edit_original_content {
+                self.editing_ws_file = None;
+                self.editing_ws_snippet = None;
+                self.ws_edit_original_content.clear();
+                let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(restored, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "Closed snippet editor for {active_file} :: {active_snip} (no changes)"
+                ));
+            } else {
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!(
+                    "Unsaved snippet edits in {active_snip} — press Ctrl+Enter to splice back or Ctrl+L to discard"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+
+        let Some(doc) = self.active_structured.as_ref().cloned() else {
+            self.status_text = SharedString::from(
+                "Open a .json, .yaml/.yml, .toml, or .xml file first to pluck a snippet (Alt+Shift+E)",
+            );
+            cx.notify();
+            return;
+        };
+        let node = if let Some(tgt) = target_opt {
+            doc.find_node_by_target(tgt).cloned()
+        } else {
+            self.active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+                .or_else(|| doc.nodes.first())
+                .cloned()
+        };
+        let Some(node) = node else {
+            self.status_text = SharedString::from(format!(
+                "No selectable structural node found in {}",
+                doc.rel_path
+            ));
+            cx.notify();
+            return;
+        };
+        if node.entry_start >= node.byte_end || node.byte_end > doc.raw.len() {
+            self.status_text = SharedString::from("Could not resolve node byte range");
+            cx.notify();
+            return;
+        }
+
+        let snippet = doc.raw[node.entry_start..node.byte_end]
+            .strip_suffix('\n')
+            .unwrap_or(&doc.raw[node.entry_start..node.byte_end])
+            .to_string();
+
+        if self.editing_ws_file.is_none() {
+            self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        }
+        self.editing_turn = None;
+        self.clear_pending_ws_approvals();
+        self.ws_panel_open = false;
+        self.doc_col_open = true;
+        self.editing_ws_file = Some(doc.rel_path.clone());
+        self.editing_ws_snippet = Some(node.path.clone());
+        self.ws_edit_original_content = snippet.clone();
+        self.focus_structured_post_save(Some(&node.path), Some(node.line_start), cx);
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(snippet, window, cx);
+            ed.focus(window, cx);
+        });
+        self.status_text = SharedString::from(format!(
+            "Editing snippet {} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
+            doc.rel_path,
+            node.path,
+            node.line_span_label()
+        ));
+        cx.notify();
     }
 
     fn refresh_active_structured_from_doc(&mut self, rel: &str, content: &str) {
@@ -4804,6 +4907,79 @@ impl JinraiApp {
             return;
         };
         let new_content = self.prompt_input.read(cx).value().to_string();
+        if let Some(target_path) = self.editing_ws_snippet.clone() {
+            let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(&rel)) else {
+                self.status_text = SharedString::from(format!(
+                    "Cannot splice snippet into unsupported file {rel}"
+                ));
+                cx.notify();
+                return;
+            };
+            let base_doc = match read_workspace_file(&root, &rel) {
+                Ok((norm_rel, disk_raw)) => analyze_structured_doc(&norm_rel, &disk_raw, fmt),
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Read failed: {err}"));
+                    cx.notify();
+                    return;
+                }
+            };
+            let splice = ProposedStructuredSplice {
+                rel_path: base_doc.rel_path.clone(),
+                target: Some(target_path.clone()),
+                line_range: None,
+                replacement: new_content.clone(),
+            };
+            let spliced_full = match apply_structured_splice(&base_doc, &splice) {
+                Ok((full_text, _)) => full_text,
+                Err(err) => {
+                    self.status_text = SharedString::from(format!(
+                        "Snippet splice blocked: {err} — fix syntax or press Ctrl+L to discard"
+                    ));
+                    cx.notify();
+                    return;
+                }
+            };
+            match write_workspace_file(&root, &rel, &spliced_full, true) {
+                Ok((norm_rel, diff)) => {
+                    self.doc_title = SharedString::from(norm_rel.clone());
+                    self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
+                    self.doc_content = SharedString::from(spliced_full);
+                    self.sync_doc_views(Some(window), cx);
+                    self.focus_structured_post_save(Some(&target_path), None, cx);
+                    self.refresh_workspace_files();
+                    self.refresh_predictive_sources();
+                    if close_after {
+                        self.editing_ws_file = None;
+                        self.editing_ws_snippet = None;
+                        self.ws_edit_original_content.clear();
+                        let next_prompt = if discuss {
+                            format!("Let's discuss {target_path} in {norm_rel}: ")
+                        } else {
+                            std::mem::take(&mut self.ws_edit_saved_draft)
+                        };
+                        self.ws_edit_saved_draft.clear();
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(next_prompt, window, cx);
+                        });
+                        self.status_text = SharedString::from(format!(
+                            "Spliced {norm_rel} :: {target_path} (+{} / -{})",
+                            diff.added, diff.removed
+                        ));
+                    } else {
+                        self.ws_edit_original_content = new_content;
+                        self.status_text = SharedString::from(format!(
+                            "Saved snippet {norm_rel} :: {target_path} (+{} / -{}) — still editing",
+                            diff.added, diff.removed
+                        ));
+                    }
+                }
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Save failed: {err}"));
+                }
+            }
+            cx.notify();
+            return;
+        }
         match write_workspace_file(&root, &rel, &new_content, true) {
             Ok((norm_rel, diff)) => {
                 self.doc_title = SharedString::from(norm_rel.clone());
@@ -4847,6 +5023,7 @@ impl JinraiApp {
         let Some(rel) = self.editing_ws_file.take() else {
             return;
         };
+        let was_snippet = self.editing_ws_snippet.take();
         self.ws_edit_original_content.clear();
         let restored = std::mem::take(&mut self.ws_edit_saved_draft);
         self.prompt_input.update(cx, |ed, cx| {
@@ -4854,7 +5031,14 @@ impl JinraiApp {
         });
         // Reload original on-disk content back into Column 2
         self.open_workspace_doc(&rel, Some(window), cx);
-        self.status_text = SharedString::from(format!("Discarded unsaved edits to {rel}"));
+        if let Some(tgt) = was_snippet {
+            self.focus_structured_post_save(Some(&tgt), None, cx);
+            self.status_text = SharedString::from(format!(
+                "Discarded unsaved snippet edits to {rel} :: {tgt}"
+            ));
+        } else {
+            self.status_text = SharedString::from(format!("Discarded unsaved edits to {rel}"));
+        }
         cx.notify();
     }
 
@@ -5973,8 +6157,10 @@ impl JinraiApp {
         if self.editing_ws_file.is_some() {
             self.slash_matches.clear();
             self.ghost_suggestion = None;
-            self.doc_content = SharedString::from(prompt);
-            self.sync_doc_views(None, cx);
+            if self.editing_ws_snippet.is_none() {
+                self.doc_content = SharedString::from(prompt);
+                self.sync_doc_views(None, cx);
+            }
             cx.notify();
             return;
         }
@@ -10264,6 +10450,21 @@ impl JinraiApp {
                             return;
                         }
                         "/edit" => {
+                            let is_known_file = !arg.is_empty()
+                                && self
+                                    .workspace_files
+                                    .iter()
+                                    .any(|f| f.rel.eq_ignore_ascii_case(&arg));
+                            if !arg.is_empty()
+                                && !is_known_file
+                                && self
+                                    .active_structured
+                                    .as_ref()
+                                    .is_some_and(|d| d.find_node_by_target(&arg).is_some())
+                            {
+                                self.start_edit_ws_snippet_in_prompt(Some(&arg), window, cx);
+                                return;
+                            }
                             let rel = (!arg.is_empty()).then_some(arg);
                             self.start_edit_ws_file_in_prompt(rel, window, cx);
                             return;
@@ -14627,7 +14828,11 @@ impl JinraiApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label(format!("Editing {rel}"))
+                                .label(if let Some(ref snip) = self.editing_ws_snippet {
+                                    format!("Editing snippet: {rel} :: {snip}")
+                                } else {
+                                    format!("Editing {rel}")
+                                })
                                 .tooltip("Open file in default OS editor")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_active_ws_doc_external(cx);
@@ -16826,6 +17031,7 @@ impl JinraiApp {
                             ("Alt + W", "Open Workspace Manager modal"),
                             ("Ctrl + P", "Open Workspace file switcher"),
                             ("Alt + E", "Edit active Workspace file in Prompt"),
+                            ("Alt + Shift + E", "Pluck highlighted snippet into Prompt"),
                             ("Alt + [", "Previous Workspace document"),
                             ("Alt + ]", "Next Workspace document"),
                             ("Alt + Y", "Approve inline Workspace diff"),
@@ -18008,6 +18214,21 @@ impl JinraiApp {
                             }
                         })),
                 )
+            })
+            .child({
+                let pluck_btn = Button::new("structured-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .label("Pluck")
+                    .tooltip("Pluck highlighted node into Prompt editor — Ctrl+Enter validates & splices back (Alt+Shift+E)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                if self.editing_ws_snippet.is_some() {
+                    pluck_btn.primary()
+                } else {
+                    pluck_btn.outline()
+                }
             })
             .child(
                 Button::new("structured-format-btn")
@@ -19966,6 +20187,9 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
                 this.start_edit_ws_file_in_prompt(None, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &EditActiveStructuredSnippet, window, cx| {
+                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
                 this.resolve_pending_ws_approval(true, Some(window), cx);
             }))
@@ -20208,6 +20432,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-[", CycleWorkspaceDocPrev, None),
         KeyBinding::new("alt-]", CycleWorkspaceDocNext, None),
         KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
+        KeyBinding::new("alt-shift-e", EditActiveStructuredSnippet, None),
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
         KeyBinding::new("alt-shift-y", ApproveAllWorkspaceEdits, None),
         KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
@@ -25415,6 +25640,87 @@ mod tests {
             window.render_frame(cx);
             assert!(app_entity.read(cx).cached_doc_structures.is_empty());
             assert!(app_entity.read(cx).ghost_suggestion.is_none());
+
+            // 9. Pluck highlighted structured snippet (`Alt+Shift+E` / `/edit <path>`) -> validate & splice back on Ctrl+Enter!
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("model.json", Some(window), cx);
+                app.jump_to_structured_target("pricing.tiers[1]", cx);
+                app.set_prompt_text_at("my saved draft".to_string(), 14, true, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("structured-pluck-btn").visible());
+            window.press("alt-shift-e", cx);
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                assert_eq!(app.editing_ws_snippet.as_deref(), Some("pricing.tiers[1]"));
+                let pval = app.prompt_input.read(cx).value().to_string();
+                assert!(pval.contains("\"price\": 69"));
+                assert!(
+                    !pval.contains("\"Starter\""),
+                    "Plucked snippet must contain ONLY pricing.tiers[1], not the whole file"
+                );
+            }
+            // Quick-undo on second Alt+Shift+E when untouched restores saved draft
+            window.press("alt-shift-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "my saved draft"
+            );
+
+            // Pluck via `/edit pricing.tiers[1]`, test syntax-error guard, then valid splice back with Ctrl+Enter
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/edit pricing.tiers[1]".to_string(), 22, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).editing_ws_snippet.as_deref(),
+                Some("pricing.tiers[1]")
+            );
+            // Invalid JSON must be blocked without closing snippet editor or corrupting disk
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("{ broken json".to_string(), 13, true, window, cx);
+                app.save_ws_file_from_prompt(true, false, window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).editing_ws_snippet.as_deref(),
+                Some("pricing.tiers[1]")
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .status_text
+                    .contains("Snippet splice blocked")
+            );
+            // Valid edit splices cleanly into disk, preserves untouched keys, and re-highlights target
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(
+                    "{ \"name\": \"Pro\", \"price\": 79, \"annual\": 790 }".to_string(),
+                    45,
+                    true,
+                    window,
+                    cx,
+                );
+                app.save_ws_file_from_prompt(true, false, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+            let final_json = std::fs::read_to_string(ws_dir.join("model.json")).unwrap();
+            assert!(final_json.contains("\"price\": 79"));
+            assert!(final_json.contains("\"Starter\""));
+            assert!(
+                app_entity
+                    .read(cx)
+                    .active_structured
+                    .as_ref()
+                    .unwrap()
+                    .validation
+                    .is_valid()
+            );
         })
         .unwrap();
 
