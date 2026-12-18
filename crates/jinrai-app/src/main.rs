@@ -22,8 +22,8 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         input::{
             Backspace as InputBackspace, CompletionProvider, Delete as InputDelete, Editor,
-            EditorState, Enter as InputEnter, Escape as InputEscape, IndentInline, Input,
-            InputEvent, InputState, MoveDown, MoveRight, MoveUp, Paste as InputPaste, Rope,
+            EditorState, Enter as InputEnter, Escape as InputEscape, GutterStyle, IndentInline,
+            Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp, Paste as InputPaste, Rope,
             SpellChecker, Textarea, TextareaState,
         },
         scroll::Scrollbar,
@@ -1475,7 +1475,7 @@ impl JinraiApp {
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
-                .line_number(false)
+                .line_number(vim_enabled)
                 .soft_wrap(true)
                 .searchable(false)
                 .auto_close(false)
@@ -4253,11 +4253,15 @@ impl JinraiApp {
         }
     }
 
-    fn toggle_vim_mode(&mut self, cx: &mut Context<Self>) {
+    fn toggle_vim_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.vim_enabled = !self.vim_enabled;
         self.vim.reset_pending();
         self.vim.cmdline.clear();
         self.vim.mode = VimMode::Normal;
+        let show_lines = self.vim_enabled;
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_line_number(show_lines, window, cx);
+        });
         self.sync_vim_cursor(cx);
         self.persist_config();
         self.status_text = SharedString::from(if self.vim_enabled {
@@ -4381,7 +4385,7 @@ impl JinraiApp {
                     }
                     VimExAction::DisableVim => {
                         if self.vim_enabled {
-                            self.toggle_vim_mode(cx);
+                            self.toggle_vim_mode(window, cx);
                         }
                     }
                     VimExAction::DelegateSlash(cmd, arg) => {
@@ -6586,7 +6590,7 @@ impl JinraiApp {
                             return;
                         }
                         "/vim" => {
-                            self.toggle_vim_mode(cx);
+                            self.toggle_vim_mode(window, cx);
                             return;
                         }
                         "/spell" => {
@@ -9616,6 +9620,12 @@ impl JinraiApp {
                             .child(
                                 Editor::new(&self.prompt_input)
                                     .aria_label("Prompt input")
+                                    .gutter_style(
+                                        GutterStyle::default()
+                                            .with_line_number_color(muted_fg.opacity(0.42))
+                                            .with_active_line_number_color(cx.theme().foreground)
+                                            .with_gap(px(10.)),
+                                    )
                                     .h(px(editor_h)),
                             )
                             .when(show_vim_block, |el| {
@@ -9678,8 +9688,8 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
                                     .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal block, i=Insert bar, ?=Help)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_vim_mode(cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_vim_mode(window, cx);
                                     }));
                                 if self.vim_enabled {
                                     btn.primary()
@@ -13671,11 +13681,19 @@ mod tests {
                     ed.set_value("hello world", window, cx);
                     ed.focus(window, cx);
                 });
-                app.toggle_vim_mode(cx);
+                app.toggle_vim_mode(window, cx);
             });
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
             assert!(window.find("jinrai-vim-block-cursor").visible());
+            // Line numbers are active in Vim mode (shifting caret X right for the gutter)
+            let vim_caret_x: f32 = app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .cursor_layout()
+                .map(|(b, _)| b.origin.x.into())
+                .unwrap_or(0.0);
 
             app_entity.update(cx, |app, cx| {
                 app.vim.mode = VimMode::Insert;
@@ -13693,8 +13711,20 @@ mod tests {
             assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
             assert!(window.find("jinrai-vim-block-cursor").visible());
             app_entity.update(cx, |app, cx| {
-                app.toggle_vim_mode(cx);
+                app.toggle_vim_mode(window, cx);
             });
+            window.render_frame(cx);
+            let non_vim_caret_x: f32 = app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .cursor_layout()
+                .map(|(b, _)| b.origin.x.into())
+                .unwrap_or(0.0);
+            assert!(
+                vim_caret_x > non_vim_caret_x + 15.0,
+                "Vim mode line-number gutter must offset prompt text right (vim_x={vim_caret_x}, non_vim_x={non_vim_caret_x})"
+            );
 
             // 5b. Wide interactive floating Predictive popup (Ctrl+Space): arrow selection + click insert
             app_entity.update(cx, |app, cx| {
@@ -13934,7 +13964,7 @@ mod tests {
                     ed.set_value("hello", window, cx);
                     ed.focus(window, cx);
                 });
-                app.toggle_vim_mode(cx);
+                app.toggle_vim_mode(window, cx);
                 app.vim.mode = VimMode::Insert;
                 app.sync_vim_cursor(cx);
             });
