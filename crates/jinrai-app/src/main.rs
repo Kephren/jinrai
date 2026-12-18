@@ -9,8 +9,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, FontWeight,
-    HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent, MouseButton,
+    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent,
+    MouseButton,
     MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
     ScrollHandle, SharedString, SharedUri, StyledText, Subscription, Task, TestSupportExt as _,
     WeakEntity, Window, WindowBounds, WindowOptions, anchored, img,
@@ -71,6 +72,7 @@ gpui_kit::actions!(
         ClearPrompt,
         EditLastEntry,
         CopyLastReply,
+        YankLastReply,
         PullLastResult,
         DeleteLastEntry,
         CompactSession,
@@ -111,6 +113,10 @@ gpui_kit::actions!(
         OpenPredictive,
         AcceptSuggestion,
         CloseOverlay,
+        PopupNavDown,
+        PopupNavUp,
+        DeleteWordBackward,
+        DeleteLineStart,
         NewSession,
         DuplicateSession,
         DeleteSession,
@@ -279,7 +285,7 @@ const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
 
-This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with **`Markdown`** (`Ctrl+M`).
+This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with **`Markdown`** (`Ctrl+Shift+M`).
 
 ## Keyboard Shortcuts
 | Shortcut | Action |
@@ -289,23 +295,29 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+Enter` | Send exact prompt directly to ComfyUI (skips Ollama LLM) |
 | `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI (`/render`) |
 | `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
+| `Esc` | Close popup / cancel edit / Vim Normal / stop active stream |
+| `Ctrl+[` | Alias for `Esc` (Vim Normal / close overlay / stop stream) |
 | `Ctrl+L` | Clear prompt (press again to undo / restore; `:q!` in file editor) |
-| `Ctrl+R` | Reverse prompt history search (active session) |
+| `Ctrl+W` | Delete previous word in Prompt Insert mode |
+| `Ctrl+U` | Delete to start of line in Prompt Insert mode |
+| `Ctrl+R` | Reverse prompt history (Insert / non-Vim) or Vim Redo (Normal) |
 | `Ctrl+Up` | Recall previous prompt in session history |
 | `Ctrl+Down` | Recall next prompt in session history |
 | `Ctrl+Space` | Open floating predictive completions menu |
+| `Ctrl+J` | Next item in active popup, picker, or search list |
+| `Ctrl+K` | Previous item in active popup, picker, or search list |
 | `Tab` | Accept Fish ghost, slash, or predictive suggestion |
 | `Right` | Accept Fish ghost suggestion at end of line |
 | `Ctrl+Shift+V` | Paste into Prompt or active input |
 | `/` | Open live slash-command autocomplete in Prompt |
-| `Alt+E` | Edit immediate last user entry in place |
-| `Ctrl+Shift+C` | Copy latest `` ```prompt `` card (or latest reply) |
+| `Ctrl+Shift+E` | Edit immediate last user entry in place |
+| `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
+| `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
 | `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
-| `Ctrl+Shift+A` | Compact older turns into a summary (`/compact`) |
+| `Ctrl+Shift+K` | Compact older turns into a summary (`/compact`) |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
-| `Esc` | Close active modal, Find bar, Global Search, Rename, or Entry Edit |
-| `Ctrl+Shift+S` | Toggle Sessions sidebar |
+| `Ctrl+B` | Toggle Sessions sidebar |
 | `Alt+S` | Open Session picker dropdown |
 | `Ctrl+PageUp` | Switch to previous Session |
 | `Ctrl+PageDown` | Switch to next Session |
@@ -315,7 +327,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `F2` | Rename active session inline |
 | `Alt+Up` | Move active session up in sidebar |
 | `Alt+Down` | Move active session down in sidebar |
-| `Ctrl+M` | Toggle Markdown (OFF = raw text) |
+| `Ctrl+Shift+M` | Toggle Markdown (OFF = raw text) |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
@@ -335,13 +347,13 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+G` | Open ComfyUI Settings modal (URL, Workflow, Batch, Thumb px, Max MP) |
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
-| `Alt+F` | Open Workspace file switcher |
+| `Ctrl+P` | Open Workspace file switcher |
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
-| `Alt+Shift+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
+| `Alt+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
 | `Alt+Y` | Approve inline Workspace diff |
 | `Alt+N` | Reject inline Workspace diff |
-| `Ctrl+,` | Toggle Dark / Light theme |
+| `Ctrl+Shift+L` | Toggle Dark / Light theme |
 | `Ctrl+=` | Zoom font in |
 | `Ctrl+-` | Zoom font out |
 | `Ctrl+0` | Reset font size |
@@ -2557,6 +2569,203 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Smart `Ctrl+Shift+C`: if an editable input/prompt has an active text selection,
+    /// copy the selection (Linux terminal convention); otherwise fall back to copying
+    /// the latest prompt card or assistant reply.
+    fn smart_copy_or_last_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            let ed = self.prompt_input.read(cx);
+            let r = ed.selected_range();
+            let text = ed.value().to_string();
+            let s = r.start.min(text.len());
+            let e = r.end.min(text.len());
+            if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text[s..e].to_string()));
+                self.status_text = SharedString::from("Copied selection to clipboard");
+                cx.notify();
+                return;
+            }
+        }
+        self.copy_last_reply(cx);
+    }
+
+    fn delete_word_backward_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+            return;
+        }
+        if self.active_picker.is_some()
+            || self.global_search_open
+            || self.help_modal.is_some()
+            || self.comfy_modal_open
+            || self.skills_modal_open
+            || self.ws_panel_open
+        {
+            return;
+        }
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let cur = cursor.min(text.len());
+        if cur == 0 {
+            return;
+        }
+        let before = &text[..cur];
+        let mut chars: Vec<(usize, char)> = before.char_indices().collect();
+        let start = if let Some(&(idx, '\n')) = chars.last() {
+            idx
+        } else {
+            // Skip trailing horizontal whitespace before cursor
+            while let Some(&(_, ch)) = chars.last() {
+                if ch == ' ' || ch == '\t' {
+                    chars.pop();
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, last_ch)) = chars.last() {
+                let is_word = |c: char| c.is_alphanumeric() || c == '_';
+                let target_word = is_word(last_ch);
+                let mut cut = 0usize;
+                while let Some(&(idx, ch)) = chars.last() {
+                    if ch == '\n' || ch == ' ' || ch == '\t' || is_word(ch) != target_word {
+                        break;
+                    }
+                    cut = idx;
+                    chars.pop();
+                }
+                cut
+            } else {
+                chars.last().map(|(i, _)| *i).unwrap_or(0)
+            }
+        };
+        if start >= cur {
+            return;
+        }
+        if self.vim_enabled {
+            self.vim_undo_stack.push((text.clone(), cur));
+            if self.vim_undo_stack.len() > 100 {
+                self.vim_undo_stack.remove(0);
+            }
+            self.vim_redo_stack.clear();
+        }
+        let mut next = String::with_capacity(text.len() - (cur - start));
+        next.push_str(&text[..start]);
+        next.push_str(&text[cur..]);
+        self.history_cursor = None;
+        self.set_prompt_text_at(next, start, true, window, cx);
+    }
+
+    fn delete_line_start_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+            return;
+        }
+        if self.active_picker.is_some()
+            || self.global_search_open
+            || self.help_modal.is_some()
+            || self.comfy_modal_open
+            || self.skills_modal_open
+            || self.ws_panel_open
+        {
+            return;
+        }
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let cur = cursor.min(text.len());
+        if cur == 0 {
+            return;
+        }
+        let line_start = text[..cur].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if line_start >= cur {
+            return;
+        }
+        if self.vim_enabled {
+            self.vim_undo_stack.push((text.clone(), cur));
+            if self.vim_undo_stack.len() > 100 {
+                self.vim_undo_stack.remove(0);
+            }
+            self.vim_redo_stack.clear();
+        }
+        let mut next = String::with_capacity(text.len() - (cur - line_start));
+        next.push_str(&text[..line_start]);
+        next.push_str(&text[cur..]);
+        self.history_cursor = None;
+        self.set_prompt_text_at(next, line_start, true, window, cx);
+    }
+
+    /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
+    fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if self.active_picker.is_some() {
+            if !self.picker_filtered.is_empty() {
+                let len = self.picker_filtered.len();
+                self.picker_selected_idx = if down {
+                    (self.picker_selected_idx + 1) % len
+                } else {
+                    (self.picker_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if self.global_search_open {
+            if !self.global_search_hits.is_empty() {
+                let len = self.global_search_hits.len();
+                self.global_search_selected_idx = if down {
+                    (self.global_search_selected_idx + 1) % len
+                } else {
+                    (self.global_search_selected_idx + len - 1) % len
+                };
+                self.global_search_scroll
+                    .scroll_to_item(self.global_search_selected_idx);
+                cx.notify();
+            }
+            return true;
+        }
+        if self.history_popup_open {
+            if !self.history_matches.is_empty() {
+                let len = self.history_matches.len();
+                self.history_selected_idx = if down {
+                    (self.history_selected_idx + 1) % len
+                } else {
+                    (self.history_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if self.predictive_popup_open {
+            if !self.predictive_items.is_empty() {
+                let len = self.predictive_items.len();
+                self.predictive_selected_idx = if down {
+                    (self.predictive_selected_idx + 1) % len
+                } else {
+                    (self.predictive_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if !self.slash_matches.is_empty() {
+            let len = self.slash_matches.len();
+            self.slash_selected_idx = if down {
+                (self.slash_selected_idx + 1) % len
+            } else {
+                (self.slash_selected_idx + len - 1) % len
+            };
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pulled, is_card)) = self.latest_result_text() else {
             self.status_text = SharedString::from("No assistant reply to pull into Prompt");
@@ -2851,7 +3060,7 @@ impl JinraiApp {
 
     fn toggle_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.markdown_formatted {
-            self.status_text = SharedString::from("Enable Markdown (Ctrl+M) to toggle Brief");
+            self.status_text = SharedString::from("Enable Markdown (Ctrl+Shift+M) to toggle Brief");
             cx.notify();
             return;
         }
@@ -2869,7 +3078,7 @@ impl JinraiApp {
 
     fn toggle_images(&mut self, cx: &mut Context<Self>) {
         if !self.markdown_formatted {
-            self.status_text = SharedString::from("Enable Markdown (Ctrl+M) to toggle Images");
+            self.status_text = SharedString::from("Enable Markdown (Ctrl+Shift+M) to toggle Images");
             cx.notify();
             return;
         }
@@ -3738,6 +3947,15 @@ impl JinraiApp {
     }
 
     fn open_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Context-aware Ctrl+R: in Vim Normal mode with Prompt focused, perform Vim Redo!
+        if !self.history_popup_open
+            && self.vim_enabled
+            && self.vim.mode == VimMode::Normal
+            && self.prompt_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            self.perform_vim_redo(window, cx);
+            return;
+        }
         // Pressing Ctrl+R while already open advances to the next older match (bash/fish style)
         if self.history_popup_open {
             if !self.history_matches.is_empty() {
@@ -4107,14 +4325,7 @@ impl JinraiApp {
                     }
                 }
                 VimEffect::Redo => {
-                    if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
-                        self.vim_undo_stack.push((text.to_string(), cursor));
-                        self.prompt_input.update(cx, |ed, cx| {
-                            ed.set_value(next_text, window, cx);
-                            ed.set_selections(vec![(next_cur..next_cur, false)], cx);
-                        });
-                        self.on_prompt_changed(cx);
-                    }
+                    self.perform_vim_redo(window, cx);
                 }
                 VimEffect::ShowHelp => {
                     self.show_vim_help_doc(window, cx);
@@ -4162,6 +4373,22 @@ impl JinraiApp {
             self.status_text = SharedString::from(self.vim.status_msg.clone());
         }
         self.sync_vim_cursor(cx);
+    }
+
+    fn perform_vim_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
+            self.vim_undo_stack.push((text, cursor));
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(next_text, window, cx);
+                ed.set_selections(vec![(next_cur..next_cur, false)], cx);
+            });
+            self.on_prompt_changed(cx);
+            self.sync_vim_cursor(cx);
+        }
     }
 
     fn handle_prompt_vim_keydown(
@@ -4865,6 +5092,9 @@ impl JinraiApp {
             self.sync_vim_cursor(cx);
             self.status_text = SharedString::from("-- NORMAL --");
             changed = true;
+        } else if self.busy {
+            self.stop_generation(cx);
+            return;
         }
         if changed {
             cx.notify();
@@ -7136,6 +7366,7 @@ impl JinraiApp {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::PanelLeft))
+                            .tooltip("Toggle Sessions sidebar (Ctrl+B)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
                             })),
@@ -7174,7 +7405,7 @@ impl JinraiApp {
                                 IconName::Moon
                             }))
                             .label(if self.dark_mode { "Light" } else { "Dark" })
-                            .tooltip("Toggle Dark / Light theme (Ctrl+,)")
+                            .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_theme_mode(window, cx);
                             })),
@@ -7762,7 +7993,7 @@ impl JinraiApp {
             .xsmall()
             .icon(Icon::new(IconName::Archive))
             .disabled(self.busy || self.turns.len() < 6)
-            .tooltip("Compact context now (Ctrl+Shift+A / Alt+K / /compact)")
+            .tooltip("Compact context now (Ctrl+Shift+K / /compact)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
             }));
@@ -7863,7 +8094,7 @@ impl JinraiApp {
                         "Markdown",
                         self.markdown_formatted,
                         false,
-                        "Render Markdown (turn off for raw text — Ctrl+M)",
+                        "Render Markdown (turn off for raw text — Ctrl+Shift+M)",
                         |this, _, window, cx| this.toggle_markdown(window, cx),
                         cx,
                     ))
@@ -9941,7 +10172,7 @@ impl JinraiApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Edit in Prompt (Alt+Shift+E)")
+                                .tooltip("Edit in Prompt (Alt+E)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.ws_panel_open = false;
                                     this.start_edit_ws_file_in_prompt(
@@ -10749,35 +10980,36 @@ impl JinraiApp {
                     .flex_col()
                     .gap_2()
                     .child(render_card(
-                        "Prompt, Send & History",
+                        "Prompt, Send & History  (Ctrl)",
                         &[
                             ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
                             ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
                             ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
                             ("Alt + Shift + Enter", "Render latest ```prompt card"),
                             ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
+                            ("Esc", "Close popup / Vim Normal / stop stream"),
+                            ("Ctrl + [", "Alias for Esc (Vim Normal / close)"),
                             ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
-                            ("Ctrl + R", "Reverse prompt history search"),
+                            ("Ctrl + W", "Delete previous word (Insert mode)"),
+                            ("Ctrl + U", "Delete to start of line (Insert mode)"),
+                            ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
                             ("Ctrl + ↑", "Recall previous prompt in history"),
                             ("Ctrl + ↓", "Recall next prompt in history"),
                             ("Ctrl + Space", "Open floating predictive menu"),
+                            ("Ctrl + J", "Next item in active popup / picker / search"),
+                            ("Ctrl + K", "Prev item in active popup / picker / search"),
                             ("Tab", "Accept ghost, slash, or predictive item"),
                             ("→", "Accept Fish ghost at end of line"),
                             ("Ctrl + Shift + V", "Paste into Prompt or input"),
                         ],
                     ))
                     .child(render_card(
-                        "Results, Search & View",
+                        "Zoom & App  (Ctrl)",
                         &[
-                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
-                            ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
-                            ("Ctrl + M", "Toggle Markdown / Raw view"),
-                            ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
-                            ("Ctrl + Shift + I", "Toggle inline Images"),
-                            ("Ctrl + Shift + C", "Copy latest ```prompt card or reply"),
-                            ("Ctrl + Shift + ↑", "Pull latest card or reply into Prompt"),
-                            ("Alt + E", "Edit last user entry in place"),
-                            ("Ctrl + Shift + A", "Compact older context (/compact)"),
+                            ("Ctrl + =", "Zoom font in"),
+                            ("Ctrl + -", "Zoom font out"),
+                            ("Ctrl + 0", "Reset font zoom"),
+                            ("Ctrl + Q", "Quit Jinr.ai"),
                         ],
                     ));
 
@@ -10788,10 +11020,29 @@ impl JinraiApp {
                     .flex_col()
                     .gap_2()
                     .child(render_card(
-                        "Sessions",
+                        "Toggles & Latest Result  (Ctrl + Shift)",
                         &[
-                            ("Ctrl + Shift + S", "Toggle Sessions sidebar"),
+                            ("Ctrl + Shift + M", "Toggle Markdown / Raw view"),
+                            ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
+                            ("Ctrl + Shift + I", "Toggle inline Images"),
+                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
+                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
+                            ("Ctrl + Shift + W", "Toggle Online web & photos"),
+                            ("Ctrl + Shift + L", "Toggle Dark / Light theme"),
+                            ("Ctrl + Shift + E", "Edit last user entry in place"),
+                            ("Ctrl + Shift + C", "Copy selection (or latest card / reply)"),
+                            ("Ctrl + Shift + Y", "Yank latest ```prompt card or reply"),
+                            ("Ctrl + Shift + ↑", "Pull latest card or reply into Prompt"),
+                            ("Ctrl + Shift + K", "Compact older context (/compact)"),
+                        ],
+                    ))
+                    .child(render_card(
+                        "Sessions & Search",
+                        &[
+                            ("Ctrl + B", "Toggle Sessions sidebar"),
                             ("Alt + S", "Open Session picker dropdown"),
+                            ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
+                            ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
                             ("Ctrl + Shift + N", "New session"),
                             ("Ctrl + Shift + D", "Duplicate active session"),
                             ("Ctrl + Shift + BkSp", "Delete active session"),
@@ -10800,22 +11051,6 @@ impl JinraiApp {
                             ("Ctrl + PgDn", "Switch to next session"),
                             ("Alt + ↑", "Move session up in sidebar"),
                             ("Alt + ↓", "Move session down in sidebar"),
-                        ],
-                    ))
-                    .child(render_card(
-                        "Modes & App",
-                        &[
-                            ("Ctrl + Shift + T", "Toggle Thinking mode"),
-                            ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
-                            ("Ctrl + Shift + W", "Toggle Online web & photos"),
-                            ("Ctrl + ,", "Toggle Dark / Light theme"),
-                            ("Ctrl + =", "Zoom font in"),
-                            ("Ctrl + -", "Zoom font out"),
-                            ("Ctrl + 0", "Reset font zoom"),
-                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
-                            ("Esc", "Close popup / cancel edit / Vim Normal"),
-                            ("/", "Open live slash-command menu"),
-                            ("Ctrl + Q", "Quit Jinr.ai"),
                         ],
                     ));
 
@@ -10826,7 +11061,7 @@ impl JinraiApp {
                     .flex_col()
                     .gap_2()
                     .child(render_card(
-                        "Model Bar, Server & Modals (Alt)",
+                        "Model Bar, Server & Modals  (Alt)",
                         &[
                             ("Alt + A", "Focus API URL input"),
                             ("Alt + M", "Focus Model dropdown"),
@@ -10843,22 +11078,24 @@ impl JinraiApp {
                         ],
                     ))
                     .child(render_card(
-                        "Workspace & Document Column (Alt)",
+                        "Workspace, Docs & Help",
                         &[
                             ("Alt + D", "Toggle Document column"),
                             ("Alt + W", "Open Workspace Manager modal"),
-                            ("Alt + F", "Open Workspace file switcher"),
+                            ("Ctrl + P", "Open Workspace file switcher"),
+                            ("Alt + E", "Edit active Workspace file in Prompt"),
                             ("Alt + [", "Previous Workspace document"),
                             ("Alt + ]", "Next Workspace document"),
-                            ("Alt + Shift + E", "Edit active Workspace file in Prompt"),
                             ("Alt + Y", "Approve inline Workspace diff"),
                             ("Alt + N", "Reject inline Workspace diff"),
+                            ("/", "Open live slash-command menu"),
+                            ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
                         ],
                     ));
 
                 (
                     "Keyboard Shortcuts",
-                    "One shortcut per line — zero-scroll 3-column cheatsheet",
+                    "Unified 4-rule layout — one shortcut per line",
                     IconName::Zap,
                     c1,
                     c2,
@@ -10878,6 +11115,9 @@ impl JinraiApp {
                         "Modes & Entry",
                         &[
                             ("Esc", "Normal mode (block cursor)"),
+                            ("Ctrl + [", "Alias for Esc (Normal mode)"),
+                            ("Ctrl + W", "Delete previous word (Insert mode)"),
+                            ("Ctrl + U", "Delete to start of line (Insert mode)"),
                             ("i", "Insert before cursor (bar cursor)"),
                             ("a", "Append after cursor"),
                             ("I", "Insert at first non-blank of line"),
@@ -10945,7 +11185,8 @@ impl JinraiApp {
                             ("p", "Paste clipboard after cursor"),
                             ("P", "Paste clipboard before cursor"),
                             ("u", "Undo"),
-                            ("U", "Redo (keeps Ctrl+R for History)"),
+                            ("Ctrl + R", "Redo in Normal (History in Insert)"),
+                            ("U", "Redo (alternative)"),
                             ("iw", "Inner word text object (ciw)"),
                             ("aw", "Around word text object (daw)"),
                             ("i\"", "Inner quotes (also i', i(, i[, i{)"),
@@ -11402,7 +11643,7 @@ impl JinraiApp {
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Pencil))
-                                    .tooltip("Pull into Prompt editor (Alt+Shift+E)")
+                                    .tooltip("Pull into Prompt editor (Alt+E)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.start_edit_ws_file_in_prompt(None, window, cx);
                                     }));
@@ -11778,7 +12019,8 @@ impl Render for JinraiApp {
                     || this.find_bar_open
                     || this.renaming_session
                     || this.editing_turn.is_some()
-                    || (this.vim_enabled && this.vim.mode != VimMode::Normal);
+                    || (this.vim_enabled && this.vim.mode != VimMode::Normal)
+                    || this.busy;
                 if any_overlay {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
@@ -11799,7 +12041,10 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &EditLastEntry, window, cx| {
                 this.start_edit_last_entry(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &CopyLastReply, _, cx| {
+            .on_action(cx.listener(|this, _: &CopyLastReply, window, cx| {
+                this.smart_copy_or_last_reply(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &YankLastReply, _, cx| {
                 this.copy_last_reply(cx);
             }))
             .on_action(cx.listener(|this, _: &PullLastResult, window, cx| {
@@ -11935,6 +12180,18 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
                 this.close_overlays(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &PopupNavDown, _, cx| {
+                this.navigate_active_popup(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PopupNavUp, _, cx| {
+                this.navigate_active_popup(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordBackward, window, cx| {
+                this.delete_word_backward_in_prompt(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DeleteLineStart, window, cx| {
+                this.delete_line_start_in_prompt(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 this.create_new_session(window, cx);
             }))
@@ -12024,12 +12281,15 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-enter", SendDirectSearch, None),
         KeyBinding::new("ctrl-.", StopGeneration, None),
         KeyBinding::new("ctrl-l", ClearPrompt, None),
-        KeyBinding::new("alt-e", EditLastEntry, None),
+        KeyBinding::new("ctrl-w", DeleteWordBackward, None),
+        KeyBinding::new("ctrl-u", DeleteLineStart, None),
+        KeyBinding::new("ctrl-shift-e", EditLastEntry, None),
         KeyBinding::new("ctrl-shift-c", CopyLastReply, None),
+        KeyBinding::new("ctrl-shift-y", YankLastReply, None),
         KeyBinding::new("ctrl-shift-up", PullLastResult, None),
         KeyBinding::new("ctrl-shift-v", InputPaste, Some("Input")),
         KeyBinding::new("alt-k", ToggleSkillsModal, None),
-        KeyBinding::new("ctrl-shift-a", CompactSession, None),
+        KeyBinding::new("ctrl-shift-k", CompactSession, None),
         KeyBinding::new("alt-a", FocusApiInput, None),
         KeyBinding::new("alt-m", FocusModelSelect, None),
         KeyBinding::new("alt-s", FocusSessionSelect, None),
@@ -12045,18 +12305,21 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-up", HistoryPrev, None),
         KeyBinding::new("ctrl-down", HistoryNext, None),
         KeyBinding::new("ctrl-space", OpenPredictive, None),
+        KeyBinding::new("ctrl-j", PopupNavDown, None),
+        KeyBinding::new("ctrl-k", PopupNavUp, None),
         KeyBinding::new("tab", AcceptSuggestion, None),
         KeyBinding::new("escape", CloseOverlay, None),
-        KeyBinding::new("ctrl-shift-s", ToggleSidebar, None),
+        KeyBinding::new("ctrl-[", CloseOverlay, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
         KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
-        KeyBinding::new("alt-f", OpenWorkspaceFiles, None),
+        KeyBinding::new("ctrl-p", OpenWorkspaceFiles, None),
         KeyBinding::new("alt-[", CycleWorkspaceDocPrev, None),
         KeyBinding::new("alt-]", CycleWorkspaceDocNext, None),
-        KeyBinding::new("alt-shift-e", EditActiveWorkspaceDoc, None),
+        KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
         KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
-        KeyBinding::new("ctrl-m", ToggleMarkdownMode, None),
+        KeyBinding::new("ctrl-shift-m", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-shift-h", ToggleBriefMode, None),
         KeyBinding::new("ctrl-shift-i", ToggleImagesMode, None),
         KeyBinding::new("ctrl-shift-t", ToggleThinking, None),
@@ -12075,7 +12338,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-pagedown", NextSession, None),
         KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("f5", RefreshModels, None),
-        KeyBinding::new("ctrl-,", ToggleThemeMode, None),
+        KeyBinding::new("ctrl-shift-l", ToggleThemeMode, None),
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
@@ -15283,6 +15546,218 @@ mod tests {
             }
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).global_search_selected_idx, 14);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-unified-keys-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("notes.md"), "# Notes\nBody text").unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let _s2 = store
+            .create_session("Beta", DEFAULT_OLLAMA_URL, "qwen3:latest")
+            .unwrap();
+        store
+            .append_turn(&s1.id, "user", "Draft an image prompt", "", "")
+            .unwrap();
+        store
+            .append_turn(
+                &s1.id,
+                "assistant",
+                "Here is a prompt:\n```prompt\nglowing lightning over dark mountains\n```",
+                "",
+                "gemma4:latest",
+            )
+            .unwrap();
+        store.push_prompt_history(&s1.id, "first history prompt").unwrap();
+        store.push_prompt_history(&s1.id, "second history prompt").unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), true, Some("notes.md"))
+            .unwrap();
+        store.touch_session_accessed(&s1.id).unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Ctrl+B toggles sidebar; Ctrl+Shift+M toggles Markdown; Ctrl+Shift+L toggles theme
+            assert!(app_entity.read(cx).sidebar_open);
+            window.press("ctrl-b", cx);
+            assert!(!app_entity.read(cx).sidebar_open);
+            window.press("ctrl-b", cx);
+            assert!(app_entity.read(cx).sidebar_open);
+
+            assert!(app_entity.read(cx).markdown_formatted);
+            window.press("ctrl-shift-m", cx);
+            assert!(!app_entity.read(cx).markdown_formatted);
+            window.press("ctrl-shift-m", cx);
+            assert!(app_entity.read(cx).markdown_formatted);
+
+            let was_dark = app_entity.read(cx).dark_mode;
+            window.press("ctrl-shift-l", cx);
+            assert_eq!(app_entity.read(cx).dark_mode, !was_dark);
+
+            // 2. Ctrl+P opens Workspace file switcher; Ctrl+J / Ctrl+K navigate; Ctrl+[ closes!
+            window.press("ctrl-p", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::WorkspaceDoc));
+            window.press("ctrl-[", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+
+            // 3. Alt+S picker navigated via Ctrl+J / Ctrl+K
+            window.press("alt-s", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
+            let idx0 = app_entity.read(cx).picker_selected_idx;
+            window.press("ctrl-j", cx);
+            assert_ne!(app_entity.read(cx).picker_selected_idx, idx0);
+            window.press("ctrl-k", cx);
+            assert_eq!(app_entity.read(cx).picker_selected_idx, idx0);
+            window.press("ctrl-[", cx);
+            assert_eq!(app_entity.read(cx).active_picker, None);
+
+            // 4. Alt+E edits active Workspace file; Ctrl+Shift+E edits last user entry
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).editing_ws_file.as_deref(), Some("notes.md"));
+            window.press("ctrl-l", cx); // discard file edit
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+
+            window.press("ctrl-shift-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_turn.is_some());
+            window.press("ctrl-[", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_turn.is_none());
+
+            // 5. Smart Ctrl+Shift+C (copies selection when selected, else latest card) + Ctrl+Shift+Y (always yanks latest card)
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("alpha beta gamma".to_string(), true, window, cx);
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_selections(vec![(6..10, false)], cx); // "beta"
+                });
+            });
+            window.press("ctrl-shift-c", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("beta".to_string())
+            );
+            // Ctrl+Shift+Y ALWAYS yanks latest prompt card even with a selection!
+            window.press("ctrl-shift-y", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("glowing lightning over dark mountains".to_string())
+            );
+            // With collapsed cursor (no selection), Ctrl+Shift+C also copies latest prompt card
+            app_entity.update(cx, |app, cx| {
+                app.prompt_input.update(cx, |ed, cx| {
+                    ed.set_selections(vec![(0..0, false)], cx);
+                });
+            });
+            cx.write_to_clipboard(ClipboardItem::new_string("stale".to_string()));
+            window.press("ctrl-shift-c", cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("glowing lightning over dark mountains".to_string())
+            );
+
+            // 6. Ctrl+W deletes previous word; Ctrl+U deletes to start of line
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("line one\nalpha beta gamma".to_string(), true, window, cx);
+            });
+            window.press("ctrl-w", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "line one\nalpha beta "
+            );
+            window.press("ctrl-u", cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "line one\n"
+            );
+
+            // 7. Context-aware Ctrl+R: Vim Normal = Redo; Insert = Reverse History; Ctrl+[ leaves Insert!
+            app_entity.update(cx, |app, cx| {
+                app.vim_enabled = true;
+                app.vim.mode = VimMode::Insert;
+                app.vim_undo_stack.clear();
+                app.vim_redo_stack.clear();
+                app.set_prompt_text_at_end("hello world".to_string(), true, window, cx);
+                app.vim_redo_stack.push(("hello redone world".to_string(), 18));
+            });
+            // In Insert mode, Ctrl+R opens Reverse Prompt History
+            window.press("ctrl-r", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).history_popup_open);
+            window.press("ctrl-[", cx);
+            assert!(!app_entity.read(cx).history_popup_open);
+            // Ctrl+[ in Vim Insert leaves Insert -> Normal!
+            window.press("ctrl-[", cx);
+            assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+            // In Vim Normal mode, Ctrl+R performs Redo!
+            window.press("ctrl-r", cx);
+            assert!(!app_entity.read(cx).history_popup_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "hello redone world"
+            );
+
+            // 8. Esc stops active generation when no popup is open
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            app_entity.update(cx, |app, cx| {
+                app.busy = true;
+                app.cancel_flag = Some(cancel_flag.clone());
+                cx.notify();
+            });
+            window.press("escape", cx);
+            assert!(
+                cancel_flag.load(Ordering::Relaxed),
+                "Esc when busy with no popups open must trigger stop_generation"
+            );
+            assert_eq!(app_entity.read(cx).status_text.as_ref(), "Stopping generation…");
         })
         .unwrap();
 

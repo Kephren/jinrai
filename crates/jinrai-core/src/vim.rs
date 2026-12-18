@@ -118,6 +118,9 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | Key | Action |
 | --- | --- |
 | `Esc` | Return to Normal mode (or cancel pending count/operator) |
+| `Ctrl+[` | Alias for `Esc` (return to Normal mode) |
+| `Ctrl+W` | Delete previous word (Insert mode) |
+| `Ctrl+U` | Delete to start of line (Insert mode) |
 | `i` | Insert before cursor |
 | `a` | Append after cursor |
 | `I` | Insert at first non-blank of line |
@@ -191,7 +194,8 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | `p` | Paste register/clipboard after cursor |
 | `P` | Paste register/clipboard before cursor |
 | `u` | Undo |
-| `U` | Redo (keeps `Ctrl+R` free for Reverse History) |
+| `Ctrl+R` | Redo in Normal mode (Reverse History in Insert mode) |
+| `U` | Redo (alternative) |
 
 ## Ex Commands (`:`)
 | Command | Action |

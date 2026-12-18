@@ -89,7 +89,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/compact",
-        description: "Compact older context messages now (Ctrl+Shift+A / Alt+K)",
+        description: "Compact older context messages now (Ctrl+Shift+K)",
         needs_arg: false,
     },
     SlashCommandSpec {
