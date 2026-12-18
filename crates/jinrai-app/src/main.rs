@@ -2168,6 +2168,7 @@ impl JinraiApp {
         };
 
         app.refresh_workspace_files();
+        app.ensure_lexicon_loaded();
         if let Some(rel) = app.workspace_active_doc.clone() {
             app.restore_workspace_doc(&rel, Some(window), cx);
         }
@@ -5616,14 +5617,14 @@ impl JinraiApp {
     fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
         self.lexicon_candidates.clear();
         self.lexicon_entry = None;
-        let Some((_, _, word)) = self.lexicon_span.clone() else {
-            cx.notify();
-            return;
-        };
         if !self.ensure_lexicon_loaded() {
             cx.notify();
             return;
         }
+        let Some((_, _, word)) = self.lexicon_span.clone() else {
+            cx.notify();
+            return;
+        };
         let ws = self.workspace_dir.clone();
         let entry = self
             .lexicon_store
@@ -18291,7 +18292,23 @@ mod tests {
                 lstore.set_meta("pack", "full").unwrap();
             }
 
-            // Open Lexicon via Alt+L on "Bright"
+            // Opening Alt+L on an empty prompt when DB IS installed must NOT show Install buttons!
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_store = None;
+                app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-lexicon-popup").visible());
+            assert!(window.try_find("lexicon-install-core-btn").is_none());
+            assert!(app_entity.read(cx).lexicon_store.is_some());
+            window.press("escape", cx);
+            window.render_frame(cx);
+
+            // Restore word and open Lexicon via Alt+L on "Bright"
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("The Bright lantern glowed.".to_string(), 7, true, window, cx);
+            });
             window.press("alt-l", cx);
             window.render_frame(cx);
             assert!(window.find("jinrai-lexicon-popup").visible());
