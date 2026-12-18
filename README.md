@@ -1,0 +1,362 @@
+<p align="center">
+  <img src="assets/jinrai-banner.png" alt="Jinr.ai — Thunderclap local AI workstation" width="100%" />
+</p>
+
+# Jinrai (`jinr.ai`)
+
+> **迅雷 (*Jinrai*)** — *Thunderclap speed. Local-first, private, and built to fly.*  
+> A native GPU-accelerated local AI workstation for **Ollama**, **Planning Workspaces**, and **LAN ComfyUI Diffusion**, written in **Rust + GPUI**.
+
+---
+
+## Why Jinrai?
+
+Jinrai is designed for fast, keyboard-first daily work with local models—zero Electron bloat, instant session switching, sub-millisecond full-text search across every conversation, and seamless integration between local LLMs, Markdown workspaces, and LAN image generation.
+
+- **Native Speed & Zero-Hitch UI:** Built with Rust + GPUI (`gpui-kit`) for smooth 60–120fps rendering, lazy Markdown/Raw/Image view caching, and off-thread PNG thumbnail generation so large sessions never stall the UI.
+- **Local-First & Private by Default:** Everything lives on your machine—SQLite WAL + FTS5 for sessions, human-readable TOML for configuration, and plain local files for your workspace documents and rendered PNGs. Online web/photo lookups are strictly opt-in per session and SSRF-guarded.
+- **Keyboard-Driven Power Editing:** Fish-style inline ghost predictions, cursor-anchored `Ctrl+Space` completions (session vocabulary, workspace files, rendered images, and Hunspell typo suggestions), reverse prompt history (`Ctrl+R`), live `/` slash commands, and a full modal **Vim** engine with line numbers and `:` Ex commands.
+- **Planning Workspaces with Safe Inline Diffs:** Attach a local folder per session, preview documents in a dedicated full-height Document Column, edit files directly in the Prompt with live preview, or ask Ollama to propose edits reviewed via Tree-sitter unified diffs (`Alt+Y` approve / `Alt+N` reject) with automatic rolling backups.
+- **First-Class LAN ComfyUI Diffusion:** Drop your ComfyUI API-format workflow JSONs into `~/.config/jinrai/comfy-workflows/`, switch workflows per session, craft or render `` ```prompt `` cards with one keystroke, run sequential VRAM-friendly batches (`×1..×4`), and watch live WebSocket node/step progress directly in the status bar.
+
+---
+
+## Screenshots
+
+### Dogfooding Jinrai — Designing & Rendering Its Own Logo Banner
+*Jinrai's Planning Workspace (`design_concept.md`) paired side-by-side with LAN ComfyUI (`moss-quality`) to design and render the project's own README hero banner:*
+
+<p align="center">
+  <img src="assets/screenshots/dogfooding-banner.png" alt="Jinrai dogfooding — ComfyUI rendering the Jinr.ai banner alongside design_concept.md" width="100%" />
+</p>
+
+### Planning Workspaces, Collapsible Thinking & Modal Prompt Vim
+*Full-height Document Column (`architecture.md`), syntax-highlighted code blocks, expandable Thinking traces, and Modal Vim with line numbers (brightened on the active cursor line) and block cursor:*
+
+<p align="center">
+  <img src="assets/screenshots/workspace-vim.png" alt="Jinrai Planning Workspace, Rust syntax highlighting, and Modal Vim line numbers" width="100%" />
+</p>
+
+### Instant Global FTS5 Search Across All Sessions (`Ctrl+Shift+F`)
+*Sub-millisecond SQLite FTS5 search with highlighted match snippets, session/model badges, and home-row `Ctrl+J` / `Ctrl+K` navigation:*
+
+<p align="center">
+  <img src="assets/screenshots/global-search.png" alt="Jinrai Global FTS5 Search across all sessions" width="100%" />
+</p>
+
+### Zero-Scroll Keyboard Shortcuts Cheatsheet (`Ctrl+/`)
+*Unified 4-rule shortcut layout with one shortcut per line:*
+
+<p align="center">
+  <img src="assets/screenshots/shortcuts-cheatsheet.png" alt="Jinrai Keyboard Shortcuts cheatsheet modal" width="100%" />
+</p>
+
+---
+
+## Core Capabilities
+
+### 1. Sessions, Telemetry & Instant Search
+- **Multi-Session Sidebar (`Ctrl+B`):** Sort sessions ascending/descending by **Name** or **Last Accessed**, launch automatically into your most recently accessed session, rename inline (`F2`), duplicate (`Ctrl+Shift+D`), reorder (`Alt+↑` / `Alt+↓`), and persist panel widths & visibility independently per session.
+- **Model Bar & Live GPU Telemetry:** Switch Ollama models (`Alt+M`), cycle or reset **Context (`Ctx`)**, **Temperature (`Temp`)**, and **Repeat Penalty (`Rep`)** (`Alt+C` / `Alt+T` / `Alt+R`, add `Shift` to reset to Auto), preload models directly into VRAM (`Alt+P`), and monitor live `/api/ps` GPU VRAM % + context meter + `tok/s`.
+- **In-Session Find & Global FTS5 Search:** Search the active session (`Ctrl+F`) with optional regex (`.*`) and case matching (`Aa`), or search across **every session** instantaneously (`Ctrl+Shift+F`) using SQLite FTS5 with highlighted match snippets and optional metadata matching (`All`).
+- **In-Place Edit, Re-Run & Compaction:** Edit any previous user prompt (`Ctrl+Shift+E` or per-entry **Edit**) and re-execute in place—re-streaming Ollama turns or re-rendering ComfyUI entries directly where they live. Compact older context into a clean summary anytime (`Ctrl+Shift+K` or `/compact`).
+- **Smart Results Autoscroll:** Follows streaming output and newly loaded images automatically; pauses when you scroll up manually and shows a floating jump-to-bottom button to resume.
+
+### 2. Prompt Power-User Engine & Modal Vim
+- **Reverse History (`Ctrl+R`) & Draft-Preserving Recall (`Ctrl+↑` / `Ctrl+↓`):** Fuzzy-search per-session prompt history or step through previous prompts without losing your current draft (pressing `↑` on an empty prompt also begins history navigation).
+- **Fish Ghost Text & Floating Completions (`Ctrl+Space`):** Inline dimmed suggestions accepted with `Tab` or `→`, plus a cursor-anchored menu ranking session vocabulary, attached workspace filenames, rendered session images, and Hunspell dictionary prefix/typo completions.
+- **Hunspell Live Spellcheck (`/spell`):** Red wavy underlines with right-click suggestions and **Learn Spelling** saved to `~/.config/jinrai/dictionary.txt`.
+- **Modal Prompt Vim (`/vim`):** Normal (solid block cursor), Insert (bar cursor), Visual (`v`/`V`), and focused Ex (`:`) command bar with line numbers (brightened on the active cursor line), count prefixes (`2dd`, `5j`), `W`/`B`/`E` WORD motions, `gg`/`G`/`5G`, text objects (`iw`/`aw`/`i"`/`a(`/`i{`), clipboard-synced yank/paste, context-aware `Ctrl+R` redo, `Ctrl+[` = `Esc`, and `Ctrl+W`/`Ctrl+U` Insert deletions. Press `?` in Normal mode or `:help` for the Vim cheatsheet.
+
+### 3. Local Planning Workspaces & Document Column
+- **Per-Session Folder Attachment (`Alt+W`):** Pick any local folder via your OS file dialog, create new folders or Markdown files, and switch documents with `Ctrl+P` or `Alt+[` / `Alt+]`.
+- **Canonical Path Jail & Rolling Backups:** Workspace file operations are strictly confined to the attached folder, blocking path traversal and hidden/code files outside your docs, and saving timestamped backups under `.jinrai-backups/` before every write.
+- **Two Edit Modes:**
+  - **Approval / Diff (default):** LLM file edits appear as a highlighted unified diff inside the Document Column—review and press `Alt+Y` to apply or `Alt+N` to reject.
+  - **YOLO:** Applies LLM edits directly to disk while still preserving rolling backups.
+- **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
+
+### 4. Private LAN ComfyUI Diffusion
+- **Workflow Auto-Discovery:** Place API-format ComfyUI workflow JSONs in `~/.config/jinrai/comfy-workflows/`. Jinrai inspects `KSampler`, seed nodes, `ResolutionSelector`, `Empty*LatentImage`, `CLIPTextEncode`, and `CacheCleaner` nodes automatically.
+- **VRAM-Aware Sequential Batches (`×1..×4`):** Keeps models hot in VRAM across batch items `1..N-1` and flushes cache cleanly on the final image `N`.
+- **Live WebSocket Progress:** Connects to ComfyUI's `/ws?clientId=...` stream to display an inline progress bar, active node name (e.g., `KSampler`, `VAEDecode`), step count (`step 12/20 • 60%`), and whole-second timer right in the status bar, with instant `Ctrl+.` / `Esc` GPU interrupt (`POST /interrupt`).
+- **Clean Inline Results & Asset Awareness:** Rendered PNGs are saved under `~/Pictures/jinrai/<session>/`, displayed as fast disk-cached thumbnails with workflow/dimensions/seed/time cleanly below the image(s), and automatically indexed for predictive completions.
+
+### 5. Private Online Search & Extensible Skills
+- **Opt-In Online Mode (`Ctrl+Shift+W`):** Runs SSRF-guarded live DuckDuckGo Lite web search (`/web` or `Ctrl+Shift+Enter`) and Wikipedia/Wikimedia Commons free-license photo lookup (`/pic`) only when enabled.
+- **Skills Manager (`Alt+K`):** Automatically loads bundled skills (`web-search`, `image-search`, `comfyui`, `workspace`) plus any custom `SKILL.md` skills you add under `~/.config/jinrai/skills/`, with per-session enable/disable overrides.
+
+### 6. Native Themes & Omarchy Sync
+- Automatically syncs with `~/.local/state/omarchy/current/theme/colors.toml` on Omarchy desktops (configurable in `config.toml`), with instant Dark/Light toggle (`Ctrl+Shift+L`) and live UI font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
+
+---
+
+## Detailed Usage Examples
+
+### Working with Ollama & Results
+- **Ask, iterate, and pull results back into the prompt:**
+  1. Type a prompt and press `Ctrl+Enter` to stream a response.
+  2. Toggle **Brief** (`Ctrl+Shift+H`) to collapse long `<think>` blocks into clickable expandable summaries showing live elapsed seconds while thinking and word/token counts when done.
+  3. Press `Ctrl+Shift+↑` to pull the latest `` ```prompt `` card (or latest reply) straight into your Prompt input for fast refinement, or `Ctrl+Shift+Y` to copy it to your clipboard.
+  4. Made a typo in your last prompt? Press `Ctrl+Shift+E` to edit it in place and hit `Ctrl+Enter` to re-run without cluttering the thread.
+  5. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
+
+### Drafting & Editing Docs in a Planning Workspace
+1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
+2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
+3. Ask Ollama to update the open document in natural language or explicitly with `/write`:
+   ```text
+   /write Add a deployment section covering Arch PKGBUILD and systemd user services
+   ```
+   Or reference any file in the workspace using predictive completion (`Tab` / `Ctrl+Space`):
+   ```text
+   Update the Main Heading in architecture.md to System Architecture
+   ```
+4. Inspect the unified diff right in the Document Column and press `Alt+Y` to apply (or `Alt+N` to reject).
+5. To make manual edits yourself with live Markdown preview, press `Alt+E` (loads the file into Prompt), edit with or without Vim mode, press `:w` to save while staying in editor mode, or `Ctrl+Enter` / `:wq` to commit and return to chat.
+
+### Crafting & Rendering Images with LAN ComfyUI
+1. Put one or more API-format workflow JSON files into `~/.config/jinrai/comfy-workflows/` (for example `moss-turbo.json` and `moss-quality.json`).
+2. Press `Alt+G` (or click **ComfyUI**), enter your LAN ComfyUI URL (e.g., `http://192.168.1.50:8188`), click **Test**, pick your default workflow, batch size, and resolution cap, then toggle **Diffusion** ON (`Ctrl+Shift+G`).
+3. **Draft a prompt card with Ollama (without rendering yet):**
+   ```text
+   /prompt stormy mountain peak at night with electric blue lightning
+   ```
+4. **Render the latest `` ```prompt `` card with on-the-fly overrides:**
+   ```text
+   /render 2mp 16:9 x2 seed=424242 moss-quality
+   ```
+   Or press `Alt+Shift+Enter` (or click the **Render** button on any `` ```prompt `` code block) to render immediately using the session's selected workflow.
+5. **Send a literal prompt directly to ComfyUI (skipping Ollama completely):**
+   Type your visual caption and press `Alt+Enter`, or use:
+   ```text
+   /comfy A 35mm night photograph of a cedar ramen shop in pouring rain
+   ```
+6. **Craft + auto-render in one step:**
+   ```text
+   /draw minimalist cobalt glass teapot on dark slate, soft window light
+   ```
+7. **Re-render a specific image in place:**
+   Type a natural update referencing the saved image filename (autocompleted via `Ctrl+Space` / `Tab`):
+   ```text
+   Update the prompt for moss-turbo_20261217_091533_01.png to golden hour fog over alpine pines
+   ```
+
+### Private Web Search & Photo Lookup
+1. Enable **Online** (`Ctrl+Shift+W`) for the current session.
+2. Run a direct web search + page extraction + Ollama synthesis by typing your query and pressing `Ctrl+Shift+Enter`, or using `/web`:
+   ```text
+   /web latest Rust 2024 edition release notes
+   ```
+3. Pull real, free-license Wikipedia/Wikimedia Commons photos without triggering diffusion:
+   ```text
+   /pic Mount Fuji snow cap sunrise
+   ```
+
+### Modal Vim Workflow in the Prompt
+1. Enable Vim mode via `/vim` or the right-rail `>_` icon (line numbers appear automatically, with the cursor line highlighted).
+2. Navigate with `h`/`j`/`k`/`l`, `w`/`b`/`e`, `W`/`B`/`E`, `gg`/`G`/`5G`, `%`, and `f{c}`/`t{c}`.
+3. Edit with counts and text objects (`2dd`, `ciw`, `da"`, `ci(`, `yy`, `p`), undo with `u`, and redo with `Ctrl+R` (in Normal mode) or `U`.
+4. Press `:` to focus the Ex command bar:
+   ```text
+   :%s/old term/new term/g
+   :wq
+   ```
+5. Press `Ctrl+Enter` from *any* mode (Normal, Insert, or Visual) to submit immediately, or press `?` in Normal mode for the Vim reference sheet.
+
+---
+
+## Slash Commands
+
+Type `/` in the Prompt for live autocomplete:
+
+| Command | Description |
+| --- | --- |
+| `/render [opts]` | Render latest `` ```prompt `` card in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
+| `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips Ollama LLM) |
+| `/draw <idea>` | Ask Ollama to craft a prompt and auto-render once in ComfyUI |
+| `/prompt <idea>` | Draft or refine a `` ```prompt `` card only (ComfyUI locked off) |
+| `/workflow <name>` | Switch active session's ComfyUI workflow preset |
+| `/web <query>` | Search the live web & read pages (never triggers diffusion) |
+| `/pic <query>` | Look up real photos on Wikipedia/Wikimedia Commons (never draws) |
+| `/ws` | Open/toggle session Workspace & Document column |
+| `/write <change>` | Ask Ollama to edit/update the active Workspace document |
+| `/new <file.md>` | Create a new empty Workspace file |
+| `/read <file>` | Discuss a Workspace document with Ollama |
+| `/edit <file>` | Load a Workspace document into the Prompt editor |
+| `/save <file.md>` | Save the latest reply straight to a Workspace file |
+| `/open <file>` | Open a Workspace document in your default OS editor |
+| `/copy` | Copy latest `` ```prompt `` card (or last reply) to clipboard |
+| `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
+| `/vim` | Toggle modal Vim editing in Prompt (`?` opens Vim Help) |
+| `/spell` | Toggle live Hunspell spellcheck in Prompt |
+
+---
+
+## Keyboard Shortcuts
+
+Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside the app for the zero-scroll cheatsheet:
+
+- **`Ctrl`** — Prompt, Search, Panels & App basics
+- **`Ctrl+Shift`** — View/AI Toggles, Sessions & Latest-Result actions
+- **`Alt`** — Model Bar, Pickers, Modals & Workspace (`Alt+Shift` resets to Auto)
+- **Home-row Vim/Linux** — `Ctrl+J`/`Ctrl+K` in all popups & pickers, `Ctrl+[` = `Esc`, `Ctrl+W`/`Ctrl+U` in Insert mode
+
+### Prompt, Send & Navigation (`Ctrl`)
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
+| `Ctrl+Shift+Enter` | Direct web search + AI summary (when Online is ON) |
+| `Alt+Enter` | Direct ComfyUI render (skips Ollama LLM) |
+| `Alt+Shift+Enter` | Render latest `` ```prompt `` card in ComfyUI (`/render`) |
+| `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
+| `Esc` | Close popup / cancel edit / Vim Normal / stop active job |
+| `Ctrl+[` | Alias for `Esc` (Vim Normal / close overlay / stop active job) |
+| `Ctrl+L` | Clear prompt (press twice to restore; `:q!` in file editor) |
+| `Ctrl+W` | Delete previous word in Prompt Insert mode |
+| `Ctrl+U` | Delete to start of line in Prompt Insert mode |
+| `Ctrl+R` | Reverse prompt history (Insert / non-Vim) or Vim Redo (Normal) |
+| `Ctrl+Up` | Recall previous prompt in session history |
+| `Ctrl+Down` | Recall next prompt in session history |
+| `Ctrl+Space` | Open floating predictive completions menu |
+| `Ctrl+J` | Next item in active popup, picker, or search list |
+| `Ctrl+K` | Previous item in active popup, picker, or search list |
+| `Tab` | Accept Fish ghost, slash, or predictive suggestion |
+| `Right` | Accept Fish ghost suggestion at end of line |
+| `Ctrl+Shift+V` | Paste into Prompt or active input |
+| `/` | Open live slash-command autocomplete in Prompt |
+
+### Search, Panels & App (`Ctrl`)
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
+| `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
+| `Ctrl+B` | Toggle Sessions sidebar |
+| `Ctrl+P` | Open Workspace file switcher |
+| `Ctrl+PageUp` | Switch to previous session |
+| `Ctrl+PageDown` | Switch to next session |
+| `Ctrl+=` | Zoom font in |
+| `Ctrl+-` | Zoom font out |
+| `Ctrl+0` | Reset font zoom |
+| `Ctrl+/` | Open / close Keyboard Shortcuts cheatsheet |
+| `Ctrl+Q` | Quit Jinr.ai |
+
+### Toggles, Sessions & Latest Result (`Ctrl+Shift`)
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+M` | Toggle Markdown / Raw text view |
+| `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking traces) |
+| `Ctrl+Shift+I` | Toggle inline Images |
+| `Ctrl+Shift+T` | Toggle Thinking mode |
+| `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
+| `Ctrl+Shift+W` | Toggle Online web & Wikimedia photos |
+| `Ctrl+Shift+L` | Toggle Dark / Light theme |
+| `Ctrl+Shift+E` | Edit immediate last user entry in place |
+| `Ctrl+Shift+C` | Copy selected text (or latest `` ```prompt `` card / reply if none) |
+| `Ctrl+Shift+Y` | Yank latest `` ```prompt `` card (or latest reply) |
+| `Ctrl+Shift+Up` | Pull latest `` ```prompt `` card (or latest reply) into Prompt |
+| `Ctrl+Shift+K` | Compact older context into summary (`/compact`) |
+| `Ctrl+Shift+N` | New session |
+| `Ctrl+Shift+D` | Duplicate active session |
+| `Ctrl+Shift+Backspace` | Delete active session (with confirmation) |
+| `F2` | Rename active session inline |
+
+### Model Bar, Modals & Workspace (`Alt`)
+| Shortcut | Action |
+| --- | --- |
+| `Alt+A` | Focus API URL input |
+| `Alt+M` | Focus Model dropdown |
+| `Alt+S` | Open Session picker dropdown |
+| `Alt+P` | Preload active model into VRAM |
+| `F5` | Refresh models & GPU VRAM |
+| `Alt+C` | Cycle Context size (`Ctx`) |
+| `Alt+Shift+C` | Reset Context size to Auto |
+| `Alt+T` | Cycle Temperature (`Temp`) |
+| `Alt+Shift+T` | Reset Temperature to Auto |
+| `Alt+R` | Cycle Repeat penalty (`Rep`) |
+| `Alt+Shift+R` | Reset Repeat penalty to Auto |
+| `Alt+K` | Open Skills Manager modal |
+| `Alt+G` | Open ComfyUI Settings modal |
+| `Alt+D` | Toggle Document column |
+| `Alt+W` | Open Workspace Manager modal |
+| `Alt+E` | Edit active Workspace file in Prompt |
+| `Alt+[` | Cycle to previous Workspace document |
+| `Alt+]` | Cycle to next Workspace document |
+| `Alt+Y` | Approve inline Workspace diff |
+| `Alt+N` | Reject inline Workspace diff |
+| `Alt+Up` | Move active session up in sidebar |
+| `Alt+Down` | Move active session down in sidebar |
+
+---
+
+## Storage & Configuration
+
+Jinrai separates human-readable configuration from fast indexed session history:
+
+| Path | Purpose |
+| --- | --- |
+| `~/.config/jinrai/config.toml` | Human-readable settings for Ollama, ComfyUI, theme/Omarchy sync, font size, Vim & spellcheck |
+| `~/.config/jinrai/comfy-workflows/*.json` | Your API-format ComfyUI workflow presets |
+| `~/.config/jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
+| `~/.config/jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |
+| `~/.local/share/jinrai/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, thinking traces, layout, and search |
+| `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in ComfyUI modal) |
+
+---
+
+## Building & Installing
+
+### Prerequisites
+- Rust toolchain (`stable`, edition 2024)
+- A running [Ollama](https://ollama.com) instance (local or LAN)
+- *(Optional)* A local/LAN [ComfyUI](https://github.com/comfyanonymous/ComfyUI) instance for image generation
+
+### Run from Source
+```sh
+cargo run --release -p jinrai-app --bin jinrai
+```
+
+### Install Locally on Linux / Omarchy
+Installs `/home/<user>/.local/bin/jinrai`, the `Jinr.ai` desktop entry, hicolor PNG icons, and bundled skills:
+```sh
+cargo build --release -p jinrai-app --bin jinrai && ./packaging/linux/install-local.sh
+```
+
+### Packaging
+- **Arch Linux / Omarchy:** `packaging/arch/PKGBUILD`
+- **macOS `.app` / `.dmg`:** `./packaging/macos/bundle-macos.sh`
+- **Linux desktop entry:** `packaging/linux/jinrai.desktop`
+
+### Running Tests
+```sh
+# Headless core tests (SQLite/FTS5, Ollama streaming, ComfyUI WS & patching, Online SSRF, Vim, Workspace jail)
+cargo test -p jinrai-core
+
+# Headless GPUI UI tests (keyboard shortcuts, pickers, global search, autoscroll, Vim, ComfyUI progress)
+cargo test -p jinrai-app
+```
+
+---
+
+## Architecture
+
+Jinrai isolates all business logic in a zero-UI core crate so the engine remains 100% headless, unit-testable, and decoupled from the GPU presentation layer:
+
+```text
+jinrai/
+├── crates/
+│   ├── jinrai-core/   # Headless engine: SQLite WAL + FTS5 storage, Ollama NDJSON + /api/ps,
+│   │                  # ComfyUI WebSocket progress & workflow patching, SSRF-safe Online search,
+│   │                  # Skills loader, Hunspell spellcheck, Modal Vim, Omarchy palette, Workspace + diffs
+│   └── jinrai-app/    # Native GPUI + gpui-kit desktop shell (Linux Wayland/X11, macOS, Windows)
+├── packaging/         # Arch/Omarchy PKGBUILD, Linux .desktop + install-local.sh, macOS bundle
+├── assets/            # README banner (jinrai-banner.png), app icon (jinrai.png) & logo (jinrai-logo.svg)
+└── skills/            # Bundled self-contained skills (web-search, image-search, comfyui, workspace)
+```
+
+---
+
+## License
+
+Jinrai is licensed under the [MIT License](LICENSE).
+
