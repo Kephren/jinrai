@@ -1249,6 +1249,7 @@ pub struct JinraiApp {
     picker_all_items: Vec<SharedString>,
     picker_filtered: Vec<SharedString>,
     picker_selected_idx: usize,
+    picker_scroll: ScrollHandle,
     picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
 
     // In-place per-entry edit (Alt+E or [Edit]), per-entry delete confirmation, undoable Ctrl+L prompt clear, collapsible thinking
@@ -2050,6 +2051,7 @@ impl JinraiApp {
             picker_all_items: Vec::new(),
             picker_filtered: Vec::new(),
             picker_selected_idx: 0,
+            picker_scroll: ScrollHandle::new(),
             picker_trigger_bounds,
             editing_turn: None,
             in_place_streaming_turn_id: None,
@@ -2962,6 +2964,7 @@ impl JinraiApp {
                 } else {
                     (self.picker_selected_idx + len - 1) % len
                 };
+                self.picker_scroll.scroll_to_item(self.picker_selected_idx);
                 cx.notify();
             }
             return true;
@@ -5287,6 +5290,7 @@ impl JinraiApp {
         self.picker_all_items = items.clone();
         self.picker_filtered = items;
         self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
         self.picker_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
@@ -5332,6 +5336,7 @@ impl JinraiApp {
             self.picker_all_items = items.clone();
             self.picker_filtered = items;
             self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
         } else {
             let mut prefix_hits = Vec::new();
             let mut sub_hits = Vec::new();
@@ -5346,6 +5351,7 @@ impl JinraiApp {
             prefix_hits.extend(sub_hits);
             self.picker_filtered = prefix_hits;
             self.picker_selected_idx = 0;
+            self.picker_scroll.scroll_to_item(0);
         }
         cx.notify();
     }
@@ -8783,28 +8789,23 @@ impl JinraiApp {
             (point(px(140.), px(96.)), Anchor::TopLeft)
         };
 
-        const MAX_VISIBLE: usize = 12;
         let total = self.picker_filtered.len();
-        let (vis_start, vis_end) = if total <= MAX_VISIBLE {
-            (0, total)
-        } else {
-            let start = self
-                .picker_selected_idx
-                .saturating_sub(MAX_VISIBLE / 2)
-                .min(total - MAX_VISIBLE);
-            (start, (start + MAX_VISIBLE).min(total))
-        };
 
         let mut rows = div()
             .id("jinrai-picker-list")
+            .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(280.));
+            .max_h(px(280.))
+            .overflow_y_scroll()
+            .track_scroll(&self.picker_scroll)
+            .pr_3();
 
         if total == 0 {
             rows = rows.child(
                 div()
+                    .flex_shrink_0()
                     .px_2()
                     .py_2()
                     .text_sm()
@@ -8812,8 +8813,8 @@ impl JinraiApp {
                     .child("No matching items"),
             );
         } else {
-            for idx in vis_start..vis_end {
-                let item = self.picker_filtered[idx].clone();
+            for (idx, item) in self.picker_filtered.iter().enumerate() {
+                let item = item.clone();
                 let item_click = item.clone();
                 let selected = idx == self.picker_selected_idx;
                 let is_current = !current_label.is_empty() && item == current_label;
@@ -8831,6 +8832,7 @@ impl JinraiApp {
                     div()
                         .id(SharedString::from(format!("picker-hit-{idx}")))
                         .test_support()
+                        .flex_shrink_0()
                         .w_full()
                         .px_2()
                         .py_1()
@@ -8889,6 +8891,7 @@ impl JinraiApp {
             .border_1()
             .border_color(theme.primary)
             .shadow_xl()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -8919,7 +8922,13 @@ impl JinraiApp {
                     .aria_label(kind.search_placeholder())
                     .xsmall(),
             )
-            .child(rows);
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(rows)
+                    .child(Scrollbar::vertical(&self.picker_scroll)),
+            );
 
         div()
             .id("jinrai-picker-backdrop")
@@ -11975,7 +11984,13 @@ impl JinraiApp {
             yolo_btn.outline()
         };
 
-        let mut file_rows = div().flex().flex_col().gap_0p5().max_h(px(240.));
+        let mut file_rows = div()
+            .id("ws-modal-files")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_h(px(240.))
+            .overflow_y_scroll();
         if self.workspace_dir.is_none() {
             file_rows = file_rows.child(
                 div()
@@ -12651,7 +12666,13 @@ impl JinraiApp {
             }
         }
 
-        let mut user_list = div().flex().flex_col().gap_1().max_h(px(240.));
+        let mut user_list = div()
+            .id("skills-modal-users")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_h(px(240.))
+            .overflow_y_scroll();
         if self.discovered_skills.is_empty() {
             user_list = user_list.child(
                 div()
@@ -14174,6 +14195,7 @@ impl Render for JinraiApp {
                     if !this.picker_filtered.is_empty() {
                         this.picker_selected_idx =
                             (this.picker_selected_idx + 1) % this.picker_filtered.len();
+                        this.picker_scroll.scroll_to_item(this.picker_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
@@ -14194,6 +14216,7 @@ impl Render for JinraiApp {
                     if !this.picker_filtered.is_empty() {
                         let len = this.picker_filtered.len();
                         this.picker_selected_idx = (this.picker_selected_idx + len - 1) % len;
+                        this.picker_scroll.scroll_to_item(this.picker_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
