@@ -118,6 +118,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/font",
+        description: "Open Typography & Font settings (UI, Prompt/Mono, Document font & scale)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/vim",
         description: "Toggle Vim mode in Prompt (Esc=Normal, i=Insert, ?=Help)",
         needs_arg: false,

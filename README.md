@@ -92,8 +92,8 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Opt-In Online Mode (`Ctrl+Shift+W`):** Runs SSRF-guarded live DuckDuckGo Lite web search (`/web` or `Ctrl+Shift+Enter`) and Wikipedia/Wikimedia Commons free-license photo lookup (`/pic`) only when enabled.
 - **Skills Manager (`Alt+K`):** Automatically loads bundled skills (`web-search`, `image-search`, `comfyui`, `workspace`) plus any custom `SKILL.md` skills you add under `~/.config/jinrai/skills/`, with per-session enable/disable overrides.
 
-### 6. Native Themes & Omarchy Sync
-- Automatically syncs with `~/.local/state/omarchy/current/theme/colors.toml` on Omarchy desktops (configurable in `config.toml`), with instant Dark/Light toggle (`Ctrl+Shift+L`) and live UI font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`).
+### 6. Native Themes, Typography & Omarchy Sync
+- Automatically syncs with `~/.local/state/omarchy/current/theme/colors.toml` on Omarchy desktops (configurable in `config.toml`), with instant Dark/Light toggle (`Ctrl+Shift+L`), lockstep UI/Prompt font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), and a live **Typography & Fonts** modal (`/font` or `Aa` in the top bar) for independent **UI**, **Prompt/Mono**, and **Document/Prose** fonts plus **Document reading scale**.
 
 ---
 
@@ -206,6 +206,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/export [file.md]` | Stitch all `chapters/*.md` in natural order into a single Markdown manuscript |
 | `/copy` | Copy latest `` ```prompt `` card (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
+| `/font` | Open Typography & Fonts modal (UI, Prompt/Mono, Document font & scale) |
 | `/vim` | Toggle modal Vim editing in Prompt (`?` opens Vim Help) |
 | `/spell` | Toggle live Hunspell spellcheck in Prompt |
 

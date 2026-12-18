@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
@@ -30,7 +30,7 @@ use gpui_kit::{
         scroll::Scrollbar,
         select::{SearchableVec, Select, SelectEvent, SelectState},
         switch::Switch,
-        text::{TextView, TextViewState},
+        text::{TextView, TextViewState, TextViewStyle},
     },
     deferred, div, point,
     prelude::*,
@@ -145,7 +145,7 @@ gpui_kit::actions!(
 );
 
 const AUTO_SYMBOL: &str = "✦";
-const DEFAULT_OLLAMA_CTX: u32 = 4096;
+const DEFAULT_OLLAMA_CTX: u32 = 65536;
 const DEFAULT_OLLAMA_TEMP: &str = "0.8";
 const DEFAULT_OLLAMA_REP: &str = "1.1";
 
@@ -822,10 +822,23 @@ fn default_jinrai_palette(dark_mode: bool) -> OmarchyPalette {
     }
 }
 
+#[cfg(test)]
 fn apply_jinrai_theme(
     dark_mode: bool,
     follow_omarchy: bool,
     font_size: f32,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    apply_jinrai_theme_with_fonts(dark_mode, follow_omarchy, font_size, "", "", window, cx);
+}
+
+fn apply_jinrai_theme_with_fonts(
+    dark_mode: bool,
+    follow_omarchy: bool,
+    font_size: f32,
+    ui_font: &str,
+    mono_font: &str,
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
@@ -835,12 +848,35 @@ fn apply_jinrai_theme(
         None
     };
     let palette = omarchy.unwrap_or_else(|| default_jinrai_palette(dark_mode));
-    apply_omarchy_palette(&palette, font_size, window, cx);
+    apply_omarchy_palette(&palette, font_size, ui_font, mono_font, window, cx);
+}
+
+fn resolve_installed_font(requested: &str, installed: &[String]) -> Option<String> {
+    let req = requested.trim();
+    if req.is_empty() {
+        return None;
+    }
+    if installed.is_empty() {
+        return Some(req.to_string());
+    }
+    installed
+        .iter()
+        .find(|f| f.eq_ignore_ascii_case(req))
+        .cloned()
+        .or_else(|| {
+            let req_l = req.to_ascii_lowercase();
+            installed
+                .iter()
+                .find(|f| f.to_ascii_lowercase().starts_with(&req_l))
+                .cloned()
+        })
 }
 
 fn apply_omarchy_palette(
     palette: &OmarchyPalette,
     font_size: f32,
+    ui_font: &str,
+    mono_font: &str,
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
@@ -850,8 +886,21 @@ fn apply_omarchy_palette(
         ThemeMode::Light
     };
     Theme::change(mode, window, cx);
+    let installed_fonts = cx.text_system().all_font_names();
+    let resolved_ui = resolve_installed_font(ui_font, &installed_fonts);
+    let resolved_mono = resolve_installed_font(mono_font, &installed_fonts);
+
     let theme = Theme::global_mut(cx);
-    theme.font_size = px(font_size.clamp(10.0, 24.0));
+    let base_px = font_size.clamp(10.0, 24.0);
+    theme.font_size = px(base_px);
+    // Keep Prompt Editor, Vim line numbers, diffs, raw view, and code blocks scaling in lockstep with base font zoom.
+    theme.mono_font_size = px((base_px * 0.94).round().clamp(10.0, 24.0));
+    if let Some(fam) = resolved_ui {
+        theme.font_family = SharedString::from(fam);
+    }
+    if let Some(fam) = resolved_mono {
+        theme.mono_font_family = SharedString::from(fam);
+    }
 
     if let Some(bg) = hex_to_hsla(&palette.background) {
         theme.colors.background = bg;
@@ -1013,6 +1062,9 @@ enum PickerKind {
     ComfyAspect,
     ComfySampler,
     ComfyScheduler,
+    UiFont,
+    MonoFont,
+    DocFont,
 }
 
 impl PickerKind {
@@ -1021,6 +1073,14 @@ impl PickerKind {
             self,
             Self::ComfyWorkflow | Self::ComfyAspect | Self::ComfySampler | Self::ComfyScheduler
         )
+    }
+
+    fn is_font_modal(self) -> bool {
+        matches!(self, Self::UiFont | Self::MonoFont | Self::DocFont)
+    }
+
+    fn is_modal_picker(self) -> bool {
+        self.is_comfy_modal() || self.is_font_modal()
     }
 
     fn opens_above(self) -> bool {
@@ -1036,6 +1096,9 @@ impl PickerKind {
             Self::ComfyAspect => "Filter aspect ratios…",
             Self::ComfySampler => "Filter samplers…",
             Self::ComfyScheduler => "Filter schedulers…",
+            Self::UiFont => "Filter UI fonts…",
+            Self::MonoFont => "Filter monospace / prompt fonts…",
+            Self::DocFont => "Filter document / prose fonts…",
         }
     }
 
@@ -1048,6 +1111,9 @@ impl PickerKind {
             Self::ComfyAspect => "Aspect Ratio",
             Self::ComfySampler => "Sampler",
             Self::ComfyScheduler => "Scheduler",
+            Self::UiFont => "UI Font",
+            Self::MonoFont => "Prompt / Mono Font",
+            Self::DocFont => "Document / Prose Font",
         }
     }
 
@@ -1058,8 +1124,81 @@ impl PickerKind {
             Self::WorkspaceDoc => 300.0,
             Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
+            Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
         }
     }
+}
+
+fn is_clutter_font_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with('.')
+        || lower.contains("awesome")
+        || lower.contains("emoji")
+        || lower.contains("music")
+        || lower.contains("symbol")
+        || lower.contains("dingbat")
+        || lower.contains("braille")
+        || lower == "omarchy"
+    {
+        return true;
+    }
+    if (lower.starts_with("noto sans ") || lower.starts_with("noto serif "))
+        && !lower.starts_with("noto sans mono")
+        && !lower.starts_with("noto sans display")
+        && !lower.starts_with("noto serif display")
+    {
+        return true;
+    }
+    if lower.starts_with("noto kufi")
+        || lower.starts_with("noto naskh")
+        || lower.starts_with("noto nastaliq")
+        || lower.starts_with("noto rashi")
+        || lower.starts_with("noto fangsong")
+        || lower.starts_with("noto traditional")
+        || lower.starts_with("noto znamenny")
+    {
+        return true;
+    }
+    false
+}
+
+fn build_curated_font_choices(
+    installed: &[String],
+    default_label: &str,
+    preferred: &[&str],
+    current_value: &str,
+) -> Vec<SharedString> {
+    let mut out = vec![format_default_with_star(default_label)];
+    let mut seen = HashSet::<String>::new();
+
+    for pref in preferred {
+        if let Some(exact) = resolve_installed_font(pref, installed) {
+            let key = exact.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(SharedString::from(exact));
+            }
+        }
+    }
+
+    let cur = current_value.trim();
+    if !cur.is_empty() && seen.insert(cur.to_ascii_lowercase()) {
+        out.push(SharedString::from(cur.to_string()));
+    }
+
+    let mut rest: Vec<String> = installed
+        .iter()
+        .filter(|n| !is_clutter_font_name(n))
+        .filter(|n| !seen.contains(&n.to_ascii_lowercase()))
+        .cloned()
+        .collect();
+    rest.sort_by_key(|s| s.to_ascii_lowercase());
+    rest.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    for name in rest {
+        if seen.insert(name.to_ascii_lowercase()) {
+            out.push(SharedString::from(name));
+        }
+    }
+    out
 }
 
 pub struct JinraiApp {
@@ -1249,8 +1388,10 @@ pub struct JinraiApp {
     comfy_cfg_select: Entity<SelectState<SearchableVec<SharedString>>>,
     comfy_params_dirty: bool,
 
-    // Phase 6: Bundled & User Skills Manager (Alt+K) + Floating Help Modals (Ctrl+/, Vim ?)
+    // Phase 6: Bundled & User Skills Manager (Alt+K), Typography (/font) + Floating Help Modals (Ctrl+/, Vim ?)
     skills_modal_open: bool,
+    font_modal_open: bool,
+    installed_fonts: Vec<String>,
     discovered_skills: Vec<SkillEntry>,
     manual_skills: Vec<String>,
     help_modal: Option<HelpModalKind>,
@@ -1347,6 +1488,9 @@ impl JinraiApp {
             PickerKind::ComfyAspect,
             PickerKind::ComfySampler,
             PickerKind::ComfyScheduler,
+            PickerKind::UiFont,
+            PickerKind::MonoFont,
+            PickerKind::DocFont,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -2010,6 +2154,8 @@ impl JinraiApp {
             comfy_cfg_select,
             comfy_params_dirty: false,
             skills_modal_open: false,
+            font_modal_open: false,
+            installed_fonts: Vec::new(),
             discovered_skills,
             manual_skills,
             help_modal: None,
@@ -2677,6 +2823,7 @@ impl JinraiApp {
             || self.help_modal.is_some()
             || self.comfy_modal_open
             || self.skills_modal_open
+            || self.font_modal_open
             || self.ws_panel_open
         {
             return;
@@ -2747,6 +2894,7 @@ impl JinraiApp {
             || self.help_modal.is_some()
             || self.comfy_modal_open
             || self.skills_modal_open
+            || self.font_modal_open
             || self.ws_panel_open
         {
             return;
@@ -4479,6 +4627,7 @@ impl JinraiApp {
         self.ws_panel_open = false;
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
+        self.font_modal_open = false;
         cx.notify();
     }
 
@@ -4824,6 +4973,30 @@ impl JinraiApp {
                             .and_then(|w| w.info.defaults.scheduler.as_deref()),
                     )
                 }),
+            PickerKind::UiFont => {
+                let s = self.config.ui.ui_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("System Default")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
+            PickerKind::MonoFont => {
+                let s = self.config.ui.mono_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("System Mono")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
+            PickerKind::DocFont => {
+                let s = self.config.ui.doc_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("Match UI")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
         }
     }
 
@@ -4987,6 +5160,98 @@ impl JinraiApp {
                     .unwrap_or(0);
                 (items, idx)
             }
+            PickerKind::UiFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "System Default",
+                    &[
+                        "Adwaita Sans",
+                        "Inter",
+                        "Noto Sans",
+                        "IBM Plex Sans",
+                        "Liberation Sans",
+                        "Cantarell",
+                        "iA Writer Quattro S",
+                    ],
+                    &self.config.ui.ui_font,
+                );
+                let cur = self.config.ui.ui_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
+            PickerKind::MonoFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "System Mono",
+                    &[
+                        "JetBrainsMono Nerd Font",
+                        "JetBrains Mono",
+                        "iA Writer Mono S",
+                        "iA Writer Duo S",
+                        "iA Writer Duospace",
+                        "Adwaita Mono",
+                        "Cascadia Mono",
+                        "Fira Code",
+                        "IBM Plex Mono",
+                        "Liberation Mono",
+                        "DejaVu Sans Mono",
+                    ],
+                    &self.config.ui.mono_font,
+                );
+                let cur = self.config.ui.mono_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
+            PickerKind::DocFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "Match UI",
+                    &[
+                        "iA Writer Quattro S",
+                        "iA Writer Duo S",
+                        "Noto Serif",
+                        "Liberation Serif",
+                        "Literata",
+                        "Georgia",
+                        "Adwaita Sans",
+                        "Noto Sans",
+                    ],
+                    &self.config.ui.doc_font,
+                );
+                let cur = self.config.ui.doc_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
         }
     }
 
@@ -4996,8 +5261,11 @@ impl JinraiApp {
         self.predictive_popup_open = false;
         self.predictive_items.clear();
         self.slash_matches.clear();
-        if !kind.is_comfy_modal() {
+        if !kind.is_modal_picker() {
             self.global_search_open = false;
+        }
+        if kind.is_font_modal() && self.installed_fonts.is_empty() {
+            self.installed_fonts = cx.text_system().all_font_names();
         }
         let (items, cur_idx) = self.picker_items_and_current(kind);
         self.active_picker = Some(kind);
@@ -5025,7 +5293,7 @@ impl JinraiApp {
         self.picker_filtered.clear();
         self.picker_selected_idx = 0;
         if let Some(kind) = prev {
-            if kind.is_comfy_modal() {
+            if kind.is_modal_picker() {
                 self.root_focus_handle.focus(window, cx);
             } else {
                 self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -5149,9 +5417,62 @@ impl JinraiApp {
                 };
                 self.persist_config();
             }
+            PickerKind::UiFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.ui_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.apply_current_theme(Some(window), cx);
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "UI font: {}",
+                    if self.config.ui.ui_font.is_empty() {
+                        "System Default"
+                    } else {
+                        &self.config.ui.ui_font
+                    }
+                ));
+            }
+            PickerKind::MonoFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.mono_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.apply_current_theme(Some(window), cx);
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "Prompt / Mono font: {}",
+                    if self.config.ui.mono_font.is_empty() {
+                        "System Mono"
+                    } else {
+                        &self.config.ui.mono_font
+                    }
+                ));
+            }
+            PickerKind::DocFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.doc_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "Document font: {}",
+                    if self.config.ui.doc_font.is_empty() {
+                        "Match UI"
+                    } else {
+                        &self.config.ui.doc_font
+                    }
+                ));
+            }
         }
 
-        if kind.is_comfy_modal() {
+        if kind.is_modal_picker() {
             self.root_focus_handle.focus(window, cx);
         } else {
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -5561,6 +5882,10 @@ impl JinraiApp {
             self.help_modal = None;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
+        } else if self.font_modal_open {
+            self.font_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
         } else if self.skills_modal_open {
             self.skills_modal_open = false;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -5652,18 +5977,25 @@ impl JinraiApp {
         self.ws_panel_open = false;
         self.comfy_modal_open = false;
         self.skills_modal_open = false;
+        self.font_modal_open = false;
         cx.notify();
+    }
+
+    fn apply_current_theme(&self, window: Option<&mut Window>, cx: &mut App) {
+        apply_jinrai_theme_with_fonts(
+            self.dark_mode,
+            self.config.ui.follow_omarchy_theme,
+            self.config.ui.font_size,
+            &self.config.ui.ui_font,
+            &self.config.ui.mono_font,
+            window,
+            cx,
+        );
     }
 
     fn toggle_theme_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dark_mode = !self.dark_mode;
-        apply_jinrai_theme(
-            self.dark_mode,
-            self.config.ui.follow_omarchy_theme,
-            self.config.ui.font_size,
-            Some(window),
-            cx,
-        );
+        self.apply_current_theme(Some(window), cx);
         self.persist_config();
         self.status_text = SharedString::from(if self.dark_mode {
             "Theme: Dark"
@@ -5679,13 +6011,7 @@ impl JinraiApp {
             None => 14.0,
         };
         self.config.ui.font_size = next;
-        apply_jinrai_theme(
-            self.dark_mode,
-            self.config.ui.follow_omarchy_theme,
-            next,
-            Some(window),
-            cx,
-        );
+        self.apply_current_theme(Some(window), cx);
         self.persist_config();
         self.status_text = SharedString::from(format!("Font size: {:.0}px", next));
         cx.notify();
@@ -5713,9 +6039,36 @@ impl JinraiApp {
         if self.skills_modal_open {
             self.ws_panel_open = false;
             self.comfy_modal_open = false;
+            self.font_modal_open = false;
             self.help_modal = None;
             self.discovered_skills = discover_user_skills();
         }
+        cx.notify();
+    }
+
+    fn toggle_font_modal(&mut self, cx: &mut Context<Self>) {
+        self.font_modal_open = !self.font_modal_open;
+        if self.font_modal_open {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.help_modal = None;
+            if self.installed_fonts.is_empty() {
+                self.installed_fonts = cx.text_system().all_font_names();
+            }
+        }
+        cx.notify();
+    }
+
+    fn adjust_doc_font_scale(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        let next = match delta {
+            Some(d) => ((self.config.ui.doc_font_scale + d) * 100.0).round() / 100.0,
+            None => 1.0,
+        }
+        .clamp(0.85, 1.5);
+        self.config.ui.doc_font_scale = next;
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Document font scale: {:.0}%", next * 100.0));
         cx.notify();
     }
 
@@ -7322,6 +7675,10 @@ impl JinraiApp {
                             self.toggle_spellcheck(cx);
                             return;
                         }
+                        "/font" => {
+                            self.toggle_font_modal(cx);
+                            return;
+                        }
                         "/workflow" => {
                             if arg.is_empty() {
                                 let names: Vec<&str> = self
@@ -7537,7 +7894,10 @@ impl JinraiApp {
 
             // Structured novel / long-form project: inject KV-cache-ordered Context Pack
             // (stable prefix FIRST: style-guide + prior chapter summaries; then scene-matched bible + active doc)
-            let effective_ctx = self.ctx_override.unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+            let effective_ctx = self
+                .ctx_override
+                .or(self.running_model_ctx)
+                .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
             let pack_budget = (effective_ctx / 2).clamp(4000, 12_000);
             if let Some(pack) = build_manuscript_context_pack(
                 root,
@@ -8159,7 +8519,7 @@ impl JinraiApp {
                     .on_click(cx.listener(on_toggle)),
             )
             .child(Icon::new(icon).xsmall().text_color(icon_color))
-            .child(div().text_xs().text_color(text_color).child(label))
+            .child(div().text_sm().text_color(text_color).child(label))
     }
 
     /// Top bar: [Sidebar] API: [entry] [Save API] [Theme] [ComfyUI] [Skills] ... ⚡ jinr.ai
@@ -8193,7 +8553,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("API:"),
@@ -8230,6 +8590,20 @@ impl JinraiApp {
                                 this.toggle_theme_mode(window, cx);
                             })),
                     )
+                    .child({
+                        let btn = Button::new("font-modal-btn")
+                            .small()
+                            .label("Aa")
+                            .tooltip("Typography & Font settings (/font • Ctrl+= / - / 0 zoom)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_font_modal(cx);
+                            }));
+                        if self.font_modal_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
                     .child({
                         let btn = Button::new("comfy-btn")
                             .small()
@@ -8311,7 +8685,7 @@ impl JinraiApp {
             .id(trigger_id)
             .test_support()
             .w_full()
-            .h(if small { px(28.) } else { px(24.) })
+            .h(if small { px(28.) } else { px(26.) })
             .px_2()
             .rounded_md()
             .bg(theme.background)
@@ -8333,7 +8707,7 @@ impl JinraiApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
+                    .text_sm()
                     .truncate()
                     .text_color(if is_empty {
                         theme.muted_foreground
@@ -8420,7 +8794,7 @@ impl JinraiApp {
                 div()
                     .px_2()
                     .py_2()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("No matching items"),
             );
@@ -8472,7 +8846,7 @@ impl JinraiApp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_sm()
                                 .truncate()
                                 .text_color(text_fg)
                                 .child(item),
@@ -8514,7 +8888,7 @@ impl JinraiApp {
                     .px_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.primary)
                             .child(kind.title()),
@@ -8835,7 +9209,7 @@ impl JinraiApp {
             .px_1p5()
             .py_0p5()
             .rounded_sm()
-            .text_xs()
+            .text_sm()
             .font_semibold()
             .text_color(gpu_color)
             .tooltip({
@@ -8866,7 +9240,7 @@ impl JinraiApp {
                     .test_support()
                     .aria_label(ctx_label.clone())
                     .ml_1()
-                    .text_xs()
+                    .text_sm()
                     .text_color(if ctx_near_full { danger } else { muted_fg })
                     .child(ctx_label),
             )
@@ -8887,7 +9261,7 @@ impl JinraiApp {
             .when_some(self.last_tok_per_sec, |el, tps| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_semibold()
                         .text_color(primary)
                         .child(format!("{tps:.1} tok/s")),
@@ -9046,7 +9420,7 @@ impl JinraiApp {
                     .test_support()
                     .aria_label(count_text.clone())
                     .flex_1()
-                    .text_xs()
+                    .text_sm()
                     .text_color(if self.find_error.is_some() {
                         theme.danger
                     } else {
@@ -9131,7 +9505,7 @@ impl JinraiApp {
                     .flex_shrink_0()
                     .px_3()
                     .py_3()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(msg),
             );
@@ -9241,7 +9615,7 @@ impl JinraiApp {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_sm()
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
                                                 .truncate()
@@ -9283,8 +9657,8 @@ impl JinraiApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_xs()
-                                .line_height(px(17.))
+                                .text_sm()
+                                .line_height(px(20.))
                                 .text_color(theme.muted_foreground)
                                 .child(styled_snippet),
                         ),
@@ -9503,7 +9877,7 @@ impl JinraiApp {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("SESSIONS"),
@@ -9629,7 +10003,7 @@ impl JinraiApp {
                 div()
                     .px_2()
                     .py_1p5()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("No matching prompts in this session's history"),
             );
@@ -9686,7 +10060,7 @@ impl JinraiApp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(text_fg)
                                 .child(preview),
                         )
@@ -9727,7 +10101,7 @@ impl JinraiApp {
                     .child(Icon::new(IconName::Clock).xsmall().text_color(theme.primary))
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.primary)
                             .child(format!("History ({sess_name}):")),
@@ -9842,7 +10216,7 @@ impl JinraiApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_sm()
                             .text_color(text_fg)
                             .child(display_label),
                     )
@@ -9901,7 +10275,7 @@ impl JinraiApp {
                             .child(Icon::new(IconName::Sparkles).xsmall().text_color(theme.primary))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .font_semibold()
                                     .text_color(theme.primary)
                                     .child(format!("Suggestions ({})", self.predictive_items.len())),
@@ -10029,14 +10403,14 @@ impl JinraiApp {
                     .p_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.foreground)
                             .child("Offline English Dictionary & Thesaurus not installed yet"),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("Downloads directly into ~/.local/share/jinrai/lexicon.db (or run `jinrai lexicon install --full`)."),
                     )
@@ -10075,7 +10449,7 @@ impl JinraiApp {
                     .flex_shrink_0()
                     .px_2()
                     .py_2()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Place your cursor on any word in the Prompt and press K (Vim Normal) or Alt+L."),
             );
@@ -10097,14 +10471,14 @@ impl JinraiApp {
                         .gap_0p5()
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .font_semibold()
                                 .text_color(theme.primary)
                                 .child("Project Glossary"),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .text_color(theme.foreground)
                                 .child(gnote.clone()),
                         ),
@@ -10117,7 +10491,7 @@ impl JinraiApp {
                         .flex_shrink_0()
                         .px_2()
                         .py_2()
-                        .text_xs()
+                        .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(format!("No dictionary or thesaurus entry found for '{query_word}'.")),
                 );
@@ -10132,8 +10506,8 @@ impl JinraiApp {
                             .py_1()
                             .rounded_sm()
                             .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_sm()
+                            .text_color(theme.foreground.opacity(0.86))
                             .child(format!("({}) {}", first.pos, first.gloss)),
                     );
                 }
@@ -10144,7 +10518,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .px_2()
                             .py_2()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("No synonyms listed for this word — press Tab for Full Def."),
                     );
@@ -10217,7 +10591,7 @@ impl JinraiApp {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_xs()
+                                                .text_sm()
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
                                                 .child(syn.word.clone()),
@@ -10226,7 +10600,7 @@ impl JinraiApp {
                                             el.child(
                                                 div()
                                                     .min_w_0()
-                                                    .text_xs()
+                                                    .text_sm()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
                                                     .child(format!("— {right_note}")),
@@ -10287,15 +10661,15 @@ impl JinraiApp {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .font_semibold()
                                     .text_color(theme.primary)
                                     .child("Etymology"),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_sm()
+                                    .text_color(theme.foreground.opacity(0.86))
                                     .child(etym.clone()),
                             ),
                     );
@@ -10320,7 +10694,7 @@ impl JinraiApp {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.foreground)
                                     .child(format!(
                                         "{}. ({}){} {}",
@@ -10333,7 +10707,8 @@ impl JinraiApp {
                             .when_some(sense.example.as_ref(), |el, ex| {
                                 el.child(
                                     div()
-                                        .text_xs()
+                                        .text_sm()
+                                        .italic()
                                         .text_color(theme.muted_foreground)
                                         .child(format!("\"{ex}\"")),
                                 )
@@ -10346,7 +10721,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .px_2()
                             .pt_1()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(format!("Antonyms: {}", entry.antonyms.join(", "))),
                     );
@@ -10402,7 +10777,7 @@ impl JinraiApp {
                             .child(Icon::new(IconName::BookOpen).xsmall().text_color(theme.primary))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
                                     .truncate()
@@ -10514,8 +10889,9 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .min_w(px(76.))
-                            .text_xs()
+                            .min_w(px(96.))
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
                             .font_semibold()
                             .text_color(cmd_fg)
                             .child(spec.cmd),
@@ -10524,7 +10900,7 @@ impl JinraiApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_sm()
                             .text_color(desc_fg)
                             .child(spec.description),
                     )
@@ -10561,7 +10937,7 @@ impl JinraiApp {
                     .px_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.primary)
                             .child(format!(
@@ -10852,7 +11228,7 @@ impl JinraiApp {
                                 let primary = cx.theme().primary;
                                 el.child(
                                     div()
-                                        .text_xs()
+                                        .text_sm()
                                         .font_semibold()
                                         .text_color(primary)
                                         .child(format!("Editing Entry #{num}")),
@@ -11084,7 +11460,7 @@ impl JinraiApp {
                     div()
                         .id("jinrai-vim-bar")
                         .w_full()
-                        .h(if is_cmd { px(28.) } else { px(22.) })
+                        .h(if is_cmd { px(30.) } else { px(26.) })
                         .px_2()
                         .gap_1p5()
                         .rounded_sm()
@@ -11103,7 +11479,8 @@ impl JinraiApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_sm()
+                                        .font_family(cx.theme().mono_font_family.clone())
                                         .font_bold()
                                         .text_color(primary)
                                         .child(":"),
@@ -11119,7 +11496,8 @@ impl JinraiApp {
                                 .into_any_element()
                         } else {
                             div()
-                                .text_xs()
+                                .text_sm()
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .font_semibold()
                                 .text_color(primary)
                                 .child(left_text)
@@ -11209,14 +11587,14 @@ impl JinraiApp {
                                     .id("jinrai-status")
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(
                                         if self.comfy_progress.is_some()
                                             || self.lexicon_install_progress.is_some()
                                         {
                                             cx.theme().foreground
                                         } else {
-                                            muted_fg
+                                            cx.theme().foreground.opacity(0.82)
                                         },
                                     )
                                     .truncate()
@@ -11590,7 +11968,7 @@ impl JinraiApp {
                 div()
                     .px_2()
                     .py_2()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Click Browse… to pick a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
             );
@@ -11599,7 +11977,7 @@ impl JinraiApp {
                 div()
                     .px_2()
                     .py_2()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Empty workspace — create a file below or via /new <file.md>."),
             );
@@ -11708,7 +12086,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(theme.foreground)
                                             .child(format!(
@@ -11786,7 +12164,7 @@ impl JinraiApp {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child(format!("{} files", self.workspace_files.len())),
                             ),
@@ -11915,7 +12293,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(theme.foreground)
                                             .child(format!(
@@ -11937,7 +12315,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(format!("Workflows: {wf_dir_label}")),
                     )
@@ -11948,8 +12326,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Server URL"),
                             )
@@ -11980,7 +12358,7 @@ impl JinraiApp {
                                 .py_1()
                                 .rounded_md()
                                 .bg(theme.secondary)
-                                .text_xs()
+                                .text_sm()
                                 .text_color(theme.foreground)
                                 .child(self.comfy_conn_status.clone()),
                         )
@@ -11992,8 +12370,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Workflow"),
                             )
@@ -12017,8 +12395,8 @@ impl JinraiApp {
                             .bg(theme.secondary)
                             .border_1()
                             .border_color(theme.border)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_sm()
+                            .text_color(theme.foreground.opacity(0.84))
                             .child(wf_summary),
                     )
                     .child(
@@ -12028,8 +12406,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Megapixels"),
                             )
@@ -12044,7 +12422,7 @@ impl JinraiApp {
                             .child(
                                 div()
                                     .ml_3()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Max MP cap"),
                             )
@@ -12064,8 +12442,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Aspect Ratio"),
                             )
@@ -12078,8 +12456,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Batch"),
                             )
@@ -12093,7 +12471,7 @@ impl JinraiApp {
                             .child(
                                 div()
                                     .ml_3()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Thumb px"),
                             )
@@ -12112,8 +12490,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Steps"),
                             )
@@ -12128,7 +12506,7 @@ impl JinraiApp {
                             .child(
                                 div()
                                     .ml_3()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("CFG"),
                             )
@@ -12148,15 +12526,15 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Sampler"),
                             )
                             .child(div().flex_1().min_w_0().child(comfy_sampler_trigger))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Sched"),
                             )
@@ -12169,8 +12547,8 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(90.))
-                                    .text_xs()
+                                    .w(px(100.))
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child("Output Dir"),
                             )
@@ -12227,7 +12605,7 @@ impl JinraiApp {
         if auto_skills.is_empty() {
             auto_list = auto_list.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("None auto-active (enable Workspace, Diffusion, or Online toggles to auto-attach bundled skills)."),
             );
@@ -12245,7 +12623,7 @@ impl JinraiApp {
                         .justify_between()
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .font_medium()
                                 .text_color(theme.foreground)
                                 .child(format!("{} (~{} tok)", s.name, s.est_tokens)),
@@ -12264,7 +12642,7 @@ impl JinraiApp {
         if self.discovered_skills.is_empty() {
             user_list = user_list.child(
                 div()
-                    .text_xs()
+                    .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Drop SKILL.md files into ~/.config/jinrai/skills/ or ~/.agents/skills/ to attach per session."),
             );
@@ -12339,7 +12717,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(theme.foreground)
                                             .child(format!(
@@ -12362,7 +12740,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("Auto-Enabled Bundled Skills"),
@@ -12370,12 +12748,342 @@ impl JinraiApp {
                     .child(auto_list)
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("User Skills (~/.config/jinrai/skills & ~/.agents/skills)"),
                     )
                     .child(user_list)
+                    .test_support(),
+            )
+    }
+
+    /// Clean floating Typography & Font Settings Modal (`/font` or top-bar `Aa` button).
+    fn render_font_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui_font_trigger = self.render_picker_trigger(
+            PickerKind::UiFont,
+            "font-ui-select",
+            "System Default ✦",
+            true,
+            cx,
+        );
+        let mono_font_trigger = self.render_picker_trigger(
+            PickerKind::MonoFont,
+            "font-mono-select",
+            "System Mono ✦",
+            true,
+            cx,
+        );
+        let doc_font_trigger = self.render_picker_trigger(
+            PickerKind::DocFont,
+            "font-doc-select",
+            "Match UI ✦",
+            true,
+            cx,
+        );
+        let theme = cx.theme();
+        let base_px = self.config.ui.font_size;
+        let mono_px = (base_px * 0.94).round().clamp(10.0, 24.0);
+        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
+        let doc_px = (base_px * doc_scale).round().clamp(10.0, 32.0);
+        let doc_preview_font = {
+            let trimmed = self.config.ui.doc_font.trim();
+            if trimmed.is_empty() {
+                theme.font_family.clone()
+            } else {
+                SharedString::from(trimmed.to_string())
+            }
+        };
+
+        div()
+            .id("jinrai-font-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.font_modal_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-font-panel")
+                    .w(px(560.))
+                    .max_w(px(620.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(theme.primary.opacity(0.16))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child("Aa"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("Typography & Fonts"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("font-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.font_modal_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Base Size"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("font-size-dec")
+                                            .outline()
+                                            .small()
+                                            .label("−")
+                                            .tooltip("Decrease base font size (Ctrl+-)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.adjust_font_size(Some(-1.0), window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(64.))
+                                            .text_center()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(format!("{base_px:.0} px")),
+                                    )
+                                    .child(
+                                        Button::new("font-size-inc")
+                                            .outline()
+                                            .small()
+                                            .label("+")
+                                            .tooltip("Increase base font size (Ctrl+=)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.adjust_font_size(Some(1.0), window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("font-size-reset")
+                                            .ghost()
+                                            .small()
+                                            .label("Reset")
+                                            .tooltip("Reset base size to 14px (Ctrl+0)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.adjust_font_size(None, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Document Scale"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Button::new("doc-scale-dec")
+                                            .outline()
+                                            .small()
+                                            .label("−")
+                                            .tooltip("Decrease Document Column reading scale")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.adjust_doc_font_scale(Some(-0.05), cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(64.))
+                                            .text_center()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child(format!("{:.0}%", doc_scale * 100.0)),
+                                    )
+                                    .child(
+                                        Button::new("doc-scale-inc")
+                                            .outline()
+                                            .small()
+                                            .label("+")
+                                            .tooltip("Increase Document Column reading scale")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.adjust_doc_font_scale(Some(0.05), cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("doc-scale-reset")
+                                            .ghost()
+                                            .small()
+                                            .label("100%")
+                                            .tooltip("Reset Document Column scale to 100%")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.adjust_doc_font_scale(None, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("UI Font"),
+                            )
+                            .child(div().flex_1().min_w_0().child(ui_font_trigger)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Prompt / Mono"),
+                            )
+                            .child(div().flex_1().min_w_0().child(mono_font_trigger)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(130.))
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Document / Prose"),
+                            )
+                            .child(div().flex_1().min_w_0().child(doc_font_trigger)),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .gap_1p5()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .child(format!(
+                                        "Live Preview — UI {base_px:.0}px • Prompt {mono_px:.0}px • Document {doc_px:.0}px"
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(doc_preview_font)
+                                    .text_size(px(doc_px))
+                                    .text_color(theme.foreground)
+                                    .child("The harbor lantern swung steady against the gale as Mara opened her brass astrolabe."),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(mono_px))
+                                    .text_color(theme.foreground.opacity(0.84))
+                                    .child("/radar • Ctrl+Enter send • :%s/lantern/beacon/g"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Saved automatically to ~/.config/jinrai/config.toml"),
+                            )
+                            .child(
+                                Button::new("font-modal-done")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(IconName::Check))
+                                    .label("Done")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.font_modal_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
                     .test_support(),
             )
     }
@@ -12388,11 +13096,12 @@ impl JinraiApp {
         let panel = theme.secondary;
         let border = theme.border;
         let fg = theme.foreground;
-        let muted = theme.muted_foreground;
         let accent = theme.primary;
 
+        let mono_font = theme.mono_font_family.clone();
+
         let render_card = |title: &'static str, rows: &[(&'static str, &'static str)]| {
-            let mut body = div().flex().flex_col().gap(px(2.));
+            let mut body = div().flex().flex_col().gap(px(1.5));
             for &(combo, desc) in rows {
                 body = body.child(
                     div()
@@ -12401,14 +13110,16 @@ impl JinraiApp {
                         .gap_1p5()
                         .child(
                             div()
-                                .min_w(px(126.))
+                                .min_w(px(146.))
                                 .px_1p5()
-                                .py(px(1.))
+                                .py(px(0.5))
                                 .rounded_sm()
                                 .bg(bg)
                                 .border_1()
                                 .border_color(border)
-                                .text_xs()
+                                .text_sm()
+                                .line_height(px(16.))
+                                .font_family(mono_font.clone())
                                 .font_semibold()
                                 .text_color(fg)
                                 .child(combo),
@@ -12417,7 +13128,8 @@ impl JinraiApp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_xs()
+                                .text_sm()
+                                .line_height(px(16.))
                                 .text_color(fg)
                                 .truncate()
                                 .child(desc),
@@ -12436,7 +13148,8 @@ impl JinraiApp {
                 .border_color(border)
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
+                        .line_height(px(17.))
                         .font_semibold()
                         .text_color(accent)
                         .child(title),
@@ -12713,9 +13426,9 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-help-panel")
-                    .w(px(1160.))
-                    .max_w(px(1220.))
-                    .p_3()
+                    .w(px(1220.))
+                    .max_w(px(1260.))
+                    .p_2p5()
                     .gap_2()
                     .flex()
                     .flex_col()
@@ -12748,15 +13461,15 @@ impl JinraiApp {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .font_semibold()
                                                     .text_color(fg)
                                                     .child(title),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(muted)
+                                                    .text_sm()
+                                                    .text_color(fg.opacity(0.78))
                                                     .child(subtitle),
                                             ),
                                     ),
@@ -12822,9 +13535,9 @@ impl JinraiApp {
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child("Double-click any pane divider to reset its default size"),
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.76))
+                                    .child("Double-click any pane divider to reset its default size • Ctrl+= / - / 0 adjusts font size • /font opens Typography"),
                             ),
                     )
                     .test_support(),
@@ -12877,7 +13590,7 @@ impl JinraiApp {
                             .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
                                     .child(format!("Delete Entry #{entry_num}?")),
@@ -12889,13 +13602,13 @@ impl JinraiApp {
                             .py_1p5()
                             .rounded_md()
                             .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .text_sm()
+                            .text_color(theme.foreground.opacity(0.84))
                             .child(format!("\"{preview}\"")),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("Removes this prompt and its paired reply from Results and live LLM context."),
                     )
@@ -12976,7 +13689,7 @@ impl JinraiApp {
                             .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
                                     .child(format!("Delete Session \"{name}\"?")),
@@ -12984,7 +13697,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "Permanently deletes this session and its {turn_count} {}. External Workspace files and saved ComfyUI images are NOT deleted.",
@@ -13029,12 +13742,22 @@ impl JinraiApp {
         let border = cx.theme().border;
         let primary = cx.theme().primary;
         let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
         let stats = self.doc_stats_label();
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
         let has_ws = self.workspace_dir.is_some();
         let has_active_ws_doc = has_ws && self.workspace_active_doc.is_some();
+
+        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
+        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(10.0, 32.0);
+        let doc_font_override = {
+            let trimmed = self.config.ui.doc_font.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SharedString::from(trimmed.to_string()))
+            }
+        };
 
         let doc_view = if !self.markdown_formatted {
             Textarea::new(&self.doc_raw_state)
@@ -13046,7 +13769,7 @@ impl JinraiApp {
         } else {
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            TextView::new(&self.doc_md_state)
+            let mut tv = TextView::new(&self.doc_md_state)
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
@@ -13061,8 +13784,13 @@ impl JinraiApp {
                 })
                 .selectable(true)
                 .scrollable(true)
-                .size_full()
-                .into_any_element()
+                .size_full();
+            if (doc_scale - 1.0).abs() > 0.01 {
+                let mut tv_style = TextViewStyle::default();
+                tv_style.heading_base_font_size = px(doc_px);
+                tv = tv.style(tv_style);
+            }
+            tv.into_any_element()
         };
 
         div()
@@ -13103,7 +13831,7 @@ impl JinraiApp {
                             .flex_1()
                             .min_w_0()
                             .px_1()
-                            .text_xs()
+                            .text_sm()
                             .font_semibold()
                             .text_color(fg)
                             .truncate()
@@ -13167,7 +13895,7 @@ impl JinraiApp {
                         .border_color(primary)
                         .child(
                             div()
-                                .text_xs()
+                                .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
                                 .child(format!(
@@ -13206,10 +13934,16 @@ impl JinraiApp {
                         .test_support(),
                 )
             })
-            .child(div().flex_1().min_h_0().p_4().child(doc_view))
+            .child({
+                let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                if let Some(fam) = doc_font_override {
+                    body_wrap = body_wrap.font_family(fam);
+                }
+                body_wrap.child(doc_view)
+            })
             .child(
                 div()
-                    .h(px(28.))
+                    .h(px(30.))
                     .px_3()
                     .flex()
                     .items_center()
@@ -13219,8 +13953,8 @@ impl JinraiApp {
                     .border_color(border)
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(muted_fg)
+                            .text_sm()
+                            .text_color(fg.opacity(0.80))
                             .child(stats),
                     )
                     .when(has_ws, |el| {
@@ -13235,8 +13969,8 @@ impl JinraiApp {
                         };
                         el.child(
                             div()
-                                .text_xs()
-                                .text_color(muted_fg)
+                                .text_sm()
+                                .text_color(fg.opacity(0.80))
                                 .child(if ctx_pack {
                                     format!("Context Pack • {mode_str}")
                                 } else {
@@ -13501,6 +14235,7 @@ impl Render for JinraiApp {
                     || this.help_modal.is_some()
                     || this.comfy_modal_open
                     || this.skills_modal_open
+                    || this.font_modal_open
                     || this.ws_panel_open
                     || this.lexicon_open
                     || this.history_popup_open
@@ -13747,6 +14482,9 @@ impl Render for JinraiApp {
             })
             .when(self.skills_modal_open, |el| {
                 el.child(self.render_skills_modal(cx))
+            })
+            .when(self.font_modal_open, |el| {
+                el.child(self.render_font_modal(cx))
             })
             .when_some(self.help_modal, |el, kind| {
                 el.child(self.render_help_modal(kind, cx))
@@ -14002,10 +14740,12 @@ fn main() {
             } else {
                 !config.ui.theme_mode.eq_ignore_ascii_case("light")
             };
-            apply_jinrai_theme(
+            apply_jinrai_theme_with_fonts(
                 want_dark,
                 config.ui.follow_omarchy_theme,
                 config.ui.font_size,
+                &config.ui.ui_font,
+                &config.ui.mono_font,
                 None,
                 cx,
             );
@@ -14282,7 +15022,7 @@ mod tests {
             assert_eq!(saved_sess.temp_override, Some(0.0));
             assert_eq!(saved_sess.repeat_penalty, Some(1.0));
 
-            // Clicking the symbol buttons resets each dropdown to its starred default (`4096 ✦`, `0.8 ✦`, `1.1 ✦`)
+            // Clicking the symbol buttons resets each dropdown to its starred default (`65536 ✦`, `0.8 ✦`, `1.1 ✦`)
             window.click("ctx-auto-btn", cx);
             window.click("temp-auto-btn", cx);
             window.click("rep-auto-btn", cx);
@@ -14297,7 +15037,7 @@ mod tests {
                     .read(cx)
                     .selected_value()
                     .map(|s| s.as_ref()),
-                Some("4096 ✦")
+                Some("65536 ✦")
             );
             assert_eq!(
                 app_entity
@@ -17724,6 +18464,119 @@ mod tests {
             assert!(exported.contains("brass astrolabe"));
         })
         .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-typography-ui-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let _ = store
+            .create_session("Writing", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // Default context label is 65536 ✦ when no model is loaded in VRAM
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .ctx_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|s| s.as_ref()),
+                Some("65536 ✦")
+            );
+
+            // Zooming base font also updates theme.mono_font_size in lockstep!
+            app_entity.update(cx, |app, cx| {
+                app.adjust_font_size(Some(4.0), window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(cx.theme().font_size, px(18.0));
+            assert_eq!(cx.theme().mono_font_size, px(17.0));
+
+            // /font opens Typography modal; adjust Document Scale & pick custom fonts
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/font".to_string(), 5, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).font_modal_open);
+            assert!(window.find("jinrai-font-panel").visible());
+
+            window.click("doc-scale-inc", cx);
+            window.click("doc-scale-inc", cx);
+            window.render_frame(cx);
+            assert!((app_entity.read(cx).config.ui.doc_font_scale - 1.10).abs() < 1e-4);
+
+            app_entity.update(cx, |app, cx| {
+                app.confirm_picker_item(
+                    PickerKind::DocFont,
+                    SharedString::from("iA Writer Quattro S"),
+                    window,
+                    cx,
+                );
+                app.confirm_picker_item(
+                    PickerKind::MonoFont,
+                    SharedString::from("JetBrainsMono Nerd Font"),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).config.ui.doc_font, "iA Writer Quattro S");
+            assert_eq!(app_entity.read(cx).config.ui.mono_font, "JetBrainsMono Nerd Font");
+
+            // Esc closes Typography modal cleanly
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).font_modal_open);
+        })
+        .unwrap();
+
+        // Reload config.toml from disk to verify persistence
+        let reloaded = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        assert_eq!(reloaded.ui.font_size, 18.0);
+        assert!((reloaded.ui.doc_font_scale - 1.10).abs() < 1e-4);
+        assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
+        assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

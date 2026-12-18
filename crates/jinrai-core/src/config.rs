@@ -57,6 +57,14 @@ pub struct UiConfig {
     /// Automatically tint UI with ~/.config/omarchy/current/theme/colors.toml when present
     pub follow_omarchy_theme: bool,
     pub font_size: f32,
+    /// Optional UI font family override (empty = system default)
+    pub ui_font: String,
+    /// Optional Prompt/Code/Vim monospace font family override (empty = system mono)
+    pub mono_font: String,
+    /// Optional Document Column prose font family override (empty = match UI font)
+    pub doc_font: String,
+    /// Relative scale multiplier for Document Column reading size (e.g. 1.0, 1.15)
+    pub doc_font_scale: f32,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub doc_column_width: f32,
@@ -76,6 +84,10 @@ impl Default for UiConfig {
             theme_mode: "dark".to_string(),
             follow_omarchy_theme: true,
             font_size: 14.0,
+            ui_font: String::new(),
+            mono_font: String::new(),
+            doc_font: String::new(),
+            doc_font_scale: 1.0,
             sidebar_open: true,
             sidebar_width: 220.0,
             doc_column_width: 460.0,
@@ -384,12 +396,16 @@ mod tests {
         // Partial user edit preserves defaults for unspecified fields
         std::fs::write(
             &path,
-            "[ui]\ntheme_mode = \"light\"\nfont_size = 15.5\n",
+            "[ui]\ntheme_mode = \"light\"\nfont_size = 15.5\nui_font = \"Adwaita Sans\"\nmono_font = \"JetBrainsMono Nerd Font\"\ndoc_font = \"iA Writer Quattro S\"\ndoc_font_scale = 1.15\n",
         )
         .unwrap();
         let reloaded = JinraiConfig::load_or_create(&path).unwrap();
         assert_eq!(reloaded.ui.theme_mode, "light");
         assert_eq!(reloaded.ui.font_size, 15.5);
+        assert_eq!(reloaded.ui.ui_font, "Adwaita Sans");
+        assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
+        assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
+        assert!((reloaded.ui.doc_font_scale - 1.15).abs() < 1e-6);
         assert_eq!(reloaded.ollama.default_url, DEFAULT_OLLAMA_URL);
         assert_eq!(reloaded.comfyui.thumb_px, 320);
     }
