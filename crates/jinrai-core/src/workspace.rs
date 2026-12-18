@@ -200,43 +200,82 @@ pub fn build_workspace_system_prompt(
     if write_armed {
         let target_hint = active_doc_rel.unwrap_or("notes.md");
         sys.push_str(&format!(
-            "\nThe user requested a file update or new file. Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output the COMPLETE updated file inside ONE fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nAlways include the complete file content (not a partial diff), and only use relative paths inside the workspace.\n"
+            "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated file inside its own fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nYou may output multiple ` ```jinrai-file path=\"...\" ` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), and only use relative paths inside the workspace.\n"
         ));
     } else if let Some(target_hint) = active_doc_rel {
         sys.push_str(&format!(
-            "\nIf the user asks you to edit `{target_hint}`, never claim you edited it via a tool—output the COMPLETE updated file inside a fenced block formatted ` ```jinrai-file path=\"{target_hint}\" ` so Jinrai can show the Approval/Diff bar and update the Document pane.\n"
+            "\nIf the user asks you to create or edit workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete file inside its own fenced block formatted ` ```jinrai-file path=\"<relative_path>\" ` so Jinrai can show the Approval/Diff queue and update the workspace.\n"
         ));
     }
     sys
 }
 
-/// Extracts a proposed file write from an LLM reply.
+/// Creates one or more empty workspace files from a whitespace/comma-separated list (e.g. `a.md b.csv c.yaml`).
+pub fn create_empty_workspace_files(workspace_dir: &Path, spec: &str) -> Result<Vec<String>> {
+    let mut created = Vec::new();
+    for raw_tok in spec.split(|c: char| c.is_whitespace() || c == ',') {
+        let tok = raw_tok.trim().trim_matches('"').trim_matches('\'');
+        if tok.is_empty() {
+            continue;
+        }
+        let (_, norm) = create_empty_workspace_file(workspace_dir, tok)?;
+        if !created.iter().any(|existing| existing == &norm) {
+            created.push(norm);
+        }
+    }
+    if created.is_empty() {
+        return Err(anyhow!("specify one or more file names (e.g. /new plan.md financials.csv)"));
+    }
+    Ok(created)
+}
+
+/// Extracts ALL proposed file writes from an LLM reply (deduping repeated paths by keeping the latest block).
 /// Supports ` ```jinrai-file path="..." `, ` ```jinrai-file:foo.md `, ` ```jinrai-file foo.md `,
 /// and ` ```<lang> path="..." `.
+pub fn extract_file_proposals(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+) -> Vec<ProposedFileWrite> {
+    extract_file_proposals_inner(reply, fallback_active_doc, false)
+}
+
+/// Like [`extract_file_proposals`], and when `allow_lang_fallback` is `true` (and no explicit
+/// `jinrai-file` / `path=` blocks were found) also accepts a single full-document fenced block
+/// matching the active document's language.
+pub fn extract_file_proposals_with_fallback(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+    allow_lang_fallback: bool,
+) -> Vec<ProposedFileWrite> {
+    extract_file_proposals_inner(reply, fallback_active_doc, allow_lang_fallback)
+}
+
+/// Extracts the first proposed file write from an LLM reply.
 pub fn extract_file_proposal(
     reply: &str,
     fallback_active_doc: Option<&str>,
 ) -> Option<ProposedFileWrite> {
-    extract_file_proposal_inner(reply, fallback_active_doc, false)
+    extract_file_proposals_inner(reply, fallback_active_doc, false)
+        .into_iter()
+        .next()
 }
 
-/// Like [`extract_file_proposal`], and when `allow_lang_fallback` is `true` (i.e. a workspace
-/// write was explicitly armed for an active document) also accepts a single full-document fenced
-/// block matching the active document's language (e.g. ` ```markdown `) if the model omitted
-/// the `jinrai-file` tag.
+/// Like [`extract_file_proposal`], allowing a single language-matched fallback block when armed.
 pub fn extract_file_proposal_with_fallback(
     reply: &str,
     fallback_active_doc: Option<&str>,
     allow_lang_fallback: bool,
 ) -> Option<ProposedFileWrite> {
-    extract_file_proposal_inner(reply, fallback_active_doc, allow_lang_fallback)
+    extract_file_proposals_inner(reply, fallback_active_doc, allow_lang_fallback)
+        .into_iter()
+        .next()
 }
 
-fn extract_file_proposal_inner(
+fn extract_file_proposals_inner(
     reply: &str,
     fallback_active_doc: Option<&str>,
     allow_lang_fallback: bool,
-) -> Option<ProposedFileWrite> {
+) -> Vec<ProposedFileWrite> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     let re = FENCE_RE.get_or_init(|| {
         Regex::new(r#"(?m)^```([^\n`]*)\r?\n([\s\S]*?)^```\s*$"#).unwrap()
@@ -245,7 +284,19 @@ fn extract_file_proposal_inner(
     let path_re = PATH_RE
         .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
 
+    let mut out: Vec<ProposedFileWrite> = Vec::new();
     let mut fallback_cand: Option<ProposedFileWrite> = None;
+
+    let push_or_replace = |list: &mut Vec<ProposedFileWrite>, rel: String, body: String| {
+        if let Some(existing) = list.iter_mut().find(|p| p.rel_path == rel) {
+            existing.new_content = body;
+        } else {
+            list.push(ProposedFileWrite {
+                rel_path: rel,
+                new_content: body,
+            });
+        }
+    };
 
     for cap in re.captures_iter(reply) {
         let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
@@ -258,25 +309,25 @@ fn extract_file_proposal_inner(
                 .map(|m| m.as_str().trim())
                 .unwrap_or("");
             if !rel.is_empty() {
-                return Some(ProposedFileWrite {
-                    rel_path: rel.to_string(),
-                    new_content: body.to_string(),
-                });
+                push_or_replace(&mut out, rel.to_string(), body.to_string());
             }
         } else if let Some(rest) = info.strip_prefix("jinrai-file") {
-            let rest_trimmed = rest.trim().trim_start_matches(':').trim().trim_matches('"').trim_matches('\'');
+            let rest_trimmed = rest
+                .trim()
+                .trim_start_matches(':')
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
             let rel = if !rest_trimmed.is_empty() {
                 Some(rest_trimmed)
             } else {
                 fallback_active_doc
             };
             if let Some(rel) = rel {
-                return Some(ProposedFileWrite {
-                    rel_path: rel.to_string(),
-                    new_content: body.to_string(),
-                });
+                push_or_replace(&mut out, rel.to_string(), body.to_string());
             }
         } else if allow_lang_fallback
+            && out.is_empty()
             && fallback_cand.is_none()
             && !body.trim().is_empty()
             && let Some(active_rel) = fallback_active_doc
@@ -309,7 +360,11 @@ fn extract_file_proposal_inner(
             }
         }
     }
-    fallback_cand
+    if !out.is_empty() {
+        out
+    } else {
+        fallback_cand.into_iter().collect()
+    }
 }
 
 fn is_allowed_extension(path: &Path) -> bool {
@@ -614,5 +669,23 @@ mod tests {
         let prop3 = extract_file_proposal_with_fallback(md_fallback, Some("test.md"), true).unwrap();
         assert_eq!(prop3.rel_path, "test.md");
         assert_eq!(prop3.new_content, "# Main Heading\nBody\n");
+
+        // Multi-file proposals & deduplication + batch file creation
+        let multi_reply = concat!(
+            "Created your business plan starter:\n\n",
+            "```jinrai-file path=\"01-executive-summary.md\"\n# Summary\nV1\n```\n\n",
+            "```jinrai-file path=\"05-financials.csv\"\nmonth,revenue\n1,5000\n```\n\n",
+            "```jinrai-file path=\"01-executive-summary.md\"\n# Summary\nV2\n```\n"
+        );
+        let props = extract_file_proposals(multi_reply, None);
+        assert_eq!(props.len(), 2);
+        assert_eq!(props[0].rel_path, "01-executive-summary.md");
+        assert_eq!(props[0].new_content, "# Summary\nV2\n");
+        assert_eq!(props[1].rel_path, "05-financials.csv");
+
+        let batch = create_empty_workspace_files(dir.path(), "pitch.md pricing.csv, risks.yaml").unwrap();
+        assert_eq!(batch, vec!["pitch.md", "pricing.csv", "risks.yaml"]);
+        assert!(dir.path().join("pricing.csv").is_file());
+        assert!(dir.path().join("risks.yaml").is_file());
     }
 }

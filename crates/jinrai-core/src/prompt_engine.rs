@@ -54,7 +54,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/new",
-        description: "Create a new empty Workspace file (/new <file.md>)",
+        description: "Create one or more empty Workspace files (/new a.md b.csv)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -81,6 +81,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         cmd: "/manuscript",
         description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
         needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/scaffold",
+        description: "Scaffold workspace template (/scaffold story | business | novel)",
+        needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/radar",

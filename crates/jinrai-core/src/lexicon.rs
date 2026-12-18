@@ -988,6 +988,54 @@ pub fn build_ai_fit_prompt(
     ]
 }
 
+/// Builds a concise, local-lexicon-grounded prompt asking Ollama for tone, connotation, and
+/// usage nuance on a looked-up word (and its top verified synonyms) without inventing definitions.
+pub fn build_lexicon_nuance_prompt(
+    entry: &LexiconEntry,
+    register: LexiconRegister,
+) -> Vec<ChatMessage> {
+    let senses: Vec<String> = entry
+        .senses
+        .iter()
+        .take(4)
+        .map(|s| format!("({}) {}", s.pos, s.gloss))
+        .collect();
+    let syns: Vec<String> = entry
+        .selectable_synonyms(10)
+        .into_iter()
+        .map(|s| s.word)
+        .collect();
+    let system = "You are a sharp editorial & writing coach. Given a verified local dictionary entry and its top synonyms, give a tight 3-bullet breakdown: (1) core connotation/tone, (2) when to choose 2-3 of the strongest listed synonyms instead, and (3) one crisp example sentence matching the requested register. Keep total output under 90 words. Use ONLY the provided facts—do not invent etymology.";
+    let mut user = format!(
+        "Word: {}\nRegister: {} ({})\n",
+        entry.word,
+        register.label(),
+        register.description()
+    );
+    if let Some(ref g) = entry.glossary_note {
+        user.push_str(&format!("Project Glossary: {g}\n"));
+    }
+    if !senses.is_empty() {
+        user.push_str(&format!("Definitions:\n- {}\n", senses.join("\n- ")));
+    }
+    if !syns.is_empty() {
+        user.push_str(&format!("Top synonyms: {}\n", syns.join(", ")));
+    }
+    if let Some(ref et) = entry.etymology {
+        user.push_str(&format!("Etymology: {et}\n"));
+    }
+    vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: system.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: user,
+        },
+    ]
+}
+
 /// Parses Ollama's `word — note` lines, keeping ONLY words grounded in `allowed_candidates`.
 pub fn parse_ai_fit_response(raw: &str, allowed_candidates: &[String]) -> Vec<(String, String)> {
     let allowed_map: HashMap<String, String> = allowed_candidates

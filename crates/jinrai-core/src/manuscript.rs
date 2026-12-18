@@ -186,12 +186,51 @@ pub struct ContinuityHit {
     pub snippet: String,
 }
 
-/// Returns true if the workspace has a structured long-form layout (`bible/`, `chapters/`, or `outline/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectScaffoldKind {
+    Novel,
+    ShortStory,
+    BusinessPlan,
+}
+
+impl ProjectScaffoldKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "novel" | "book" | "manuscript" => Some(Self::Novel),
+            "story" | "short" | "short-story" | "shortstory" => Some(Self::ShortStory),
+            "business" | "biz" | "plan" | "business-plan" | "startup" => Some(Self::BusinessPlan),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Novel => "Novel / Manuscript",
+            Self::ShortStory => "Short Story",
+            Self::BusinessPlan => "Business Plan",
+        }
+    }
+
+    pub fn default_open_file(self) -> &'static str {
+        match self {
+            Self::Novel => "chapters/01-opening.md",
+            Self::ShortStory => "draft.md",
+            Self::BusinessPlan => "01-executive-summary.md",
+        }
+    }
+}
+
+/// Returns true if the workspace has a structured project layout
+/// (Novel: `bible/`/`chapters/`/`outline/`, Short Story: `style-guide.md`/`premise.md`,
+/// or Business Plan: `assumptions.yaml`/`01-executive-summary.md`).
 pub fn is_manuscript_workspace(workspace_dir: &Path) -> bool {
     workspace_dir.join("bible").is_dir()
         || workspace_dir.join("chapters").is_dir()
         || workspace_dir.join("outline").is_dir()
         || workspace_dir.join("style-guide.md").is_file()
+        || workspace_dir.join("premise.md").is_file()
+        || workspace_dir.join("assumptions.yaml").is_file()
+        || workspace_dir.join("01-executive-summary.md").is_file()
 }
 
 /// Natural numeric sort key so `02-harbor.md` precedes `10-finale.md`.
@@ -291,6 +330,171 @@ pub fn scaffold_manuscript_workspace(workspace_dir: &Path) -> Result<Vec<String>
         }
     }
     Ok(created)
+}
+
+/// Scaffolds a Novel, Short Story, or Business Plan workspace without overwriting existing files.
+pub fn scaffold_project_workspace(
+    workspace_dir: &Path,
+    kind: ProjectScaffoldKind,
+) -> Result<Vec<String>> {
+    if kind == ProjectScaffoldKind::Novel {
+        return scaffold_manuscript_workspace(workspace_dir);
+    }
+    let templates: &[(&str, &str)] = match kind {
+        ProjectScaffoldKind::Novel => unreachable!(),
+        ProjectScaffoldKind::ShortStory => &[
+            (
+                "style-guide.md",
+                "# Short Story Style Guide\n\n\
+                 - **POV:** Close third-person\n\
+                 - **Tense:** Past tense\n\
+                 - **Register:** Prose\n\
+                 - **Target words:** 3500\n\
+                 - **Tone:** Tight, evocative, every scene earns its keep.\n\n\
+                 ## Avoid / Banned Words\n\
+                 - suddenly\n\
+                 - delve\n\
+                 - palpable\n",
+            ),
+            (
+                "premise.md",
+                "# Premise & Theme\n\n\
+                 - **Logline:** One sentence hooking protagonist, tension, and stakes.\n\
+                 - **Central Question:** What changes by the final line?\n\
+                 - **Setting & Mood:** Place, time, and sensory anchor.\n",
+            ),
+            (
+                "characters.md",
+                "# Characters\n\n\
+                 ## Lead\n\
+                 - **Want:** Immediate concrete goal.\n\
+                 - **Friction:** Internal flaw or external obstacle.\n\
+                 - **Voice:** Speech cadence and tell.\n",
+            ),
+            (
+                "beats.md",
+                "# Scene Beats\n\n\
+                 1. **Opening Hook** — Establish voice, place, and disturbance.\n\
+                 2. **Escalation** — First choice creates sharper complication.\n\
+                 3. **Turn / Climax** — Irreversible decision.\n\
+                 4. **Resonant Ending** — Echo opening image in a new light.\n",
+            ),
+            (
+                "draft.md",
+                "# Untitled Short Story\n\n\
+                 Begin on the first beat.\n",
+            ),
+        ],
+        ProjectScaffoldKind::BusinessPlan => &[
+            (
+                "01-executive-summary.md",
+                "# Executive Summary\n\n\
+                 - **Company / Initiative:**\n\
+                 - **Problem:** What costly pain exists today?\n\
+                 - **Solution:** How we solve it 10x better.\n\
+                 - **Target Customer (ICP):**\n\
+                 - **Business Model & Ask:**\n",
+            ),
+            (
+                "02-market-icp.md",
+                "# Market & Ideal Customer Profile\n\n\
+                 ## Target Segments\n\
+                 - Primary buyer, budget owner, and trigger events.\n\n\
+                 ## Competitive Landscape\n\
+                 | Alternative | Strength | Gap We Exploit |\n\
+                 | --- | --- | --- |\n\
+                 | Status quo | Familiar | Slow / manual |\n",
+            ),
+            (
+                "03-product-moat.md",
+                "# Product & Defensibility\n\n\
+                 - **Core Workflow:**\n\
+                 - **Technical / Distribution Moat:**\n\
+                 - **90-Day Milestones:**\n",
+            ),
+            (
+                "04-go-to-market.md",
+                "# Go-To-Market & Pricing\n\n\
+                 - **Acquisition Channels:**\n\
+                 - **Pricing Tiers:**\n\
+                 - **Key Conversion Metrics:**\n",
+            ),
+            (
+                "05-financials.csv",
+                "month,new_customers,churned_customers,active_customers,arpu_usd,mrr_usd,operating_cost_usd,net_cashflow_usd\n\
+                 2026-01,5,0,5,99,495,2500,-2005\n\
+                 2026-02,8,0,13,99,1287,2500,-1213\n\
+                 2026-03,12,1,24,99,2376,2800,-424\n",
+            ),
+            (
+                "assumptions.yaml",
+                "# Core Business Assumptions (pinned automatically in Context Pack)\n\
+                 currency: USD\n\
+                 pricing:\n\
+                   starter_monthly: 49\n\
+                   pro_monthly: 99\n\
+                   team_monthly: 299\n\
+                 unit_economics:\n\
+                   target_cac: 180\n\
+                   monthly_churn_pct: 3.5\n\
+                   gross_margin_pct: 82\n",
+            ),
+            (
+                "glossary.md",
+                "# Business & Domain Glossary\n\n\
+                 - **ICP**: Ideal Customer Profile — the buyer segment with highest conversion and retention.\n\
+                 - **MRR**: Monthly Recurring Revenue.\n",
+            ),
+        ],
+    };
+
+    let mut created = Vec::new();
+    for (rel, body) in templates {
+        let target = workspace_dir.join(rel);
+        if !target.exists() {
+            write_workspace_file(workspace_dir, rel, body, false)?;
+            created.push((*rel).to_string());
+        }
+    }
+    Ok(created)
+}
+
+/// Parses an optional `Target words: 3500` (or `Word target: 4000`) goal from `style-guide.md`.
+pub fn parse_style_guide_target_words(style_guide: &str) -> Option<usize> {
+    for line in style_guide.lines() {
+        let clean = line.replace('*', "").replace('`', "");
+        let lower = clean.to_ascii_lowercase();
+        if let Some(pos) = lower
+            .find("target words:")
+            .or_else(|| lower.find("word target:"))
+            .or_else(|| lower.find("word goal:"))
+        {
+            let rest = &clean[pos..];
+            if let Some((_, val)) = rest.split_once(':') {
+                let digits: String = val
+                    .trim()
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '_')
+                    .filter(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(n) = digits.parse::<usize>()
+                    && n > 0
+                {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Estimates reading time in minutes at ~250 words per minute.
+pub fn estimate_reading_minutes(words: usize) -> usize {
+    if words == 0 {
+        0
+    } else {
+        ((words + 124) / 250).max(1)
+    }
 }
 
 /// Computes instant zero-token manuscript statistics across the attached workspace.
@@ -677,7 +881,7 @@ pub fn build_manuscript_context_pack(
         included_style_guide = true;
     }
 
-    // 2. Rolling chapter summaries (stable across chapter edits)
+    // 2. Rolling chapter summaries OR Business Plan / Short Story stable anchors
     for rel in ["outline/summaries.md", "summaries.md"] {
         let p = workspace_dir.join(rel);
         if let Ok(sum) = std::fs::read_to_string(&p)
@@ -691,6 +895,32 @@ pub fn build_manuscript_context_pack(
             stable.push_str(&trimmed);
             included_summaries = true;
             break;
+        }
+    }
+
+    // Business Plan & Short Story stable prefix anchors (never duplicate the active file)
+    let active_norm = active_doc_rel.unwrap_or("").replace('\\', "/");
+    for (rel, heading) in [
+        ("assumptions.yaml", "=== BUSINESS ASSUMPTIONS (assumptions.yaml) ==="),
+        ("01-executive-summary.md", "=== EXECUTIVE SUMMARY (01-executive-summary.md) ==="),
+        ("premise.md", "=== STORY PREMISE (premise.md) ==="),
+        ("characters.md", "=== STORY CHARACTERS (characters.md) ==="),
+        ("glossary.md", "=== PROJECT GLOSSARY (glossary.md) ==="),
+    ] {
+        if active_norm.eq_ignore_ascii_case(rel) {
+            continue;
+        }
+        let p = workspace_dir.join(rel);
+        if let Ok(txt) = std::fs::read_to_string(&p)
+            && !txt.trim().is_empty()
+        {
+            if !stable.is_empty() {
+                stable.push_str("\n\n");
+            }
+            let trimmed = truncate_chars_budget(txt.trim(), total_char_budget / 6);
+            stable.push_str(heading);
+            stable.push('\n');
+            stable.push_str(&trimmed);
         }
     }
 
@@ -1028,5 +1258,42 @@ Her family arrived early, only watching the lantern.\n";
         assert!(!report.weak_adverbs.iter().any(|a| a.word == "family" || a.word == "early" || a.word == "only"));
         assert!(report.banned_hits.iter().any(|b| b.word == "suddenly"));
         assert!(report.dialogue_pct > 0);
+    }
+
+    #[test]
+    fn scaffolds_short_story_and_business_plan_with_kv_context_and_target_words() {
+        let story_dir = TempDir::new().unwrap();
+        let created_story =
+            scaffold_project_workspace(story_dir.path(), ProjectScaffoldKind::ShortStory).unwrap();
+        assert!(created_story.iter().any(|p| p == "draft.md"));
+        assert!(created_story.iter().any(|p| p == "premise.md"));
+        let sg = read_style_guide(story_dir.path()).unwrap();
+        assert_eq!(parse_style_guide_target_words(&sg), Some(3500));
+        assert_eq!(estimate_reading_minutes(500), 2);
+        let story_pack = build_manuscript_context_pack(
+            story_dir.path(),
+            Some("draft.md"),
+            "The clock stopped at midnight.",
+            "Tighten the opening.",
+            8192,
+        )
+        .unwrap();
+        assert!(story_pack.stable_prefix.contains("STORY PREMISE"));
+
+        let biz_dir = TempDir::new().unwrap();
+        let created_biz =
+            scaffold_project_workspace(biz_dir.path(), ProjectScaffoldKind::BusinessPlan).unwrap();
+        assert!(created_biz.iter().any(|p| p == "assumptions.yaml"));
+        assert!(created_biz.iter().any(|p| p == "05-financials.csv"));
+        let biz_pack = build_manuscript_context_pack(
+            biz_dir.path(),
+            Some("04-go-to-market.md"),
+            "Pricing tiers...",
+            "Check alignment with assumptions",
+            8192,
+        )
+        .unwrap();
+        assert!(biz_pack.stable_prefix.contains("BUSINESS ASSUMPTIONS"));
+        assert!(biz_pack.stable_prefix.contains("EXECUTIVE SUMMARY"));
     }
 }

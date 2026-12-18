@@ -43,29 +43,31 @@ use jinrai_core::{
     CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
     LexiconPack, LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, ManuscriptStats,
     OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
-    ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry, SlashCommandSpec,
-    StreamDelta, SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
-    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
+    ProjectScaffoldKind, ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
+    SlashCommandSpec, StreamDelta, SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction,
+    VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript,
+    analyze_prose, auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
     build_compaction_messages, build_draw_system_prompt, build_effective_skill_system_message,
-    build_manuscript_context_pack, build_prompt_draft_system_prompt, build_workspace_system_prompt,
-    compute_ghost_suggestion, create_empty_workspace_file, default_comfy_workflows_dir,
-    default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
-    detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
-    ensure_thumbnail, expand_tilde_path, export_manuscript_markdown, extract_file_proposal,
-    extract_file_proposal_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
-    extract_prompt_cards, extract_sentence_at_cursor, extract_session_turn_images,
-    extract_session_vocab, filter_slash_commands, find_mentioned_workspace_file,
-    format_rendered_images_markdown, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown, install_lexicon, is_manuscript_workspace,
-    list_comfy_session_images, list_comfy_workflows, list_workspace_files, load_omarchy_palette,
-    lookup_cached_thumbnail, match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
-    parse_hex_rgb, parse_image_prompt_update, parse_render_overrides, parse_search_snippet,
-    parse_slash_command, parse_style_guide_banned_words, read_style_guide, read_workspace_file,
-    relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
-    scaffold_manuscript_workspace, search_manuscript_continuity, search_prompt_history,
-    suggest_completions, token_at_cursor, unified_diff, upsert_chapter_summary,
-    word_span_at_cursor, write_workspace_file,
+    build_lexicon_nuance_prompt, build_manuscript_context_pack, build_prompt_draft_system_prompt,
+    build_workspace_system_prompt, compute_ghost_suggestion, create_empty_workspace_files,
+    default_comfy_workflows_dir, default_lexicon_db_path,
+    default_thumbs_cache_dir, detect_natural_render_intent, detect_style_guide_register,
+    detect_workspace_write_intent, discover_user_skills, ensure_thumbnail,
+    estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
+    extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
+    extract_local_file_paths, extract_prompt_cards, extract_sentence_at_cursor,
+    extract_session_turn_images, extract_session_vocab, filter_slash_commands,
+    find_mentioned_workspace_file, format_rendered_images_markdown,
+    format_web_search_context_for_llm, format_wikimedia_photos_markdown, install_lexicon,
+    is_manuscript_workspace, list_comfy_session_images, list_comfy_workflows,
+    list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail, match_word_case,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_image_prompt_update,
+    parse_render_overrides, parse_search_snippet, parse_slash_command,
+    parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
+    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
+    scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
+    search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
+    upsert_chapter_summary, word_span_at_cursor, write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -103,6 +105,7 @@ gpui_kit::actions!(
         CycleWorkspaceDocNext,
         EditActiveWorkspaceDoc,
         ApproveWorkspaceEdit,
+        ApproveAllWorkspaceEdits,
         RejectWorkspaceEdit,
         ToggleMarkdownMode,
         ToggleBriefMode,
@@ -366,6 +369,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
 | `Alt+Y` | Approve inline Workspace diff |
+| `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
 | `Ctrl+Shift+L` | Toggle Dark / Light theme |
 | `Ctrl+=` | Zoom font in |
@@ -1310,6 +1314,9 @@ pub struct JinraiApp {
     lexicon_tab_full_def: bool,
     lexicon_register: LexiconRegister,
     lexicon_span: Option<(usize, usize, String)>,
+    lexicon_scratch_word: Option<String>,
+    lexicon_history: Vec<String>,
+    lexicon_search_input: Entity<InputState>,
     lexicon_sentence: String,
     lexicon_entry: Option<LexiconEntry>,
     lexicon_candidates: Vec<LexiconSynonym>,
@@ -1317,6 +1324,7 @@ pub struct JinraiApp {
     lexicon_scroll: ScrollHandle,
     lexicon_ai_busy: bool,
     lexicon_ai_picks: Vec<(String, String)>,
+    lexicon_ai_note: Option<String>,
     lexicon_install_progress: Option<LexiconProgress>,
 
     renaming_session: bool,
@@ -1367,12 +1375,14 @@ pub struct JinraiApp {
     ws_panel_open: bool,
     ws_dir_input: Entity<InputState>,
     ws_new_name_input: Entity<InputState>,
-    pending_ws_approval: Option<PendingWsApproval>,
+    pending_ws_approvals: Vec<PendingWsApproval>,
+    pending_ws_idx: usize,
     editing_ws_file: Option<String>,
     ws_edit_saved_draft: String,
     manuscript_stats: Option<ManuscriptStats>,
     manuscript_baseline_words: Option<(PathBuf, usize)>,
     manuscript_style_register: Option<LexiconRegister>,
+    workspace_target_words: Option<usize>,
 
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
@@ -1494,6 +1504,9 @@ impl JinraiApp {
         let vim_cmd_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("w, q, wq, s/old/new/g, set spell, help…")
+        });
+        let lexicon_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Look up any word… (Enter)")
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -2129,6 +2142,9 @@ impl JinraiApp {
             lexicon_tab_full_def: false,
             lexicon_register: LexiconRegister::Prose,
             lexicon_span: None,
+            lexicon_scratch_word: None,
+            lexicon_history: Vec::new(),
+            lexicon_search_input,
             lexicon_sentence: String::new(),
             lexicon_entry: None,
             lexicon_candidates: Vec::new(),
@@ -2136,6 +2152,7 @@ impl JinraiApp {
             lexicon_scroll: ScrollHandle::new(),
             lexicon_ai_busy: false,
             lexicon_ai_picks: Vec::new(),
+            lexicon_ai_note: None,
             lexicon_install_progress: None,
             renaming_session: false,
             busy: false,
@@ -2175,12 +2192,14 @@ impl JinraiApp {
             ws_panel_open: false,
             ws_dir_input,
             ws_new_name_input,
-            pending_ws_approval: None,
+            pending_ws_approvals: Vec::new(),
+            pending_ws_idx: 0,
             editing_ws_file: None,
             ws_edit_saved_draft: String::new(),
             manuscript_stats: None,
             manuscript_baseline_words: None,
             manuscript_style_register: None,
+            workspace_target_words: None,
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -3500,11 +3519,14 @@ impl JinraiApp {
                     self.manuscript_style_register = Some(reg);
                 }
             }
+            self.workspace_target_words =
+                read_style_guide(&root).and_then(|sg| parse_style_guide_target_words(&sg));
             self.manuscript_stats = Some(stats);
         } else {
             self.manuscript_stats = None;
             self.manuscript_baseline_words = None;
             self.manuscript_style_register = None;
+            self.workspace_target_words = None;
         }
     }
 
@@ -3696,7 +3718,7 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         self.workspace_active_doc = None;
-        self.pending_ws_approval = None;
+        self.clear_pending_ws_approvals();
         self.editing_ws_file = None;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
@@ -3799,14 +3821,25 @@ impl JinraiApp {
             return;
         };
         let name = self.ws_new_name_input.read(cx).value().trim().to_string();
-        match create_empty_workspace_file(&root, &name) {
-            Ok((_abs, rel)) => {
+        match create_empty_workspace_files(&root, &name) {
+            Ok(created) => {
                 self.ws_new_name_input
                     .update(cx, |inp, cx| inp.set_value("", window, cx));
                 self.refresh_workspace_files();
-                self.open_workspace_doc(&rel, Some(window), cx);
+                if let Some(first) = created.first() {
+                    self.open_workspace_doc(first, Some(window), cx);
+                }
                 self.refresh_predictive_sources();
-                self.status_text = SharedString::from(format!("Created empty file '{rel}'"));
+                if created.len() == 1 {
+                    self.status_text =
+                        SharedString::from(format!("Created empty file '{}'", created[0]));
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "Created {} files: {}",
+                        created.len(),
+                        created.join(", ")
+                    ));
+                }
             }
             Err(err) => {
                 self.status_text = SharedString::from(format!("Create file failed: {err}"));
@@ -3862,7 +3895,7 @@ impl JinraiApp {
                 if !self.zen_mode {
                     self.doc_col_open = true;
                 }
-                self.pending_ws_approval = None;
+                self.clear_pending_ws_approvals();
                 self.persist_active_workspace();
                 if self.zen_mode {
                     if self.editing_ws_file.is_none() {
@@ -3960,7 +3993,7 @@ impl JinraiApp {
                     self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
                 }
                 self.editing_turn = None;
-                self.pending_ws_approval = None;
+                self.clear_pending_ws_approvals();
                 self.ws_panel_open = false;
                 self.editing_ws_file = Some(norm_rel.clone());
                 self.workspace_active_doc = Some(norm_rel.clone());
@@ -4048,73 +4081,206 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn current_pending_ws_approval(&self) -> Option<&PendingWsApproval> {
+        self.pending_ws_approvals.get(self.pending_ws_idx)
+    }
+
+    fn clear_pending_ws_approvals(&mut self) {
+        self.pending_ws_approvals.clear();
+        self.pending_ws_idx = 0;
+    }
+
+    fn sync_pending_approval_diff_view(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.pending_ws_approvals.len();
+        if total == 0 {
+            self.pending_ws_idx = 0;
+            return;
+        }
+        if self.pending_ws_idx >= total {
+            self.pending_ws_idx = total - 1;
+        }
+        let pos = self.pending_ws_idx + 1;
+        let pending = self.pending_ws_approvals[self.pending_ws_idx].clone();
+        let queue_tag = if total > 1 {
+            format!(" ({pos} of {total})")
+        } else {
+            String::new()
+        };
+        let diff_md = format!(
+            "### Proposed edit{queue_tag} to `{}` (+{} / -{})\n\n```diff\n{}\n```\n",
+            pending.rel_path,
+            pending.diff.added,
+            pending.diff.removed,
+            if pending.diff.unified.trim().is_empty() {
+                "(no line changes)".to_string()
+            } else {
+                pending.diff.unified.clone()
+            }
+        );
+        self.doc_col_open = true;
+        self.ws_panel_open = false;
+        self.doc_title = SharedString::from(format!("Diff{queue_tag}: {}", pending.rel_path));
+        self.doc_content = SharedString::from(diff_md);
+        self.sync_doc_views(window, cx);
+    }
+
+    fn step_pending_ws_approval(
+        &mut self,
+        delta: isize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.pending_ws_approvals.len();
+        if len <= 1 {
+            return;
+        }
+        let next = ((self.pending_ws_idx as isize + delta).rem_euclid(len as isize)) as usize;
+        self.pending_ws_idx = next;
+        self.sync_pending_approval_diff_view(window, cx);
+        if let Some(p) = self.current_pending_ws_approval() {
+            self.status_text = SharedString::from(format!(
+                "Review diff ({} of {len}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                self.pending_ws_idx + 1,
+                p.rel_path
+            ));
+        }
+        cx.notify();
+    }
+
     fn propose_or_apply_ws_write(
         &mut self,
         proposal: ProposedFileWrite,
         cx: &mut Context<Self>,
     ) {
+        self.propose_or_apply_ws_writes(vec![proposal], cx);
+    }
+
+    fn propose_or_apply_ws_writes(
+        &mut self,
+        proposals: Vec<ProposedFileWrite>,
+        cx: &mut Context<Self>,
+    ) {
+        if proposals.is_empty() {
+            return;
+        }
         let Some(root) = self.workspace_dir.clone() else {
             return;
         };
-        let (target, norm_rel) = match resolve_workspace_path(&root, &proposal.rel_path, false) {
-            Ok(pair) => pair,
-            Err(err) => {
+
+        let mut prepared: Vec<PendingWsApproval> = Vec::new();
+        let mut blocked_err: Option<String> = None;
+        for proposal in proposals {
+            match resolve_workspace_path(&root, &proposal.rel_path, false) {
+                Ok((target, norm_rel)) => {
+                    let old_content = if target.is_file() {
+                        std::fs::read_to_string(&target).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
+                    prepared.push(PendingWsApproval {
+                        rel_path: norm_rel,
+                        new_content: proposal.new_content,
+                        diff,
+                    });
+                }
+                Err(err) => {
+                    blocked_err = Some(err.to_string());
+                }
+            }
+        }
+        if prepared.is_empty() {
+            if let Some(err) = blocked_err {
                 self.status_text = SharedString::from(format!("Blocked workspace write: {err}"));
                 cx.notify();
-                return;
             }
-        };
-        let old_content = if target.is_file() {
-            std::fs::read_to_string(&target).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
+            return;
+        }
 
         match self.workspace_mode {
-            WorkspaceMode::Yolo => match write_workspace_file(&root, &norm_rel, &proposal.new_content, true) {
-                Ok((written_rel, d)) => {
-                    self.workspace_active_doc = Some(written_rel.clone());
+            WorkspaceMode::Yolo => {
+                let mut written: Vec<(String, DiffSummary, String)> = Vec::new();
+                let mut last_err: Option<String> = None;
+                for item in prepared {
+                    match write_workspace_file(&root, &item.rel_path, &item.new_content, true) {
+                        Ok((written_rel, d)) => {
+                            written.push((written_rel, d, item.new_content));
+                        }
+                        Err(err) => {
+                            last_err = Some(err.to_string());
+                        }
+                    }
+                }
+                if let Some((first_rel, first_d, first_content)) = written.first() {
+                    self.workspace_active_doc = Some(first_rel.clone());
                     self.doc_col_open = true;
-                    self.doc_title = SharedString::from(written_rel.clone());
-                    self.doc_content = SharedString::from(proposal.new_content);
+                    self.doc_title = SharedString::from(first_rel.clone());
+                    self.doc_content = SharedString::from(first_content.clone());
                     self.sync_doc_views(None, cx);
                     self.refresh_workspace_files();
                     self.persist_active_workspace();
                     self.refresh_predictive_sources();
-                    self.status_text = SharedString::from(format!(
-                        "YOLO saved {written_rel} (+{} / -{})",
-                        d.added, d.removed
-                    ));
-                }
-                Err(err) => {
+                    if written.len() == 1 {
+                        self.status_text = SharedString::from(format!(
+                            "YOLO saved {first_rel} (+{} / -{})",
+                            first_d.added, first_d.removed
+                        ));
+                    } else {
+                        let names = written
+                            .iter()
+                            .map(|(r, _, _)| r.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.status_text = SharedString::from(format!(
+                            "YOLO saved {} files: {names}",
+                            written.len()
+                        ));
+                    }
+                } else if let Some(err) = last_err {
                     self.status_text = SharedString::from(format!("YOLO write failed: {err}"));
                 }
-            },
+            }
             WorkspaceMode::Approval => {
-                let diff_md = format!(
-                    "### Proposed edit to `{norm_rel}` (+{} / -{})\n\n```diff\n{}\n```\n",
-                    diff.added,
-                    diff.removed,
-                    if diff.unified.trim().is_empty() {
-                        "(no line changes)".to_string()
+                let mut first_inserted_idx: Option<usize> = None;
+                for item in prepared {
+                    if let Some(existing_idx) = self
+                        .pending_ws_approvals
+                        .iter()
+                        .position(|p| p.rel_path == item.rel_path)
+                    {
+                        self.pending_ws_approvals[existing_idx] = item;
+                        if first_inserted_idx.is_none() {
+                            first_inserted_idx = Some(existing_idx);
+                        }
                     } else {
-                        diff.unified.clone()
+                        let idx = self.pending_ws_approvals.len();
+                        self.pending_ws_approvals.push(item);
+                        if first_inserted_idx.is_none() {
+                            first_inserted_idx = Some(idx);
+                        }
                     }
-                );
-                self.pending_ws_approval = Some(PendingWsApproval {
-                    rel_path: norm_rel.clone(),
-                    new_content: proposal.new_content,
-                    diff,
-                });
-                self.doc_col_open = true;
-                self.ws_panel_open = false;
-                self.doc_title = SharedString::from(format!("Diff: {norm_rel}"));
-                self.doc_content = SharedString::from(diff_md);
-                self.sync_doc_views(None, cx);
-                self.status_text = SharedString::from(format!(
-                    "Review diff for {norm_rel} — Alt+Y Approve • Alt+N Reject"
-                ));
+                }
+                self.pending_ws_idx = first_inserted_idx.unwrap_or(0);
+                self.sync_pending_approval_diff_view(None, cx);
+                let total = self.pending_ws_approvals.len();
+                if let Some(cur) = self.current_pending_ws_approval() {
+                    if total == 1 {
+                        self.status_text = SharedString::from(format!(
+                            "Review diff for {} — Alt+Y Approve • Alt+N Reject",
+                            cur.rel_path
+                        ));
+                    } else {
+                        self.status_text = SharedString::from(format!(
+                            "Review diffs ({} of {total}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                            self.pending_ws_idx + 1,
+                            cur.rel_path
+                        ));
+                    }
+                }
             }
         }
         cx.notify();
@@ -4123,56 +4289,145 @@ impl JinraiApp {
     fn resolve_pending_ws_approval(
         &mut self,
         approve: bool,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(req) = self.pending_ws_approval.take() else {
+        if self.pending_ws_approvals.is_empty() {
             return;
-        };
+        }
+        let idx = self.pending_ws_idx.min(self.pending_ws_approvals.len() - 1);
+        let req = self.pending_ws_approvals.remove(idx);
+        if self.pending_ws_idx >= self.pending_ws_approvals.len() && !self.pending_ws_approvals.is_empty() {
+            self.pending_ws_idx = self.pending_ws_approvals.len() - 1;
+        }
+
         if !approve {
-            if let Some(active) = self.workspace_active_doc.clone() {
-                if self.editing_ws_file.as_deref() == Some(active.as_str()) {
-                    let cur_txt = self.prompt_input.read(cx).value().to_string();
-                    self.doc_title = SharedString::from(active);
-                    self.doc_content = SharedString::from(cur_txt);
-                    self.sync_doc_views(window, cx);
-                } else {
-                    self.open_workspace_doc(&active, window, cx);
+            if !self.pending_ws_approvals.is_empty() {
+                self.sync_pending_approval_diff_view(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Rejected {} — {} remaining in approval queue",
+                    req.rel_path,
+                    self.pending_ws_approvals.len()
+                ));
+            } else {
+                if let Some(active) = self.workspace_active_doc.clone() {
+                    if self.editing_ws_file.as_deref() == Some(active.as_str()) {
+                        let cur_txt = self.prompt_input.read(cx).value().to_string();
+                        self.doc_title = SharedString::from(active);
+                        self.doc_content = SharedString::from(cur_txt);
+                        self.sync_doc_views(window, cx);
+                    } else {
+                        self.open_workspace_doc(&active, window, cx);
+                    }
                 }
+                self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
             }
-            self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
             cx.notify();
             return;
         }
+
         let Some(root) = self.workspace_dir.clone() else {
             return;
         };
         match write_workspace_file(&root, &req.rel_path, &req.new_content, true) {
             Ok((norm_rel, d)) => {
                 self.workspace_active_doc = Some(norm_rel.clone());
-                self.doc_title = SharedString::from(norm_rel.clone());
-                self.doc_content = SharedString::from(req.new_content.clone());
                 if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
-                    && let Some(win) = window
+                    && let Some(win) = window.as_deref_mut()
                 {
                     self.prompt_input.update(cx, |ed, cx| {
-                        ed.set_value(req.new_content, win, cx);
+                        ed.set_value(req.new_content.clone(), win, cx);
                     });
-                    self.sync_doc_views(Some(win), cx);
-                } else {
-                    self.sync_doc_views(window, cx);
                 }
                 self.refresh_workspace_files();
                 self.persist_active_workspace();
                 self.refresh_predictive_sources();
-                self.status_text = SharedString::from(format!(
-                    "Approved & saved {norm_rel} (+{} / -{})",
-                    d.added, d.removed
-                ));
+                if !self.pending_ws_approvals.is_empty() {
+                    self.sync_pending_approval_diff_view(window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{}) — {} remaining",
+                        d.added,
+                        d.removed,
+                        self.pending_ws_approvals.len()
+                    ));
+                } else {
+                    self.doc_title = SharedString::from(norm_rel.clone());
+                    self.doc_content = SharedString::from(req.new_content);
+                    self.sync_doc_views(window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{})",
+                        d.added, d.removed
+                    ));
+                }
             }
             Err(err) => {
                 self.status_text = SharedString::from(format!("Write failed: {err}"));
             }
+        }
+        cx.notify();
+    }
+
+    fn approve_all_pending_ws_approvals(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_ws_approvals.is_empty() {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let queued: Vec<PendingWsApproval> = std::mem::take(&mut self.pending_ws_approvals);
+        self.pending_ws_idx = 0;
+
+        let mut saved: Vec<(String, String)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for req in queued {
+            match write_workspace_file(&root, &req.rel_path, &req.new_content, true) {
+                Ok((norm_rel, _)) => {
+                    if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
+                        && let Some(win) = window.as_deref_mut()
+                    {
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(req.new_content.clone(), win, cx);
+                        });
+                    }
+                    saved.push((norm_rel, req.new_content));
+                }
+                Err(err) => {
+                    errors.push(format!("{}: {err}", req.rel_path));
+                }
+            }
+        }
+
+        if let Some((last_rel, last_content)) = saved.last() {
+            self.workspace_active_doc = Some(last_rel.clone());
+            self.doc_title = SharedString::from(last_rel.clone());
+            self.doc_content = SharedString::from(last_content.clone());
+            self.sync_doc_views(window, cx);
+        }
+        self.refresh_workspace_files();
+        self.persist_active_workspace();
+        self.refresh_predictive_sources();
+
+        if errors.is_empty() {
+            let names = saved
+                .iter()
+                .map(|(r, _)| r.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.status_text = SharedString::from(format!(
+                "Approved & saved all {} file(s): {names}",
+                saved.len()
+            ));
+        } else {
+            self.status_text = SharedString::from(format!(
+                "Saved {} file(s); {} failed ({})",
+                saved.len(),
+                errors.len(),
+                errors.join("; ")
+            ));
         }
         cx.notify();
     }
@@ -5709,6 +5964,16 @@ impl JinraiApp {
         self.lexicon_store.is_some()
     }
 
+    fn active_lexicon_word(&self) -> Option<String> {
+        self.lexicon_scratch_word
+            .clone()
+            .or_else(|| self.lexicon_span.as_ref().map(|(_, _, w)| w.clone()))
+    }
+
+    fn lexicon_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.lexicon_search_input.focus_handle(cx).is_focused(window)
+    }
+
     fn open_lexicon_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Close competing transient prompt popups so keys belong cleanly to Lexicon
         self.history_popup_open = false;
@@ -5729,17 +5994,101 @@ impl JinraiApp {
         let sentence = extract_sentence_at_cursor(&text, cursor);
 
         self.lexicon_span = span.clone();
+        self.lexicon_scratch_word = None;
+        self.lexicon_history.clear();
         self.lexicon_sentence = sentence;
         self.lexicon_tab_full_def = false;
         self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
         self.lexicon_ai_busy = false;
         self.lexicon_selected_idx = 0;
         self.lexicon_scroll.scroll_to_item(0);
         self.lexicon_open = true;
 
-        self.refresh_lexicon_lookup(cx);
-        self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        if let Some((_, _, ref w)) = span {
+            let w_val = w.clone();
+            self.lexicon_search_input.update(cx, |inp, cx| {
+                inp.set_value(w_val, window, cx);
+            });
+            self.refresh_lexicon_lookup(cx);
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            self.lexicon_search_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            self.refresh_lexicon_lookup(cx);
+        }
         cx.notify();
+    }
+
+    fn lookup_lexicon_word_scratch(
+        &mut self,
+        word: String,
+        push_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = word.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if push_history
+            && let Some(prev) = self.active_lexicon_word()
+            && !prev.eq_ignore_ascii_case(&trimmed)
+        {
+            self.lexicon_history.push(prev);
+            if self.lexicon_history.len() > 32 {
+                self.lexicon_history.remove(0);
+            }
+        }
+        self.lexicon_scratch_word = Some(trimmed.clone());
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_search_input.update(cx, |inp, cx| {
+            inp.set_value(trimmed, window, cx);
+        });
+        self.refresh_lexicon_lookup(cx);
+        cx.notify();
+    }
+
+    fn lexicon_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.lexicon_history.pop() else {
+            return;
+        };
+        let matches_span = self
+            .lexicon_span
+            .as_ref()
+            .is_some_and(|(_, _, w)| w.eq_ignore_ascii_case(&prev) && self.lexicon_history.is_empty());
+        self.lexicon_scratch_word = if matches_span {
+            None
+        } else {
+            Some(prev.clone())
+        };
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_search_input.update(cx, |inp, cx| {
+            inp.set_value(prev, window, cx);
+        });
+        self.refresh_lexicon_lookup(cx);
+        cx.notify();
+    }
+
+    fn submit_lexicon_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.lexicon_search_input.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let active = self.active_lexicon_word().unwrap_or_default();
+        if !typed.eq_ignore_ascii_case(&active) || self.lexicon_entry.is_none() {
+            self.lookup_lexicon_word_scratch(typed, true, window, cx);
+        } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
+            self.accept_lexicon_synonym(self.lexicon_selected_idx, window, cx);
+        }
     }
 
     fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
@@ -5749,7 +6098,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let Some((_, _, word)) = self.lexicon_span.clone() else {
+        let Some(word) = self.active_lexicon_word() else {
             cx.notify();
             return;
         };
@@ -5788,6 +6137,7 @@ impl JinraiApp {
     fn cycle_lexicon_register(&mut self, cx: &mut Context<Self>) {
         self.lexicon_register = self.lexicon_register.next();
         self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
         self.refresh_lexicon_lookup(cx);
         self.status_text = SharedString::from(format!(
             "Lexicon register: {} — {}",
@@ -5801,16 +6151,16 @@ impl JinraiApp {
         let Some(syn) = self.lexicon_candidates.get(idx).cloned() else {
             return;
         };
-        let Some((start, end, orig_word)) = self.lexicon_span.clone() else {
-            self.lexicon_open = false;
-            cx.notify();
-            return;
-        };
         let (text, cur) = {
             let ed = self.prompt_input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        if start <= end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)
+        if self.lexicon_scratch_word.is_none()
+            && let Some((start, end, orig_word)) = self.lexicon_span.clone()
+            && start <= end
+            && end <= text.len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
         {
             let replacement = match_word_case(&orig_word, &syn.word);
             if self.vim_enabled {
@@ -5834,6 +6184,28 @@ impl JinraiApp {
             self.status_text =
                 SharedString::from(format!("Replaced '{orig_word}' → '{replacement}'"));
             cx.notify();
+            return;
+        }
+
+        // Scratch / blank-space mode: insert chosen word at the prompt cursor
+        let ins_pos = cur.min(text.len());
+        if text.is_char_boundary(ins_pos) {
+            if self.vim_enabled {
+                self.vim_undo_stack.push((text.clone(), cur));
+                if self.vim_undo_stack.len() > 100 {
+                    self.vim_undo_stack.remove(0);
+                }
+                self.vim_redo_stack.clear();
+            }
+            let mut next = String::with_capacity(text.len() + syn.word.len());
+            next.push_str(&text[..ins_pos]);
+            next.push_str(&syn.word);
+            let new_cur = ins_pos + syn.word.len();
+            next.push_str(&text[ins_pos..]);
+            self.lexicon_open = false;
+            self.set_prompt_text_at(next, new_cur, true, window, cx);
+            self.status_text = SharedString::from(format!("Inserted '{}'", syn.word));
+            cx.notify();
         } else {
             self.lexicon_open = false;
             cx.notify();
@@ -5844,7 +6216,7 @@ impl JinraiApp {
         if self.lexicon_ai_busy {
             return;
         }
-        let Some((_, _, word)) = self.lexicon_span.clone() else {
+        let Some(word) = self.active_lexicon_word() else {
             return;
         };
         let Some(entry) = self.lexicon_entry.as_ref() else {
@@ -5925,6 +6297,92 @@ impl JinraiApp {
                             "AI Fit ranked top {count} synonyms for '{word}'"
                         ));
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_lexicon_ask_ai(&mut self, cx: &mut Context<Self>) {
+        if self.lexicon_ai_busy {
+            return;
+        }
+        let Some(entry) = self.lexicon_entry.as_ref().cloned() else {
+            self.status_text = SharedString::from("Look up a word first to Ask AI");
+            cx.notify();
+            return;
+        };
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select an Ollama model first for Ask AI");
+            cx.notify();
+            return;
+        }
+
+        let word = entry.word.clone();
+        let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon_register);
+        let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
+        let rt = self.rt.clone();
+        self.lexicon_ai_busy = true;
+        self.lexicon_ai_note = Some(format!("Asking {model} about '{word}'…"));
+        self.status_text = SharedString::from(format!("Lexicon Ask AI ({model}): '{word}'…"));
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let Ok(client) = OllamaClient::new(api_base) else {
+                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
+                return;
+            };
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: Some(0.35),
+                repeat_penalty: Some(1.05),
+            };
+            let _ = client
+                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
+                .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => {
+                        acc.push_str(&s);
+                        let snap = acc.trim().to_string();
+                        let _ = this.update(cx, |app, cx| {
+                            app.lexicon_ai_note = Some(snap);
+                            cx.notify();
+                        });
+                    }
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } | StreamDelta::Cancelled => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_ai_busy = false;
+                if let Some(err) = err_msg {
+                    app.lexicon_ai_note = Some(format!("Ask AI error: {err}"));
+                    app.status_text = SharedString::from(format!("Ask AI error: {err}"));
+                } else {
+                    let final_note = acc.trim().to_string();
+                    app.lexicon_ai_note = if final_note.is_empty() {
+                        Some("Model returned no nuance note.".to_string())
+                    } else {
+                        Some(final_note)
+                    };
+                    app.status_text =
+                        SharedString::from(format!("Lexicon Ask AI ready for '{word}'"));
                 }
                 cx.notify();
             });
@@ -6447,6 +6905,49 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(md, cx);
                     return;
                 }
+                "/scaffold" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let Some(kind) = ProjectScaffoldKind::parse(&arg) else {
+                        self.set_ai_drawer_reply(
+                            "Usage: `/scaffold story` • `/scaffold business` • `/scaffold novel`".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    match scaffold_project_workspace(&root, kind) {
+                        Ok(created) => {
+                            self.refresh_workspace_files();
+                            self.open_workspace_doc(kind.default_open_file(), None, cx);
+                            self.refresh_predictive_sources();
+                            let md = if created.is_empty() {
+                                format!("{} scaffold files already exist in workspace.", kind.label())
+                            } else {
+                                let list = created
+                                    .iter()
+                                    .map(|p| format!("- `{p}`"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                format!("### {} Initialized\n\nCreated:\n{list}", kind.label())
+                            };
+                            self.set_ai_drawer_reply(md, cx);
+                            self.status_text = SharedString::from(format!(
+                                "Scaffolded {} ({} file(s))",
+                                kind.label(),
+                                created.len()
+                            ));
+                        }
+                        Err(err) => {
+                            self.set_ai_drawer_reply(format!("Scaffold failed: {err}"), cx);
+                        }
+                    }
+                    return;
+                }
                 "/summarize" => {
                     self.ai_drawer_open = false;
                     self.summarize_active_chapter(cx);
@@ -6638,18 +7139,22 @@ impl JinraiApp {
                 } else {
                     let final_text = acc.trim().to_string();
                     let fallback_doc = active_rel.as_deref();
-                    let proposal = if is_write_cmd {
-                        extract_file_proposal_with_fallback(&final_text, fallback_doc, true)
+                    let proposals = if is_write_cmd {
+                        extract_file_proposals_with_fallback(&final_text, fallback_doc, true)
                     } else {
-                        extract_file_proposal(&final_text, fallback_doc)
+                        extract_file_proposals(&final_text, fallback_doc)
                     };
-                    if let Some(prop) = proposal {
-                        app.propose_or_apply_ws_write(prop, cx);
-                        app.set_ai_drawer_reply(
-                            "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject."
-                                .to_string(),
-                            cx,
-                        );
+                    if !proposals.is_empty() {
+                        let count = proposals.len();
+                        app.propose_or_apply_ws_writes(proposals, cx);
+                        let msg = if count == 1 {
+                            "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject.".to_string()
+                        } else {
+                            format!(
+                                "Proposed **{count} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
+                            )
+                        };
+                        app.set_ai_drawer_reply(msg, cx);
                     } else if final_text.is_empty() {
                         app.set_ai_drawer_reply("*(empty response)*".to_string(), cx);
                     } else {
@@ -6865,7 +7370,7 @@ impl JinraiApp {
                 inp.set_value(sess.workspace_dir.clone().unwrap_or_default(), window, cx);
             });
             self.ws_panel_open = false;
-            self.pending_ws_approval = None;
+            self.clear_pending_ws_approvals();
             self.editing_ws_file = None;
             self.refresh_workspace_files();
             if let Some(rel) = self.workspace_active_doc.clone() {
@@ -7978,13 +8483,25 @@ impl JinraiApp {
                         }
                         "/new" => {
                             if let Some(root) = self.workspace_dir.clone() {
-                                match create_empty_workspace_file(&root, &arg) {
-                                    Ok((_abs, rel)) => {
+                                match create_empty_workspace_files(&root, &arg) {
+                                    Ok(created) => {
                                         self.refresh_workspace_files();
-                                        self.open_workspace_doc(&rel, Some(window), cx);
+                                        if let Some(first) = created.first() {
+                                            self.open_workspace_doc(first, Some(window), cx);
+                                        }
                                         self.refresh_predictive_sources();
-                                        self.status_text =
-                                            SharedString::from(format!("Created empty file '{rel}'"));
+                                        if created.len() == 1 {
+                                            self.status_text = SharedString::from(format!(
+                                                "Created empty file '{}'",
+                                                created[0]
+                                            ));
+                                        } else {
+                                            self.status_text = SharedString::from(format!(
+                                                "Created {} files: {}",
+                                                created.len(),
+                                                created.join(", ")
+                                            ));
+                                        }
                                     }
                                     Err(err) => {
                                         self.status_text =
@@ -7995,6 +8512,66 @@ impl JinraiApp {
                                 self.status_text =
                                     SharedString::from("Attach a Workspace folder first (Alt+W)");
                             }
+                            cx.notify();
+                            return;
+                        }
+                        "/scaffold" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) first, then run `/scaffold story|business|novel`",
+                                );
+                                cx.notify();
+                                return;
+                            };
+                            let Some(kind) = ProjectScaffoldKind::parse(&arg) else {
+                                self.status_text = SharedString::from(
+                                    "Usage: /scaffold story | business | novel",
+                                );
+                                cx.notify();
+                                return;
+                            };
+                            let sid = self.active_session_id.clone();
+                            let cmd_text = format!("/scaffold {arg}");
+                            if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_text, "", "") {
+                                self.turns.push(u);
+                            }
+                            let reply = match scaffold_project_workspace(&root, kind) {
+                                Ok(created) => {
+                                    self.refresh_workspace_files();
+                                    self.open_workspace_doc(
+                                        kind.default_open_file(),
+                                        Some(window),
+                                        cx,
+                                    );
+                                    self.refresh_predictive_sources();
+                                    if created.is_empty() {
+                                        format!(
+                                            "{} workspace scaffold files already exist.",
+                                            kind.label()
+                                        )
+                                    } else {
+                                        let list = created
+                                            .iter()
+                                            .map(|p| format!("- `{p}`"))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        format!(
+                                            "### {} Workspace Initialized\n\nCreated:\n{list}\n\n*Pinned KV-cache context pack is now active automatically when chatting or running `/write`.*",
+                                            kind.label()
+                                        )
+                                    }
+                                }
+                                Err(err) => format!("Failed to scaffold {}: {err}", kind.label()),
+                            };
+                            if let Ok(a) = self.store.append_turn(&sid, "assistant", &reply, "", "") {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text =
+                                SharedString::from(format!("{} scaffold ready", kind.label()));
                             cx.notify();
                             return;
                         }
@@ -8799,13 +9376,13 @@ impl JinraiApp {
                                 let fallback_doc = target_ws_doc
                                     .as_deref()
                                     .or(app.workspace_active_doc.as_deref());
-                                let proposal = if ws_write_armed {
-                                    extract_file_proposal_with_fallback(&content, fallback_doc, true)
+                                let proposals = if ws_write_armed {
+                                    extract_file_proposals_with_fallback(&content, fallback_doc, true)
                                 } else {
-                                    extract_file_proposal(&content, fallback_doc)
+                                    extract_file_proposals(&content, fallback_doc)
                                 };
-                                if let Some(proposal) = proposal {
-                                    app.propose_or_apply_ws_write(proposal, cx);
+                                if !proposals.is_empty() {
+                                    app.propose_or_apply_ws_writes(proposals, cx);
                                 }
                             }
                             if auto_render_after_draw && app.diffusion_enabled {
@@ -9071,6 +9648,16 @@ impl JinraiApp {
         } else {
             "Raw"
         };
+        let read_part = if words > 0 {
+            format!(" • ~{} min read", estimate_reading_minutes(words))
+        } else {
+            String::new()
+        };
+        let target_part = self.workspace_target_words.map(|target| {
+            let pct = ((words as f64 / target as f64) * 100.0).round() as usize;
+            format!(" • Target: {words}/{target} ({pct}%)")
+        }).unwrap_or_default();
+
         if let Some(ms) = self.manuscript_stats.as_ref()
             && (ms.is_structured || ms.chapter_count > 0)
         {
@@ -9092,11 +9679,11 @@ impl JinraiApp {
                 String::new()
             };
             return format!(
-                "{view} • {words} words • Book: {} words{delta_str}{ch_part}",
+                "{view} • {words} words{read_part}{target_part} • Book: {} words{delta_str}{ch_part}",
                 ms.chapter_words.max(ms.total_words)
             );
         }
-        format!("{view} • {lines} lines • {words} words • ~{est_tok} tok")
+        format!("{view} • {lines} lines • {words} words{read_part}{target_part} • ~{est_tok} tok")
     }
 
     /// Native spring-animated pill Switch + icon + fixed label (zero layout shift on toggle!)
@@ -10958,11 +11545,9 @@ impl JinraiApp {
         };
         let has_store = self.lexicon_store.is_some();
         let installing = self.lexicon_install_progress.is_some();
-        let query_word = self
-            .lexicon_span
-            .as_ref()
-            .map(|(_, _, w)| w.clone())
-            .unwrap_or_default();
+        let query_word = self.active_lexicon_word().unwrap_or_default();
+        let has_history = !self.lexicon_history.is_empty();
+        let has_entry = self.lexicon_entry.as_ref().is_some_and(|e| !e.is_empty());
 
         let register_btn = Button::new("lexicon-register-btn")
             .xsmall()
@@ -10990,12 +11575,22 @@ impl JinraiApp {
                 cx.notify();
             }));
 
+        let ask_ai_btn = Button::new("lexicon-ask-ai-btn")
+            .xsmall()
+            .outline()
+            .disabled(self.lexicon_ai_busy || !has_store || !has_entry)
+            .label("Ask AI")
+            .tooltip("Ask local Ollama for tone, connotation & example usage (press 'n')")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.run_lexicon_ask_ai(cx);
+            }));
+
         let ai_btn = Button::new("lexicon-ai-fit-btn")
             .xsmall()
             .primary()
             .disabled(self.lexicon_ai_busy || !has_store || self.lexicon_candidates.is_empty())
             .label(if self.lexicon_ai_busy {
-                "AI Fit…"
+                "AI…"
             } else {
                 "AI Fit"
             })
@@ -11074,9 +11669,41 @@ impl JinraiApp {
                     .py_2()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Place your cursor on any word in the Prompt and press K (Vim Normal) or Alt+L."),
+                    .child("Type any word above and press Enter to test meanings & synonyms, or open Alt+L / K on a prompt word."),
             );
         } else if let Some(entry) = self.lexicon_entry.as_ref() {
+            // Optional in-popover AI nuance note (never written to disk)
+            if let Some(ref note) = self.lexicon_ai_note {
+                body = body.child(
+                    div()
+                        .id("lexicon-ai-note")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_sm()
+                        .bg(theme.warning.opacity(0.10))
+                        .border_1()
+                        .border_color(theme.warning.opacity(0.45))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(theme.warning)
+                                .child("AI Nuance & Usage (scratch — not saved)"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.foreground)
+                                .child(note.clone()),
+                        ),
+                );
+            }
             // Optional Workspace glossary.md pin at top
             if let Some(ref gnote) = entry.glossary_note {
                 body = body.child(
@@ -11232,22 +11859,55 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
                                         .flex_shrink_0()
-                                        .px_1()
-                                        .py(px(1.))
-                                        .rounded_sm()
-                                        .bg(if is_ai {
-                                            theme.warning.opacity(0.24)
-                                        } else {
-                                            theme.muted
-                                        })
-                                        .text_xs()
-                                        .text_color(if is_ai {
-                                            theme.warning
-                                        } else {
-                                            theme.muted_foreground
-                                        })
-                                        .child(badge),
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if is_ai {
+                                                    theme.warning.opacity(0.24)
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .text_xs()
+                                                .text_color(if is_ai {
+                                                    theme.warning
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .child(badge),
+                                        )
+                                        .child({
+                                            let hop_word = syn.word.clone();
+                                            div()
+                                                .id(SharedString::from(format!("lexicon-hop-{idx}")))
+                                                .test_support()
+                                                .px_1()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(theme.secondary)
+                                                .hover(|s| s.bg(theme.primary.opacity(0.24)))
+                                                .text_xs()
+                                                .text_color(theme.primary)
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.lookup_lexicon_word_scratch(
+                                                            hop_word.clone(),
+                                                            true,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child("→")
+                                        }),
                                 ),
                         );
                     }
@@ -11368,7 +12028,7 @@ impl JinraiApp {
         let popup_card = div()
             .id("jinrai-lexicon-popup")
             .test_support()
-            .w(px(520.))
+            .w(px(560.))
             .p_2()
             .gap_1p5()
             .flex()
@@ -11415,6 +12075,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .child(register_btn)
                             .child(tab_btn)
+                            .child(ask_ai_btn)
                             .child(ai_btn)
                             .child(
                                 Button::new("lexicon-close")
@@ -11430,6 +12091,53 @@ impl JinraiApp {
                             ),
                     ),
             )
+            .when(has_store, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .w_full()
+                        .when(has_history, |row| {
+                            row.child(
+                                Button::new("lexicon-back-btn")
+                                    .xsmall()
+                                    .outline()
+                                    .label("← Back")
+                                    .tooltip("Return to previous looked-up word (press 'b')")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.lexicon_go_back(window, cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("lexicon-search-input")
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.lexicon_search_input).xsmall()),
+                        )
+                        .child(
+                            Button::new("lexicon-lookup-btn")
+                                .xsmall()
+                                .outline()
+                                .label("Lookup")
+                                .tooltip("Look up the typed word (Enter)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let val = this
+                                        .lexicon_search_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .to_string();
+                                    if !val.is_empty() {
+                                        this.lookup_lexicon_word_scratch(val, true, window, cx);
+                                    }
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -11445,7 +12153,11 @@ impl JinraiApp {
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("↑↓ / Ctrl+J/K select • Enter replace • Tab Def/Syn • r register • a AI Fit • Esc close"),
+                    .child(if self.lexicon_scratch_word.is_some() || self.lexicon_span.is_none() {
+                        "↑↓ / Ctrl+J/K select • Enter insert • → hop • / search • b back • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
+                    } else {
+                        "↑↓ / Ctrl+J/K select • Enter replace • → hop • / search • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
+                    }),
             );
 
         deferred(
@@ -11918,6 +12630,13 @@ impl JinraiApp {
                                     && !ks.modifiers.platform
                                 {
                                     match ks.key.as_str() {
+                                        "/" => {
+                                            this.lexicon_search_input.update(cx, |inp, cx| {
+                                                inp.focus(window, cx);
+                                            });
+                                            cx.stop_propagation();
+                                            return;
+                                        }
                                         "r" => {
                                             this.cycle_lexicon_register(cx);
                                             cx.stop_propagation();
@@ -11925,6 +12644,16 @@ impl JinraiApp {
                                         }
                                         "a" => {
                                             this.run_lexicon_ai_fit(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "n" => {
+                                            this.run_lexicon_ask_ai(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "b" if !this.lexicon_history.is_empty() => {
+                                            this.lexicon_go_back(window, cx);
                                             cx.stop_propagation();
                                             return;
                                         }
@@ -13943,6 +14672,7 @@ impl JinraiApp {
                             ("Alt + [", "Previous Workspace document"),
                             ("Alt + ]", "Next Workspace document"),
                             ("Alt + Y", "Approve inline Workspace diff"),
+                            ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
                             ("Alt + N", "Reject inline Workspace diff"),
                             ("/", "Open live slash-command menu"),
                             ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
@@ -14566,7 +15296,20 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .when_some(self.pending_ws_approval.clone(), |el, pending| {
+            .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
+                let total = self.pending_ws_approvals.len();
+                let pos = self.pending_ws_idx + 1;
+                let title_lbl = if total > 1 {
+                    format!(
+                        "Proposed edits ({pos} of {total}): {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                } else {
+                    format!(
+                        "Proposed edit: {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                };
                 el.child(
                     div()
                         .id("jinrai-ws-approval-bar")
@@ -14582,19 +15325,49 @@ impl JinraiApp {
                         .border_color(primary)
                         .child(
                             div()
+                                .min_w_0()
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child(format!(
-                                    "Proposed edit: {} (+{} / -{})",
-                                    pending.rel_path, pending.diff.added, pending.diff.removed
-                                )),
+                                .truncate()
+                                .child(title_lbl),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("ws-approval-prev-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label("←")
+                                            .tooltip("Previous queued file diff")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.step_pending_ws_approval(
+                                                    -1,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ws-approval-next-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label("→")
+                                            .tooltip("Next queued file diff")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.step_pending_ws_approval(
+                                                    1,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("ws-reject-btn")
                                         .outline()
@@ -14616,7 +15389,24 @@ impl JinraiApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(true, Some(window), cx);
                                         })),
-                                ),
+                                )
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("ws-approve-all-btn")
+                                            .primary()
+                                            .xsmall()
+                                            .label(format!("All ({total})"))
+                                            .tooltip(
+                                                "Approve & write all queued files (Alt+Shift+Y)",
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.approve_all_pending_ws_approvals(
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
                         )
                         .test_support(),
                 )
@@ -14772,6 +15562,13 @@ impl JinraiApp {
                     && !ks.modifiers.platform
                 {
                     match ks.key.as_str() {
+                        "/" => {
+                            this.lexicon_search_input.update(cx, |inp, cx| {
+                                inp.focus(window, cx);
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
                         "r" => {
                             this.cycle_lexicon_register(cx);
                             cx.stop_propagation();
@@ -14779,6 +15576,16 @@ impl JinraiApp {
                         }
                         "a" => {
                             this.run_lexicon_ai_fit(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "n" => {
+                            this.run_lexicon_ask_ai(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "b" if !this.lexicon_history.is_empty() => {
+                            this.lexicon_go_back(window, cx);
                             cx.stop_propagation();
                             return;
                         }
@@ -15068,7 +15875,20 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .when_some(self.pending_ws_approval.clone(), |el, pending| {
+            .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
+                let total = self.pending_ws_approvals.len();
+                let pos = self.pending_ws_idx + 1;
+                let title_lbl = if total > 1 {
+                    format!(
+                        "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                } else {
+                    format!(
+                        "Proposed AI edit: {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                };
                 el.child(
                     div()
                         .id("jinrai-zen-approval-bar")
@@ -15088,10 +15908,7 @@ impl JinraiApp {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg)
-                                .child(format!(
-                                    "Proposed AI edit: {} (+{} / -{})",
-                                    pending.rel_path, pending.diff.added, pending.diff.removed
-                                )),
+                                .child(title_lbl),
                         )
                         .child(
                             div()
@@ -15125,7 +15942,21 @@ impl JinraiApp {
                                                 cx,
                                             );
                                         })),
-                                ),
+                                )
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("zen-approve-all-btn")
+                                            .primary()
+                                            .xsmall()
+                                            .label(format!("Approve All ({total})"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.approve_all_pending_ws_approvals(
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
                         ),
                 )
             })
@@ -15395,7 +16226,20 @@ impl JinraiApp {
                                     }))
                             }),
                     )
-                    .when_some(self.pending_ws_approval.clone(), |el, pending| {
+                    .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
+                        let total = self.pending_ws_approvals.len();
+                        let pos = self.pending_ws_idx + 1;
+                        let title_lbl = if total > 1 {
+                            format!(
+                                "Diffs ready ({pos} of {total}): {} (+{} / -{})",
+                                pending.rel_path, pending.diff.added, pending.diff.removed
+                            )
+                        } else {
+                            format!(
+                                "Diff ready for {} (+{} / -{})",
+                                pending.rel_path, pending.diff.added, pending.diff.removed
+                            )
+                        };
                         el.child(
                             div()
                                 .id("ai-drawer-diff-bar")
@@ -15414,12 +16258,7 @@ impl JinraiApp {
                                         .text_sm()
                                         .font_semibold()
                                         .text_color(theme.foreground)
-                                        .child(format!(
-                                            "Diff ready for {} (+{} / -{})",
-                                            pending.rel_path,
-                                            pending.diff.added,
-                                            pending.diff.removed
-                                        )),
+                                        .child(title_lbl),
                                 )
                                 .child(
                                     div()
@@ -15453,7 +16292,21 @@ impl JinraiApp {
                                                         cx,
                                                     );
                                                 })),
-                                        ),
+                                        )
+                                        .when(total > 1, |row| {
+                                            row.child(
+                                                Button::new("ai-drawer-approve-all")
+                                                    .primary()
+                                                    .xsmall()
+                                                    .label(format!("All ({total})"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.approve_all_pending_ws_approvals(
+                                                            Some(window),
+                                                            cx,
+                                                        );
+                                                    })),
+                                            )
+                                        }),
                                 ),
                         )
                     })
@@ -15713,7 +16566,7 @@ impl Render for JinraiApp {
                     }
                 }),
             )
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.active_picker.is_some() {
                     if !this.picker_filtered.is_empty() {
                         this.picker_selected_idx =
@@ -15732,9 +16585,12 @@ impl Render for JinraiApp {
                         cx.notify();
                     }
                     cx.stop_propagation();
+                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
+                    this.navigate_active_popup(true, cx);
+                    cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.active_picker.is_some() {
                     if !this.picker_filtered.is_empty() {
                         let len = this.picker_filtered.len();
@@ -15753,6 +16609,9 @@ impl Render for JinraiApp {
                         cx.notify();
                     }
                     cx.stop_propagation();
+                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
+                    this.navigate_active_popup(false, cx);
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
@@ -15764,6 +16623,9 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 } else if this.global_search_open {
                     this.accept_selected_global_search(window, cx);
+                    cx.stop_propagation();
+                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
+                    this.submit_lexicon_search(window, cx);
                     cx.stop_propagation();
                 } else if this.renaming_session {
                     this.commit_rename_session(window, cx);
@@ -15920,6 +16782,9 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
                 this.resolve_pending_ws_approval(true, Some(window), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ApproveAllWorkspaceEdits, window, cx| {
+                this.approve_all_pending_ws_approvals(Some(window), cx);
             }))
             .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, window, cx| {
                 this.resolve_pending_ws_approval(false, Some(window), cx);
@@ -16158,6 +17023,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-]", CycleWorkspaceDocNext, None),
         KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
+        KeyBinding::new("alt-shift-y", ApproveAllWorkspaceEdits, None),
         KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
         KeyBinding::new("ctrl-shift-m", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-shift-h", ToggleBriefMode, None),
@@ -17231,7 +18097,7 @@ mod tests {
             assert!(window.find("jinrai-ws-approval-bar").visible());
             assert!(app_entity.read(cx).doc_content.contains("```diff"));
             window.click("ws-approve-btn", cx);
-            assert!(app_entity.read(cx).pending_ws_approval.is_none());
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
             assert_eq!(
                 std::fs::read_to_string(ws_root.join("notes/plan.md")).unwrap(),
                 "# Plan\n- Ship Phase 4\n"
@@ -20375,10 +21241,10 @@ mod tests {
                 );
             });
             window.render_frame(cx);
-            assert!(app_entity.read(cx).pending_ws_approval.is_some());
+            assert!(!app_entity.read(cx).pending_ws_approvals.is_empty());
             window.press("alt-y", cx);
             window.render_frame(cx);
-            assert!(app_entity.read(cx).pending_ws_approval.is_none());
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
             assert!(app_entity
                 .read(cx)
                 .prompt_input
@@ -20391,6 +21257,235 @@ mod tests {
             window.render_frame(cx);
             assert!(!app_entity.read(cx).zen_mode);
             assert!(window.try_find("jinrai-zen-view").is_none());
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-phase8-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_story = tmp_dir.join("story-ws");
+        let ws_biz = tmp_dir.join("biz-ws");
+        std::fs::create_dir_all(&ws_story).unwrap();
+        std::fs::create_dir_all(&ws_biz).unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let lex_path = tmp_dir.join("lexicon.db");
+
+        // Seed lexicon DB with two interlinked words ("bright" <-> "luminous") for search & hopping
+        {
+            let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+            let wn_xml = r#"<LexicalResource><Lexicon id="oewn">
+              <LexicalEntry id="e1"><Lemma writtenForm="bright" partOfSpeech="a"/><Sense id="s1" synset="syn1"/></LexicalEntry>
+              <LexicalEntry id="e2"><Lemma writtenForm="luminous" partOfSpeech="a"/><Sense id="s2" synset="syn1"/></LexicalEntry>
+              <LexicalEntry id="e3"><Lemma writtenForm="radiant" partOfSpeech="a"/><Sense id="s3" synset="syn2"/></LexicalEntry>
+              <Synset id="syn1" partOfSpeech="a"><Definition>emitting abundant light</Definition></Synset>
+              <Synset id="syn2" partOfSpeech="a"><Definition>shining brightly</Definition></Synset>
+            </Lexicon></LexicalResource>"#;
+            lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+            lstore
+                .import_moby_reader(b"bright,luminous,radiant\nluminous,glowing,bright\n".as_slice())
+                .unwrap();
+            lstore.create_indexes().unwrap();
+            lstore.set_meta("pack", "core").unwrap();
+        }
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Story", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_story.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Standalone Lexicon Popover: Alt+L on empty prompt focuses search input; Enter looks up word;
+            //    clicking `→` hops to synonym and records history; clicking `← Back` returns!
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_db_path = lex_path.clone();
+                app.lexicon_store = None;
+                app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).lexicon_open);
+            assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+            assert!(window.find("lexicon-search-input").visible());
+
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_search_input
+                    .update(cx, |inp, cx| inp.set_value("bright", window, cx));
+            });
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_lexicon_word().as_deref(),
+                Some("bright")
+            );
+            assert!(!app_entity.read(cx).lexicon_candidates.is_empty());
+
+            let hopped_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
+            window.click("lexicon-hop-0", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_lexicon_word().as_deref(),
+                Some(hopped_word.as_str())
+            );
+            assert_eq!(app_entity.read(cx).lexicon_history, vec!["bright".to_string()]);
+
+            // Go back to "bright" via history button
+            window.click("lexicon-back-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_lexicon_word().as_deref(),
+                Some("bright")
+            );
+            assert!(app_entity.read(cx).lexicon_history.is_empty());
+
+            // Pressing Enter again in scratch mode inserts selected synonym into prompt!
+            let expected_insert = app_entity.read(cx).lexicon_candidates[0].word.clone();
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).lexicon_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+                expected_insert.as_str()
+            );
+
+            // 2. `/scaffold story` creates short story files, opens draft.md, and displays reading time + Target words
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/scaffold story".to_string(), 15, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_story.join("style-guide.md").is_file());
+            assert!(ws_story.join("premise.md").is_file());
+            assert!(ws_story.join("characters.md").is_file());
+            assert!(ws_story.join("beats.md").is_file());
+            assert!(ws_story.join("draft.md").is_file());
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("draft.md")
+            );
+            let footer = app_entity.read(cx).doc_stats_label();
+            assert!(footer.contains("min read"), "footer missing read time: {footer}");
+            assert!(
+                footer.contains("Target:") && footer.contains("/3500"),
+                "footer missing target word count: {footer}"
+            );
+
+            // 3. Batch `/new` creates multiple files in one command
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(
+                    "/new notes/pitch.md financials.csv".to_string(),
+                    34,
+                    true,
+                    window,
+                    cx,
+                );
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_story.join("notes/pitch.md").is_file());
+            assert!(ws_story.join("financials.csv").is_file());
+
+            // 4. Multi-file Approval Queue: 3 proposed edits -> next -> Alt+Y approves #2 -> Alt+Shift+Y approves remaining 2!
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_writes(
+                    vec![
+                        ProposedFileWrite {
+                            rel_path: "a.md".to_string(),
+                            new_content: "# Alpha\n".to_string(),
+                        },
+                        ProposedFileWrite {
+                            rel_path: "b.md".to_string(),
+                            new_content: "# Beta\n".to_string(),
+                        },
+                        ProposedFileWrite {
+                            rel_path: "c.md".to_string(),
+                            new_content: "# Gamma\n".to_string(),
+                        },
+                    ],
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 3);
+            assert_eq!(app_entity.read(cx).pending_ws_idx, 0);
+            assert!(app_entity.read(cx).doc_title.contains("1 of 3"));
+
+            // Navigate to 2 of 3
+            window.click("ws-approval-next-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).pending_ws_idx, 1);
+            assert!(app_entity.read(cx).doc_title.contains("2 of 3"));
+
+            // Alt+Y approves b.md and advances to remaining 2
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            assert!(ws_story.join("b.md").is_file());
+            assert!(!ws_story.join("a.md").is_file());
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 2);
+
+            // Alt+Shift+Y approves all remaining (a.md and c.md)
+            window.press("alt-shift-y", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+            assert_eq!(std::fs::read_to_string(ws_story.join("a.md")).unwrap(), "# Alpha\n");
+            assert_eq!(std::fs::read_to_string(ws_story.join("b.md")).unwrap(), "# Beta\n");
+            assert_eq!(std::fs::read_to_string(ws_story.join("c.md")).unwrap(), "# Gamma\n");
+
+            // 5. `/scaffold business` on a fresh workspace creates all business planning files & opens executive summary
+            app_entity.update(cx, |app, cx| {
+                let biz_str = ws_biz.to_string_lossy().to_string();
+                app.ws_dir_input
+                    .update(cx, |inp, cx| inp.set_value(biz_str, window, cx));
+                app.attach_workspace_from_input(window, cx);
+                app.set_prompt_text_at("/scaffold business".to_string(), 18, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_biz.join("01-executive-summary.md").is_file());
+            assert!(ws_biz.join("05-financials.csv").is_file());
+            assert!(ws_biz.join("assumptions.yaml").is_file());
+            assert!(ws_biz.join("glossary.md").is_file());
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("01-executive-summary.md")
+            );
         })
         .unwrap();
 

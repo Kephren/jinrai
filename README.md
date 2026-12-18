@@ -66,15 +66,16 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Reverse History (`Ctrl+R`) & Draft-Preserving Recall (`Ctrl+↑` / `Ctrl+↓`):** Fuzzy-search per-session prompt history or step through previous prompts without losing your current draft (pressing `↑` on an empty prompt also begins history navigation).
 - **Fish Ghost Text & Floating Completions (`Ctrl+Space`):** Inline dimmed suggestions accepted with `Tab` or `→`, plus a cursor-anchored menu ranking session vocabulary, attached workspace filenames, rendered session images, and Hunspell dictionary prefix/typo completions.
 - **Hunspell Live Spellcheck (`/spell`):** Red wavy underlines with right-click suggestions and **Learn Spelling** saved to `~/.config/jinrai/dictionary.txt`.
-- **Offline English Dictionary & Thesaurus (`Alt+L` / Vim `K`):** Instant `<1 ms` local SQLite lookup combining Open English WordNet, Moby Thesaurus II, and optional streamed English Wiktionary (IPA, etymology, idioms, register tags), plus automatic Workspace `glossary.md` pinning, 4 non-destructive register lenses (`Prose` / `Ideation` / `Literary` / `Technical`), in-place case-matched synonym replacement (`Enter`), and on-demand **`AI Fit`** (`a`) Ollama contextual reranking.
+- **Offline English Dictionary & Thesaurus Workbench (`Alt+L` / Vim `K`):** Instant `<1 ms` local SQLite lookup combining Open English WordNet, Moby Thesaurus II, and optional streamed English Wiktionary (IPA, etymology, idioms, register tags), live standalone word search (auto-focused on blank space or `/` inside the popover), synonym word-hopping (`→`) with `← Back` history (`b`), automatic Workspace `glossary.md` pinning, 4 non-destructive register lenses (`Prose` / `Ideation` / `Literary` / `Technical`), in-place case-matched replacement or scratch insertion (`Enter`), **`Ask AI`** (`n`) nuance/usage breakdown inside the popover (never saved to disk), and on-demand **`AI Fit`** (`a`) Ollama contextual reranking.
 - **Modal Prompt Vim (`/vim`):** Normal (solid block cursor), Insert (bar cursor), Visual (`v`/`V`), and focused Ex (`:`) command bar with line numbers (brightened on the active cursor line), count prefixes (`2dd`, `5j`), `W`/`B`/`E` WORD motions, `gg`/`G`/`5G`, text objects (`iw`/`aw`/`i"`/`a(`/`i{`), clipboard-synced yank/paste, context-aware `Ctrl+R` redo, `Ctrl+[` = `Esc`, and `Ctrl+W`/`Ctrl+U` Insert deletions. Press `?` in Normal mode or `:help` for the Vim cheatsheet.
 
 ### 3. Local Planning Workspaces & Document Column
 - **Per-Session Folder Attachment (`Alt+W`):** Pick any local folder via your OS file dialog, create new folders or Markdown files, and switch documents with `Ctrl+P` or `Alt+[` / `Alt+]`.
 - **Canonical Path Jail & Rolling Backups:** Workspace file operations are strictly confined to the attached folder, blocking path traversal and hidden/code files outside your docs, and saving timestamped backups under `.jinrai-backups/` before every write.
-- **Two Edit Modes:**
-  - **Approval / Diff (default):** LLM file edits appear as a highlighted unified diff inside the Document Column—review and press `Alt+Y` to apply or `Alt+N` to reject.
-  - **YOLO:** Applies LLM edits directly to disk while still preserving rolling backups.
+- **Two Edit Modes & Multi-File Approval Queue:**
+  - **Approval / Diff (default):** LLM edits to one or multiple files in a single prompt appear in an inline **Approval Queue** (`1 of N`) inside the Document Column—step with `←` / `→`, press `Alt+Y` to approve the active diff, `Alt+Shift+Y` to approve all queued diffs at once, or `Alt+N` to reject.
+  - **YOLO:** Applies single or multi-file LLM edits directly to disk while still preserving rolling `.jinrai-backups/`.
+- **Batch File Creation & Project Scaffolds (`/new`, `/scaffold`):** Create multiple files in one shot (`/new pitch.md financials.csv glossary.md`) or scaffold ready-to-write workspaces with `/scaffold story` (Short Story pack with reading time & target word-count progress), `/scaffold business` (Business Plan pack with KV-cache pinned `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md`), or `/scaffold novel` (full Manuscript structure).
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
 - **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
   - Assembles a **KV-cache-ordered Context Pack** (`bible/style-guide.md` → `outline/summaries.md` → scene-matched `bible/` entries → active chapter) so Ollama reuses its cached prefix across turns instead of re-prefilling your whole book.
@@ -309,6 +310,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Alt+[` | Cycle to previous Workspace document |
 | `Alt+]` | Cycle to next Workspace document |
 | `Alt+Y` | Approve inline Workspace diff |
+| `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
 | `Alt+Up` | Move active session up in sidebar |
 | `Alt+Down` | Move active session down in sidebar |

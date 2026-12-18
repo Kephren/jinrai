@@ -30,16 +30,18 @@ pub use config::{
 };
 pub use lexicon::{
     LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,
-    LexiconStore, LexiconSynonym, build_ai_fit_prompt, default_lexicon_db_path,
-    extract_sentence_at_cursor, install_lexicon, match_word_case, parse_ai_fit_response,
-    word_span_at_cursor,
+    LexiconStore, LexiconSynonym, build_ai_fit_prompt, build_lexicon_nuance_prompt,
+    default_lexicon_db_path, extract_sentence_at_cursor, install_lexicon, match_word_case,
+    parse_ai_fit_response, word_span_at_cursor,
 };
 pub use manuscript::{
-    ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats, ProseEcho,
-    ProseFlag, ProseReport, analyze_manuscript, analyze_prose, build_chapter_summary_prompt,
-    build_manuscript_context_pack, detect_style_guide_register, export_manuscript_markdown,
-    is_manuscript_workspace, parse_style_guide_banned_words, read_style_guide,
-    scaffold_manuscript_workspace, search_manuscript_continuity, upsert_chapter_summary,
+    ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats,
+    ProjectScaffoldKind, ProseEcho, ProseFlag, ProseReport, analyze_manuscript, analyze_prose,
+    build_chapter_summary_prompt, build_manuscript_context_pack, detect_style_guide_register,
+    estimate_reading_minutes, export_manuscript_markdown, is_manuscript_workspace,
+    parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
+    scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
+    upsert_chapter_summary,
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
@@ -70,9 +72,9 @@ pub use thumbs::{
 pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
     DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
-    build_workspace_system_prompt, create_empty_workspace_file, create_workspace_folder,
-    detect_workspace_write_intent, extract_file_proposal, extract_file_proposal_with_fallback,
-    find_mentioned_workspace_file,
-    list_workspace_files, read_workspace_file, resolve_workspace_path, unified_diff,
-    write_workspace_file,
+    build_workspace_system_prompt, create_empty_workspace_file, create_empty_workspace_files,
+    create_workspace_folder, detect_workspace_write_intent, extract_file_proposal,
+    extract_file_proposal_with_fallback, extract_file_proposals,
+    extract_file_proposals_with_fallback, find_mentioned_workspace_file, list_workspace_files,
+    read_workspace_file, resolve_workspace_path, unified_diff, write_workspace_file,
 };
