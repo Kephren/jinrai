@@ -166,7 +166,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      - Use the compact controls on the right (hover any symbol for its full description): **Header (`PanelTop`)** toggle switches first-row header ON/OFF (OFF generates lowercase `col_1`, `col_2`, … keys), **Quotes (`Quote`)** toggle switches double-quoted string parsing, and the **Quote on Write (`TextQuote`)** tri-state dropdown selects `All`, `Minimal` *(default)*, or `Never`.
    - Click any column header to highlight it and inspect its live **Column Summary Bar** at the bottom (`count / sum / avg / min / max` for numeric/currency/percent columns, or `count / unique / empty` for text). Toggle the top **Markdown** switch (`Ctrl+Shift+M`) anytime to flip between the Table Grid and raw delimited text, or click **→ .xlsx** (shown only when that `.xlsx` file does not already exist) to convert the CSV straight into an Excel workbook.
 2. **Multi-sheet Excel (`.xlsx`) & surgical LLM edits through the Approval Queue:**
-   - Open any `.xlsx` workbook via `Ctrl+P` (or create one via `/new budget.xlsx` or clicking **→ .xlsx** on a CSV). Click sheet tabs at the top to switch worksheets (or run `/table sheet <name>`).
+   - Open any `.xlsx` workbook via `Ctrl+P` (or create one via `/new budget.xlsx` or clicking **→ .xlsx** on a CSV). Use the inline breadcrumb dropdown right beside the filename (`budget.xlsx / Projections (12) ▼`) to switch worksheets (or run `/table sheet <name>`).
    - Ask Ollama questions or request targeted slices without dumping huge sheets raw into context:
      ```text
      Analyze Projections!A1:D12 and summarize margin trends across rows 1..12

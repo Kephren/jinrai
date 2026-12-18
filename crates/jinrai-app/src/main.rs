@@ -1080,6 +1080,7 @@ enum PickerKind {
     DocFont,
     TableDelimiter,
     TableWriteQuotes,
+    TableSheet,
 }
 
 impl PickerKind {
@@ -1116,6 +1117,7 @@ impl PickerKind {
             Self::DocFont => "Filter document / prose fonts…",
             Self::TableDelimiter => "Filter or type any single delimiter…",
             Self::TableWriteQuotes => "Filter quote-on-write policy…",
+            Self::TableSheet => "Filter worksheets…",
         }
     }
 
@@ -1133,6 +1135,7 @@ impl PickerKind {
             Self::DocFont => "Document / Prose Font",
             Self::TableDelimiter => "Delimiter",
             Self::TableWriteQuotes => "Quote on Write",
+            Self::TableSheet => "Worksheets",
         }
     }
 
@@ -1146,6 +1149,7 @@ impl PickerKind {
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
             Self::TableDelimiter => 220.0,
             Self::TableWriteQuotes => 170.0,
+            Self::TableSheet => 220.0,
         }
     }
 }
@@ -1575,6 +1579,7 @@ impl JinraiApp {
             PickerKind::DocFont,
             PickerKind::TableDelimiter,
             PickerKind::TableWriteQuotes,
+            PickerKind::TableSheet,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -5907,6 +5912,15 @@ impl JinraiApp {
                     .unwrap_or("Minimal");
                 SharedString::from(lbl)
             }
+            PickerKind::TableSheet => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.active_table_sheet))
+                    .map(|s| format!("{} ({})", s.name, s.rows.len()))
+                    .unwrap_or_else(|| "Sheet1".to_string());
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -6210,6 +6224,21 @@ impl JinraiApp {
                 };
                 (items, idx)
             }
+            PickerKind::TableSheet => {
+                if let Some(wb) = self.active_table.as_ref() {
+                    let items: Vec<SharedString> = wb
+                        .sheets
+                        .iter()
+                        .map(|s| SharedString::from(format!("{} ({})", s.name, s.rows.len())))
+                        .collect();
+                    let idx = self
+                        .active_table_sheet
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
         }
     }
 
@@ -6459,6 +6488,21 @@ impl JinraiApp {
                         Some(window),
                         cx,
                     );
+                }
+            }
+            PickerKind::TableSheet => {
+                if let Some(wb) = self.active_table.as_ref()
+                    && let Some(idx) = wb.sheets.iter().position(|s| {
+                        format!("{} ({})", s.name, s.rows.len()) == chosen.as_ref()
+                            || s.name.eq_ignore_ascii_case(chosen.as_ref())
+                    })
+                {
+                    let name = wb.sheets[idx].name.clone();
+                    self.active_table_sheet = idx;
+                    self.active_table_page = 0;
+                    self.active_table_selected_col = None;
+                    self.table_scroll.scroll_to_item(0);
+                    self.status_text = SharedString::from(format!("Worksheet: {name}"));
                 }
             }
         }
@@ -16266,93 +16310,7 @@ impl JinraiApp {
             })
             .or_else(|| (!sheet.columns.is_empty()).then_some(0));
 
-        // 1. Sheet Tabs + View/Export Strip
-        let mut top_strip = div()
-            .w_full()
-            .px_2()
-            .py_1()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .bg(secondary.opacity(0.65))
-            .border_b_1()
-            .border_color(border);
-
-        let mut tabs_row = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .overflow_x_hidden();
-        for (i, s) in wb.sheets.iter().enumerate() {
-            let active = i == self.active_table_sheet;
-            let btn = Button::new(SharedString::from(format!("table-sheet-tab-{i}")))
-                .xsmall()
-                .label(format!("{} ({})", s.name, s.rows.len()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_table_sheet = i;
-                    this.active_table_page = 0;
-                    this.active_table_selected_col = None;
-                    this.table_scroll.scroll_to_item(0);
-                    cx.notify();
-                }));
-            tabs_row = tabs_row.child(if active { btn.primary() } else { btn.outline() });
-        }
-
-        let export_target_rel = {
-            let stem = std::path::Path::new(&wb.rel_path)
-                .with_extension("")
-                .to_string_lossy()
-                .to_string();
-            if wb.kind.is_delimited() {
-                format!("{stem}.xlsx")
-            } else {
-                format!("{stem}.csv")
-            }
-        };
-        let export_target_exists = self.workspace_dir.as_ref().is_some_and(|root| {
-            root.join(&export_target_rel).exists()
-                || self
-                    .workspace_files
-                    .iter()
-                    .any(|f| f.rel.eq_ignore_ascii_case(&export_target_rel))
-        });
-
-        let mut actions_row = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_shrink_0();
-        if !export_target_exists {
-            if wb.kind.is_delimited() {
-                actions_row = actions_row.child(
-                    Button::new("table-export-xlsx-btn")
-                        .xsmall()
-                        .outline()
-                        .label("→ .xlsx")
-                        .tooltip(format!("Export active table to {export_target_rel}"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.export_active_table_quick(true, cx);
-                        })),
-                );
-            } else {
-                actions_row = actions_row.child(
-                    Button::new("table-export-csv-btn")
-                        .xsmall()
-                        .outline()
-                        .label("→ .csv")
-                        .tooltip(format!("Export active sheet to {export_target_rel}"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.export_active_table_quick(false, cx);
-                        })),
-                );
-            }
-        }
-
-        top_strip = top_strip.child(tabs_row).child(actions_row);
-
-        // 2. Delimited Configuration Toolbar (CSV / TSV): Delimiter Dropdown + Symbol Toggles with Hover Tooltips
+        // Delimited Configuration Toolbar (CSV / TSV only): Delimiter Dropdown + Symbol Toggles with Hover Tooltips
         let delim_bar = wb.delimited.map(|cfg| {
             let header_tip = if cfg.has_header {
                 "First row is header: ON — click to treat row 1 as data (auto keys: col_1, col_2, …)"
@@ -16802,7 +16760,6 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .bg(bg)
-            .child(top_strip)
             .when_some(delim_bar, |el, bar| el.child(bar))
             .child(
                 div()
@@ -16911,35 +16868,120 @@ impl JinraiApp {
                     .bg(secondary)
                     .border_b_1()
                     .border_color(border)
-                    .child(if has_ws && !self.workspace_files.is_empty() {
+                    .child({
+                        let show_sheet_crumb = self
+                            .active_table
+                            .as_ref()
+                            .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
+                        let file_crumb = if has_ws && !self.workspace_files.is_empty() {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_picker_trigger(
+                                    PickerKind::WorkspaceDoc,
+                                    "ws-doc-select",
+                                    "Select Workspace document…",
+                                    false,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_1()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .truncate()
+                                .child(self.doc_title.clone())
+                                .into_any_element()
+                        };
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.render_picker_trigger(
-                                PickerKind::WorkspaceDoc,
-                                "ws-doc-select",
-                                "Select Workspace document…",
-                                false,
-                                cx,
-                            ))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg)
-                            .truncate()
-                            .child(self.doc_title.clone())
-                            .into_any_element()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(file_crumb)
+                            .when(show_sheet_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(156.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::TableSheet,
+                                            "table-sheet-select",
+                                            "Sheet…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
                     })
-                    .child(
+                    .child({
+                        let table_export_info = self.active_table.as_ref().and_then(|wb| {
+                            if !self.pending_ws_approvals.is_empty() {
+                                return None;
+                            }
+                            let stem = std::path::Path::new(&wb.rel_path)
+                                .with_extension("")
+                                .to_string_lossy()
+                                .to_string();
+                            let to_xlsx = wb.kind.is_delimited();
+                            let target_rel = if to_xlsx {
+                                format!("{stem}.xlsx")
+                            } else {
+                                format!("{stem}.csv")
+                            };
+                            let exists = self.workspace_dir.as_ref().is_some_and(|root| {
+                                root.join(&target_rel).exists()
+                                    || self
+                                        .workspace_files
+                                        .iter()
+                                        .any(|f| f.rel.eq_ignore_ascii_case(&target_rel))
+                            });
+                            (!exists).then_some((to_xlsx, target_rel))
+                        });
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
+                            .flex_shrink_0()
+                            .when_some(table_export_info, |el, (to_xlsx, target_rel)| {
+                                if to_xlsx {
+                                    el.child(
+                                        Button::new("table-export-xlsx-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("→ .xlsx")
+                                            .tooltip(format!("Export active table to {target_rel}"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_active_table_quick(true, cx);
+                                            })),
+                                    )
+                                } else {
+                                    el.child(
+                                        Button::new("table-export-csv-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("→ .csv")
+                                            .tooltip(format!("Export active sheet to {target_rel}"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_active_table_quick(false, cx);
+                                            })),
+                                    )
+                                }
+                            })
                             .when(has_active_ws_doc, |el| {
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
@@ -16983,8 +17025,8 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_doc_column(cx);
                                     })),
-                            ),
-                    ),
+                            )
+                    }),
             )
             .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
                 let total = self.pending_ws_approvals.len();
@@ -23601,8 +23643,19 @@ mod tests {
                 assert_eq!(wb.sheets[0].columns[3].key, "avg_price");
                 assert_eq!(wb.sheets[1].name, "Summary");
             }
-            // Switch to 2nd sheet tab via click
-            window.click("table-sheet-tab-1", cx);
+            // Switch to 2nd sheet via breadcrumb worksheet dropdown (`caret.xlsx / Summary`)
+            window.click("table-sheet-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_picker,
+                Some(PickerKind::TableSheet)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input
+                    .update(cx, |inp, cx| inp.set_value("Summary", window, cx));
+                app.recompute_picker_matches(cx);
+            });
+            window.press("enter", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_table_sheet, 1);
 
