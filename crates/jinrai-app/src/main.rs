@@ -41,27 +41,29 @@ use jinrai_core::{
     ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
     JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack, LexiconProgress,
-    LexiconRegister, LexiconStore, LexiconSynonym, LoadedWorkbook, ManuscriptStats, OllamaClient,
-    OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProjectScaffoldKind,
-    ProposedFileWrite, ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit,
-    SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta, SuggestionSource, TableFileKind,
-    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
-    WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose, apply_table_patch,
-    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
-    build_compaction_messages, build_draw_system_prompt, build_effective_skill_system_message,
-    build_lexicon_nuance_prompt, build_manuscript_context_pack, build_prompt_draft_system_prompt,
-    build_table_context_for_llm, build_workspace_system_prompt, compute_ghost_suggestion,
-    create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_natural_render_intent, detect_style_guide_register,
-    detect_workspace_write_intent, discover_user_skills, ensure_thumbnail,
-    estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
+    LexiconRegister, LexiconStore, LexiconSynonym, LoadedStructuredDoc, LoadedWorkbook,
+    ManuscriptStats, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
+    PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
+    ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
+    SlashCommandSpec, StreamDelta, StructuredFormat, StructuredValidation,
+    SuggestionSource, TableFileKind, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
+    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
+    analyze_structured_doc, apply_structured_splice, apply_table_patch, auto_feature_skills,
+    build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
+    build_draw_system_prompt, build_effective_skill_system_message, build_lexicon_nuance_prompt,
+    build_manuscript_context_pack, build_prompt_draft_system_prompt,
+    build_structured_context_for_llm, build_table_context_for_llm, build_workspace_system_prompt,
+    compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
+    default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
+    detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
+    ensure_thumbnail, estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
     export_workbook_to_path, extract_file_proposals, extract_file_proposals_with_fallback,
     extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
-    extract_table_patches, filter_slash_commands, find_mentioned_workspace_file,
-    format_rendered_images_markdown, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown, install_lexicon, is_excel_path, is_manuscript_workspace,
-    is_table_path, list_comfy_session_images, list_comfy_workflows, list_workspace_files,
+    extract_structured_splices, extract_table_patches, filter_slash_commands,
+    find_mentioned_workspace_file, format_rendered_images_markdown, format_structured_document,
+    format_web_search_context_for_llm, format_wikimedia_photos_markdown, install_lexicon,
+    is_excel_path, is_manuscript_workspace, is_structured_path, is_table_path, list_comfy_session_images, list_comfy_workflows, list_workspace_files,
     load_omarchy_palette, load_workbook_file, lookup_cached_thumbnail, match_word_case,
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_image_prompt_update,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
@@ -526,6 +528,7 @@ enum ResizeKind {
 }
 
 const TABLE_PAGE_SIZE: usize = 200;
+const STRUCTURED_PAGE_SIZE: usize = 300;
 
 #[derive(Clone)]
 struct PendingWsApproval {
@@ -1081,6 +1084,7 @@ enum PickerKind {
     TableDelimiter,
     TableWriteQuotes,
     TableSheet,
+    StructuredPath,
 }
 
 impl PickerKind {
@@ -1118,6 +1122,7 @@ impl PickerKind {
             Self::TableDelimiter => "Filter or type any single delimiter…",
             Self::TableWriteQuotes => "Filter quote-on-write policy…",
             Self::TableSheet => "Filter worksheets…",
+            Self::StructuredPath => "Jump to key, path, tag, or line…",
         }
     }
 
@@ -1136,6 +1141,7 @@ impl PickerKind {
             Self::TableDelimiter => "Delimiter",
             Self::TableWriteQuotes => "Quote on Write",
             Self::TableSheet => "Worksheets",
+            Self::StructuredPath => "Structural Outline",
         }
     }
 
@@ -1150,6 +1156,7 @@ impl PickerKind {
             Self::TableDelimiter => 220.0,
             Self::TableWriteQuotes => 170.0,
             Self::TableSheet => 220.0,
+            Self::StructuredPath => 360.0,
         }
     }
 }
@@ -1171,6 +1178,186 @@ fn parse_delim_picker_label(label: &str) -> Option<u8> {
             } else {
                 DelimitedConfig::parse_delimiter(t)
             }
+        }
+    }
+}
+
+/// Lightweight, allocation-minimal single-line syntax highlighter for JSON, YAML, TOML, and XML.
+fn render_structured_code_line(
+    line: &str,
+    format: StructuredFormat,
+    fg: Hsla,
+    primary: Hsla,
+    muted_fg: Hsla,
+    warning: Hsla,
+) -> gpui_kit::gpui::AnyElement {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return div().child(" ").into_any_element();
+    }
+    let indent_len = line.len() - trimmed.len();
+    let indent = &line[..indent_len];
+
+    match format {
+        StructuredFormat::Json => {
+            if let Some(rest) = trimmed.strip_prefix('"')
+                && let Some(end_q) = rest.find('"')
+            {
+                let after_q = &rest[end_q + 1..];
+                if let Some(colon_pos) = after_q.find(':')
+                    && after_q[..colon_pos].trim().is_empty()
+                {
+                    let key_part = format!("{indent}\"{}\"", &rest[..end_q]);
+                    let val_part = after_q[colon_pos..].to_string();
+                    let val_trimmed = after_q[colon_pos + 1..].trim();
+                    let val_color = if val_trimmed.starts_with('"') {
+                        fg
+                    } else if val_trimmed.starts_with("true")
+                        || val_trimmed.starts_with("false")
+                        || val_trimmed.starts_with("null")
+                        || val_trimmed
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c == '-' || c.is_ascii_digit())
+                    {
+                        warning
+                    } else {
+                        muted_fg
+                    };
+                    return div()
+                        .flex()
+                        .flex_row()
+                        .whitespace_nowrap()
+                        .child(div().text_color(primary).child(key_part))
+                        .child(div().text_color(val_color).child(val_part))
+                        .into_any_element();
+                }
+            }
+            let color = if matches!(trimmed, "{" | "}" | "}," | "[" | "]" | "],") {
+                muted_fg
+            } else if trimmed.starts_with('"') {
+                fg
+            } else {
+                warning
+            };
+            div()
+                .whitespace_nowrap()
+                .text_color(color)
+                .child(line.to_string())
+                .into_any_element()
+        }
+        StructuredFormat::Yaml => {
+            if trimmed.starts_with('#') {
+                return div()
+                    .whitespace_nowrap()
+                    .text_color(muted_fg)
+                    .child(line.to_string())
+                    .into_any_element();
+            }
+            let (prefix, body) = if let Some(b) = trimmed.strip_prefix("- ") {
+                (format!("{indent}- "), b)
+            } else {
+                (indent.to_string(), trimmed)
+            };
+            if let Some(colon) = body.find(':') {
+                let key = &body[..colon];
+                let after = &body[colon..];
+                if !key.is_empty() && !key.contains('"') && (after == ":" || after.starts_with(": "))
+                {
+                    return div()
+                        .flex()
+                        .flex_row()
+                        .whitespace_nowrap()
+                        .child(div().text_color(muted_fg).child(prefix))
+                        .child(div().text_color(primary).child(key.to_string()))
+                        .child(div().text_color(fg).child(after.to_string()))
+                        .into_any_element();
+                }
+            }
+            div()
+                .whitespace_nowrap()
+                .text_color(fg)
+                .child(line.to_string())
+                .into_any_element()
+        }
+        StructuredFormat::Toml => {
+            if trimmed.starts_with('#') {
+                return div()
+                    .whitespace_nowrap()
+                    .text_color(muted_fg)
+                    .child(line.to_string())
+                    .into_any_element();
+            }
+            if trimmed.starts_with('[') && trimmed.contains(']') {
+                return div()
+                    .whitespace_nowrap()
+                    .font_semibold()
+                    .text_color(warning)
+                    .child(line.to_string())
+                    .into_any_element();
+            }
+            if let Some(eq) = trimmed.find('=') {
+                let key = format!("{indent}{}", &trimmed[..eq]);
+                let val = trimmed[eq..].to_string();
+                return div()
+                    .flex()
+                    .flex_row()
+                    .whitespace_nowrap()
+                    .child(div().text_color(primary).child(key))
+                    .child(div().text_color(fg).child(val))
+                    .into_any_element();
+            }
+            div()
+                .whitespace_nowrap()
+                .text_color(fg)
+                .child(line.to_string())
+                .into_any_element()
+        }
+        StructuredFormat::Xml => {
+            if trimmed.starts_with("<!--") {
+                return div()
+                    .whitespace_nowrap()
+                    .text_color(muted_fg)
+                    .child(line.to_string())
+                    .into_any_element();
+            }
+            if trimmed.starts_with('<')
+                && let Some(gt) = trimmed.find('>')
+            {
+                let open_tag = format!("{indent}{}", &trimmed[..=gt]);
+                let rest = &trimmed[gt + 1..];
+                if rest.is_empty() {
+                    return div()
+                        .whitespace_nowrap()
+                        .text_color(primary)
+                        .child(open_tag)
+                        .into_any_element();
+                }
+                if let Some(close_lt) = rest.rfind("</") {
+                    let inner = rest[..close_lt].to_string();
+                    let close_tag = rest[close_lt..].to_string();
+                    return div()
+                        .flex()
+                        .flex_row()
+                        .whitespace_nowrap()
+                        .child(div().text_color(primary).child(open_tag))
+                        .child(div().text_color(fg).child(inner))
+                        .child(div().text_color(primary).child(close_tag))
+                        .into_any_element();
+                }
+                return div()
+                    .flex()
+                    .flex_row()
+                    .whitespace_nowrap()
+                    .child(div().text_color(primary).child(open_tag))
+                    .child(div().text_color(fg).child(rest.to_string()))
+                    .into_any_element();
+            }
+            div()
+                .whitespace_nowrap()
+                .text_color(fg)
+                .child(line.to_string())
+                .into_any_element()
         }
     }
 }
@@ -1436,6 +1623,12 @@ pub struct JinraiApp {
     table_delim_configs: HashMap<String, DelimitedConfig>,
     table_scroll: ScrollHandle,
 
+    // Phase 10: Structured Data Formats (JSON / YAML / TOML / XML) + Line Numbers & Dataspace Index
+    active_structured: Option<LoadedStructuredDoc>,
+    active_structured_node: Option<usize>,
+    active_structured_page: usize,
+    structured_scroll: ScrollHandle,
+
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
     comfy_workflows_dir: Option<PathBuf>,
@@ -1580,6 +1773,7 @@ impl JinraiApp {
             PickerKind::TableDelimiter,
             PickerKind::TableWriteQuotes,
             PickerKind::TableSheet,
+            PickerKind::StructuredPath,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -2266,6 +2460,10 @@ impl JinraiApp {
             active_table_load_seq: 0,
             table_delim_configs: HashMap::new(),
             table_scroll: ScrollHandle::new(),
+            active_structured: None,
+            active_structured_node: None,
+            active_structured_page: 0,
+            structured_scroll: ScrollHandle::new(),
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -3797,6 +3995,9 @@ impl JinraiApp {
         self.active_table_selected_col = None;
         self.active_table_page = 0;
         self.active_table_loading = false;
+        self.active_structured = None;
+        self.active_structured_node = None;
+        self.active_structured_page = 0;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
         self.sync_doc_views(window, cx);
@@ -3945,6 +4146,7 @@ impl JinraiApp {
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
             self.active_table = None;
             self.active_table_loading = false;
+            self.refresh_active_structured_from_doc(&norm_rel, &content);
             self.workspace_active_doc = Some(norm_rel.clone());
             self.doc_title = SharedString::from(norm_rel);
             self.doc_content = SharedString::from(content);
@@ -3985,6 +4187,7 @@ impl JinraiApp {
                 }
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &content);
                 self.doc_content = SharedString::from(content.clone());
                 if !self.zen_mode {
                     self.doc_col_open = true;
@@ -4061,6 +4264,9 @@ impl JinraiApp {
         };
 
         let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
+        self.active_structured = None;
+        self.active_structured_node = None;
+        self.active_structured_page = 0;
         self.workspace_active_doc = Some(norm_rel.clone());
         self.doc_title = SharedString::from(norm_rel.clone());
         if open_column && !self.zen_mode {
@@ -4328,6 +4534,7 @@ impl JinraiApp {
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_col_open = true;
                 self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &content);
                 self.doc_content = SharedString::from(content.clone());
                 self.prompt_input.update(cx, |ed, cx| {
                     ed.set_value(content, window, cx);
@@ -4347,6 +4554,220 @@ impl JinraiApp {
         }
     }
 
+    fn refresh_active_structured_from_doc(&mut self, rel: &str, content: &str) {
+        let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(rel)) else {
+            self.active_structured = None;
+            self.active_structured_node = None;
+            self.active_structured_page = 0;
+            return;
+        };
+        let prev_path = self
+            .active_structured
+            .as_ref()
+            .filter(|d| d.rel_path == rel)
+            .and_then(|d| {
+                self.active_structured_node
+                    .and_then(|idx| d.nodes.get(idx))
+                    .map(|n| n.path.clone())
+            });
+        let doc = analyze_structured_doc(rel, content, fmt);
+        let next_node = prev_path
+            .and_then(|p| doc.nodes.iter().position(|n| n.path == p))
+            .or_else(|| (!doc.nodes.is_empty()).then_some(0));
+        let total_pages = doc
+            .line_index
+            .line_count()
+            .div_ceil(STRUCTURED_PAGE_SIZE)
+            .max(1);
+        if self.active_structured_page >= total_pages {
+            self.active_structured_page = 0;
+        }
+        self.active_structured_node = next_node;
+        self.active_structured = Some(doc);
+    }
+
+    fn jump_to_structured_line(&mut self, line_1based: usize, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_structured.as_ref() else {
+            return;
+        };
+        let total_lines = doc.line_index.line_count().max(1);
+        let line = line_1based.clamp(1, total_lines);
+        let node_idx = doc.innermost_node_at_line(line);
+        let node_label = node_idx
+            .and_then(|i| doc.nodes.get(i))
+            .map(|n| format!(" ({})", n.path))
+            .unwrap_or_default();
+        self.active_structured_node = node_idx;
+        let page = (line - 1) / STRUCTURED_PAGE_SIZE;
+        let local_idx = (line - 1) % STRUCTURED_PAGE_SIZE;
+        self.active_structured_page = page;
+        self.structured_scroll.scroll_to_item(local_idx);
+        self.status_text = SharedString::from(format!("Jumped to L{line}{node_label}"));
+        cx.notify();
+    }
+
+    fn jump_to_structured_target(&mut self, raw_query: &str, cx: &mut Context<Self>) -> bool {
+        let q = raw_query.trim();
+        let Some(doc) = self.active_structured.as_ref() else {
+            self.status_text = SharedString::from(
+                "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
+            );
+            cx.notify();
+            return false;
+        };
+        if q.is_empty() {
+            self.status_text = SharedString::from(format!(
+                "Usage: /path <key|path|<tag>|L42> ({} indexed nodes in {})",
+                doc.nodes.len(),
+                doc.rel_path
+            ));
+            cx.notify();
+            return false;
+        }
+        let stripped = q
+            .strip_prefix('L')
+            .or_else(|| q.strip_prefix('l'))
+            .unwrap_or(q);
+        if let Ok(line_num) = stripped.parse::<usize>()
+            && line_num >= 1
+        {
+            self.jump_to_structured_line(line_num, cx);
+            return true;
+        }
+        if let Some(node) = doc.find_node_by_target(q).cloned() {
+            let idx = doc.nodes.iter().position(|n| {
+                n.path == node.path
+                    && n.line_start == node.line_start
+                    && n.entry_start == node.entry_start
+            });
+            self.active_structured_node = idx;
+            let page = node.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+            let local_idx = node.line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE;
+            self.active_structured_page = page;
+            self.structured_scroll.scroll_to_item(local_idx);
+            self.status_text = SharedString::from(format!(
+                "Jumped to {} ({})",
+                node.path,
+                node.line_span_label()
+            ));
+            cx.notify();
+            return true;
+        }
+        self.status_text = SharedString::from(format!(
+            "No node matching '{q}' in {}",
+            doc.rel_path
+        ));
+        cx.notify();
+        false
+    }
+
+    fn format_active_structured_doc(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_structured.as_ref().cloned() else {
+            self.status_text = SharedString::from(
+                "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
+            );
+            cx.notify();
+            return;
+        };
+        match format_structured_document(&doc.raw, doc.format) {
+            Ok(formatted) => {
+                if formatted == doc.raw {
+                    self.status_text = SharedString::from(format!(
+                        "{} is already cleanly formatted",
+                        doc.rel_path
+                    ));
+                    cx.notify();
+                    return;
+                }
+                self.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: doc.rel_path,
+                        new_content: formatted,
+                    },
+                    cx,
+                );
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!(
+                    "Cannot format {}: {err}",
+                    doc.rel_path
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    fn validate_active_structured_doc_to_results(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.active_structured.as_ref().cloned() else {
+            self.status_text = SharedString::from(
+                "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
+            );
+            cx.notify();
+            return;
+        };
+        let report = match &doc.validation {
+            StructuredValidation::Valid {
+                nodes,
+                max_depth,
+                lines,
+            } => {
+                let top: Vec<String> = doc
+                    .nodes
+                    .iter()
+                    .filter(|n| n.depth <= 1)
+                    .take(12)
+                    .map(|n| format!("`{}` ({})", n.path, n.line_span_label()))
+                    .collect();
+                let top_line = if top.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\n**Top-level nodes:** {}", top.join(" • "))
+                };
+                format!(
+                    "**Valid {} ✓** — `{}`\n\n- **Lines:** {lines}\n- **Indexed nodes:** {nodes}\n- **Max depth:** {max_depth}\n- **Index time:** {:.2} ms{top_line}",
+                    doc.format.label(),
+                    doc.rel_path,
+                    doc.parse_ms
+                )
+            }
+            StructuredValidation::Invalid { line, col, message } => {
+                self.jump_to_structured_line(*line, cx);
+                let excerpt = doc
+                    .raw
+                    .lines()
+                    .nth(line.saturating_sub(1))
+                    .map(|l| format!("\n\n```{}\nL{line}: {l}\n```", doc.format.fence_lang()))
+                    .unwrap_or_default();
+                format!(
+                    "**{} syntax error at L{line}:{col}** — `{}`\n\n> {message}{excerpt}",
+                    doc.format.label(),
+                    doc.rel_path
+                )
+            }
+        };
+        let sid = self.active_session_id.clone();
+        if let Ok(u) = self.store.append_turn(&sid, "user", "/validate", "", "") {
+            self.turns.push(u);
+        }
+        if let Ok(a) = self.store.append_turn(&sid, "assistant", &report, "", "") {
+            self.turns.push(a);
+        }
+        self.sync_results_views(window, cx);
+        if self.results_autoscroll {
+            self.results_scroll.scroll_to_bottom();
+        }
+        self.status_text = SharedString::from(format!(
+            "{}: {}",
+            doc.rel_path,
+            doc.validation.badge(doc.format)
+        ));
+        cx.notify();
+    }
+
     fn save_ws_file_from_prompt(
         &mut self,
         close_after: bool,
@@ -4364,6 +4785,7 @@ impl JinraiApp {
         match write_workspace_file(&root, &rel, &new_content, true) {
             Ok((norm_rel, diff)) => {
                 self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &new_content);
                 self.doc_content = SharedString::from(new_content);
                 self.sync_doc_views(Some(window), cx);
                 self.refresh_workspace_files();
@@ -4633,6 +5055,84 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn propose_or_apply_structured_splices(
+        &mut self,
+        splices: Vec<ProposedStructuredSplice>,
+        cx: &mut Context<Self>,
+    ) {
+        if splices.is_empty() {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+
+        // Chain multiple splices targeting the same file in order so every targeted edit survives
+        let mut working_docs: Vec<(String, LoadedStructuredDoc)> = Vec::new();
+        let mut last_err: Option<String> = None;
+
+        for splice in splices {
+            let (target, norm_rel) = match resolve_workspace_path(&root, &splice.rel_path, true) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    continue;
+                }
+            };
+            let Some(fmt) = StructuredFormat::from_path(&target) else {
+                last_err = Some(format!("unsupported structured file: {norm_rel}"));
+                continue;
+            };
+            let existing_pos = working_docs.iter().position(|(r, _)| r == &norm_rel);
+            let base_doc = if let Some(pos) = existing_pos {
+                working_docs[pos].1.clone()
+            } else if let Some(active) = self.active_structured.as_ref()
+                && active.rel_path == norm_rel
+            {
+                active.clone()
+            } else {
+                match std::fs::read_to_string(&target) {
+                    Ok(raw) => analyze_structured_doc(&norm_rel, &raw, fmt),
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                        continue;
+                    }
+                }
+            };
+
+            match apply_structured_splice(&base_doc, &splice) {
+                Ok((updated_text, _diff)) => {
+                    let next_doc = analyze_structured_doc(&norm_rel, &updated_text, fmt);
+                    if let Some(pos) = existing_pos {
+                        working_docs[pos].1 = next_doc;
+                    } else {
+                        working_docs.push((norm_rel, next_doc));
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                }
+            }
+        }
+
+        if working_docs.is_empty() {
+            if let Some(err) = last_err {
+                self.status_text = SharedString::from(format!("Structured splice rejected: {err}"));
+                cx.notify();
+            }
+            return;
+        }
+
+        let proposals: Vec<ProposedFileWrite> = working_docs
+            .into_iter()
+            .map(|(rel_path, doc)| ProposedFileWrite {
+                rel_path,
+                new_content: doc.raw,
+            })
+            .collect();
+        self.propose_or_apply_ws_writes(proposals, cx);
+    }
+
     fn propose_or_apply_ws_write(
         &mut self,
         proposal: ProposedFileWrite,
@@ -4702,6 +5202,7 @@ impl JinraiApp {
                     self.workspace_active_doc = Some(first_rel.clone());
                     self.doc_col_open = true;
                     self.doc_title = SharedString::from(first_rel.clone());
+                    self.refresh_active_structured_from_doc(first_rel, first_content);
                     self.doc_content = SharedString::from(first_content.clone());
                     self.sync_doc_views(None, cx);
                     self.refresh_workspace_files();
@@ -4849,6 +5350,7 @@ impl JinraiApp {
                     ));
                 } else {
                     self.doc_title = SharedString::from(norm_rel.clone());
+                    self.refresh_active_structured_from_doc(&norm_rel, &req.new_content);
                     self.doc_content = SharedString::from(req.new_content);
                     self.sync_doc_views(window, cx);
                     self.status_text = SharedString::from(format!(
@@ -4910,6 +5412,7 @@ impl JinraiApp {
             } else {
                 self.workspace_active_doc = Some(last_rel.clone());
                 self.doc_title = SharedString::from(last_rel.clone());
+                self.refresh_active_structured_from_doc(last_rel, last_content);
                 self.doc_content = SharedString::from(last_content.clone());
                 self.sync_doc_views(window, cx);
             }
@@ -5921,6 +6424,24 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sheet1".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::StructuredPath => {
+                let lbl = self
+                    .active_structured
+                    .as_ref()
+                    .map(|doc| {
+                        let sel = self
+                            .active_structured_node
+                            .and_then(|i| doc.nodes.get(i))
+                            .or_else(|| doc.nodes.first());
+                        if let Some(n) = sel {
+                            format!("{} ({})", n.path, n.line_span_label())
+                        } else {
+                            format!("{} ({}L)", doc.format.label(), doc.line_index.line_count())
+                        }
+                    })
+                    .unwrap_or_else(|| "Path…".to_string());
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -6239,6 +6760,22 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::StructuredPath => {
+                if let Some(doc) = self.active_structured.as_ref() {
+                    let items: Vec<SharedString> = doc
+                        .nodes
+                        .iter()
+                        .map(|n| SharedString::from(n.picker_label()))
+                        .collect();
+                    let idx = self
+                        .active_structured_node
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
         }
     }
 
@@ -6503,6 +7040,37 @@ impl JinraiApp {
                     self.active_table_selected_col = None;
                     self.table_scroll.scroll_to_item(0);
                     self.status_text = SharedString::from(format!("Worksheet: {name}"));
+                }
+            }
+            PickerKind::StructuredPath => {
+                if let Some(doc) = self.active_structured.as_ref() {
+                    let found_idx = doc
+                        .nodes
+                        .iter()
+                        .position(|n| n.picker_label() == chosen.as_ref() || n.path == chosen.as_ref())
+                        .or_else(|| {
+                            doc.find_node_by_target(chosen.as_ref()).and_then(|node| {
+                                doc.nodes.iter().position(|n| {
+                                    n.path == node.path
+                                        && n.line_start == node.line_start
+                                        && n.entry_start == node.entry_start
+                                })
+                            })
+                        });
+                    if let Some(idx) = found_idx
+                        && let Some(node) = doc.nodes.get(idx)
+                    {
+                        let path = node.path.clone();
+                        let span = node.line_span_label();
+                        let line_start = node.line_start;
+                        self.active_structured_node = Some(idx);
+                        self.active_structured_page =
+                            line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+                        self.structured_scroll
+                            .scroll_to_item(line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE);
+                        self.status_text =
+                            SharedString::from(format!("Jumped to {path} ({span})"));
+                    }
                 }
             }
         }
@@ -7607,6 +8175,47 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(md, cx);
                     return;
                 }
+                "/validate" => {
+                    let Some(doc) = self.active_structured.as_ref().cloned() else {
+                        self.set_ai_drawer_reply(
+                            "*Open a `.json`, `.yaml`/`.yml`, `.toml`, or `.xml` file first (`Ctrl+P`).*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let md = match &doc.validation {
+                        StructuredValidation::Valid {
+                            nodes,
+                            max_depth,
+                            lines,
+                        } => format!(
+                            "### Valid {} ✓ (`{}`)\n\n- **Lines:** {lines}\n- **Nodes:** {nodes} • **Max depth:** {max_depth} • **{:.2} ms**",
+                            doc.format.label(),
+                            doc.rel_path,
+                            doc.parse_ms
+                        ),
+                        StructuredValidation::Invalid { line, col, message } => {
+                            self.jump_to_structured_line(*line, cx);
+                            format!(
+                                "### {} Syntax Error at L{line}:{col} (`{}`)\n\n> {message}",
+                                doc.format.label(),
+                                doc.rel_path
+                            )
+                        }
+                    };
+                    self.set_ai_drawer_reply(md, cx);
+                    return;
+                }
+                "/format" => {
+                    self.format_active_structured_doc(cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/path" => {
+                    self.jump_to_structured_target(&arg, cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
                 "/scaffold" => {
                     let Some(root) = self.workspace_dir.clone() else {
                         self.set_ai_drawer_reply(
@@ -7751,6 +8360,26 @@ impl JinraiApp {
                         is_write_cmd,
                     );
                     sys_parts.push(tbl_ctx);
+                } else if is_structured_path(std::path::Path::new(rel))
+                    && let Some(doc) = self
+                        .active_structured
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            let fmt = StructuredFormat::from_path(std::path::Path::new(rel))?;
+                            let (_, raw) = read_workspace_file(root, rel).ok()?;
+                            Some(analyze_structured_doc(rel, &raw, fmt))
+                        })
+                {
+                    let sel_node = self
+                        .active_structured
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .and_then(|_| self.active_structured_node);
+                    let struct_ctx =
+                        build_structured_context_for_llm(&doc, &raw_cmd, sel_node, is_write_cmd);
+                    sys_parts.push(struct_ctx);
                 } else {
                     let ws_sys = build_workspace_system_prompt(
                         Some(rel.as_str()),
@@ -7864,15 +8493,20 @@ impl JinraiApp {
                     let final_text = acc.trim().to_string();
                     let fallback_doc = active_rel.as_deref();
                     let table_patches = extract_table_patches(&final_text, fallback_doc);
+                    let structured_splices = extract_structured_splices(&final_text, fallback_doc);
                     let proposals = if is_write_cmd {
                         extract_file_proposals_with_fallback(&final_text, fallback_doc, true)
                     } else {
                         extract_file_proposals(&final_text, fallback_doc)
                     };
-                    let total_edits = table_patches.len() + proposals.len();
+                    let total_edits =
+                        table_patches.len() + structured_splices.len() + proposals.len();
                     if total_edits > 0 {
                         if !table_patches.is_empty() {
                             app.propose_or_apply_table_patches(table_patches, cx);
+                        }
+                        if !structured_splices.is_empty() {
+                            app.propose_or_apply_structured_splices(structured_splices, cx);
                         }
                         if !proposals.is_empty() {
                             app.propose_or_apply_ws_writes(proposals, cx);
@@ -9523,6 +10157,18 @@ impl JinraiApp {
                             cx.notify();
                             return;
                         }
+                        "/validate" => {
+                            self.validate_active_structured_doc_to_results(Some(window), cx);
+                            return;
+                        }
+                        "/format" => {
+                            self.format_active_structured_doc(cx);
+                            return;
+                        }
+                        "/path" => {
+                            self.jump_to_structured_target(&arg, cx);
+                            return;
+                        }
                         "/manuscript" => {
                             let Some(root) = self.workspace_dir.clone() else {
                                 self.status_text = SharedString::from(
@@ -9967,6 +10613,9 @@ impl JinraiApp {
             let is_target_table = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_table_path(std::path::Path::new(rel)));
+            let is_target_structured = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_structured_path(std::path::Path::new(rel)));
             let active_content = if is_target_table {
                 None
             } else {
@@ -10029,9 +10678,35 @@ impl JinraiApp {
                 });
             }
 
+            if is_target_structured
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(doc) = self
+                    .active_structured
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let fmt = StructuredFormat::from_path(std::path::Path::new(rel))?;
+                        let raw = active_content.as_deref()?;
+                        Some(analyze_structured_doc(rel, raw, fmt))
+                    })
+            {
+                let sel_node = self
+                    .active_structured
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .and_then(|_| self.active_structured_node);
+                let struct_ctx =
+                    build_structured_context_for_llm(&doc, &prompt, sel_node, ws_write_armed);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: struct_ctx,
+                });
+            }
+
             let sys_prompt = build_workspace_system_prompt(
                 target_ws_doc.as_deref(),
-                if is_manuscript_workspace(root) || is_target_table {
+                if is_manuscript_workspace(root) || is_target_table || is_target_structured {
                     None
                 } else {
                     active_content.as_deref()
@@ -10286,6 +10961,8 @@ impl JinraiApp {
                                     .as_deref()
                                     .or(app.workspace_active_doc.as_deref());
                                 let table_patches = extract_table_patches(&content, fallback_doc);
+                                let structured_splices =
+                                    extract_structured_splices(&content, fallback_doc);
                                 let proposals = if ws_write_armed {
                                     extract_file_proposals_with_fallback(&content, fallback_doc, true)
                                 } else {
@@ -10293,6 +10970,9 @@ impl JinraiApp {
                                 };
                                 if !table_patches.is_empty() {
                                     app.propose_or_apply_table_patches(table_patches, cx);
+                                }
+                                if !structured_splices.is_empty() {
+                                    app.propose_or_apply_structured_splices(structured_splices, cx);
                                 }
                                 if !proposals.is_empty() {
                                     app.propose_or_apply_ws_writes(proposals, cx);
@@ -10573,6 +11253,19 @@ impl JinraiApp {
                 sheet.rows.len(),
                 sheet.columns.len(),
                 wb.parse_ms
+            );
+        }
+        if let Some(doc) = self.active_structured.as_ref()
+            && self.pending_ws_approvals.is_empty()
+            && self.markdown_formatted
+        {
+            return format!(
+                "{} • {} lines • {} nodes • {} • {:.1} ms",
+                doc.format.label(),
+                doc.line_index.line_count(),
+                doc.nodes.len(),
+                doc.validation.badge(doc.format),
+                doc.parse_ms
             );
         }
         let text = self.doc_content.as_ref();
@@ -16789,6 +17482,327 @@ impl JinraiApp {
             .into_any_element()
     }
 
+    fn render_structured_viewer(&self, doc_px: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let list_hover = theme.list_hover;
+        let mono_font = theme.mono_font_family.clone();
+        let code_px = (doc_px - 1.0).clamp(11.0, 26.0);
+
+        let Some(doc) = self.active_structured.as_ref() else {
+            return div()
+                .id("jinrai-structured-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No structured document open.")
+                .into_any_element();
+        };
+
+        let all_lines: Vec<&str> = if doc.raw.is_empty() {
+            vec![""]
+        } else {
+            doc.raw.split('\n').collect()
+        };
+        let total_lines = all_lines.len().max(1);
+        let total_pages = total_lines.div_ceil(STRUCTURED_PAGE_SIZE).max(1);
+        let page = self.active_structured_page.min(total_pages - 1);
+        let start_idx = page * STRUCTURED_PAGE_SIZE;
+        let end_idx = (start_idx + STRUCTURED_PAGE_SIZE).min(total_lines);
+
+        let selected_node = self
+            .active_structured_node
+            .and_then(|i| doc.nodes.get(i));
+        let sel_span = selected_node.map(|n| (n.line_start, n.line_end));
+        let err_line = doc.validation.error_line();
+        let is_valid = doc.validation.is_valid();
+        let badge_text = doc.validation.badge(doc.format);
+        let err_detail = match &doc.validation {
+            StructuredValidation::Invalid { message, .. } => Some(message.clone()),
+            StructuredValidation::Valid { .. } => None,
+        };
+
+        // Top utility strip: validation badge (click error to jump), selected path span, Format + pagination
+        let mut toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border);
+
+        let left_strip = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .flex_1()
+            .child(
+                div()
+                    .id("structured-validation-badge")
+                    .test_support()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if is_valid {
+                        primary.opacity(0.45)
+                    } else {
+                        danger.opacity(0.75)
+                    })
+                    .bg(if is_valid {
+                        primary.opacity(0.12)
+                    } else {
+                        danger.opacity(0.16)
+                    })
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(if is_valid { primary } else { danger })
+                    .cursor_pointer()
+                    .tooltip({
+                        let tip = if let Some(msg) = err_detail.clone() {
+                            format!("{msg} — click to jump to error line")
+                        } else {
+                            format!(
+                                "{} valid ({} indexed nodes) — click to post summary to Results",
+                                doc.format.label(),
+                                doc.nodes.len()
+                            )
+                        };
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(l) = err_line {
+                            this.jump_to_structured_line(l, cx);
+                        } else {
+                            this.validate_active_structured_doc_to_results(Some(window), cx);
+                        }
+                    }))
+                    .child(badge_text),
+            )
+            .when_some(selected_node, |row, node| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(muted_fg)
+                        .truncate()
+                        .child(format!(
+                            "{} {}  {}",
+                            node.kind.badge(),
+                            node.path,
+                            node.line_span_label()
+                        )),
+                )
+            });
+
+        let right_strip = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .when(total_pages > 1, |row| {
+                row.child(
+                    Button::new("structured-page-prev-btn")
+                        .xsmall()
+                        .outline()
+                        .disabled(page == 0)
+                        .label("«")
+                        .tooltip("Previous 300 lines")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.active_structured_page > 0 {
+                                this.active_structured_page -= 1;
+                                this.structured_scroll.scroll_to_item(0);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(muted_fg)
+                        .child(format!("L{}–L{} / {}", start_idx + 1, end_idx, total_lines)),
+                )
+                .child(
+                    Button::new("structured-page-next-btn")
+                        .xsmall()
+                        .outline()
+                        .disabled(page + 1 >= total_pages)
+                        .label("»")
+                        .tooltip("Next 300 lines")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.active_structured_page + 1 < total_pages {
+                                this.active_structured_page += 1;
+                                this.structured_scroll.scroll_to_item(0);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("structured-format-btn")
+                    .xsmall()
+                    .outline()
+                    .icon(Icon::new(IconName::Sparkles))
+                    .label("Format")
+                    .tooltip("Pretty-format active structured file (/format — respects Approval/YOLO)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.format_active_structured_doc(cx);
+                    })),
+            );
+
+        toolbar = toolbar.child(left_strip).child(right_strip);
+
+        // Gutter width scales neatly with total line digit count
+        let digits = total_lines.to_string().len().max(3);
+        let gutter_w = (digits as f32 * (code_px * 0.62) + 18.0).clamp(42.0, 88.0);
+        let format = doc.format;
+
+        let mut lines_col = div()
+            .id("jinrai-structured-lines")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.structured_scroll)
+            .flex()
+            .flex_col()
+            .py_1();
+
+        for (offset, raw_line) in all_lines[start_idx..end_idx].iter().enumerate() {
+            let line_no = start_idx + offset + 1;
+            let line_text = raw_line.trim_end_matches('\r');
+            let is_err = err_line == Some(line_no);
+            let is_selected_start = sel_span.is_some_and(|(s, _)| s == line_no);
+            let is_in_selected = sel_span.is_some_and(|(s, e)| line_no >= s && line_no <= e);
+
+            let row_bg = if is_err {
+                danger.opacity(0.18)
+            } else if is_selected_start {
+                primary.opacity(0.14)
+            } else if is_in_selected {
+                primary.opacity(0.06)
+            } else {
+                bg.opacity(0.0)
+            };
+
+            let gutter_color = if is_err {
+                danger
+            } else if is_selected_start || is_in_selected {
+                primary
+            } else {
+                muted_fg.opacity(0.70)
+            };
+
+            let code_el = render_structured_code_line(
+                line_text,
+                format,
+                fg,
+                primary,
+                muted_fg,
+                warning,
+            );
+
+            lines_col = lines_col.child(
+                div()
+                    .id(("structured-line", line_no))
+                    .w_full()
+                    .min_h(px((code_px * 1.48).round()))
+                    .px_2()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .bg(row_bg)
+                    .hover(move |s| s.bg(list_hover.opacity(0.45)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.jump_to_structured_line(line_no, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(gutter_w))
+                            .flex_shrink_0()
+                            .pr_2()
+                            .border_r_1()
+                            .border_color(if is_err {
+                                danger.opacity(0.6)
+                            } else if is_in_selected {
+                                primary.opacity(0.45)
+                            } else {
+                                border.opacity(0.55)
+                            })
+                            .flex()
+                            .justify_end()
+                            .font_family(mono_font.clone())
+                            .text_size(px(code_px))
+                            .when(is_selected_start || is_err, |d| d.font_semibold())
+                            .text_color(gutter_color)
+                            .child(format!("{line_no}")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(mono_font.clone())
+                            .text_size(px(code_px))
+                            .child(code_el),
+                    ),
+            );
+        }
+
+        div()
+            .id("jinrai-structured-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .when_some(err_detail, |el, msg| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .bg(danger.opacity(0.10))
+                        .border_b_1()
+                        .border_color(danger.opacity(0.45))
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(danger)
+                        .child(msg),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(lines_col)
+                    .child(Scrollbar::vertical(&self.structured_scroll)),
+            )
+            .into_any_element()
+    }
+
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -16873,6 +17887,12 @@ impl JinraiApp {
                             .active_table
                             .as_ref()
                             .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
+                        let show_structured_crumb = !show_sheet_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self
+                                .active_structured
+                                .as_ref()
+                                .is_some_and(|d| !d.nodes.is_empty());
                         let file_crumb = if has_ws && !self.workspace_files.is_empty() {
                             div()
                                 .flex_1()
@@ -16922,6 +17942,29 @@ impl JinraiApp {
                                             PickerKind::TableSheet,
                                             "table-sheet-select",
                                             "Sheet…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_structured_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(210.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::StructuredPath,
+                                            "structured-path-select",
+                                            "Jump to node / key…",
                                             false,
                                             cx,
                                         )),
@@ -17162,6 +18205,16 @@ impl JinraiApp {
                         .min_h_0()
                         .w_full()
                         .child(self.render_table_viewer(doc_px, cx))
+                        .into_any_element()
+                } else if self.active_structured.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_structured_viewer(doc_px, cx))
                         .into_any_element()
                 } else {
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
@@ -23685,6 +24738,242 @@ mod tests {
                     .content
                     .contains("Active Table File: `large.csv`")
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-phase10-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let model_json = r#"{
+  "company": "Jinrai Labs",
+  "pricing": {
+    "currency": "USD",
+    "tiers": [
+      { "name": "Starter", "price": 19 },
+      { "name": "Pro", "price": 49 }
+    ]
+  }
+}
+"#;
+        let order_xml = r#"<order id="42">
+  <customer>
+    <name>Ada Lovelace</name>
+  </customer>
+  <shipping>
+    <method>Ground</method>
+    <cost>9.99</cost>
+  </shipping>
+</order>
+"#;
+        let broken_json = "{\n  \"name\": \"Jinrai\",\n  \"broken\": [1, 2,\n}\n";
+        let compact_json = "{\"b\":2,\"a\":{\"x\":1,\"y\":2}}";
+        let mut big_yaml = String::from("entries:\n");
+        for i in 1..=340 {
+            big_yaml.push_str(&format!("  item_{i}: {i}\n"));
+        }
+
+        std::fs::write(ws_dir.join("model.json"), model_json).unwrap();
+        std::fs::write(ws_dir.join("order.xml"), order_xml).unwrap();
+        std::fs::write(ws_dir.join("broken.json"), broken_json).unwrap();
+        std::fs::write(ws_dir.join("compact.json"), compact_json).unwrap();
+        std::fs::write(ws_dir.join("large.yaml"), big_yaml).unwrap();
+
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Structured", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open valid JSON -> line-numbered viewer, Valid JSON badge, Dataspace Breadcrumb picker
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("model.json", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-structured-viewer").visible());
+            assert!(window.find("structured-validation-badge").visible());
+            assert!(window.find("structured-path-select").visible());
+            {
+                let app = app_entity.read(cx);
+                let doc = app.active_structured.as_ref().unwrap();
+                assert_eq!(doc.format, StructuredFormat::Json);
+                assert!(doc.validation.is_valid());
+                assert!(doc.find_node_by_target("pricing.tiers[1]").is_some());
+            }
+
+            // Open Dataspace Breadcrumb picker (`model.json / pricing.tiers[1]`) and select pricing.tiers[1]
+            window.click("structured-path-select", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_picker,
+                Some(PickerKind::StructuredPath)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input.update(cx, |inp, cx| {
+                    inp.set_value("pricing.tiers[1]", window, cx);
+                });
+                app.recompute_picker_matches(cx);
+            });
+            window.press("enter", cx);
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                let doc = app.active_structured.as_ref().unwrap();
+                let sel = doc.nodes[app.active_structured_node.unwrap()].path.as_str();
+                assert_eq!(sel, "pricing.tiers[1]");
+            }
+
+            // 2. Unified Markdown toggle (Ctrl+Shift+M) flips Structured Viewer <-> Raw Textarea
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("jinrai-structured-viewer").is_none(),
+                "Turning Markdown toggle OFF must show Raw view for structured files"
+            );
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-structured-viewer").visible());
+
+            // 3. Surgical jinrai-splice on JSON target="pricing.tiers[1]" -> Approval Queue -> Alt+Y
+            let json_splice_reply = r#"```jinrai-splice path="model.json" target="pricing.tiers[1]"
+{ "name": "Pro", "price": 69, "annual": 690 }
+```"#;
+            let splices = extract_structured_splices(json_splice_reply, Some("model.json"));
+            assert_eq!(splices.len(), 1);
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_structured_splices(splices, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+            assert!(window.find("jinrai-ws-approval-bar").visible());
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+            assert!(window.find("jinrai-structured-viewer").visible());
+            let updated_json = std::fs::read_to_string(ws_dir.join("model.json")).unwrap();
+            assert!(updated_json.contains("\"price\": 69"));
+            assert!(updated_json.contains("\"Starter\""));
+            assert!(app_entity.read(cx).active_structured.as_ref().unwrap().validation.is_valid());
+
+            // 4. Surgical jinrai-splice on XML target="<shipping>" -> Approval Queue -> Alt+Y
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("order.xml", Some(window), cx);
+            });
+            window.render_frame(cx);
+            let xml_splice_reply = r#"```jinrai-splice path="order.xml" target="<shipping>"
+<shipping>
+  <method>Express</method>
+  <cost>24.99</cost>
+</shipping>
+```"#;
+            let xml_splices = extract_structured_splices(xml_splice_reply, Some("order.xml"));
+            assert_eq!(xml_splices.len(), 1);
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_structured_splices(xml_splices, cx);
+            });
+            window.render_frame(cx);
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            let updated_xml = std::fs::read_to_string(ws_dir.join("order.xml")).unwrap();
+            assert!(updated_xml.contains("<method>Express</method>"));
+            assert!(updated_xml.contains("<name>Ada Lovelace</name>"));
+
+            // 5. Invalid JSON detection + `/validate` posts exact line error into Results
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("broken.json", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                !app_entity
+                    .read(cx)
+                    .active_structured
+                    .as_ref()
+                    .unwrap()
+                    .validation
+                    .is_valid()
+            );
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/validate".to_string(), 9, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            let last_reply = app_entity.read(cx).turns.last().unwrap().content.clone();
+            assert!(last_reply.contains("JSON syntax error at L"));
+
+            // 6. `/format` on minified JSON queues clean formatted diff -> Alt+Y writes to disk
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("compact.json", Some(window), cx);
+            });
+            window.render_frame(cx);
+            window.click("structured-format-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            let formatted_json = std::fs::read_to_string(ws_dir.join("compact.json")).unwrap();
+            assert!(formatted_json.lines().count() >= 5);
+
+            // 7. `/path` jumps cleanly by key path and by line number + pagination on 340-line YAML
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("large.yaml", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_structured_page, 0);
+            assert!(window.find("structured-page-next-btn").visible());
+            window.click("structured-page-next-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_structured_page, 1);
+
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/path L15".to_string(), 9, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_structured_page, 0);
+            assert!(app_entity.read(cx).status_text.contains("Jumped to L15"));
         })
         .unwrap();
 

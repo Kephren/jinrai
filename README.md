@@ -75,7 +75,8 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Two Edit Modes & Multi-File Approval Queue:**
   - **Approval / Diff (default):** LLM edits to one or multiple files in a single prompt appear in an inline **Approval Queue** (`1 of N`) inside the Document Column—step with `←` / `→`, press `Alt+Y` to approve the active diff, `Alt+Shift+Y` to approve all queued diffs at once, or `Alt+N` to reject.
   - **YOLO:** Applies single or multi-file LLM edits directly to disk while still preserving rolling `.jinrai-backups/`.
-- **High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx` Read & Write; `.xls`/`.ods` Read-Only):** Pure-Rust streaming parser (`csv` + `calamine` + `rust_xlsxwriter`) with off-thread parsing for large files, windowed 200-row GPUI grid rendering (switching cleanly to Raw view via the **Markdown** / `Ctrl+Shift+M` toggle), multi-sheet tabs, clickable column summary stats (`count / sum / avg / min / max` or `unique / empty`), full delimited controls (`,`, `Tab`, `|`, `;`, or custom single-char delimiter, `Quoted (")` toggle, `Write: Minimal/Always/Never`, and `Header: ON/OFF` generating lowercase underscore `col_1`, `col_2`, … keys), non-overwriting `→ .xlsx` / `→ .csv` quick export, budgeted LLM table context with addressable slicing (`Sheet!A1:D20`, `rows 10..30`, column keys), and surgical `jinrai-table` diff edits routed through the Approval Queue with rolling backups.
+- **High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx` Read & Write; `.xls`/`.ods` Read-Only):** Pure-Rust streaming parser (`csv` + `calamine` + `rust_xlsxwriter`) with off-thread parsing for large files, windowed 200-row GPUI grid rendering (switching cleanly to Raw view via the **Markdown** / `Ctrl+Shift+M` toggle), unified Document Column **Dataspace Breadcrumb** (`file.xlsx / Sheet (N)`), clickable column summary stats (`count / sum / avg / min / max` or `unique / empty`), full delimited controls (searchable delimiter dropdown `,` / `Tab` / `|` / `;` / custom, `Header` & `Quotes` toggles with `col_1`, `col_2`, … lowercase keys, tri-state `All / Minimal / Never` quote-on-write dropdown), non-overwriting `→ .xlsx` / `→ .csv` quick export, budgeted LLM table context with addressable slicing (`Sheet!A1:D20`, `rows 10..30`, column keys), and surgical `jinrai-table` diff edits routed through the Approval Queue with rolling backups.
+- **Structured Data Formats & Multidimensional Dataspace Indexing (`.json`, `.yaml`/`.yml`, `.toml`, `.xml` — Read & Write):** Pure-Rust parser, validator, formatter, and `<1 ms` Structural Address Index (`serde_json` + `yaml-rust2` + `toml` + `quick-xml`). Opens in a windowed 300-line monospace viewer with right-aligned line numbers, syntax highlighting, live validation badge (`Valid JSON ✓` or clickable `JSON error at L42:12`), inline **Dataspace Breadcrumb** (`[ model.json ▼ ] / [ pricing.tiers[1] ▼ ]`), and unified **Markdown** (`Ctrl+Shift+M`) Structured ↔ Raw view toggle. When you mention a key path, XML `<tag>` / XPath, or line range (`L12–L28`), Jinrai sends Ollama only a compact top-level outline plus the addressed subtree, validates the returned `jinrai-splice` locally, splices it into the exact byte span without disturbing the rest of the file, and queues a crisp unified diff (`Alt+Y` / `Alt+N`). Includes `/validate`, `/format`, and `/path`.
 - **Batch File Creation & Project Scaffolds (`/new`, `/scaffold`):** Create multiple files in one shot (`/new pitch.md financials.csv glossary.md`) or scaffold ready-to-write workspaces with `/scaffold story` (Short Story pack with reading time & target word-count progress), `/scaffold business` (Business Plan pack with KV-cache pinned `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md`), or `/scaffold novel` (full Manuscript structure).
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
 - **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
@@ -178,6 +179,31 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Ollama emits a surgical `jinrai-table` patch block. Jinrai applies it in memory and opens a clear unified diff in the Document Column **Approval Queue**—press **`Alt+Y`** to approve and write a real `.xlsx` workbook (with bold headers, typed numbers, live Excel formulas, auto-fit column widths, and a rolling `.jinrai-backups/` backup of the previous file), or **`Alt+N`** to reject.
    - Need a quick text snapshot or export? Run `/table` to print the full schema + column stats to Results, or `/table export summary.csv` to export the active sheet to CSV.
 
+### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
+1. **Open any structured file & navigate its Dataspace Breadcrumb:**
+   - Attach your Workspace (`Alt+W`) and open a `.json`, `.yaml` / `.yml`, `.toml`, or `.xml` file (`Ctrl+P` or `Alt+[` / `Alt+]`).
+   - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ model.json ▼ ] / [ pricing.tiers[1] (L6–L11) ▼ ]`.
+   - Click the second breadcrumb dropdown (or type `/path pricing.tiers[1]`, `/path <shipping>`, or `/path L42`) to jump straight to any nested key, array item, TOML section, XML tag/XPath, or line number—the selected node's line span highlights automatically.
+   - Click any line in the viewer to select its innermost structural node, or press `Ctrl+Shift+M` (the top **Markdown** toggle) anytime to switch between the line-numbered Structured Viewer and plain Raw text.
+2. **Validate syntax & pretty-format cleanly:**
+   - If a file contains a syntax error, click the red validation badge (or run `/validate`) to jump directly to the failing line and post the exact `L{line}:C{col}` error + offending line excerpt to Results.
+   - Click **Format** in the structured toolbar (or run `/format`) to pretty-format minified or messy JSON, XML, TOML, or YAML—the formatted result routes through the Approval Queue (`Alt+Y` to apply with a rolling `.jinrai-backups/` backup, or `Alt+N` to reject).
+3. **Tight-context surgical LLM edits (`jinrai-splice`):**
+   - Reference a specific key path, XML tag, or line range in your prompt (works in main chat and in the `Ctrl+I` AI Drawer):
+     ```text
+     /write Update pricing.tiers[1] in model.json to price 69 and add an annual field set to 690
+     ```
+     Or for XML:
+     ```text
+     /write Update <shipping> in order.xml to Express method at cost 24.99
+     ```
+     Or by line range:
+     ```text
+     Review lines 10..28 in config.toml and tighten the retry timeouts
+     ```
+   - Instead of dumping a huge config file raw into VRAM, Jinrai sends Ollama a compact top-level structural outline plus **only** the addressed subtree with exact line numbers.
+   - Ollama emits a surgical ```` ```jinrai-splice path="..." target="..." ```` block. Jinrai splices the replacement into the exact byte span locally, validates the resulting document with the native parser (rejecting malformed output automatically), and opens a clean unified diff in the **Approval Queue**—press **`Alt+Y`** to commit or **`Alt+N`** to reject.
+
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
 2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
@@ -272,6 +298,9 @@ Type `/` in the Prompt for live autocomplete:
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
 | `/table [subcmd]` | Inspect active CSV/Excel stats, switch `sheet`, set `delim`/`header`/`quotes`/`write-quotes`, or `export` |
+| `/validate` | Validate active JSON/YAML/TOML/XML file with exact `line:col` error reporting & jump |
+| `/format` | Pretty-format active JSON/YAML/TOML/XML file (respects Approval Queue / YOLO) |
+| `/path <target\|L42>` | Jump Document Column to a JSON/YAML/TOML key path, XML `<tag>`/XPath, or line number |
 | `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
 | `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |

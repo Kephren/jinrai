@@ -19,6 +19,7 @@ directories = "6"
 flate2 = "1"
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+quick-xml = "0.42"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 rusqlite = { version = "0.35", features = ["bundled"] }
@@ -29,6 +30,7 @@ similar = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
 toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
+yaml-rust2 = "0.13"
 
 # Keep jinrai crates fast to recompile in dev while running gpui, wgpu, image,
 # tree-sitter, markdown & rusqlite at native speed (eliminates 30-50x debug slowdowns).

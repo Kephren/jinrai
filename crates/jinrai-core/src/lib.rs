@@ -8,6 +8,7 @@ pub mod prompt_engine;
 pub mod skills;
 pub mod spell;
 pub mod storage;
+pub mod structured;
 pub mod tables;
 pub mod thumbs;
 pub mod vim;
@@ -67,6 +68,12 @@ pub use skills::{
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord, parse_search_snippet};
+pub use structured::{
+    LineIndex, LoadedStructuredDoc, NodeKind, ProposedStructuredSplice, StructuralNode,
+    StructuredFormat, StructuredTargetSlice, StructuredValidation, analyze_structured_doc,
+    apply_structured_splice, build_structured_context_for_llm, extract_structured_splices,
+    format_structured_document, is_structured_path, resolve_structured_targets,
+};
 pub use tables::{
     CellValue, ColumnProfile, ColumnType, DelimitedConfig, LoadedWorkbook, MAX_TABLE_FILE_BYTES,
     ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TableSheet,

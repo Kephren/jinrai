@@ -133,7 +133,7 @@ pub fn detect_workspace_write_intent(
 
     let explicit_re = EXPLICIT_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx)))"#
+            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|xml|csv|tsv|xlsx)))"#
         ).unwrap()
     });
     if explicit_re.is_match(prompt) {
@@ -317,7 +317,7 @@ fn extract_file_proposals_inner(
 
     for cap in re.captures_iter(reply) {
         let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
-        if info.starts_with("jinrai-table") {
+        if info.starts_with("jinrai-table") || info.starts_with("jinrai-splice") {
             continue;
         }
         let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");

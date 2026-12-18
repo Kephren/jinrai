@@ -83,6 +83,21 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/validate",
+        description: "Validate active JSON/YAML/TOML/XML file & report exact line:col errors",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/format",
+        description: "Pretty-format active JSON/YAML/TOML/XML file via Approval Queue",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/path",
+        description: "Jump to a key path, XML tag, or line in active structured file (/path pricing.tiers[1] | L42)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
         needs_arg: false,
