@@ -1426,7 +1426,9 @@ pub fn resolve_structured_targets(
     out
 }
 
-/// Builds a razor-tight, line-numbered, KV-cache-friendly LLM context for JSON/YAML/TOML/XML.
+/// Builds a razor-tight, line-numbered LLM context for JSON/YAML/TOML/XML.
+/// When the prompt resolves explicit target(s) (path, `<tag>`, or line range), sends ONLY the
+/// targeted snippet(s) (even on compact files!) so the local LLM stays fast, focused, and concise.
 pub fn build_structured_context_for_llm(
     doc: &LoadedStructuredDoc,
     prompt: &str,
@@ -1436,7 +1438,7 @@ pub fn build_structured_context_for_llm(
     let mut ctx = String::new();
     let total_lines = doc.line_index.line_count();
     ctx.push_str(&format!(
-        "### Active Structured Data File: `{}` ({} • {} lines • {})\n",
+        "### Active Structured File: `{}` ({} • {} lines • {})\n",
         doc.rel_path,
         doc.format.label(),
         total_lines,
@@ -1445,63 +1447,42 @@ pub fn build_structured_context_for_llm(
     if let StructuredValidation::Invalid { line, col, message } = &doc.validation {
         ctx.push_str(&format!("- Validation Error: L{line}:{col} — {message}\n"));
     }
-
-    // Compact top-level & depth<=2 structural outline
-    if !doc.nodes.is_empty() {
-        ctx.push_str("\n#### Structural Outline (addressable paths & line spans):\n");
-        for node in doc.nodes.iter().filter(|n| n.depth <= 2).take(40) {
-            let alt = node
-                .alt_path
-                .as_deref()
-                .map(|a| format!(" (alias: `{a}`)"))
-                .unwrap_or_default();
-            ctx.push_str(&format!(
-                "- `{}`{alt} [{} • {}]: {}\n",
-                node.path,
-                node.kind.badge(),
-                node.line_span_label(),
-                node.preview
-            ));
-        }
-    }
+    ctx.push_str(
+        "AUTHORITATIVE LIVE ON-DISK STATE: The content below was just read from disk right now and supersedes any earlier chat turns (which may have been rejected, approved, or edited externally).\n",
+    );
 
     let targets = resolve_structured_targets(doc, prompt);
     let compact_full = total_lines <= 120 && doc.raw.len() <= 6_000;
 
-    if compact_full {
-        if !targets.is_empty() {
-            let names: Vec<String> = targets
-                .iter()
-                .map(|t| match t {
-                    StructuredTargetSlice::Node(n) => {
-                        format!("`{}` ({})", n.path, n.line_span_label())
-                    }
-                    StructuredTargetSlice::LineRange {
-                        start_line,
-                        end_line,
-                    } => format!("L{start_line}–L{end_line}"),
-                })
-                .collect();
-            ctx.push_str(&format!("\n#### Resolved Prompt Target(s): {}\n", names.join(", ")));
-        }
-        ctx.push_str(&format!(
-            "\n#### Full File (`{}` with line numbers):\n```{}\n{}\n```\n",
-            doc.rel_path,
-            doc.format.fence_lang(),
-            render_numbered_lines(&doc.raw, 1, total_lines)
-        ));
-    } else if !targets.is_empty() {
-        ctx.push_str("\n#### Addressed Subtree Slices (surgical context — rest of file omitted to keep context tight):\n");
+    if !targets.is_empty() {
+        // True snippet-only mode: send ONLY the addressed target snippet(s) + minimal surrounding context!
+        ctx.push_str("\n#### Targeted Snippet(s) (live on disk):\n");
         for slice in &targets {
             match slice {
                 StructuredTargetSlice::Node(n) => {
+                    let exact_slice = &doc.raw[n.entry_start..n.byte_end];
+                    let ctx_start = n.line_start.saturating_sub(2).max(1);
+                    let ctx_end = (n.line_end + 2).min(total_lines);
+                    let show_context = n.line_end - n.line_start <= 4 && (ctx_start < n.line_start || ctx_end > n.line_end);
                     ctx.push_str(&format!(
-                        "\nTarget `{}` ({}):\n```{}\n{}\n```\n",
+                        "\nTarget `{}` ({}, exact live text: `{}`):\n",
                         n.path,
                         n.line_span_label(),
-                        doc.format.fence_lang(),
-                        render_numbered_lines(&doc.raw, n.line_start, n.line_end)
+                        truncate_preview(exact_slice.trim(), 120)
                     ));
+                    if show_context {
+                        ctx.push_str(&format!(
+                            "Surrounding context (L{ctx_start}–L{ctx_end}):\n```{}\n{}\n```\n",
+                            doc.format.fence_lang(),
+                            render_numbered_lines(&doc.raw, ctx_start, ctx_end)
+                        ));
+                    } else {
+                        ctx.push_str(&format!(
+                            "```{}\n{}\n```\n",
+                            doc.format.fence_lang(),
+                            render_numbered_lines(&doc.raw, n.line_start, n.line_end)
+                        ));
+                    }
                 }
                 StructuredTargetSlice::LineRange {
                     start_line,
@@ -1516,33 +1497,83 @@ pub fn build_structured_context_for_llm(
                 }
             }
         }
-    } else if let Some(sel) = selected_node_idx.and_then(|i| doc.nodes.get(i)) {
+    } else if compact_full {
+        if !doc.nodes.is_empty() {
+            ctx.push_str("\n#### Structural Outline (addressable paths & line spans):\n");
+            for node in doc.nodes.iter().filter(|n| n.depth <= 2).take(30) {
+                let alt = node
+                    .alt_path
+                    .as_deref()
+                    .map(|a| format!(" (alias: `{a}`)"))
+                    .unwrap_or_default();
+                ctx.push_str(&format!(
+                    "- `{}`{alt} [{} • {}]: {}\n",
+                    node.path,
+                    node.kind.badge(),
+                    node.line_span_label(),
+                    node.preview
+                ));
+            }
+        }
         ctx.push_str(&format!(
-            "\n#### Active Selected Node `{}` ({}):\n```{}\n{}\n```\n",
-            sel.path,
-            sel.line_span_label(),
+            "\n#### Full File (`{}` with line numbers):\n```{}\n{}\n```\n",
+            doc.rel_path,
             doc.format.fence_lang(),
-            render_numbered_lines(&doc.raw, sel.line_start, sel.line_end.min(sel.line_start + 80))
+            render_numbered_lines(&doc.raw, 1, total_lines)
         ));
     } else {
-        let preview_end = total_lines.min(60);
-        ctx.push_str(&format!(
-            "\n#### Preview (lines 1–{preview_end} of {total_lines}):\n```{}\n{}\n```\n",
-            doc.format.fence_lang(),
-            render_numbered_lines(&doc.raw, 1, preview_end)
-        ));
+        if !doc.nodes.is_empty() {
+            ctx.push_str("\n#### Structural Outline (addressable paths & line spans):\n");
+            for node in doc.nodes.iter().filter(|n| n.depth <= 2).take(30) {
+                let alt = node
+                    .alt_path
+                    .as_deref()
+                    .map(|a| format!(" (alias: `{a}`)"))
+                    .unwrap_or_default();
+                ctx.push_str(&format!(
+                    "- `{}`{alt} [{} • {}]: {}\n",
+                    node.path,
+                    node.kind.badge(),
+                    node.line_span_label(),
+                    node.preview
+                ));
+            }
+        }
+        if let Some(sel) = selected_node_idx.and_then(|i| doc.nodes.get(i)) {
+            ctx.push_str(&format!(
+                "\n#### Active Selected Node `{}` ({}):\n```{}\n{}\n```\n",
+                sel.path,
+                sel.line_span_label(),
+                doc.format.fence_lang(),
+                render_numbered_lines(&doc.raw, sel.line_start, sel.line_end.min(sel.line_start + 80))
+            ));
+        } else {
+            let preview_end = total_lines.min(60);
+            ctx.push_str(&format!(
+                "\n#### Preview (lines 1–{preview_end} of {total_lines}):\n```{}\n{}\n```\n",
+                doc.format.fence_lang(),
+                render_numbered_lines(&doc.raw, 1, preview_end)
+            ));
+        }
     }
 
     if write_armed {
+        let example_target = targets
+            .first()
+            .and_then(|t| match t {
+                StructuredTargetSlice::Node(n) => Some(n.path.as_str()),
+                StructuredTargetSlice::LineRange { .. } => None,
+            })
+            .unwrap_or("<exact.path.or.tag>");
         ctx.push_str(&format!(
-            "\n#### Editing Instructions:\n\
-For surgical edits (preserving the rest of `{}` untouched with zero drift), emit a fenced `jinrai-splice` block targeting a specific path or line range:\n\
-```jinrai-splice path=\"{}\" target=\"<exact.path.or.tag>\"\n\
-<replacement subtree ONLY — without line number prefixes>\n\
+            "\n#### Surgical Edit Rules (be direct & concise — do not debate unrelated fields):\n\
+1. If the LIVE ON-DISK SNIPPET above ALREADY matches the requested change, reply in one short sentence saying it is already set and DO NOT emit any code block.\n\
+2. Otherwise, emit ONLY a 1-line summary and a single `jinrai-splice` block containing the exact replacement for the target (preserving indentation, with NO line-number prefixes):\n\
+```jinrai-splice path=\"{}\" target=\"{}\"\n\
+<replacement for target ONLY>\n\
 ```\n\
-Or by line range: ```` ```jinrai-splice path=\"{}\" lines=\"12-20\" ````.\n\
-For full-file rewrites on compact files, you may instead emit ```` ```jinrai-file path=\"{}\" ````.\n",
-            doc.rel_path, doc.rel_path, doc.rel_path, doc.rel_path
+(Or use `lines=\"start-end\"` when editing by line range. Do NOT rewrite the whole file.)\n",
+            doc.rel_path, example_target
         ));
     }
     ctx
@@ -1632,6 +1663,7 @@ pub fn apply_structured_splice(
     let raw = &doc.raw;
     let repl_trimmed = splice.replacement.trim_end_matches('\n');
 
+    let mut target_scalar_key: Option<String> = None;
     let (byte_start, byte_end, base_indent, trailing_newline) =
         if let Some(ref tgt) = splice.target {
             let node = doc
@@ -1643,6 +1675,9 @@ pub fn apply_structured_splice(
                 .map(|(s, _)| s)
                 .unwrap_or(0);
             let indent = leading_whitespace(&raw[line_byte_start..]);
+            if node.kind == NodeKind::Scalar && node.line_start == node.line_end {
+                target_scalar_key = Some(node.key.clone());
+            }
 
             if doc.format == StructuredFormat::Json {
                 // If LLM included `"key": ...`, splice into entry_start; otherwise splice cleanly into value_start!
@@ -1675,6 +1710,46 @@ pub fn apply_structured_splice(
         reindent_multiline_after_first(repl_trimmed, base_indent)
     } else if doc.format == StructuredFormat::Xml && !base_indent.is_empty() {
         reindent_block_if_unindented(repl_trimmed, base_indent)
+    } else if doc.format == StructuredFormat::Yaml
+        && let Some(ref key) = target_scalar_key
+        && !repl_trimmed.contains('\n')
+    {
+        let trimmed = repl_trimmed.trim();
+        let key_prefix = format!("{key}:");
+        let list_key_prefix = format!("- {key}:");
+        if trimmed.starts_with(&key_prefix) || trimmed.starts_with(&list_key_prefix) {
+            if repl_trimmed.starts_with(base_indent) {
+                repl_trimmed.to_string()
+            } else {
+                format!("{base_indent}{trimmed}")
+            }
+        } else {
+            // LLM emitted value-only scalar (e.g. `56`) — preserve exact original key & indentation!
+            let orig_line = raw[byte_start..byte_end].trim_end_matches('\n');
+            let orig_lead = if orig_line.trim_start().starts_with("- ") {
+                format!("{base_indent}- {key}: ")
+            } else {
+                format!("{base_indent}{key}: ")
+            };
+            format!("{orig_lead}{trimmed}")
+        }
+    } else if doc.format == StructuredFormat::Toml
+        && let Some(ref key) = target_scalar_key
+        && !repl_trimmed.contains('\n')
+    {
+        let trimmed = repl_trimmed.trim();
+        let has_eq_key = trimmed
+            .strip_prefix(key.as_str())
+            .is_some_and(|rest| rest.trim_start().starts_with('='));
+        if has_eq_key {
+            if repl_trimmed.starts_with(base_indent) {
+                repl_trimmed.to_string()
+            } else {
+                format!("{base_indent}{trimmed}")
+            }
+        } else {
+            format!("{base_indent}{key} = {trimmed}")
+        }
     } else {
         repl_trimmed.to_string()
     };
@@ -1859,5 +1934,57 @@ mod tests {
         assert!(tdoc.find_node_by_target("workers[0].name").is_some());
         let tfmt = format_structured_document(toml_src, StructuredFormat::Toml).unwrap();
         assert!(tfmt.contains("port = 8080"));
+    }
+
+    #[test]
+    fn targeted_yaml_uses_snippet_only_context_and_preserves_scalar_indent() {
+        let yaml = "\
+company:
+  name: Aether
+  city: Portland
+channels:
+  - name: DTC
+    share_pct: 55
+  - name: Wholesale
+    share_pct: 35
+milestones:
+  q4:
+    peak: 138500
+";
+        let doc = analyze_structured_doc("assumptions.yaml", yaml, StructuredFormat::Yaml);
+        let ctx = build_structured_context_for_llm(
+            &doc,
+            "Update channels[1].share_pct to 56",
+            None,
+            true,
+        );
+        // Must use tight snippet-only mode even on compact files (no full-file dump or unrelated milestones!)
+        assert!(ctx.contains("AUTHORITATIVE LIVE ON-DISK STATE"));
+        assert!(ctx.contains("Target `channels[1].share_pct`"));
+        assert!(ctx.contains("DO NOT emit any code block"));
+        assert!(!ctx.contains("#### Full File"));
+        assert!(!ctx.contains("peak: 138500"));
+
+        // Value-only scalar splice (`56`) must preserve `    share_pct: ` indentation!
+        let val_only = ProposedStructuredSplice {
+            rel_path: "assumptions.yaml".into(),
+            target: Some("channels[1].share_pct".into()),
+            line_range: None,
+            replacement: "56".into(),
+        };
+        let (out1, diff1) = apply_structured_splice(&doc, &val_only).unwrap();
+        assert_eq!(diff1.added, 1);
+        assert!(out1.contains("    share_pct: 56\n"));
+        assert!(out1.contains("    share_pct: 55\n"));
+
+        // Unindented `share_pct: 56` must ALSO preserve `    ` indentation!
+        let unindented = ProposedStructuredSplice {
+            rel_path: "assumptions.yaml".into(),
+            target: Some("channels[1].share_pct".into()),
+            line_range: None,
+            replacement: "share_pct: 56".into(),
+        };
+        let (out2, _) = apply_structured_splice(&doc, &unindented).unwrap();
+        assert_eq!(out1, out2);
     }
 }

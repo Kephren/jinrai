@@ -45,7 +45,7 @@ use jinrai_core::{
     ManuscriptStats, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
     PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
     ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
-    SlashCommandSpec, StreamDelta, StructuredFormat, StructuredValidation,
+    SlashCommandSpec, StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation,
     SuggestionSource, TableFileKind, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
     analyze_structured_doc, apply_structured_splice, apply_table_patch, auto_feature_skills,
@@ -68,7 +68,8 @@ use jinrai_core::{
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_image_prompt_update,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
-    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
+    read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_structured_targets,
+    resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
@@ -536,6 +537,8 @@ struct PendingWsApproval {
     new_content: String,
     diff: DiffSummary,
     workbook_write: Option<LoadedWorkbook>,
+    focus_target: Option<String>,
+    focus_line: Option<usize>,
 }
 
 #[derive(Default)]
@@ -4994,6 +4997,8 @@ impl JinraiApp {
                         new_content: String::new(),
                         diff,
                         workbook_write: Some(updated_wb),
+                        focus_target: None,
+                        focus_line: None,
                     });
                 }
                 Err(err) => {
@@ -5074,6 +5079,43 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn focus_structured_post_save(
+        &mut self,
+        target: Option<&str>,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.active_structured.as_ref() else {
+            return;
+        };
+        if let Some(tgt) = target
+            && let Some(node) = doc.find_node_by_target(tgt)
+        {
+            let idx = doc.nodes.iter().position(|n| {
+                n.path == node.path
+                    && n.line_start == node.line_start
+                    && n.entry_start == node.entry_start
+            });
+            let line_start = node.line_start;
+            self.active_structured_node = idx;
+            self.active_structured_page = line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+            self.structured_scroll
+                .scroll_to_item(line_start.saturating_sub(1) % STRUCTURED_PAGE_SIZE);
+            self.refresh_predictive_sources();
+            cx.notify();
+            return;
+        }
+        if let Some(l) = line {
+            let clamped = l.clamp(1, doc.line_index.line_count().max(1));
+            self.active_structured_node = doc.innermost_node_at_line(clamped);
+            self.active_structured_page = (clamped - 1) / STRUCTURED_PAGE_SIZE;
+            self.structured_scroll
+                .scroll_to_item((clamped - 1) % STRUCTURED_PAGE_SIZE);
+            self.refresh_predictive_sources();
+            cx.notify();
+        }
+    }
+
     fn propose_or_apply_structured_splices(
         &mut self,
         splices: Vec<ProposedStructuredSplice>,
@@ -5086,8 +5128,16 @@ impl JinraiApp {
             return;
         };
 
-        // Chain multiple splices targeting the same file in order so every targeted edit survives
-        let mut working_docs: Vec<(String, LoadedStructuredDoc)> = Vec::new();
+        // Chain multiple splices targeting the same file in order so every targeted edit survives,
+        // while tracking original on-disk content + target location for post-save auto-jump & no-op detection.
+        struct WorkingSpliceDoc {
+            rel_path: String,
+            orig_raw: String,
+            doc: LoadedStructuredDoc,
+            focus_target: Option<String>,
+            focus_line: Option<usize>,
+        }
+        let mut working_docs: Vec<WorkingSpliceDoc> = Vec::new();
         let mut last_err: Option<String> = None;
 
         for splice in splices {
@@ -5102,9 +5152,9 @@ impl JinraiApp {
                 last_err = Some(format!("unsupported structured file: {norm_rel}"));
                 continue;
             };
-            let existing_pos = working_docs.iter().position(|(r, _)| r == &norm_rel);
+            let existing_pos = working_docs.iter().position(|w| w.rel_path == norm_rel);
             let base_doc = if let Some(pos) = existing_pos {
-                working_docs[pos].1.clone()
+                working_docs[pos].doc.clone()
             } else if let Some(active) = self.active_structured.as_ref()
                 && active.rel_path == norm_rel
             {
@@ -5119,13 +5169,32 @@ impl JinraiApp {
                 }
             };
 
+            let focus_line = splice
+                .target
+                .as_deref()
+                .and_then(|t| base_doc.find_node_by_target(t))
+                .map(|n| n.line_start)
+                .or_else(|| splice.line_range.map(|(a, _)| a));
+
             match apply_structured_splice(&base_doc, &splice) {
                 Ok((updated_text, _diff)) => {
                     let next_doc = analyze_structured_doc(&norm_rel, &updated_text, fmt);
                     if let Some(pos) = existing_pos {
-                        working_docs[pos].1 = next_doc;
+                        working_docs[pos].doc = next_doc;
+                        if splice.target.is_some() {
+                            working_docs[pos].focus_target = splice.target.clone();
+                        }
+                        if focus_line.is_some() {
+                            working_docs[pos].focus_line = focus_line;
+                        }
                     } else {
-                        working_docs.push((norm_rel, next_doc));
+                        working_docs.push(WorkingSpliceDoc {
+                            rel_path: norm_rel,
+                            orig_raw: base_doc.raw,
+                            doc: next_doc,
+                            focus_target: splice.target.clone(),
+                            focus_line,
+                        });
                     }
                 }
                 Err(err) => {
@@ -5142,14 +5211,47 @@ impl JinraiApp {
             return;
         }
 
-        let proposals: Vec<ProposedFileWrite> = working_docs
-            .into_iter()
-            .map(|(rel_path, doc)| ProposedFileWrite {
-                rel_path,
-                new_content: doc.raw,
-            })
-            .collect();
-        self.propose_or_apply_ws_writes(proposals, cx);
+        // Guard against no-op splices (e.g. repeated request when value is already on disk):
+        // never queue an empty (+0/-0) diff — jump straight to the node & confirm it's already up to date!
+        let mut changed: Vec<(ProposedFileWrite, Option<String>, Option<usize>)> = Vec::new();
+        let mut first_noop: Option<(String, Option<String>, Option<usize>)> = None;
+        for w in working_docs {
+            if w.doc.raw == w.orig_raw {
+                if first_noop.is_none() {
+                    first_noop = Some((w.rel_path, w.focus_target, w.focus_line));
+                }
+            } else {
+                changed.push((
+                    ProposedFileWrite {
+                        rel_path: w.rel_path,
+                        new_content: w.doc.raw,
+                    },
+                    w.focus_target,
+                    w.focus_line,
+                ));
+            }
+        }
+
+        if changed.is_empty() {
+            if let Some((rel, tgt, line)) = first_noop {
+                if self.workspace_active_doc.as_deref() == Some(rel.as_str()) {
+                    self.focus_structured_post_save(tgt.as_deref(), line, cx);
+                }
+                let loc = match (tgt.as_deref(), line) {
+                    (Some(t), Some(l)) => format!("{t} (L{l})"),
+                    (Some(t), None) => t.to_string(),
+                    (None, Some(l)) => format!("L{l}"),
+                    (None, None) => rel,
+                };
+                self.status_text = SharedString::from(format!(
+                    "Already up to date: {loc} (no changes needed)"
+                ));
+                cx.notify();
+            }
+            return;
+        }
+
+        self.propose_or_apply_ws_writes_with_focus(changed, cx);
     }
 
     fn propose_or_apply_ws_write(
@@ -5165,6 +5267,18 @@ impl JinraiApp {
         proposals: Vec<ProposedFileWrite>,
         cx: &mut Context<Self>,
     ) {
+        let wrapped = proposals
+            .into_iter()
+            .map(|p| (p, None, None))
+            .collect();
+        self.propose_or_apply_ws_writes_with_focus(wrapped, cx);
+    }
+
+    fn propose_or_apply_ws_writes_with_focus(
+        &mut self,
+        proposals: Vec<(ProposedFileWrite, Option<String>, Option<usize>)>,
+        cx: &mut Context<Self>,
+    ) {
         if proposals.is_empty() {
             return;
         }
@@ -5174,20 +5288,30 @@ impl JinraiApp {
 
         let mut prepared: Vec<PendingWsApproval> = Vec::new();
         let mut blocked_err: Option<String> = None;
-        for proposal in proposals {
+        let mut skipped_noop: Option<String> = None;
+        for (proposal, focus_target, focus_line) in proposals {
             match resolve_workspace_path(&root, &proposal.rel_path, false) {
                 Ok((target, norm_rel)) => {
-                    let old_content = if target.is_file() {
+                    let exists = target.is_file();
+                    let old_content = if exists {
                         std::fs::read_to_string(&target).unwrap_or_default()
                     } else {
                         String::new()
                     };
+                    if exists && old_content == proposal.new_content {
+                        if skipped_noop.is_none() {
+                            skipped_noop = Some(norm_rel);
+                        }
+                        continue;
+                    }
                     let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
                     prepared.push(PendingWsApproval {
                         rel_path: norm_rel,
                         new_content: proposal.new_content,
                         diff,
                         workbook_write: None,
+                        focus_target,
+                        focus_line,
                     });
                 }
                 Err(err) => {
@@ -5199,25 +5323,38 @@ impl JinraiApp {
             if let Some(err) = blocked_err {
                 self.status_text = SharedString::from(format!("Blocked workspace write: {err}"));
                 cx.notify();
+            } else if let Some(rel) = skipped_noop {
+                self.status_text =
+                    SharedString::from(format!("Already up to date: {rel} (no changes needed)"));
+                cx.notify();
             }
             return;
         }
 
         match self.workspace_mode {
             WorkspaceMode::Yolo => {
-                let mut written: Vec<(String, DiffSummary, String)> = Vec::new();
+                let mut written: Vec<(String, DiffSummary, String, Option<String>, Option<usize>)> =
+                    Vec::new();
                 let mut last_err: Option<String> = None;
                 for item in prepared {
                     match write_workspace_file(&root, &item.rel_path, &item.new_content, true) {
                         Ok((written_rel, d)) => {
-                            written.push((written_rel, d, item.new_content));
+                            written.push((
+                                written_rel,
+                                d,
+                                item.new_content,
+                                item.focus_target,
+                                item.focus_line,
+                            ));
                         }
                         Err(err) => {
                             last_err = Some(err.to_string());
                         }
                     }
                 }
-                if let Some((first_rel, first_d, first_content)) = written.first() {
+                if let Some((first_rel, first_d, first_content, focus_tgt, focus_ln)) =
+                    written.first()
+                {
                     self.workspace_active_doc = Some(first_rel.clone());
                     self.doc_col_open = true;
                     self.doc_title = SharedString::from(first_rel.clone());
@@ -5227,6 +5364,9 @@ impl JinraiApp {
                     self.refresh_workspace_files();
                     self.persist_active_workspace();
                     self.refresh_predictive_sources();
+                    if focus_tgt.is_some() || focus_ln.is_some() {
+                        self.focus_structured_post_save(focus_tgt.as_deref(), *focus_ln, cx);
+                    }
                     if written.len() == 1 {
                         self.status_text = SharedString::from(format!(
                             "YOLO saved {first_rel} (+{} / -{})",
@@ -5235,7 +5375,7 @@ impl JinraiApp {
                     } else {
                         let names = written
                             .iter()
-                            .map(|(r, _, _)| r.as_str())
+                            .map(|(r, _, _, _, _)| r.as_str())
                             .collect::<Vec<_>>()
                             .join(", ");
                         self.status_text = SharedString::from(format!(
@@ -5372,8 +5512,21 @@ impl JinraiApp {
                     self.refresh_active_structured_from_doc(&norm_rel, &req.new_content);
                     self.doc_content = SharedString::from(req.new_content);
                     self.sync_doc_views(window, cx);
+                    if req.focus_target.is_some() || req.focus_line.is_some() {
+                        self.focus_structured_post_save(
+                            req.focus_target.as_deref(),
+                            req.focus_line,
+                            cx,
+                        );
+                    }
+                    let loc_hint = match (req.focus_target.as_deref(), req.focus_line) {
+                        (Some(t), Some(l)) => format!(" • {t} (L{l})"),
+                        (Some(t), None) => format!(" • {t}"),
+                        (None, Some(l)) => format!(" • L{l}"),
+                        (None, None) => String::new(),
+                    };
                     self.status_text = SharedString::from(format!(
-                        "Approved & saved {norm_rel} (+{} / -{})",
+                        "Approved & saved {norm_rel} (+{} / -{}){loc_hint}",
                         d.added, d.removed
                     ));
                 }
@@ -5399,7 +5552,7 @@ impl JinraiApp {
         let queued: Vec<PendingWsApproval> = std::mem::take(&mut self.pending_ws_approvals);
         self.pending_ws_idx = 0;
 
-        let mut saved: Vec<(String, String)> = Vec::new();
+        let mut saved: Vec<(String, String, Option<String>, Option<usize>)> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for req in queued {
             let res: Result<String, anyhow::Error> = if let Some(wb) = req.workbook_write.as_ref() {
@@ -5417,7 +5570,7 @@ impl JinraiApp {
                             ed.set_value(req.new_content.clone(), win, cx);
                         });
                     }
-                    saved.push((norm_rel, req.new_content));
+                    saved.push((norm_rel, req.new_content, req.focus_target, req.focus_line));
                 }
                 Err(err) => {
                     errors.push(format!("{}: {err}", req.rel_path));
@@ -5425,7 +5578,7 @@ impl JinraiApp {
             }
         }
 
-        if let Some((last_rel, last_content)) = saved.last() {
+        if let Some((last_rel, last_content, focus_tgt, focus_ln)) = saved.last() {
             if is_table_path(std::path::Path::new(last_rel)) {
                 self.load_table_workspace_doc(last_rel, true, window, cx);
             } else {
@@ -5434,6 +5587,9 @@ impl JinraiApp {
                 self.refresh_active_structured_from_doc(last_rel, last_content);
                 self.doc_content = SharedString::from(last_content.clone());
                 self.sync_doc_views(window, cx);
+                if focus_tgt.is_some() || focus_ln.is_some() {
+                    self.focus_structured_post_save(focus_tgt.as_deref(), *focus_ln, cx);
+                }
             }
         }
         self.refresh_workspace_files();
@@ -5443,7 +5599,7 @@ impl JinraiApp {
         if errors.is_empty() {
             let names = saved
                 .iter()
-                .map(|(r, _)| r.as_str())
+                .map(|(r, _, _, _)| r.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
             self.status_text = SharedString::from(format!(
@@ -8562,11 +8718,15 @@ impl JinraiApp {
             ));
         }
 
-        if is_write_cmd && let Some(ref rel) = active_rel {
+        let active_is_specialized = active_rel.as_deref().is_some_and(|r| {
+            let p = std::path::Path::new(r);
+            is_structured_path(p) || is_table_path(p)
+        });
+        if is_write_cmd && !active_is_specialized && let Some(ref rel) = active_rel {
             sys_parts.push(format!(
                 "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside:\n<<<JINRAI_WRITE_FILE path=\"{rel}\">>>\n...full updated file content...\n<<<END_JINRAI_WRITE_FILE>>>\nKeep commentary concise."
             ));
-        } else {
+        } else if !is_write_cmd {
             sys_parts.push(
                 "Respond concisely and directly in clean Markdown so the user can read or insert your reply at cursor without losing writing flow."
                     .to_string(),
@@ -10773,6 +10933,7 @@ impl JinraiApp {
                 content: skill_msg,
             });
         }
+        let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
         if let Some(root) = &self.workspace_dir {
             let is_target_table = target_ws_doc
                 .as_deref()
@@ -10842,6 +11003,7 @@ impl JinraiApp {
                 });
             }
 
+            let mut structured_surgical_handled = false;
             if is_target_structured
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(doc) = self
@@ -10855,6 +11017,20 @@ impl JinraiApp {
                         Some(analyze_structured_doc(rel, raw, fmt))
                     })
             {
+                // Highlight the addressed snippet right away in the Document Column so the user sees what is targeted
+                let resolved_targets = resolve_structured_targets(&doc, &prompt);
+                if self.active_structured.as_ref().is_some_and(|d| d.rel_path == rel)
+                    && let Some(first_t) = resolved_targets.first()
+                {
+                    match first_t {
+                        StructuredTargetSlice::Node(n) => {
+                            pre_focus_structured = Some((Some(n.path.clone()), Some(n.line_start)));
+                        }
+                        StructuredTargetSlice::LineRange { start_line, .. } => {
+                            pre_focus_structured = Some((None, Some(*start_line)));
+                        }
+                    }
+                }
                 let sel_node = self
                     .active_structured
                     .as_ref()
@@ -10866,22 +11042,30 @@ impl JinraiApp {
                     role: "system".to_string(),
                     content: struct_ctx,
                 });
+                structured_surgical_handled = true;
             }
 
-            let sys_prompt = build_workspace_system_prompt(
-                target_ws_doc.as_deref(),
-                if is_manuscript_workspace(root) || is_target_table || is_target_structured {
-                    None
-                } else {
-                    active_content.as_deref()
-                },
-                &self.workspace_files,
-                ws_write_armed,
-            );
-            messages.push(ChatMessage {
-                role: "system".to_string(),
-                content: sys_prompt,
-            });
+            // Skip redundant generic `jinrai-file` workspace prompt when structured surgical context
+            // already supplied exact live snippet + `jinrai-splice` instructions (avoids conflicting formats & token bloat!)
+            if !structured_surgical_handled {
+                let sys_prompt = build_workspace_system_prompt(
+                    target_ws_doc.as_deref(),
+                    if is_manuscript_workspace(root) || is_target_table {
+                        None
+                    } else {
+                        active_content.as_deref()
+                    },
+                    &self.workspace_files,
+                    ws_write_armed,
+                );
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: sys_prompt,
+                });
+            }
+        }
+        if let Some((tgt, line)) = pre_focus_structured {
+            self.focus_structured_post_save(tgt.as_deref(), line, cx);
         }
         if let Some(extra_sys) = extra_system_prompt {
             messages.push(ChatMessage {
@@ -25043,7 +25227,12 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("jinrai-structured-viewer").visible());
 
-            // 3. Surgical jinrai-splice on JSON target="pricing.tiers[1]" -> Approval Queue -> Alt+Y
+            // 3. Surgical jinrai-splice on JSON target="pricing.tiers[1]" -> Approval Queue -> Alt+Y -> auto-jumps to target!
+            //    First move selection away to node 0 so we verify post-approval auto-jump!
+            app_entity.update(cx, |app, cx| {
+                app.active_structured_node = Some(0);
+                cx.notify();
+            });
             let json_splice_reply = r#"```jinrai-splice path="model.json" target="pricing.tiers[1]"
 { "name": "Pro", "price": 69, "annual": 690 }
 ```"#;
@@ -25059,10 +25248,34 @@ mod tests {
             window.render_frame(cx);
             assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
             assert!(window.find("jinrai-structured-viewer").visible());
+            {
+                let app = app_entity.read(cx);
+                let doc = app.active_structured.as_ref().unwrap();
+                let sel_path = doc.nodes[app.active_structured_node.unwrap()].path.as_str();
+                assert_eq!(
+                    sel_path, "pricing.tiers[1]",
+                    "Approving a structured splice must auto-jump & highlight the updated node"
+                );
+            }
             let updated_json = std::fs::read_to_string(ws_dir.join("model.json")).unwrap();
             assert!(updated_json.contains("\"price\": 69"));
             assert!(updated_json.contains("\"Starter\""));
             assert!(app_entity.read(cx).active_structured.as_ref().unwrap().validation.is_valid());
+
+            // 3b. No-op splice guard: repeating identical edit MUST NOT queue empty diff — confirms Already up to date!
+            let noop_splices = extract_structured_splices(json_splice_reply, Some("model.json"));
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_structured_splices(noop_splices, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).pending_ws_approvals.is_empty(),
+                "No-op splice must not open an empty Approval Queue diff"
+            );
+            assert!(
+                app_entity.read(cx).status_text.contains("Already up to date"),
+                "No-op splice must inform the user the target is already up to date"
+            );
 
             // 4. Surgical jinrai-splice on XML target="<shipping>" -> Approval Queue -> Alt+Y
             app_entity.update(cx, |app, cx| {
