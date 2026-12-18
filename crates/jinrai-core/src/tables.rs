@@ -1110,6 +1110,10 @@ pub fn export_workbook_to_path(
 ) -> Result<(String, usize)> {
     let target_kind = TableFileKind::from_path(Path::new(out_rel))
         .ok_or_else(|| anyhow!("export target must end in .xlsx, .csv, or .tsv: {out_rel}"))?;
+    let (target_path, norm_rel) = resolve_workspace_path(root, out_rel, false)?;
+    if target_path.exists() {
+        return Err(anyhow!("export target already exists: {norm_rel}"));
+    }
     if target_kind == TableFileKind::Xlsx {
         let mut cloned = wb.clone();
         cloned.kind = TableFileKind::Xlsx;

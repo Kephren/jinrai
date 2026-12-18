@@ -1398,7 +1398,6 @@ pub struct JinraiApp {
     active_table_sheet: usize,
     active_table_selected_col: Option<usize>,
     active_table_page: usize,
-    active_table_raw_mode: bool,
     active_table_loading: bool,
     active_table_load_seq: u64,
     table_delim_configs: HashMap<String, DelimitedConfig>,
@@ -2240,7 +2239,6 @@ impl JinraiApp {
             active_table_sheet: 0,
             active_table_selected_col: None,
             active_table_page: 0,
-            active_table_raw_mode: false,
             active_table_loading: false,
             active_table_load_seq: 0,
             table_delim_configs: HashMap::new(),
@@ -3776,7 +3774,6 @@ impl JinraiApp {
         self.active_table_sheet = 0;
         self.active_table_selected_col = None;
         self.active_table_page = 0;
-        self.active_table_raw_mode = false;
         self.active_table_loading = false;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
@@ -3952,7 +3949,6 @@ impl JinraiApp {
                 self.active_table_sheet = 0;
                 self.active_table_selected_col = None;
                 self.active_table_page = 0;
-                self.active_table_raw_mode = false;
                 self.active_table_loading = false;
                 // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
                 if self.zen_mode
@@ -4053,7 +4049,6 @@ impl JinraiApp {
             self.active_table_sheet = 0;
             self.active_table_selected_col = None;
             self.active_table_page = 0;
-            self.active_table_raw_mode = false;
         }
         self.persist_active_workspace();
 
@@ -10419,6 +10414,7 @@ impl JinraiApp {
     fn doc_stats_label(&self) -> String {
         if let Some(wb) = self.active_table.as_ref()
             && self.pending_ws_approvals.is_empty()
+            && self.markdown_formatted
             && let Some(sheet) = wb.active_sheet(self.active_table_sheet)
         {
             let delim_tag = wb
@@ -16208,45 +16204,54 @@ impl JinraiApp {
             tabs_row = tabs_row.child(if active { btn.primary() } else { btn.outline() });
         }
 
+        let export_target_rel = {
+            let stem = std::path::Path::new(&wb.rel_path)
+                .with_extension("")
+                .to_string_lossy()
+                .to_string();
+            if wb.kind.is_delimited() {
+                format!("{stem}.xlsx")
+            } else {
+                format!("{stem}.csv")
+            }
+        };
+        let export_target_exists = self.workspace_dir.as_ref().is_some_and(|root| {
+            root.join(&export_target_rel).exists()
+                || self
+                    .workspace_files
+                    .iter()
+                    .any(|f| f.rel.eq_ignore_ascii_case(&export_target_rel))
+        });
+
         let mut actions_row = div()
             .flex()
             .items_center()
             .gap_1()
             .flex_shrink_0();
-        if wb.kind.is_delimited() {
-            actions_row = actions_row
-                .child(
-                    Button::new("table-raw-toggle-btn")
-                        .xsmall()
-                        .outline()
-                        .label("Raw")
-                        .tooltip("Switch to raw delimited text view")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_table_raw_mode = true;
-                            cx.notify();
-                        })),
-                )
-                .child(
+        if !export_target_exists {
+            if wb.kind.is_delimited() {
+                actions_row = actions_row.child(
                     Button::new("table-export-xlsx-btn")
                         .xsmall()
                         .outline()
                         .label("→ .xlsx")
-                        .tooltip("Export active table to an Excel .xlsx file in this workspace")
+                        .tooltip(format!("Export active table to {export_target_rel}"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.export_active_table_quick(true, cx);
                         })),
                 );
-        } else {
-            actions_row = actions_row.child(
-                Button::new("table-export-csv-btn")
-                    .xsmall()
-                    .outline()
-                    .label("→ .csv")
-                    .tooltip("Export active sheet to a .csv file in this workspace")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.export_active_table_quick(false, cx);
-                    })),
-            );
+            } else {
+                actions_row = actions_row.child(
+                    Button::new("table-export-csv-btn")
+                        .xsmall()
+                        .outline()
+                        .label("→ .csv")
+                        .tooltip(format!("Export active sheet to {export_target_rel}"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.export_active_table_quick(false, cx);
+                        })),
+                );
+            }
         }
 
         top_strip = top_strip.child(tabs_row).child(actions_row);
@@ -16964,7 +16969,7 @@ impl JinraiApp {
                         .into_any_element()
                 } else if self.active_table.is_some()
                     && self.pending_ws_approvals.is_empty()
-                    && !self.active_table_raw_mode
+                    && self.markdown_formatted
                 {
                     div()
                         .flex_1()
@@ -16973,45 +16978,11 @@ impl JinraiApp {
                         .child(self.render_table_viewer(doc_px, cx))
                         .into_any_element()
                 } else {
-                    let mut body_wrap = div().flex_1().min_h_0().flex().flex_col();
-                    if self.active_table.is_some()
-                        && self.pending_ws_approvals.is_empty()
-                        && self.active_table_raw_mode
-                    {
-                        body_wrap = body_wrap.child(
-                            div()
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .bg(secondary.opacity(0.65))
-                                .border_b_1()
-                                .border_color(border)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(fg.opacity(0.75))
-                                        .child("Raw delimited text view"),
-                                )
-                                .child(
-                                    Button::new("table-grid-toggle-btn")
-                                        .xsmall()
-                                        .primary()
-                                        .label("Table Grid")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.active_table_raw_mode = false;
-                                            cx.notify();
-                                        })),
-                                ),
-                        );
-                    }
-                    let mut inner = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
                     if let Some(fam) = doc_font_override {
-                        inner = inner.font_family(fam);
+                        body_wrap = body_wrap.font_family(fam);
                     }
-                    body_wrap.child(inner.child(doc_view)).into_any_element()
+                    body_wrap.child(doc_view).into_any_element()
                 }
             })
             .child(
@@ -23402,16 +23373,37 @@ mod tests {
                 assert_eq!(wb.sheets[0].columns[2].key, "revenue");
             }
 
-            // 3. Export caret.csv -> caret.xlsx, open .xlsx, apply multi-sheet surgical jinrai-table patch,
-            //    review diff in Approval Queue, approve with Alt+Y, verify 2 sheets load on disk!
+            // 3. Markdown toggle (Ctrl+Shift+M) flips Table Grid <-> Raw CSV cleanly (no separate button!)
+            assert!(window.find("jinrai-table-viewer").visible());
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("jinrai-table-viewer").is_none(),
+                "Turning Markdown toggle OFF must show Raw view for CSV"
+            );
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-table-viewer").visible());
+
+            // 4. Export caret.csv -> caret.xlsx: button hides once caret.xlsx exists!
+            //    And opening caret.xlsx hides -> .csv because caret.csv already exists!
+            assert!(window.find("table-export-xlsx-btn").visible());
             window.click("table-export-xlsx-btn", cx);
             window.render_frame(cx);
             assert!(ws_dir.join("caret.xlsx").is_file());
+            assert!(
+                window.try_find("table-export-xlsx-btn").is_none(),
+                "Export -> .xlsx button must be hidden when target .xlsx already exists"
+            );
 
             app_entity.update(cx, |app, cx| {
                 app.open_workspace_doc("caret.xlsx", Some(window), cx);
             });
             window.render_frame(cx);
+            assert!(
+                window.try_find("table-export-csv-btn").is_none(),
+                "Export -> .csv button must be hidden when target .csv already exists"
+            );
             assert_eq!(
                 app_entity.read(cx).active_table.as_ref().unwrap().kind,
                 TableFileKind::Xlsx
