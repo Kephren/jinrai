@@ -92,6 +92,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx` Read & Write; `.xls`/`.ods` Read-Only):** Pure-Rust streaming parser (`csv` + `calamine` + `rust_xlsxwriter`) with off-thread parsing for large files, windowed 200-row GPUI grid rendering (switching cleanly to Raw view via the **Markdown** / `Ctrl+Shift+M` toggle), unified Document Column **Dataspace Breadcrumb** (`file.xlsx / Sheet (N)`), clickable column summary stats (`count / sum / avg / min / max` or `unique / empty`), full delimited controls (searchable delimiter dropdown `,` / `Tab` / `|` / `;` / custom, `Header` & `Quotes` toggles with `col_1`, `col_2`, … lowercase keys, tri-state `All / Minimal / Never` quote-on-write dropdown), non-overwriting `→ .xlsx` / `→ .csv` quick export, budgeted LLM table context with addressable slicing (`Sheet!A1:D20`, `rows 10..30`, column keys), and surgical `jinrai-table` diff edits routed through the Approval Queue with rolling backups.
 - **Structured Data Formats & Multidimensional Dataspace Indexing (`.json`, `.yaml`/`.yml`, `.toml`, `.xml` — Read & Write):** Pure-Rust parser, validator, formatter, and `<1 ms` Structural Address Index (`serde_json` + `yaml-rust2` + `toml` + `quick-xml`). Opens in a windowed 300-line monospace viewer with right-aligned line numbers, syntax highlighting, live validation badge (`Valid JSON ✓` or clickable `JSON error at L42:12`), inline **Dataspace Breadcrumb** (`[ model.json ▼ ] / [ pricing.tiers[1] ▼ ]`), and unified **Markdown** (`Ctrl+Shift+M`) Structured ↔ Raw view toggle. When you mention a key path, XML `<tag>` / XPath, or line range (`L12–L28`), Jinrai sends Ollama only a compact top-level outline plus the addressed subtree, validates the returned `jinrai-splice` locally, splices it into the exact byte span without disturbing the rest of the file, and queues a crisp unified diff (`Alt+Y` / `Alt+N`). Includes `/validate`, `/format`, and `/path`.
 - **Read-Only PDF & HTML Rendering + Page/Section-Indexed LLM Context (`.pdf`, `.html`, `.htm`):** Pure-Rust page-indexed PDF extraction (`lopdf`, off-thread `spawn_blocking` for large PDFs up to 50 MiB, optional `pdftoppm` crisp page-image preview with 1-click **Image / Text** toggle and `pdftotext` fallback) plus pure-Rust HTML → structured Markdown & section-indexed rendering (headings, lists, links, tables, code blocks — zero browser/WebKit bloat). Integrates into the unified **Dataspace Breadcrumb** (`[ report.pdf ▼ ] / [ Page 1 / 3 ▼ ]` and `[ brief.html ▼ ] / [ All sections ▼ ]`), `/page <N|section>` jump, focus-scoped `p.1..N` / `#section` autopredict, unified **`Ctrl+Shift+M`** Formatted ↔ Extracted Text / Raw HTML flip, and strictly budgeted page/section-sliced LLM context (never dumping a 200-page PDF raw into VRAM).
+- **Polished PDF & Standalone HTML Export (`/export-pdf`, `/export-html` & Document Column Export Picker):** Zero-dependency pure-Rust publishing engine generating print-ready multi-page PDFs (`lopdf` + `flate2` + `image`) and standalone single-file HTML (with `@media print` CSS and inline base64 data-URI images) in `<15 ms` with three presets (**Clean**, **Business Plan** with Cover Page + TOC + navy financial tables + page numbers, and **Manuscript** with double-spaced serif submission typography + indented prose + running header). Works on Markdown, CSV/Excel tables (auto-appending numeric Column Summary tables), structured JSON/YAML/TOML/XML, HTML, or whole-project compilation (`all`), and opens the result straight into Jinrai's PDF/HTML viewer for instant inspection.
 - **Batch File Creation & Project Scaffolds (`/new`, `/scaffold`):** Create multiple files in one shot (`/new pitch.md financials.csv glossary.md`) or scaffold ready-to-write workspaces with `/scaffold story` (Short Story pack with reading time & target word-count progress), `/scaffold business` (Business Plan pack with KV-cache pinned `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md`), or `/scaffold novel` (full Manuscript structure).
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
 - **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
@@ -296,6 +297,34 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      ```
    - For large multi-page PDFs or long HTML docs, Jinrai never dumps the entire file raw into context—it injects a compact Page/Section Index plus **only** the explicitly requested pages/sections (or your active visible page + top keyword-matched pages). Read-only PDF/HTML files are strictly protected against accidental overwrites (`Alt+E` and LLM writes are blocked).
 
+### Exporting Polished HTML & Print-Ready PDFs (`/export-html`, `/export-pdf`)
+1. **1-click Export Picker from the Document Column:**
+   - Open any Workspace document (`.md`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, `.xml`, or `.html`) via `Ctrl+P`, then click the **Export** (`↓`) icon button in the Document Column header bar.
+   - Choose a format and preset (`PDF — Business Plan (Cover + TOC)`, `PDF — Manuscript (Submission Serif)`, `HTML — Standalone`, or `Compile entire project (all)`).
+   - Jinrai generates the file offline in `<15 ms` (saving rolling backups in `.jinrai-backups/` if overwriting a prior export) and **immediately opens the generated `.pdf` or `.html` right inside Jinrai's Document Column** for instant visual inspection.
+2. **Export with exact presets & paths from Prompt (or the `Ctrl+I` AI Drawer):**
+   - **Business Plan PDF with Cover Page, Table of Contents, styled tables & page numbers:**
+     ```text
+     /export-pdf business exports/growth-plan.pdf
+     ```
+   - **Standalone HTML (self-contained CSS, `@media print` rules, and local images embedded inline as base64 data URIs):**
+     ```text
+     /export-html business exports/growth-plan.html
+     ```
+   - **Short Story / Novel Manuscript PDF (classic 1-inch margins, serif font, indented prose paragraphs, centered chapter headings & running header):**
+     ```text
+     /export-pdf manuscript story_draft.md exports/story_submission.pdf
+     ```
+   - **Export a CSV or multi-sheet Excel workbook straight to a formatted PDF/HTML report** (includes every worksheet plus an auto-generated numeric Column Summary table):
+     ```text
+     /export-pdf business business_plan_budget.xlsx exports/budget-report.pdf
+     ```
+   - **Compile an entire Manuscript (`chapters/*.md`) or Business Plan workspace into one file:**
+     ```text
+     /export-pdf all
+     /export-html all exports/complete-plan.html
+     ```
+
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
 2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
@@ -399,6 +428,8 @@ Type `/` in the Prompt for live autocomplete:
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |
 | `/continuity <term>` | Search every mention of a character, place, or item across `bible/`, `outline/`, and `chapters/` |
 | `/export [file.md]` | Stitch all `chapters/*.md` in natural order into a single Markdown manuscript |
+| `/export-html [preset] [out.html]` | Export active doc (or `all`) to standalone HTML (`clean` / `business` / `manuscript`, embeds local images) |
+| `/export-pdf [preset] [out.pdf]` | Export active doc (or `all`) to print-ready PDF (`clean` / `business` / `manuscript`, opens in PDF viewer) |
 | `/copy` | Copy latest snippet (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
 | `/font` | Open Typography & Fonts modal (UI, Prompt/Mono, Document font & scale) |

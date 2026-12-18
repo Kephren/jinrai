@@ -1,5 +1,6 @@
 pub mod comfy;
 pub mod config;
+pub mod export;
 pub mod lexicon;
 pub mod manuscript;
 pub mod ollama;
@@ -30,6 +31,11 @@ pub use comfy::{
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
+};
+pub use export::{
+    ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,
+    export_workspace_document, load_single_file_as_export_markdown, parse_export_args,
+    prepare_workspace_export, render_export_html, render_export_pdf,
 };
 pub use lexicon::{
     LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,

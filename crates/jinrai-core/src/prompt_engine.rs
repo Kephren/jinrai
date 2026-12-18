@@ -133,6 +133,16 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/export-html",
+        description: "Export active doc or project (`all`) to standalone styled HTML ([clean|business|manuscript] [out.html])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/export-pdf",
+        description: "Export active doc or project (`all`) to print-ready PDF ([clean|business|manuscript] [out.pdf])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/copy",
         description: "Copy latest snippet (or last reply) to clipboard",
         needs_arg: false,

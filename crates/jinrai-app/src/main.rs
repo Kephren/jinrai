@@ -40,7 +40,8 @@ use jinrai_core::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
     ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
-    JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack, LexiconProgress,
+    ExportFormat, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
+    LexiconProgress,
     LexiconRegister, LexiconStore, LexiconSynonym, LoadedHtmlDoc, LoadedPdfDoc,
     LoadedStructuredDoc, LoadedWorkbook,
     ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
@@ -61,7 +62,8 @@ use jinrai_core::{
     default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
     detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
     ensure_thumbnail, estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
-    export_workbook_to_path, extract_file_proposals, extract_file_proposals_with_fallback,
+    export_workbook_to_path, export_workspace_document, extract_file_proposals,
+    extract_file_proposals_with_fallback,
     extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patches, extract_table_snippet,
@@ -73,7 +75,8 @@ use jinrai_core::{
     is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
     list_comfy_workflows, list_workspace_files, load_html_file, load_omarchy_palette,
     load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_html_document,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
+    parse_html_document,
     parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
     read_style_guide,
@@ -1278,6 +1281,7 @@ enum PickerKind {
     PdfPage,
     HtmlSection,
     MarkdownSection,
+    ExportDoc,
 }
 
 impl PickerKind {
@@ -1319,6 +1323,7 @@ impl PickerKind {
             Self::PdfPage => "Jump to PDF page…",
             Self::HtmlSection => "Jump to HTML section…",
             Self::MarkdownSection => "Jump to Markdown heading…",
+            Self::ExportDoc => "Filter export format or preset…",
         }
     }
 
@@ -1341,6 +1346,7 @@ impl PickerKind {
             Self::PdfPage => "PDF Pages",
             Self::HtmlSection => "HTML Sections",
             Self::MarkdownSection => "Markdown Sections",
+            Self::ExportDoc => "Export Document",
         }
     }
 
@@ -1359,6 +1365,7 @@ impl PickerKind {
             Self::PdfPage => 320.0,
             Self::HtmlSection => 320.0,
             Self::MarkdownSection => 340.0,
+            Self::ExportDoc => 320.0,
         }
     }
 }
@@ -2002,6 +2009,7 @@ impl JinraiApp {
             PickerKind::PdfPage,
             PickerKind::HtmlSection,
             PickerKind::MarkdownSection,
+            PickerKind::ExportDoc,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -4753,6 +4761,76 @@ impl JinraiApp {
         self.table_delim_configs.insert(rel.clone(), cfg);
         self.active_table_page = 0;
         self.load_table_workspace_doc(&rel, false, window, cx);
+    }
+
+    fn run_workspace_export(
+        &mut self,
+        format: ExportFormat,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let Some(root) = self.workspace_dir.clone() else {
+            let msg = "Attach a Workspace folder (Alt+W) first to export".to_string();
+            self.status_text = SharedString::from(msg.clone());
+            cx.notify();
+            return Err(msg);
+        };
+        let req = parse_export_args(raw_arg, format);
+        if self.active_pdf.is_some()
+            && !req.compile_all
+            && req.source_rel.is_none()
+        {
+            let msg = format!(
+                "Active file is already a PDF — open a .md/.csv/.xlsx/.json/.yaml/.toml/.xml/.html file, or run `/export-{} all`",
+                format.ext()
+            );
+            self.status_text = SharedString::from(msg.clone());
+            cx.notify();
+            return Err(msg);
+        }
+        let active_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+
+        match export_workspace_document(&root, active_rel.as_deref(), &req, format) {
+            Ok(outcome) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                self.open_workspace_doc(&outcome.output_rel, window, cx);
+                let size_str = if outcome.bytes >= 1024 {
+                    format!("{:.1} KiB", outcome.bytes as f64 / 1024.0)
+                } else {
+                    format!("{} B", outcome.bytes)
+                };
+                let pages_part = if format == ExportFormat::Pdf {
+                    format!(
+                        "{} page{} • ",
+                        outcome.pages,
+                        if outcome.pages == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                };
+                let msg = format!(
+                    "Exported {} ({} • {pages_part}{size_str} • {:.1} ms) → {}",
+                    outcome.format.label(),
+                    outcome.preset.label(),
+                    outcome.elapsed_ms,
+                    outcome.output_rel
+                );
+                self.status_text = SharedString::from(msg.clone());
+                cx.notify();
+                Ok(msg)
+            }
+            Err(err) => {
+                let msg = format!("{} export failed: {err}", format.label());
+                self.status_text = SharedString::from(msg.clone());
+                cx.notify();
+                Err(msg)
+            }
+        }
     }
 
     fn export_active_table_quick(&mut self, to_xlsx: bool, cx: &mut Context<Self>) {
@@ -8177,6 +8255,7 @@ impl JinraiApp {
                 };
                 SharedString::from(lbl)
             }
+            PickerKind::ExportDoc => SharedString::from("Export"),
         }
     }
 
@@ -8567,6 +8646,20 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::ExportDoc => {
+                let items = vec![
+                    SharedString::from("PDF — Active doc (Auto preset)"),
+                    SharedString::from("PDF — Business Plan (Cover + TOC)"),
+                    SharedString::from("PDF — Manuscript (Submission Serif)"),
+                    SharedString::from("PDF — Clean Report"),
+                    SharedString::from("HTML — Active doc (Standalone)"),
+                    SharedString::from("HTML — Business Plan (Cover + TOC)"),
+                    SharedString::from("HTML — Manuscript (Serif)"),
+                    SharedString::from("PDF — Compile entire project (all)"),
+                    SharedString::from("HTML — Compile entire project (all)"),
+                ];
+                (items, 0)
+            }
         }
     }
 
@@ -8915,6 +9008,21 @@ impl JinraiApp {
                 {
                     self.select_md_section(Some(idx), Some(window), cx);
                 }
+            }
+            PickerKind::ExportDoc => {
+                let (fmt, arg) = match chosen.as_ref() {
+                    "PDF — Active doc (Auto preset)" => (ExportFormat::Pdf, ""),
+                    "PDF — Business Plan (Cover + TOC)" => (ExportFormat::Pdf, "business"),
+                    "PDF — Manuscript (Submission Serif)" => (ExportFormat::Pdf, "manuscript"),
+                    "PDF — Clean Report" => (ExportFormat::Pdf, "clean"),
+                    "HTML — Active doc (Standalone)" => (ExportFormat::Html, ""),
+                    "HTML — Business Plan (Cover + TOC)" => (ExportFormat::Html, "business"),
+                    "HTML — Manuscript (Serif)" => (ExportFormat::Html, "manuscript"),
+                    "PDF — Compile entire project (all)" => (ExportFormat::Pdf, "all"),
+                    "HTML — Compile entire project (all)" => (ExportFormat::Html, "all"),
+                    _ => (ExportFormat::Pdf, ""),
+                };
+                let _ = self.run_workspace_export(fmt, arg, Some(window), cx);
             }
         }
 
@@ -10067,6 +10175,20 @@ impl JinraiApp {
                 "/page" => {
                     self.jump_to_page_or_section(&arg, Some(window), cx);
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/export-html" => {
+                    let msg = match self.run_workspace_export(ExportFormat::Html, &arg, Some(window), cx) {
+                        Ok(m) | Err(m) => m,
+                    };
+                    self.set_ai_drawer_reply(msg, cx);
+                    return;
+                }
+                "/export-pdf" => {
+                    let msg = match self.run_workspace_export(ExportFormat::Pdf, &arg, Some(window), cx) {
+                        Ok(m) | Err(m) => m,
+                    };
+                    self.set_ai_drawer_reply(msg, cx);
                     return;
                 }
                 "/scaffold" => {
@@ -12321,6 +12443,14 @@ impl JinraiApp {
                                 }
                             }
                             cx.notify();
+                            return;
+                        }
+                        "/export-html" => {
+                            let _ = self.run_workspace_export(ExportFormat::Html, &arg, Some(window), cx);
+                            return;
+                        }
+                        "/export-pdf" => {
+                            let _ = self.run_workspace_export(ExportFormat::Pdf, &arg, Some(window), cx);
                             return;
                         }
                         "/vim" => {
@@ -20669,6 +20799,28 @@ impl JinraiApp {
                                             })),
                                     )
                                 })
+                                .child({
+                                    let bounds_cell = self
+                                        .picker_trigger_bounds
+                                        .get(&PickerKind::ExportDoc)
+                                        .cloned()
+                                        .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+                                    let is_open = self.active_picker == Some(PickerKind::ExportDoc);
+                                    let exp_btn = Button::new("ws-doc-export-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ArrowDownToLine))
+                                        .tooltip("Export to PDF or standalone HTML (/export-pdf, /export-html)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_picker(PickerKind::ExportDoc, window, cx);
+                                        }));
+                                    div()
+                                        .on_prepaint(move |bounds, _, _| bounds_cell.set(bounds))
+                                        .child(if is_open {
+                                            exp_btn.primary()
+                                        } else {
+                                            exp_btn.outline()
+                                        })
+                                })
                                 .child(
                                     Button::new("ws-doc-open-ext-btn")
                                         .outline()
@@ -28522,6 +28674,148 @@ Launch Q3.
                 assert_eq!(disk_wb.sheets[0].rows[1][1].as_number(), Some(51000.0));
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-phase12-export-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(ws_dir.join("chapters")).unwrap();
+
+        let biz_md = "\
+# Aether Roasters — Growth Plan
+
+> Direct-trade specialty coffee for the Pacific Northwest.
+
+## Revenue Model
+
+| Quarter | Revenue | Margin |
+| --- | ---: | ---: |
+| Q1 | $142,000 | 64.2% |
+| Q2 | $188,500 | 67.8% |
+
+## Key Milestones
+
+- Launch Seattle roastery
+- Wholesale cafe distribution
+";
+        std::fs::write(ws_dir.join("plan.md"), biz_md).unwrap();
+        std::fs::write(
+            ws_dir.join("chapters/01-opening.md"),
+            "# Chapter 1: Harbor Mist\n\nOpening line.\n\nSecond indented prose paragraph.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("chapters/02-crossing.md"),
+            "# Chapter 2: Crossing\n\nThe ferry bells rang twice.\n",
+        )
+        .unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Export", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("plan.md", Some(window), cx);
+            });
+            window.render_frame(cx);
+
+            // 1. Export dropdown button is visible and opens PickerKind::ExportDoc
+            assert!(window.find("ws-doc-export-btn").visible());
+            window.click("ws-doc-export-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::ExportDoc));
+            window.press("escape", cx);
+            window.render_frame(cx);
+
+            // 2. `/export-html business exports/plan.html` creates standalone HTML & opens it in HTML Viewer!
+            app_entity.update(cx, |app, cx| {
+                let cmd = "/export-html business exports/plan.html".to_string();
+                app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_dir.join("exports/plan.html").is_file());
+            assert!(window.find("jinrai-html-viewer").visible());
+            let html_out = std::fs::read_to_string(ws_dir.join("exports/plan.html")).unwrap();
+            assert!(html_out.contains("class=\"cover\""));
+            assert!(html_out.contains("$188,500"));
+
+            // 3. `/export-pdf business plan.md exports/plan.pdf` creates multi-page PDF & opens it in PDF Viewer!
+            app_entity.update(cx, |app, cx| {
+                let cmd = "/export-pdf business plan.md exports/plan.pdf".to_string();
+                app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_dir.join("exports/plan.pdf").is_file());
+            assert!(window.find("jinrai-pdf-viewer").visible());
+            assert!(window.find("pdf-page-select").visible());
+            {
+                let app = app_entity.read(cx);
+                let pdf = app.active_pdf.as_ref().unwrap();
+                assert!(pdf.page_count() >= 2);
+                assert!(pdf.pages[0].text.contains("EXECUTIVE DOCUMENT"));
+                assert!(pdf.pages[1].text.contains("$188,500"));
+            }
+
+            // 4. `/export-pdf all` compiles all `chapters/*.md` into Manuscript PDF with chapter page breaks!
+            app_entity.update(cx, |app, cx| {
+                let cmd = "/export-pdf all".to_string();
+                app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(ws_dir.join("manuscript-export.pdf").is_file());
+            {
+                let app = app_entity.read(cx);
+                let pdf = app.active_pdf.as_ref().unwrap();
+                assert!(pdf.page_count() >= 2);
+                assert!(pdf.pages[0].text.contains("Harbor Mist"));
+                assert!(pdf.pages[1].text.contains("Crossing"));
+            }
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
