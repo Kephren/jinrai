@@ -93,7 +93,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Skills Manager (`Alt+K`):** Automatically loads bundled skills (`web-search`, `image-search`, `comfyui`, `workspace`) plus any custom `SKILL.md` skills you add under `~/.config/jinrai/skills/`, with per-session enable/disable overrides.
 
 ### 6. Native Themes, Typography & Omarchy Sync
-- Automatically syncs with `~/.local/state/omarchy/current/theme/colors.toml` on Omarchy desktops (configurable in `config.toml`), with instant Dark/Light toggle (`Ctrl+Shift+L`), lockstep UI/Prompt font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), and a live **Typography & Fonts** modal (`/font` or `Aa` in the top bar) for independent **UI**, **Prompt/Mono**, and **Document/Prose** fonts plus **Document reading scale**.
+- Automatically syncs with `~/.local/state/omarchy/current/theme/colors.toml` on Omarchy desktops (configurable in `config.toml`), with instant Dark/Light toggle (`Ctrl+Shift+L`), lockstep UI/Prompt font zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), and a live **Typography & Fonts** modal (`/font` or **Font** in the top bar) for independent **UI**, **Prompt/Mono**, and **Document/Prose** fonts plus **Document reading scale**.
 
 ---
 
