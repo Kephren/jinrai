@@ -13730,6 +13730,7 @@ impl JinraiApp {
         let mono_font = theme.mono_font_family.clone();
         let help_row_px = (self.config.ui.font_size * 0.96).round().clamp(12.0, 22.0);
         let help_row_lh = (help_row_px + 3.5).round();
+        let badge_w = (help_row_px * 13.2).round().max(178.0);
 
         let render_card = |title: &'static str, rows: &[(&'static str, &'static str)]| {
             let mut body = div().flex().flex_col().gap(px(1.5));
@@ -13741,7 +13742,8 @@ impl JinraiApp {
                         .gap_1p5()
                         .child(
                             div()
-                                .min_w(px(154.))
+                                .w(px(badge_w))
+                                .flex_shrink_0()
                                 .px_1p5()
                                 .py(px(0.5))
                                 .rounded_sm()
