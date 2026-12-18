@@ -351,7 +351,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `F2` | Rename active session inline |
 | `Alt+Up` | Move active session up in sidebar |
 | `Alt+Down` | Move active session down in sidebar |
-| `Ctrl+Shift+M` | Toggle Markdown (OFF = raw text) |
+| `Ctrl+Shift+M` | Toggle Formatted / Table Grid / Structured vs Raw view |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
@@ -16937,7 +16937,7 @@ impl JinraiApp {
                             ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
                             ("Ctrl + ↑", "Recall previous prompt in history"),
                             ("Ctrl + ↓", "Recall next prompt in history"),
-                            ("Ctrl + Space", "Open floating predictive menu"),
+                            ("Ctrl + Space", "Open predictive menu (words, docs, [node])"),
                             ("Ctrl + J", "Next item in active popup / picker / search"),
                             ("Ctrl + K", "Prev item in active popup / picker / search"),
                             ("Tab", "Accept ghost, slash, or predictive item"),
@@ -16950,7 +16950,7 @@ impl JinraiApp {
                         &[
                             ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
                             ("Ctrl + I", "Open floating AI Command Drawer"),
-                            ("Ctrl + S", "Save active Workspace file in place"),
+                            ("Ctrl + S", "Save active file or snippet in place (:w)"),
                             ("Ctrl + =", "Zoom font in"),
                             ("Ctrl + -", "Zoom font out"),
                             ("Ctrl + 0", "Reset font zoom"),
@@ -16967,7 +16967,7 @@ impl JinraiApp {
                     .child(render_card(
                         "Toggles & Latest Result  (Ctrl + Shift)",
                         &[
-                            ("Ctrl + Shift + M", "Toggle Markdown / Raw view"),
+                            ("Ctrl + Shift + M", "Toggle Formatted / Grid / Structured vs Raw"),
                             ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
                             ("Ctrl + Shift + I", "Toggle inline Images"),
                             ("Ctrl + Shift + T", "Toggle Thinking mode"),
@@ -17030,8 +17030,8 @@ impl JinraiApp {
                             ("Alt + D", "Toggle Document column"),
                             ("Alt + W", "Open Workspace Manager modal"),
                             ("Ctrl + P", "Open Workspace file switcher"),
-                            ("Alt + E", "Edit active Workspace file in Prompt"),
-                            ("Alt + Shift + E", "Pluck highlighted snippet into Prompt"),
+                            ("Alt + E", "Edit full Workspace file in Prompt"),
+                            ("Alt + Shift + E", "Pluck highlighted snippet into Prompt (Ctrl+Enter splices)"),
                             ("Alt + [", "Previous Workspace document"),
                             ("Alt + ]", "Next Workspace document"),
                             ("Alt + Y", "Approve inline Workspace diff"),

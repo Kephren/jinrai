@@ -164,7 +164,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Jinrai auto-detects the delimiter (`,`, `Tab`, `|`, `;`), double-quote handling, and whether row 1 is a header, then renders a windowed interactive grid in the Document Column.
    - **Custom delimiter or headerless flat file?** Use the compact toolbar above the grid:
      - Open the **Delimiter** dropdown to pick Comma (`,`), Tab (`\t`), Pipe (`|`), Semicolon (`;`), Space, Colon (`:`), Caret (`^`), Tilde (`~`) — or type any single custom ASCII character into the dropdown's search bar and press `Enter` (or run `/table delim ^`).
-     - Use the compact controls on the right (hover any symbol for its full description): **Header (`PanelTop`)** toggle switches first-row header ON/OFF (OFF generates lowercase `col_1`, `col_2`, … keys), **Quotes (`Quote`)** toggle switches double-quoted string parsing, and the **Quote on Write (`TextQuote`)** tri-state dropdown selects `All`, `Minimal` *(default)*, or `Never`.
+     - Use the left-justified delimited toolbar controls (hover any symbol for its full description): **Header** (`PanelTop`) toggles first-row header ON/OFF (OFF generates lowercase `col_1`, `col_2`, … keys), **Quotes** (`Quote`) toggles double-quoted string parsing, and the **Quote on Write** (`TextQuote`) tri-state dropdown selects `All`, `Minimal` *(default)*, or `Never`.
    - Click any column header to highlight it and inspect its live **Column Summary Bar** at the bottom (`count / sum / avg / min / max` for numeric/currency/percent columns, or `count / unique / empty` for text). Toggle the top **Markdown** switch (`Ctrl+Shift+M`) anytime to flip between the Table Grid and raw delimited text, or click **→ .xlsx** (shown only when that `.xlsx` file does not already exist) to convert the CSV straight into an Excel workbook.
 2. **Multi-sheet Excel (`.xlsx`) & surgical LLM edits through the Approval Queue:**
    - Open any `.xlsx` workbook via `Ctrl+P` (or create one via `/new budget.xlsx` or clicking **→ .xlsx** on a CSV). Use the inline breadcrumb dropdown right beside the filename (`budget.xlsx / Projections (12) ▼`) to switch worksheets (or run `/table sheet <name>`).
@@ -182,28 +182,50 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 ### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
 1. **Open any structured file & navigate its Dataspace Breadcrumb:**
    - Attach your Workspace (`Alt+W`) and open a `.json`, `.yaml` / `.yml`, `.toml`, or `.xml` file (`Ctrl+P` or `Alt+[` / `Alt+]`).
-   - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ model.json ▼ ] / [ pricing.tiers[1] (L6–L11) ▼ ]`.
-   - Click the second breadcrumb dropdown (or type `/path pricing.tiers[1]`, `/path <shipping>`, or `/path L42`) to jump straight to any nested key, array item, TOML section, XML tag/XPath, or line number—the selected node's line span highlights automatically.
-   - Click any line in the viewer to select its innermost structural node, or press `Ctrl+Shift+M` (the top **Markdown** toggle) anytime to switch between the line-numbered Structured Viewer and plain Raw text.
-   - **Pluck & Splice a highlighted snippet manually (`Alt+Shift+E`):** With any node highlighted (via click, Dataspace Breadcrumb, or `/path`), press **`Alt+Shift+E`** (or click **Pluck** in the toolbar, or run `/edit pricing.tiers[1]`) to pull **only** that subtree into the Prompt editor. Edit it with full Vim/Prompt ergonomics, then press **`Ctrl+Enter`** (or `:wq`) — Jinrai validates the full document locally (blocking broken syntax before touching disk), splices your snippet cleanly back into the exact byte span with a `.jinrai-backups/` backup, and restores your previous draft. Press `Alt+Shift+E` again with no edits for quick undo, or `Ctrl+L`/`:q!` to discard.
-2. **Validate syntax & pretty-format cleanly:**
-   - If a file contains a syntax error, click the red validation badge (or run `/validate`) to jump directly to the failing line and post the exact `L{line}:C{col}` error + offending line excerpt to Results.
-   - Click **Format** in the structured toolbar (or run `/format`) to pretty-format minified or messy JSON, XML, TOML, or YAML—the formatted result routes through the Approval Queue (`Alt+Y` to apply with a rolling `.jinrai-backups/` backup, or `Alt+N` to reject).
-3. **Tight-context surgical LLM edits (`jinrai-splice`):**
+   - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ pricing_model.json ▼ ] / [ pricing.tiers[1] (L12–L18) ▼ ]`.
+   - Click the second breadcrumb dropdown—or use the zero-token **`/path`** command—to jump straight to any nested key, array item, TOML section, XML tag/XPath, or line number (even across 300-line pages):
+     ```text
+     /path pricing.tiers[1]
+     /path <shipping>
+     /path L315
+     ```
+   - Click any line in the viewer to select its innermost structural node, or press **`Ctrl+Shift+M`** (the top **Markdown** toggle) anytime to flip between the line-numbered Structured Viewer and plain Raw text.
+2. **Use Focus-Scoped English-First Progressive Autopredict (`Tab` / `Ctrl+Space`):**
+   - While a file is open and visible in Column 2, Jinrai indexes up to 260 breadth-first symbols from **only that active file** (JSON/YAML/TOML paths, XML `<tag>`/XPaths, CSV/Excel sheets & column keys, Markdown `#headings`).
+   - **Normal English words always win first**, and hitting `Tab` steps cleanly into structural identifiers just like Fish shell path completion:
+     - With `pricing_model.json` open, type `Update prici` → English **`pricing`** ghosts first → press `Tab` → prompt becomes `Update pricing` and the next ghost immediately offers **`.currency`** / **`.tiers`** → press `Tab` → next ghost offers **`pricing.tiers[0]`**.
+     - With a table open (`revenue_model.csv`), type `Check gros` → English **`gross`** → `Tab` → **`gross_margin_pct`** (or type `col_` → **`col_1`** immediately).
+     - With `fulfillment_order.xml` open, type `Update <shi` → **`<shipping>`** ghosts immediately.
+     - Press **`Ctrl+Space`** anytime to browse all matching symbols with a highlighted `[node]` badge (or type `/path ` then `Ctrl+Space` to list the active file's nodes).
+   - Switch to another file (`Ctrl+P` / `Alt+]`) or close Column 2 (`Alt+D`) and the previous file's structural symbols purge instantaneously.
+3. **Pluck & Splice a highlighted snippet manually (`Alt+Shift+E`):**
+   - Highlight any node in the Document Column (click a line, use the Dataspace Breadcrumb, or run `/path channels[1]`).
+   - Press **`Alt+Shift+E`** (or click **`Pluck`** in the structured toolbar, or run `/edit pricing.tiers[1]`).
+   - **Only** that exact subtree loads into the Prompt editor (`Editing snippet: pricing_model.json :: pricing.tiers[1]` banner), while the full file stays visible and highlighted in Column 2.
+   - Edit with full Prompt / Vim ergonomics (`ciw`, `:%s/...`, `Alt+L`), then press **`Ctrl+Enter`** (or `:wq`):
+     - Jinrai runs the same `apply_structured_splice()` + native parser validator used for LLM edits **before** touching disk—if you accidentally broke a quote, comma, or tag, the write is blocked with the exact `L{line}:{col}` error in the status bar while your snippet stays open so you can fix it.
+     - Valid edits strip stray trailing blank/whitespace-only lines (preserving blank separator lines between sections cleanly), write with a rolling `.jinrai-backups/` backup, re-index & re-highlight the updated node in Column 2, and restore your previous chat draft.
+   - Use **`Ctrl+S`** (`:w`) to save in place without leaving snippet mode, press **`Alt+Shift+E`** again with no edits for quick undo, or press **`Ctrl+L`** (`:q!`) to discard unsaved edits.
+4. **Validate syntax & pretty-format cleanly:**
+   - If a file has a syntax error, click the red validation badge (or run `/validate`) to jump directly to the failing line and post the exact `L{line}:C{col}` error + offending line excerpt to Results.
+   - Click **Format** in the structured toolbar (or run `/format`) to pretty-format minified or messy JSON, XML, TOML, or YAML—the formatted diff routes through the Approval Queue (`Alt+Y` to apply with a rolling `.jinrai-backups/` backup, or `Alt+N` to reject).
+5. **Snippet-only surgical LLM edits (`jinrai-splice`):**
    - Reference a specific key path, XML tag, or line range in your prompt (works in main chat and in the `Ctrl+I` AI Drawer):
      ```text
-     /write Update pricing.tiers[1] in model.json to price 69 and add an annual field set to 690
+     Update channels[1].share_pct to 40
      ```
-     Or for XML:
      ```text
-     /write Update <shipping> in order.xml to Express method at cost 24.99
+     /write Update pricing.tiers[1] in pricing_model.json to price 69 and add an annual field set to 690
      ```
-     Or by line range:
      ```text
-     Review lines 10..28 in config.toml and tighten the retry timeouts
+     /write Update <shipping> in fulfillment_order.xml to Express method at cost 24.99
      ```
-   - Instead of dumping a huge config file raw into VRAM, Jinrai sends Ollama a compact top-level structural outline plus **only** the addressed subtree with exact line numbers.
-   - Ollama emits a surgical ```` ```jinrai-splice path="..." target="..." ```` block. Jinrai splices the replacement into the exact byte span locally, validates the resulting document with the native parser (rejecting malformed output automatically), and opens a clean unified diff in the **Approval Queue**—press **`Alt+Y`** to commit or **`Alt+N`** to reject.
+     ```text
+     Review lines 10..28 in service_config.toml and tighten the retry timeouts
+     ```
+   - The moment you send, Jinrai highlights the addressed node in Column 2 and sends Ollama **only** the live on-disk targeted snippet (+ 2 lines of surrounding parent context, stamped as authoritative live disk state)—keeping context razor-tight even on compact files.
+   - Ollama emits a surgical ```` ```jinrai-splice path="..." target="..." ```` block. Jinrai validates the spliced document locally (auto-preserving YAML/TOML scalar indentation and blocking malformed syntax), skips no-op edits cleanly (`Already up to date: <target>`), and opens a crisp unified diff in the **Approval Queue**.
+   - Press **`Alt+Y`** to commit (or **`Alt+N`** to reject)—Column 2 immediately reloads, re-indexes, and **auto-jumps to highlight the updated line**.
 
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
@@ -295,7 +317,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/new <f1> [f2 ...]` | Create one or multiple empty Workspace files in one shot |
 | `/scaffold <kind>` | Scaffold a workspace: `story` (short story), `business` (business plan), or `novel` |
 | `/read <file>` | Discuss a Workspace document with Ollama |
-| `/edit <file>` | Load a Workspace document into the Prompt editor |
+| `/edit <file\|path>` | Load a Workspace document into the Prompt editor, or pluck a structured node path/tag |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
 | `/table [subcmd]` | Inspect active CSV/Excel stats, switch `sheet`, set `delim`/`header`/`quotes`/`write-quotes`, or `export` |
@@ -341,7 +363,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+R` | Reverse prompt history (Insert / non-Vim) or Vim Redo (Normal) |
 | `Ctrl+Up` | Recall previous prompt in session history |
 | `Ctrl+Down` | Recall next prompt in session history |
-| `Ctrl+Space` | Open floating predictive completions menu |
+| `Ctrl+Space` | Open floating predictive menu (words, workspace docs, `[node]` document symbols) |
 | `Alt+L` | Open offline Dictionary & Thesaurus for word under cursor (Vim `K`) |
 | `Ctrl+J` | Next item in active popup, picker, or search list |
 | `Ctrl+K` | Previous item in active popup, picker, or search list |
@@ -359,7 +381,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+P` | Open Workspace file switcher |
 | `Ctrl+Shift+Z` | Toggle Focus / Zen Writing Mode (also `F11`) |
 | `Ctrl+I` | Open floating inline AI Command Drawer |
-| `Ctrl+S` | Save active Workspace file in place (`:w` in Vim) |
+| `Ctrl+S` | Save active Workspace file or plucked snippet in place (`:w` in Vim) |
 | `Ctrl+Shift+[` | Switch to previous session (also `Ctrl+PageUp`) |
 | `Ctrl+Shift+]` | Switch to next session (also `Ctrl+PageDown`) |
 | `Ctrl+=` | Zoom font in |
@@ -371,7 +393,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 ### Toggles, Sessions & Latest Result (`Ctrl+Shift`)
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+M` | Toggle Markdown / Raw text view |
+| `Ctrl+Shift+M` | Toggle Formatted / Table Grid / Structured vs Raw view |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking traces) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
