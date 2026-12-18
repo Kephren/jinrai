@@ -37,6 +37,20 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   <img src="assets/screenshots/workspace-vim.png" alt="Jinrai Planning Workspace, Rust syntax highlighting, and Modal Vim line numbers" width="100%" />
 </p>
 
+### High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx`)
+*Windowed grid viewer with auto-detected delimiter/header/quote controls, typed column keys, live Column Summary Bar (`count / sum / avg / min / max`), 1-click `→ .xlsx` export, and budgeted local-LLM analysis:*
+
+<p align="center">
+  <img src="assets/screenshots/table-engine.png" alt="Jinrai CSV & Excel Table Engine with delimited controls, live column summary stats, and local LLM margin analysis" width="100%" />
+</p>
+
+### Structured Data & Multidimensional Dataspace Indexing (`JSON`, `YAML`, `TOML`, `XML`)
+*Line-numbered syntax viewer with live `Valid JSON ✓` badge, inline Dataspace Breadcrumb (`pricing_model.json / company`), `Pluck` (`Alt+Shift+E`) & `Format` toolbar controls, and snippet-only surgical `jinrai-splice` edits:*
+
+<p align="center">
+  <img src="assets/screenshots/structured-dataspace.png" alt="Jinrai Structured Data viewer with Dataspace Breadcrumb, line numbers, Pluck & Format buttons, and surgical jinrai-splice block" width="100%" />
+</p>
+
 ### Instant Global FTS5 Search Across All Sessions (`Ctrl+Shift+F`)
 *Sub-millisecond SQLite FTS5 search with highlighted match snippets, session/model badges, and home-row `Ctrl+J` / `Ctrl+K` navigation:*
 
