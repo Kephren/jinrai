@@ -37,37 +37,40 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ChatMessage,
-    ChatOptions, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyServerInfo,
-    ComfyWorkflowSummary,
-    CompletionItem, DiffSummary, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
-    LexiconPack, LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, ManuscriptStats,
-    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
-    ProjectScaffoldKind, ProposedFileWrite, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
-    SlashCommandSpec, StreamDelta, SuggestionSource, TurnRecord, VimEffect, VimEngine, VimExAction,
-    VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript,
-    analyze_prose, auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
+    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
+    ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
+    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
+    JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack, LexiconProgress,
+    LexiconRegister, LexiconStore, LexiconSynonym, LoadedWorkbook, ManuscriptStats, OllamaClient,
+    OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProjectScaffoldKind,
+    ProposedFileWrite, ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit,
+    SessionRecord, SkillEntry, SlashCommandSpec, StreamDelta, SuggestionSource, TableFileKind,
+    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
+    WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose, apply_table_patch,
+    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
     build_compaction_messages, build_draw_system_prompt, build_effective_skill_system_message,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_prompt_draft_system_prompt,
-    build_workspace_system_prompt, compute_ghost_suggestion, create_empty_workspace_files,
-    default_comfy_workflows_dir, default_lexicon_db_path,
+    build_table_context_for_llm, build_workspace_system_prompt, compute_ghost_suggestion,
+    create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
     default_thumbs_cache_dir, detect_natural_render_intent, detect_style_guide_register,
     detect_workspace_write_intent, discover_user_skills, ensure_thumbnail,
     estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
-    extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
-    extract_local_file_paths, extract_prompt_cards, extract_sentence_at_cursor,
-    extract_session_turn_images, extract_session_vocab, filter_slash_commands,
-    find_mentioned_workspace_file, format_rendered_images_markdown,
-    format_web_search_context_for_llm, format_wikimedia_photos_markdown, install_lexicon,
-    is_manuscript_workspace, list_comfy_session_images, list_comfy_workflows,
-    list_workspace_files, load_omarchy_palette, lookup_cached_thumbnail, match_word_case,
+    export_workbook_to_path, extract_file_proposals, extract_file_proposals_with_fallback,
+    extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
+    extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
+    extract_table_patches, filter_slash_commands, find_mentioned_workspace_file,
+    format_rendered_images_markdown, format_web_search_context_for_llm,
+    format_wikimedia_photos_markdown, install_lexicon, is_excel_path, is_manuscript_workspace,
+    is_table_path, list_comfy_session_images, list_comfy_workflows, list_workspace_files,
+    load_omarchy_palette, load_workbook_file, lookup_cached_thumbnail, match_word_case,
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_hex_rgb, parse_image_prompt_update,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, read_style_guide,
     read_workspace_file, relative_luminance, resolve_comfy_workflow, resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, suggest_completions, token_at_cursor, unified_diff,
-    upsert_chapter_summary, word_span_at_cursor, write_workspace_file,
+    upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
+    write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -522,11 +525,14 @@ enum ResizeKind {
     Doc,
 }
 
+const TABLE_PAGE_SIZE: usize = 200;
+
 #[derive(Clone)]
 struct PendingWsApproval {
     rel_path: String,
     new_content: String,
     diff: DiffSummary,
+    workbook_write: Option<LoadedWorkbook>,
 }
 
 #[derive(Default)]
@@ -1387,6 +1393,18 @@ pub struct JinraiApp {
     manuscript_style_register: Option<LexiconRegister>,
     workspace_target_words: Option<usize>,
 
+    // Phase 9: High-Performance CSV / TSV / Excel Table Engine & Windowed Grid
+    active_table: Option<LoadedWorkbook>,
+    active_table_sheet: usize,
+    active_table_selected_col: Option<usize>,
+    active_table_page: usize,
+    active_table_raw_mode: bool,
+    active_table_loading: bool,
+    active_table_load_seq: u64,
+    table_delim_configs: HashMap<String, DelimitedConfig>,
+    table_custom_delim_input: Entity<InputState>,
+    table_scroll: ScrollHandle,
+
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
     comfy_workflows_dir: Option<PathBuf>,
@@ -1510,6 +1528,9 @@ impl JinraiApp {
         });
         let lexicon_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Look up any word… (Enter)")
+        });
+        let table_custom_delim_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Char")
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1837,6 +1858,15 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.create_ws_file_from_input(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &table_custom_delim_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_table_custom_delim(window, cx);
                 }
             },
         ));
@@ -2206,6 +2236,16 @@ impl JinraiApp {
             manuscript_baseline_words: None,
             manuscript_style_register: None,
             workspace_target_words: None,
+            active_table: None,
+            active_table_sheet: 0,
+            active_table_selected_col: None,
+            active_table_page: 0,
+            active_table_raw_mode: false,
+            active_table_loading: false,
+            active_table_load_seq: 0,
+            table_delim_configs: HashMap::new(),
+            table_custom_delim_input,
+            table_scroll: ScrollHandle::new(),
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -3732,6 +3772,12 @@ impl JinraiApp {
         self.workspace_active_doc = None;
         self.clear_pending_ws_approvals();
         self.editing_ws_file = None;
+        self.active_table = None;
+        self.active_table_sheet = 0;
+        self.active_table_selected_col = None;
+        self.active_table_page = 0;
+        self.active_table_raw_mode = false;
+        self.active_table_loading = false;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
         self.sync_doc_views(window, cx);
@@ -3873,7 +3919,13 @@ impl JinraiApp {
         let Some(root) = self.workspace_dir.clone() else {
             return;
         };
+        if is_table_path(std::path::Path::new(rel)) {
+            self.load_table_workspace_doc(rel, false, window, cx);
+            return;
+        }
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
+            self.active_table = None;
+            self.active_table_loading = false;
             self.workspace_active_doc = Some(norm_rel.clone());
             self.doc_title = SharedString::from(norm_rel);
             self.doc_content = SharedString::from(content);
@@ -3890,8 +3942,18 @@ impl JinraiApp {
         let Some(root) = self.workspace_dir.clone() else {
             return;
         };
+        if is_table_path(std::path::Path::new(rel)) {
+            self.load_table_workspace_doc(rel, true, window, cx);
+            return;
+        }
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
+                self.active_table = None;
+                self.active_table_sheet = 0;
+                self.active_table_selected_col = None;
+                self.active_table_page = 0;
+                self.active_table_raw_mode = false;
+                self.active_table_loading = false;
                 // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
                 if self.zen_mode
                     && let Some(prev_rel) = self.editing_ws_file.clone()
@@ -3961,6 +4023,226 @@ impl JinraiApp {
         self.open_workspace_doc(&rel, Some(window), cx);
     }
 
+    fn load_table_workspace_doc(
+        &mut self,
+        rel: &str,
+        open_column: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot open '{rel}': {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
+        self.workspace_active_doc = Some(norm_rel.clone());
+        self.doc_title = SharedString::from(norm_rel.clone());
+        if open_column && !self.zen_mode {
+            self.doc_col_open = true;
+        }
+        self.clear_pending_ws_approvals();
+        if !same_doc {
+            self.active_table_sheet = 0;
+            self.active_table_selected_col = None;
+            self.active_table_page = 0;
+            self.active_table_raw_mode = false;
+        }
+        self.persist_active_workspace();
+
+        let cfg_override = self.table_delim_configs.get(&norm_rel).copied();
+        let file_bytes = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+
+        // Compact files (<= 256 KiB) parse in <2 ms synchronously for zero-flicker opening;
+        // larger CSV/TSV/Excel files ALWAYS parse off the UI thread via spawn_blocking!
+        if file_bytes <= 256 * 1024 {
+            match load_workbook_file(&canon, &norm_rel, cfg_override) {
+                Ok(wb) => {
+                    self.apply_loaded_workbook(wb, &canon, window, cx);
+                }
+                Err(err) => {
+                    self.active_table = None;
+                    self.active_table_loading = false;
+                    self.status_text = SharedString::from(format!("Table parse failed: {err}"));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        self.active_table_load_seq = self.active_table_load_seq.wrapping_add(1);
+        let my_seq = self.active_table_load_seq;
+        self.active_table_loading = true;
+        self.status_text = SharedString::from(format!("Parsing {norm_rel} off-thread…"));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let canon_bg = canon.clone();
+        let rel_bg = norm_rel.clone();
+        let handle = rt.spawn_blocking(move || load_workbook_file(&canon_bg, &rel_bg, cfg_override));
+
+        cx.spawn(async move |this, cx| {
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.active_table_load_seq != my_seq {
+                    return;
+                }
+                app.active_table_loading = false;
+                match res {
+                    Ok(Ok(wb)) => {
+                        app.apply_loaded_workbook(wb, &canon, None, cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.active_table = None;
+                        app.status_text =
+                            SharedString::from(format!("Table parse failed: {err}"));
+                    }
+                    Err(e) => {
+                        app.active_table = None;
+                        app.status_text = SharedString::from(format!("Table worker error: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_loaded_workbook(
+        &mut self,
+        wb: LoadedWorkbook,
+        canon: &std::path::Path,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let rel = wb.rel_path.clone();
+        if let Some(cfg) = wb.delimited {
+            self.table_delim_configs.insert(rel.clone(), cfg);
+        }
+        if wb.kind.is_delimited() && wb.total_bytes <= 1_048_576 {
+            if let Ok(raw) = std::fs::read_to_string(canon) {
+                self.doc_content = SharedString::from(raw);
+                self.sync_doc_views(window, cx);
+            }
+        } else {
+            let summary = build_table_context_for_llm(&wb, 0, "", 20, false);
+            self.doc_content = SharedString::from(summary);
+            self.sync_doc_views(window, cx);
+        }
+        if self.active_table_sheet >= wb.sheets.len() {
+            self.active_table_sheet = 0;
+        }
+        // Default selected column for the Column Summary Bar to first numeric col (or col 0)
+        if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
+            if self
+                .active_table_selected_col
+                .is_none_or(|c| c >= sheet.columns.len())
+            {
+                self.active_table_selected_col = sheet
+                    .columns
+                    .iter()
+                    .find(|c| c.col_type.is_numeric())
+                    .map(|c| c.index)
+                    .or_else(|| (!sheet.columns.is_empty()).then_some(0));
+            }
+        }
+        let rows = wb
+            .active_sheet(self.active_table_sheet)
+            .map_or(0, |s| s.rows.len());
+        let cols = wb
+            .active_sheet(self.active_table_sheet)
+            .map_or(0, |s| s.columns.len());
+        let ms = wb.parse_ms;
+        self.active_table = Some(wb);
+        self.active_table_loading = false;
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from(format!(
+            "Loaded {rel} ({rows} rows × {cols} cols • {ms:.1} ms)"
+        ));
+        cx.notify();
+    }
+
+    fn update_active_table_delim_config(
+        &mut self,
+        f: impl FnOnce(&mut DelimitedConfig),
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wb) = self.active_table.as_ref() else {
+            return;
+        };
+        if !wb.kind.is_delimited() {
+            return;
+        }
+        let rel = wb.rel_path.clone();
+        let mut cfg = self
+            .table_delim_configs
+            .get(&rel)
+            .copied()
+            .or(wb.delimited)
+            .unwrap_or_default();
+        f(&mut cfg);
+        self.table_delim_configs.insert(rel.clone(), cfg);
+        self.active_table_page = 0;
+        self.load_table_workspace_doc(&rel, false, window, cx);
+    }
+
+    fn apply_table_custom_delim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.table_custom_delim_input.read(cx).value().to_string();
+        if let Some(delim) = DelimitedConfig::parse_delimiter(&raw) {
+            self.update_active_table_delim_config(
+                |cfg| cfg.delimiter = delim,
+                Some(window),
+                cx,
+            );
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            self.status_text = SharedString::from(
+                "Custom delimiter must be a single ASCII character (e.g. |, ;, ^, :, or tab)",
+            );
+            cx.notify();
+        }
+    }
+
+    fn export_active_table_quick(&mut self, to_xlsx: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let Some(wb) = self.active_table.as_ref().cloned() else {
+            return;
+        };
+        let stem = std::path::Path::new(&wb.rel_path)
+            .with_extension("")
+            .to_string_lossy()
+            .to_string();
+        let out_rel = if to_xlsx {
+            format!("{stem}.xlsx")
+        } else {
+            format!("{stem}.csv")
+        };
+        match export_workbook_to_path(&root, &out_rel, &wb, self.active_table_sheet) {
+            Ok((written_rel, bytes)) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Exported table -> {written_rel} ({:.1} KiB)",
+                    bytes as f64 / 1024.0
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Table export failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn open_active_ws_doc_external(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.workspace_dir.clone() else {
             return;
@@ -4026,6 +4308,13 @@ impl JinraiApp {
             cx.notify();
             return;
         };
+        if is_excel_path(std::path::Path::new(&rel)) {
+            self.status_text = SharedString::from(
+                "Excel workbooks are binary — ask Ollama (/write) for surgical cell/sheet edits, or run `/table export file.csv`",
+            );
+            cx.notify();
+            return;
+        }
         match read_workspace_file(&root, &rel) {
             Ok((norm_rel, content)) => {
                 if self.editing_ws_file.is_none() {
@@ -4195,6 +4484,155 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn propose_or_apply_table_patches(
+        &mut self,
+        patches: Vec<ProposedTablePatch>,
+        cx: &mut Context<Self>,
+    ) {
+        if patches.is_empty() {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+
+        let mut prepared: Vec<PendingWsApproval> = Vec::new();
+        let mut last_err: Option<String> = None;
+
+        for patch in patches {
+            let (target, norm_rel) = match resolve_workspace_path(&root, &patch.rel_path, false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    continue;
+                }
+            };
+            let Some(kind) = TableFileKind::from_path(&target) else {
+                last_err = Some(format!("unsupported table file: {norm_rel}"));
+                continue;
+            };
+            if !kind.is_writable() {
+                last_err = Some(format!("{} is read-only", kind.label()));
+                continue;
+            }
+            let base_wb = if let Some(active) = self.active_table.as_ref()
+                && active.rel_path == norm_rel
+            {
+                active.clone()
+            } else if target.is_file() {
+                let cfg_override = self.table_delim_configs.get(&norm_rel).copied();
+                match load_workbook_file(&target, &norm_rel, cfg_override) {
+                    Ok(wb) => wb,
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                        continue;
+                    }
+                }
+            } else {
+                LoadedWorkbook {
+                    rel_path: norm_rel.clone(),
+                    kind,
+                    delimited: kind.is_delimited().then(|| DelimitedConfig {
+                        delimiter: if kind == TableFileKind::Tsv { b'\t' } else { b',' },
+                        ..DelimitedConfig::default()
+                    }),
+                    sheets: vec![jinrai_core::TableSheet::from_raw_rows(
+                        patch.sheet.clone().unwrap_or_else(|| "Sheet1".to_string()),
+                        Vec::new(),
+                        true,
+                    )],
+                    total_bytes: 0,
+                    parse_ms: 0.0,
+                }
+            };
+
+            match apply_table_patch(&base_wb, &patch) {
+                Ok((updated_wb, diff)) => {
+                    prepared.push(PendingWsApproval {
+                        rel_path: norm_rel,
+                        new_content: String::new(),
+                        diff,
+                        workbook_write: Some(updated_wb),
+                    });
+                }
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                }
+            }
+        }
+
+        if prepared.is_empty() {
+            if let Some(err) = last_err {
+                self.status_text = SharedString::from(format!("Table patch error: {err}"));
+                cx.notify();
+            }
+            return;
+        }
+
+        match self.workspace_mode {
+            WorkspaceMode::Yolo => {
+                let mut written: Vec<String> = Vec::new();
+                for item in prepared {
+                    if let Some(wb) = item.workbook_write.as_ref()
+                        && let Ok((rel, _)) =
+                            write_workbook_file_with_backup(&root, &item.rel_path, wb, true)
+                    {
+                        written.push(rel);
+                    }
+                }
+                if let Some(first) = written.first() {
+                    self.load_table_workspace_doc(first, true, None, cx);
+                    self.refresh_workspace_files();
+                    self.persist_active_workspace();
+                    self.refresh_predictive_sources();
+                    self.status_text = SharedString::from(format!(
+                        "YOLO updated table(s): {}",
+                        written.join(", ")
+                    ));
+                }
+            }
+            WorkspaceMode::Approval => {
+                let mut first_idx: Option<usize> = None;
+                for item in prepared {
+                    if let Some(existing) = self
+                        .pending_ws_approvals
+                        .iter()
+                        .position(|p| p.rel_path == item.rel_path)
+                    {
+                        self.pending_ws_approvals[existing] = item;
+                        if first_idx.is_none() {
+                            first_idx = Some(existing);
+                        }
+                    } else {
+                        let idx = self.pending_ws_approvals.len();
+                        self.pending_ws_approvals.push(item);
+                        if first_idx.is_none() {
+                            first_idx = Some(idx);
+                        }
+                    }
+                }
+                self.pending_ws_idx = first_idx.unwrap_or(0);
+                self.sync_pending_approval_diff_view(None, cx);
+                let total = self.pending_ws_approvals.len();
+                if let Some(cur) = self.current_pending_ws_approval() {
+                    self.status_text = SharedString::from(if total == 1 {
+                        format!(
+                            "Review table diff for {} — Alt+Y Approve • Alt+N Reject",
+                            cur.rel_path
+                        )
+                    } else {
+                        format!(
+                            "Review diffs ({} of {total}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                            self.pending_ws_idx + 1,
+                            cur.rel_path
+                        )
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn propose_or_apply_ws_write(
         &mut self,
         proposal: ProposedFileWrite,
@@ -4230,6 +4668,7 @@ impl JinraiApp {
                         rel_path: norm_rel,
                         new_content: proposal.new_content,
                         diff,
+                        workbook_write: None,
                     });
                 }
                 Err(err) => {
@@ -4373,7 +4812,14 @@ impl JinraiApp {
         let Some(root) = self.workspace_dir.clone() else {
             return;
         };
-        match write_workspace_file(&root, &req.rel_path, &req.new_content, true) {
+        let write_result: Result<(String, DiffSummary), anyhow::Error> =
+            if let Some(wb) = req.workbook_write.as_ref() {
+                write_workbook_file_with_backup(&root, &req.rel_path, wb, true)
+                    .map(|(norm_rel, _)| (norm_rel, req.diff.clone()))
+            } else {
+                write_workspace_file(&root, &req.rel_path, &req.new_content, true)
+            };
+        match write_result {
             Ok((norm_rel, d)) => {
                 self.workspace_active_doc = Some(norm_rel.clone());
                 if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
@@ -4394,6 +4840,12 @@ impl JinraiApp {
                         d.added,
                         d.removed,
                         self.pending_ws_approvals.len()
+                    ));
+                } else if is_table_path(std::path::Path::new(&norm_rel)) {
+                    self.load_table_workspace_doc(&norm_rel, true, window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{})",
+                        d.added, d.removed
                     ));
                 } else {
                     self.doc_title = SharedString::from(norm_rel.clone());
@@ -4429,11 +4881,17 @@ impl JinraiApp {
         let mut saved: Vec<(String, String)> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         for req in queued {
-            match write_workspace_file(&root, &req.rel_path, &req.new_content, true) {
-                Ok((norm_rel, _)) => {
+            let res: Result<String, anyhow::Error> = if let Some(wb) = req.workbook_write.as_ref() {
+                write_workbook_file_with_backup(&root, &req.rel_path, wb, true).map(|(r, _)| r)
+            } else {
+                write_workspace_file(&root, &req.rel_path, &req.new_content, true).map(|(r, _)| r)
+            };
+            match res {
+                Ok(norm_rel) => {
                     if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
                         && let Some(win) = window.as_deref_mut()
                     {
+                        self.ws_edit_original_content = req.new_content.clone();
                         self.prompt_input.update(cx, |ed, cx| {
                             ed.set_value(req.new_content.clone(), win, cx);
                         });
@@ -4447,10 +4905,14 @@ impl JinraiApp {
         }
 
         if let Some((last_rel, last_content)) = saved.last() {
-            self.workspace_active_doc = Some(last_rel.clone());
-            self.doc_title = SharedString::from(last_rel.clone());
-            self.doc_content = SharedString::from(last_content.clone());
-            self.sync_doc_views(window, cx);
+            if is_table_path(std::path::Path::new(last_rel)) {
+                self.load_table_workspace_doc(last_rel, true, window, cx);
+            } else {
+                self.workspace_active_doc = Some(last_rel.clone());
+                self.doc_title = SharedString::from(last_rel.clone());
+                self.doc_content = SharedString::from(last_content.clone());
+                self.sync_doc_views(window, cx);
+            }
         }
         self.refresh_workspace_files();
         self.persist_active_workspace();
@@ -7134,14 +7596,36 @@ impl JinraiApp {
                 }
             } else if let Some(ref rel) = active_rel {
                 let files = list_workspace_files(root, 40).unwrap_or_default();
-                let ws_sys = build_workspace_system_prompt(
-                    Some(rel.as_str()),
-                    active_doc_text.as_deref(),
-                    &files,
-                    is_write_cmd,
-                );
-                if !ws_sys.is_empty() {
-                    sys_parts.push(ws_sys);
+                if is_table_path(std::path::Path::new(rel))
+                    && let Some(wb) = self
+                        .active_table
+                        .as_ref()
+                        .filter(|w| w.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_workbook_file(&p, &r, None).ok())
+                        })
+                {
+                    let tbl_ctx = build_table_context_for_llm(
+                        &wb,
+                        self.active_table_sheet,
+                        &raw_cmd,
+                        60,
+                        is_write_cmd,
+                    );
+                    sys_parts.push(tbl_ctx);
+                } else {
+                    let ws_sys = build_workspace_system_prompt(
+                        Some(rel.as_str()),
+                        active_doc_text.as_deref(),
+                        &files,
+                        is_write_cmd,
+                    );
+                    if !ws_sys.is_empty() {
+                        sys_parts.push(ws_sys);
+                    }
                 }
             }
         } else if let Some(ref draft) = active_doc_text {
@@ -7244,19 +7728,25 @@ impl JinraiApp {
                 } else {
                     let final_text = acc.trim().to_string();
                     let fallback_doc = active_rel.as_deref();
+                    let table_patches = extract_table_patches(&final_text, fallback_doc);
                     let proposals = if is_write_cmd {
                         extract_file_proposals_with_fallback(&final_text, fallback_doc, true)
                     } else {
                         extract_file_proposals(&final_text, fallback_doc)
                     };
-                    if !proposals.is_empty() {
-                        let count = proposals.len();
-                        app.propose_or_apply_ws_writes(proposals, cx);
-                        let msg = if count == 1 {
+                    let total_edits = table_patches.len() + proposals.len();
+                    if total_edits > 0 {
+                        if !table_patches.is_empty() {
+                            app.propose_or_apply_table_patches(table_patches, cx);
+                        }
+                        if !proposals.is_empty() {
+                            app.propose_or_apply_ws_writes(proposals, cx);
+                        }
+                        let msg = if total_edits == 1 {
                             "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject.".to_string()
                         } else {
                             format!(
-                                "Proposed **{count} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
+                                "Proposed **{total_edits} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
                             )
                         };
                         app.set_ai_drawer_reply(msg, cx);
@@ -8751,6 +9241,153 @@ impl JinraiApp {
                             cx.notify();
                             return;
                         }
+                        "/table" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) and open a .csv / .tsv / .xlsx file first",
+                                );
+                                cx.notify();
+                                return;
+                            };
+                            let parts: Vec<&str> = arg.split_whitespace().collect();
+                            match parts.as_slice() {
+                                [] => {
+                                    if let Some((rel, report)) = self.active_table.as_ref().map(|wb| {
+                                        (
+                                            wb.rel_path.clone(),
+                                            build_table_context_for_llm(
+                                                wb,
+                                                self.active_table_sheet,
+                                                "",
+                                                15,
+                                                false,
+                                            ),
+                                        )
+                                    }) {
+                                        let sid = self.active_session_id.clone();
+                                        if let Ok(u) = self.store.append_turn(&sid, "user", "/table", "", "") {
+                                            self.turns.push(u);
+                                        }
+                                        if let Ok(a) = self.store.append_turn(&sid, "assistant", &report, "", "") {
+                                            self.turns.push(a);
+                                        }
+                                        self.sync_results_views(Some(window), cx);
+                                        if self.results_autoscroll {
+                                            self.results_scroll.scroll_to_bottom();
+                                        }
+                                        self.status_text = SharedString::from(format!(
+                                            "Table summary generated for {rel}"
+                                        ));
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Open a .csv, .tsv, or .xlsx file first (Ctrl+P)",
+                                        );
+                                    }
+                                }
+                                ["sheet", name @ ..] if !name.is_empty() => {
+                                    let target_name = name.join(" ");
+                                    if let Some(idx) = self
+                                        .active_table
+                                        .as_ref()
+                                        .and_then(|wb| wb.sheet_index_by_name(&target_name))
+                                    {
+                                        self.active_table_sheet = idx;
+                                        self.active_table_page = 0;
+                                        self.active_table_selected_col = None;
+                                        self.status_text = SharedString::from(format!(
+                                            "Switched to sheet '{target_name}'"
+                                        ));
+                                    } else {
+                                        self.status_text = SharedString::from(format!(
+                                            "Sheet not found: '{target_name}'"
+                                        ));
+                                    }
+                                }
+                                ["delim" | "delimiter", spec] => {
+                                    if let Some(d) = DelimitedConfig::parse_delimiter(spec) {
+                                        self.update_active_table_delim_config(
+                                            |c| c.delimiter = d,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Usage: /table delim , | tab | pipe | semi | <single-char>",
+                                        );
+                                    }
+                                }
+                                ["header" | "headers", val] => {
+                                    let on = matches!(
+                                        val.to_ascii_lowercase().as_str(),
+                                        "on" | "true" | "1" | "yes"
+                                    );
+                                    self.update_active_table_delim_config(
+                                        |c| c.has_header = on,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                                ["quotes" | "quote", val] => {
+                                    let on = matches!(
+                                        val.to_ascii_lowercase().as_str(),
+                                        "on" | "true" | "1" | "yes"
+                                    );
+                                    self.update_active_table_delim_config(
+                                        |c| c.double_quoted = on,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                                ["write-quotes" | "write_quotes", val] => {
+                                    if let Some(pol) = QuoteWritePolicy::parse(val) {
+                                        self.update_active_table_delim_config(
+                                            |c| c.quote_on_write = pol,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Usage: /table write-quotes minimal | always | never",
+                                        );
+                                    }
+                                }
+                                ["export", out_rel] => {
+                                    if let Some(wb) = self.active_table.as_ref().cloned() {
+                                        match export_workbook_to_path(
+                                            &root,
+                                            out_rel,
+                                            &wb,
+                                            self.active_table_sheet,
+                                        ) {
+                                            Ok((written, bytes)) => {
+                                                self.refresh_workspace_files();
+                                                self.refresh_predictive_sources();
+                                                self.status_text = SharedString::from(format!(
+                                                    "Exported {written} ({:.1} KiB)",
+                                                    bytes as f64 / 1024.0
+                                                ));
+                                            }
+                                            Err(err) => {
+                                                self.status_text = SharedString::from(format!(
+                                                    "Export failed: {err}"
+                                                ));
+                                            }
+                                        }
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Open a table file first before exporting",
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    self.status_text = SharedString::from(
+                                        "Usage: /table [sheet <name> | delim <char|tab> | header on|off | quotes on|off | write-quotes minimal|always|never | export <out.xlsx|out.csv>]",
+                                    );
+                                }
+                            }
+                            cx.notify();
+                            return;
+                        }
                         "/manuscript" => {
                             let Some(root) = self.workspace_dir.clone() else {
                                 self.status_text = SharedString::from(
@@ -9192,13 +9829,19 @@ impl JinraiApp {
             });
         }
         if let Some(root) = &self.workspace_dir {
-            let active_content = target_ws_doc
+            let is_target_table = target_ws_doc
                 .as_deref()
-                .and_then(|rel| read_workspace_file(root, rel).ok())
-                .map(|(_, c)| c);
+                .is_some_and(|rel| is_table_path(std::path::Path::new(rel)));
+            let active_content = if is_target_table {
+                None
+            } else {
+                target_ws_doc
+                    .as_deref()
+                    .and_then(|rel| read_workspace_file(root, rel).ok())
+                    .map(|(_, c)| c)
+            };
 
-            // Structured novel / long-form project: inject KV-cache-ordered Context Pack
-            // (stable prefix FIRST: style-guide + prior chapter summaries; then scene-matched bible + active doc)
+            // Structured novel / long-form / business plan project: inject KV-cache-ordered Context Pack
             let effective_ctx = self
                 .ctx_override
                 .or(self.running_model_ctx)
@@ -9225,9 +9868,35 @@ impl JinraiApp {
                 }
             }
 
+            if is_target_table
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(wb) = self
+                    .active_table
+                    .as_ref()
+                    .filter(|w| w.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let cfg = self.table_delim_configs.get(rel).copied();
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_workbook_file(&p, &r, cfg).ok())
+                    })
+            {
+                let sheet_idx = if self.active_table.as_ref().is_some_and(|w| w.rel_path == rel) {
+                    self.active_table_sheet
+                } else {
+                    0
+                };
+                let tbl_ctx = build_table_context_for_llm(&wb, sheet_idx, &prompt, 60, ws_write_armed);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: tbl_ctx,
+                });
+            }
+
             let sys_prompt = build_workspace_system_prompt(
                 target_ws_doc.as_deref(),
-                if is_manuscript_workspace(root) {
+                if is_manuscript_workspace(root) || is_target_table {
                     None
                 } else {
                     active_content.as_deref()
@@ -9481,11 +10150,15 @@ impl JinraiApp {
                                 let fallback_doc = target_ws_doc
                                     .as_deref()
                                     .or(app.workspace_active_doc.as_deref());
+                                let table_patches = extract_table_patches(&content, fallback_doc);
                                 let proposals = if ws_write_armed {
                                     extract_file_proposals_with_fallback(&content, fallback_doc, true)
                                 } else {
                                     extract_file_proposals(&content, fallback_doc)
                                 };
+                                if !table_patches.is_empty() {
+                                    app.propose_or_apply_table_patches(table_patches, cx);
+                                }
                                 if !proposals.is_empty() {
                                     app.propose_or_apply_ws_writes(proposals, cx);
                                 }
@@ -9744,6 +10417,28 @@ impl JinraiApp {
     }
 
     fn doc_stats_label(&self) -> String {
+        if let Some(wb) = self.active_table.as_ref()
+            && self.pending_ws_approvals.is_empty()
+            && let Some(sheet) = wb.active_sheet(self.active_table_sheet)
+        {
+            let delim_tag = wb
+                .delimited
+                .map(|c| format!(" ({})", c.delimiter_short()))
+                .unwrap_or_default();
+            let hdr_tag = if !sheet.has_header {
+                " • No header"
+            } else {
+                ""
+            };
+            return format!(
+                "{}{delim_tag} • {} • {} rows × {} cols{hdr_tag} • {:.1} ms",
+                wb.kind.label(),
+                sheet.name,
+                sheet.rows.len(),
+                sheet.columns.len(),
+                wb.parse_ms
+            );
+        }
         let text = self.doc_content.as_ref();
         let lines = text.lines().count();
         let words = text.split_whitespace().count();
@@ -15425,6 +16120,569 @@ impl JinraiApp {
             )
     }
     /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
+    /// High-performance windowed GPUI table viewer for `.csv`, `.tsv`, `.xlsx`, `.xls`, and `.ods`.
+    fn render_table_viewer(&self, doc_px: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let warning = theme.warning;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(wb) = self.active_table.as_ref() else {
+            return div()
+                .id("jinrai-table-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("Loading table…")
+                .into_any_element();
+        };
+        let Some(sheet) = wb.active_sheet(self.active_table_sheet) else {
+            return div()
+                .id("jinrai-table-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("Empty workbook.")
+                .into_any_element();
+        };
+
+        let total_rows = sheet.rows.len();
+        let total_pages = total_rows.div_ceil(TABLE_PAGE_SIZE).max(1);
+        let page = self.active_table_page.min(total_pages - 1);
+        let start_row = page * TABLE_PAGE_SIZE;
+        let end_row = (start_row + TABLE_PAGE_SIZE).min(total_rows);
+        let visible_rows = &sheet.rows[start_row..end_row];
+
+        let selected_col_idx = self
+            .active_table_selected_col
+            .filter(|&c| c < sheet.columns.len())
+            .or_else(|| {
+                sheet
+                    .columns
+                    .iter()
+                    .find(|c| c.col_type.is_numeric())
+                    .map(|c| c.index)
+            })
+            .or_else(|| (!sheet.columns.is_empty()).then_some(0));
+
+        // 1. Sheet Tabs + View/Export Strip
+        let mut top_strip = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border);
+
+        let mut tabs_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .overflow_x_hidden();
+        for (i, s) in wb.sheets.iter().enumerate() {
+            let active = i == self.active_table_sheet;
+            let btn = Button::new(SharedString::from(format!("table-sheet-tab-{i}")))
+                .xsmall()
+                .label(format!("{} ({})", s.name, s.rows.len()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active_table_sheet = i;
+                    this.active_table_page = 0;
+                    this.active_table_selected_col = None;
+                    this.table_scroll.scroll_to_item(0);
+                    cx.notify();
+                }));
+            tabs_row = tabs_row.child(if active { btn.primary() } else { btn.outline() });
+        }
+
+        let mut actions_row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0();
+        if wb.kind.is_delimited() {
+            actions_row = actions_row
+                .child(
+                    Button::new("table-raw-toggle-btn")
+                        .xsmall()
+                        .outline()
+                        .label("Raw")
+                        .tooltip("Switch to raw delimited text view")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.active_table_raw_mode = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("table-export-xlsx-btn")
+                        .xsmall()
+                        .outline()
+                        .label("→ .xlsx")
+                        .tooltip("Export active table to an Excel .xlsx file in this workspace")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.export_active_table_quick(true, cx);
+                        })),
+                );
+        } else {
+            actions_row = actions_row.child(
+                Button::new("table-export-csv-btn")
+                    .xsmall()
+                    .outline()
+                    .label("→ .csv")
+                    .tooltip("Export active sheet to a .csv file in this workspace")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.export_active_table_quick(false, cx);
+                    })),
+            );
+        }
+
+        top_strip = top_strip.child(tabs_row).child(actions_row);
+
+        // 2. Delimited Configuration Toolbar (CSV / TSV)
+        let delim_bar = wb.delimited.map(|cfg| {
+            let presets: &[(u8, &'static str, &'static str)] = &[
+                (b',', ",", "table-delim-comma"),
+                (b'\t', "Tab", "table-delim-tab"),
+                (b'|', "|", "table-delim-pipe"),
+                (b';', ";", "table-delim-semi"),
+            ];
+            let mut delim_btns = div().flex().items_center().gap_1();
+            delim_btns = delim_btns.child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("Delim:"),
+            );
+            for &(byte, lbl, id) in presets {
+                let b = Button::new(id)
+                    .xsmall()
+                    .label(lbl)
+                    .tooltip(format!("Use '{lbl}' as delimiter"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.update_active_table_delim_config(
+                            |c| c.delimiter = byte,
+                            Some(window),
+                            cx,
+                        );
+                    }));
+                delim_btns = delim_btns.child(if cfg.delimiter == byte {
+                    b.primary()
+                } else {
+                    b.outline()
+                });
+            }
+            delim_btns = delim_btns.child(
+                div()
+                    .id("table-custom-delim-input")
+                    .test_support()
+                    .w(px(54.))
+                    .child(Input::new(&self.table_custom_delim_input).xsmall()),
+            );
+
+            let quote_btn = Button::new("table-toggle-quotes-btn")
+                .xsmall()
+                .label(if cfg.double_quoted {
+                    "Quotes: \""
+                } else {
+                    "Quotes: Off"
+                })
+                .tooltip("Toggle whether double-quoted strings (\") are parsed as quoted fields")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.update_active_table_delim_config(
+                        |c| c.double_quoted = !c.double_quoted,
+                        Some(window),
+                        cx,
+                    );
+                }));
+            let quote_btn = if cfg.double_quoted {
+                quote_btn.outline()
+            } else {
+                quote_btn.ghost()
+            };
+
+            let write_quote_btn = Button::new("table-cycle-write-quote-btn")
+                .xsmall()
+                .outline()
+                .label(format!("Write: {}", cfg.quote_on_write.label()))
+                .tooltip("Quote policy when writing edits back to CSV/TSV (Minimal / Always / Never)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.update_active_table_delim_config(
+                        |c| c.quote_on_write = c.quote_on_write.next(),
+                        Some(window),
+                        cx,
+                    );
+                }));
+
+            let header_btn = Button::new("table-toggle-header-btn")
+                .xsmall()
+                .label(if cfg.has_header {
+                    "Header: ON"
+                } else {
+                    "Header: OFF"
+                })
+                .tooltip("Toggle first row as header (OFF generates lowercase col_1, col_2, ... keys)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.update_active_table_delim_config(
+                        |c| c.has_header = !c.has_header,
+                        Some(window),
+                        cx,
+                    );
+                }));
+            let header_btn = if cfg.has_header {
+                header_btn.primary()
+            } else {
+                header_btn.outline()
+            };
+
+            div()
+                .id("jinrai-table-delim-bar")
+                .test_support()
+                .w_full()
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_1p5()
+                .bg(bg)
+                .border_b_1()
+                .border_color(border)
+                .child(delim_btns)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(header_btn)
+                        .child(quote_btn)
+                        .child(write_quote_btn),
+                )
+        });
+
+        // Compute smart per-column pixel widths from header + first 40 visible rows
+        let cell_px = (doc_px - 1.5).clamp(11.5, 16.0);
+        let col_widths: Vec<f32> = sheet
+            .columns
+            .iter()
+            .map(|col| {
+                let mut max_ch = col.header.chars().count().max(col.key.chars().count() + 4);
+                for row in visible_rows.iter().take(40) {
+                    if let Some(cell) = row.get(col.index) {
+                        max_ch = max_ch.max(cell.display().chars().count());
+                    }
+                }
+                ((max_ch.min(34) as f32) * (cell_px * 0.62) + 22.0).clamp(84.0, 260.0)
+            })
+            .collect();
+
+        // 3. Sticky Column Header Row
+        let mut header_row = div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .w(px(48.))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_1()
+                    .border_r_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("#"),
+            );
+
+        for col in &sheet.columns {
+            let ci = col.index;
+            let w = col_widths[ci];
+            let is_sel = selected_col_idx == Some(ci);
+            let type_glyph = match col.col_type {
+                ColumnType::Currency => "$",
+                ColumnType::Percent => "%",
+                ColumnType::Number => "#",
+                ColumnType::Bool => "✓",
+                ColumnType::Date => "D",
+                ColumnType::Text => "Aa",
+                ColumnType::Empty => "·",
+            };
+            let sub_key = format!("{} • {} • {type_glyph}", col.excel_col, col.key);
+            header_row = header_row.child(
+                div()
+                    .id(SharedString::from(format!("table-col-hdr-{ci}")))
+                    .test_support()
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .border_r_1()
+                    .border_color(border)
+                    .bg(if is_sel {
+                        primary.opacity(0.18)
+                    } else {
+                        secondary
+                    })
+                    .hover(|s| s.bg(primary.opacity(0.12)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_table_selected_col = Some(ci);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(cell_px))
+                            .font_semibold()
+                            .text_color(if is_sel { primary } else { fg })
+                            .truncate()
+                            .child(col.header.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(sub_key),
+                    ),
+            );
+        }
+
+        // 4. Windowed Data Rows (max TABLE_PAGE_SIZE = 200 rows per frame -> constant 60-120 fps!)
+        let mut rows_col = div()
+            .id("jinrai-table-rows")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.table_scroll);
+
+        if visible_rows.is_empty() {
+            rows_col = rows_col.child(
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child("No data rows in this sheet yet. Ask Ollama to populate it with `/write`."),
+            );
+        } else {
+            for (offset, row) in visible_rows.iter().enumerate() {
+                let r_num = start_row + offset + 1;
+                let row_bg = if offset % 2 == 1 {
+                    secondary.opacity(0.32)
+                } else {
+                    bg
+                };
+                let mut row_el = div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .bg(row_bg)
+                    .border_b_1()
+                    .border_color(border.opacity(0.45))
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .py_1()
+                            .border_r_1()
+                            .border_color(border.opacity(0.65))
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .text_color(muted_fg)
+                            .child(r_num.to_string()),
+                    );
+
+                for col in &sheet.columns {
+                    let ci = col.index;
+                    let w = col_widths[ci];
+                    let is_sel = selected_col_idx == Some(ci);
+                    let cell = row.get(ci).unwrap_or(&CellValue::Empty);
+                    let is_num = col.col_type.is_numeric() || cell.is_numeric_like();
+                    let is_formula = matches!(cell, CellValue::Formula { .. });
+                    let disp = cell.display();
+
+                    let mut cell_div = div()
+                        .w(px(w))
+                        .flex_shrink_0()
+                        .px_2()
+                        .py_1()
+                        .border_r_1()
+                        .border_color(border.opacity(0.45))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(cell_px))
+                        .text_color(if is_formula { warning } else { fg });
+                    if is_sel {
+                        cell_div = cell_div.bg(primary.opacity(0.08));
+                    }
+                    if is_num {
+                        cell_div = cell_div
+                            .justify_end()
+                            .font_family(mono_font.clone());
+                    }
+                    cell_div = cell_div.child(div().min_w_0().truncate().child(disp));
+                    row_el = row_el.child(cell_div);
+                }
+                rows_col = rows_col.child(row_el);
+            }
+        }
+
+        // 5. Instant Column Summary Bar + Pagination Controls
+        let summary_text = selected_col_idx
+            .and_then(|ci| sheet.columns.get(ci))
+            .map(|c| c.format_summary())
+            .unwrap_or_else(|| "Click any column header to inspect summary stats".to_string());
+
+        let summary_bar = div()
+            .id("jinrai-table-summary-bar")
+            .test_support()
+            .w_full()
+            .px_2p5()
+            .py_1p5()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.75))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(fg)
+                    .truncate()
+                    .child(summary_text),
+            )
+            .when(total_pages > 1, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("table-page-prev-btn")
+                                .xsmall()
+                                .outline()
+                                .disabled(page == 0)
+                                .label("«")
+                                .tooltip("Previous 200 rows")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.active_table_page > 0 {
+                                        this.active_table_page -= 1;
+                                        this.table_scroll.scroll_to_item(0);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(mono_font.clone())
+                                .text_color(muted_fg)
+                                .child(format!(
+                                    "{}–{} / {}",
+                                    start_row + 1,
+                                    end_row,
+                                    total_rows
+                                )),
+                        )
+                        .child(
+                            Button::new("table-page-next-btn")
+                                .xsmall()
+                                .outline()
+                                .disabled(page + 1 >= total_pages)
+                                .label("»")
+                                .tooltip("Next 200 rows")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.active_table_page + 1 < total_pages {
+                                        this.active_table_page += 1;
+                                        this.table_scroll.scroll_to_item(0);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            });
+
+        let total_grid_w: f32 = 48.0 + col_widths.iter().sum::<f32>();
+
+        div()
+            .id("jinrai-table-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(top_strip)
+            .when_some(delim_bar, |el, bar| el.child(bar))
+            .child(
+                div()
+                    .id("jinrai-table-hscroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_x_scroll()
+                    .child(
+                        div()
+                            .min_w(px(total_grid_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(header_row)
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(rows_col)
+                                    .child(Scrollbar::vertical(&self.table_scroll)),
+                            ),
+                    ),
+            )
+            .child(summary_bar)
+            .into_any_element()
+    }
+
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -15695,11 +16953,66 @@ impl JinraiApp {
                 )
             })
             .child({
-                let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
-                if let Some(fam) = doc_font_override {
-                    body_wrap = body_wrap.font_family(fam);
+                if self.active_table_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Parsing table off-thread…")
+                        .into_any_element()
+                } else if self.active_table.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && !self.active_table_raw_mode
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_table_viewer(doc_px, cx))
+                        .into_any_element()
+                } else {
+                    let mut body_wrap = div().flex_1().min_h_0().flex().flex_col();
+                    if self.active_table.is_some()
+                        && self.pending_ws_approvals.is_empty()
+                        && self.active_table_raw_mode
+                    {
+                        body_wrap = body_wrap.child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .bg(secondary.opacity(0.65))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(fg.opacity(0.75))
+                                        .child("Raw delimited text view"),
+                                )
+                                .child(
+                                    Button::new("table-grid-toggle-btn")
+                                        .xsmall()
+                                        .primary()
+                                        .label("Table Grid")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_table_raw_mode = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                    let mut inner = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    if let Some(fam) = doc_font_override {
+                        inner = inner.font_family(fam);
+                    }
+                    body_wrap.child(inner.child(doc_view)).into_any_element()
                 }
-                body_wrap.child(doc_view)
             })
             .child(
                 div()
@@ -21940,6 +23253,230 @@ mod tests {
             assert!(
                 !app_entity.read(cx).lexicon_open,
                 "Esc must close Lexicon popover after clicking Lookup button"
+            );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-phase9-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        // 1. Pipe-delimited headerless CSV + caret-delimited custom CSV + 450-row CSV for pagination
+        std::fs::write(
+            ws_dir.join("deals.csv"),
+            "101|Acme Corp|$12,500\n102|Beta LLC|$8,400\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("caret.csv"),
+            "Region^Units^Revenue\nNorth^40^8000\nSouth^65^13000\n",
+        )
+        .unwrap();
+        let mut big_csv = String::from("id,label,amount\n");
+        for i in 1..=450 {
+            big_csv.push_str(&format!("{i},item_{i},{}\n", i * 10));
+        }
+        std::fs::write(ws_dir.join("large.csv"), big_csv).unwrap();
+
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Planning", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open pipe-delimited headerless CSV -> auto-detects `|` and generates col_1, col_2, col_3
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("deals.csv", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-table-viewer").visible());
+            assert!(window.find("jinrai-table-delim-bar").visible());
+            assert!(window.find("jinrai-table-summary-bar").visible());
+            {
+                let app = app_entity.read(cx);
+                let wb = app.active_table.as_ref().unwrap();
+                assert_eq!(wb.delimited.unwrap().delimiter, b'|');
+                assert!(!wb.delimited.unwrap().has_header);
+                let cols = &wb.sheets[0].columns;
+                assert_eq!(cols[0].key, "col_1");
+                assert_eq!(cols[1].key, "col_2");
+                assert_eq!(cols[2].key, "col_3");
+                assert_eq!(cols[2].col_type, ColumnType::Currency);
+            }
+
+            // Toggle Header ON / OFF and Quotes / Write policy via UI buttons
+            window.click("table-toggle-header-btn", cx);
+            window.render_frame(cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .delimited
+                    .unwrap()
+                    .has_header
+            );
+            window.click("table-toggle-header-btn", cx);
+            window.render_frame(cx);
+            assert!(
+                !app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .delimited
+                    .unwrap()
+                    .has_header
+            );
+            window.click("table-cycle-write-quote-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .delimited
+                    .unwrap()
+                    .quote_on_write,
+                QuoteWritePolicy::Always
+            );
+
+            // 2. Custom delimiter `^` on caret.csv via custom delimiter input
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("caret.csv", Some(window), cx);
+                app.table_custom_delim_input
+                    .update(cx, |inp, cx| inp.set_value("^", window, cx));
+                app.apply_table_custom_delim(window, cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                let wb = app.active_table.as_ref().unwrap();
+                assert_eq!(wb.delimited.unwrap().delimiter, b'^');
+                assert_eq!(wb.sheets[0].columns.len(), 3);
+                assert_eq!(wb.sheets[0].columns[2].key, "revenue");
+            }
+
+            // 3. Export caret.csv -> caret.xlsx, open .xlsx, apply multi-sheet surgical jinrai-table patch,
+            //    review diff in Approval Queue, approve with Alt+Y, verify 2 sheets load on disk!
+            window.click("table-export-xlsx-btn", cx);
+            window.render_frame(cx);
+            assert!(ws_dir.join("caret.xlsx").is_file());
+
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("caret.xlsx", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_table.as_ref().unwrap().kind,
+                TableFileKind::Xlsx
+            );
+
+            let llm_reply = r#"```jinrai-table path="caret.xlsx" sheet="caret"
+{"ops": [
+  {"op": "add_column", "header": "Avg Price", "values": ["=C2/B2", "=C3/B3"]},
+  {"op": "add_row", "values": ["West", 50, 10500, "=C4/B4"]},
+  {"op": "add_sheet", "name": "Summary", "headers": ["Metric", "Value"], "rows": [["Total Regions", 3]]}
+]}
+```"#;
+            let patches = extract_table_patches(llm_reply, Some("caret.xlsx"));
+            assert_eq!(patches.len(), 1);
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_table_patches(patches, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+            assert!(window.find("jinrai-ws-approval-bar").visible());
+            assert!(app_entity.read(cx).doc_content.contains("```diff"));
+
+            // Approve with Alt+Y -> writes real .xlsx with backup and reloads both sheets!
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+            assert!(window.find("jinrai-table-viewer").visible());
+            {
+                let app = app_entity.read(cx);
+                let wb = app.active_table.as_ref().unwrap();
+                assert_eq!(wb.sheets.len(), 2);
+                assert_eq!(wb.sheets[0].rows.len(), 3);
+                assert_eq!(wb.sheets[0].columns[3].key, "avg_price");
+                assert_eq!(wb.sheets[1].name, "Summary");
+            }
+            // Switch to 2nd sheet tab via click
+            window.click("table-sheet-tab-1", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_table_sheet, 1);
+
+            // 4. Windowed pagination on 450-row CSV (200 rows per page)
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("large.csv", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_table_page, 0);
+            assert!(window.find("table-page-next-btn").visible());
+            window.click("table-page-next-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_table_page, 1);
+
+            // 5. `/table` slash command prints summary report to Results
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("/table".to_string(), 6, true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .turns
+                    .last()
+                    .unwrap()
+                    .content
+                    .contains("Active Table File: `large.csv`")
             );
         })
         .unwrap();

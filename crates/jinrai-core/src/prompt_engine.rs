@@ -78,6 +78,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/table",
+        description: "Inspect/configure active CSV/Excel table (/table [delim|header|quotes|sheet|export])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
         needs_arg: false,

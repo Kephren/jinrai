@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 pub const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rst", "org", "log", "json", "yaml", "yml", "toml", "csv", "tsv",
-    "ini", "conf", "xml",
+    "xlsx", "xls", "ods", "ini", "conf", "xml",
 ];
 
 pub const MAX_WORKSPACE_FILE_BYTES: u64 = 1_048_576; // 1 MiB
@@ -91,7 +91,24 @@ pub fn create_empty_workspace_file(root: &Path, rel_path: &str) -> Result<(PathB
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&target, "")?;
+    if crate::tables::TableFileKind::from_path(&target) == Some(crate::tables::TableFileKind::Xlsx) {
+        let blank_wb = crate::tables::LoadedWorkbook {
+            rel_path: rel_posix.clone(),
+            kind: crate::tables::TableFileKind::Xlsx,
+            delimited: None,
+            sheets: vec![crate::tables::TableSheet::from_raw_rows(
+                "Sheet1".to_string(),
+                Vec::new(),
+                true,
+            )],
+            total_bytes: 0,
+            parse_ms: 0.0,
+        };
+        let bytes = crate::tables::write_workbook_xlsx_bytes(&blank_wb)?;
+        std::fs::write(&target, bytes)?;
+    } else {
+        std::fs::write(&target, "")?;
+    }
     Ok((target, rel_posix))
 }
 
@@ -116,7 +133,7 @@ pub fn detect_workspace_write_intent(
 
     let explicit_re = EXPLICIT_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv)))"#
+            r#"(?i)(?:^|\b)(?:save\s+(?:this|it|that|the\s+\w+|to|as|into|in)|write\s+(?:this|it|that|a\s+|an\s+|the\s+|to|into|out)|create\s+(?:a\s+|an\s+|the\s+)?(?:new\s+|empty\s+|blank\s+)*(?:file|doc|document|note|notes|plan|roadmap|spec|outline|summary|markdown|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+(?:the\s+|this\s+|that\s+)?(?:file|doc|document|[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx))|(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert|add)\s+.*?\b(?:in|into|of|to)\s+[@`'"<]?[\w./-]+\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx)\b|append\s+.*\b(?:file|doc|document|\.(?:md|txt|json|ya?ml|toml|csv|tsv|xlsx)))"#
         ).unwrap()
     });
     if explicit_re.is_match(prompt) {
@@ -126,7 +143,7 @@ pub fn detect_workspace_write_intent(
     if doc_col_open && active_doc.is_some() {
         let implicit_re = IMPLICIT_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+[^.!?\n]{0,80}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|item|wording|typo|typos|doc|document|file)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\b|(?:update|change|replace|rename|rewrite|reword)\s+[^\n]{1,100}?\s+(?:to|with|into)\s+\S)"
+                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+[^.!?\n]{0,80}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|row|rows|column|columns|cell|cells|formula|sheet|spreadsheet|item|wording|typo|typos|doc|document|file)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\b|(?:update|change|replace|rename|rewrite|reword)\s+[^\n]{1,100}?\s+(?:to|with|into)\s+\S)"
             ).unwrap()
         });
         return implicit_re.is_match(prompt);
@@ -300,6 +317,9 @@ fn extract_file_proposals_inner(
 
     for cap in re.captures_iter(reply) {
         let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if info.starts_with("jinrai-table") {
+            continue;
+        }
         let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         if let Some(pm) = path_re.captures(info) {
             let rel = pm

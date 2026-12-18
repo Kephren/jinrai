@@ -75,6 +75,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Two Edit Modes & Multi-File Approval Queue:**
   - **Approval / Diff (default):** LLM edits to one or multiple files in a single prompt appear in an inline **Approval Queue** (`1 of N`) inside the Document Column—step with `←` / `→`, press `Alt+Y` to approve the active diff, `Alt+Shift+Y` to approve all queued diffs at once, or `Alt+N` to reject.
   - **YOLO:** Applies single or multi-file LLM edits directly to disk while still preserving rolling `.jinrai-backups/`.
+- **High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx` Read & Write; `.xls`/`.ods` Read-Only):** Pure-Rust streaming parser (`csv` + `calamine` + `rust_xlsxwriter`) with off-thread parsing for large files, windowed 200-row GPUI grid rendering, multi-sheet tabs, clickable column summary stats (`count / sum / avg / min / max` or `unique / empty`), full delimited controls (`,`, `Tab`, `|`, `;`, or custom single-char delimiter, `Quoted (")` toggle, `Write: Minimal/Always/Never`, and `Header: ON/OFF` generating lowercase underscore `col_1`, `col_2`, … keys), budgeted LLM table context with addressable slicing (`Sheet!A1:D20`, `rows 10..30`, column keys), and surgical `jinrai-table` diff edits routed through the Approval Queue with rolling backups.
 - **Batch File Creation & Project Scaffolds (`/new`, `/scaffold`):** Create multiple files in one shot (`/new pitch.md financials.csv glossary.md`) or scaffold ready-to-write workspaces with `/scaffold story` (Short Story pack with reading time & target word-count progress), `/scaffold business` (Business Plan pack with KV-cache pinned `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md`), or `/scaffold novel` (full Manuscript structure).
 - **Prompt File-Editor Mode (`Alt+E` or `/edit <file>`):** Pull the active document directly into the Prompt editor with live preview in the Document Column (`:w` saves in place, `Ctrl+Enter` / `:wq` commits & returns to chat, `Ctrl+L` / `:q!` discards).
 - **Long-Form & Novel Authoring (`bible/`, `outline/`, `chapters/`):** Turn any Workspace into a plain-Markdown novel project with `/manuscript init` (zero lock-in, Git-friendly). When working in a manuscript workspace, Jinrai automatically:
@@ -155,6 +156,28 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Attach a folder (`Alt+W`) and run `/scaffold business`.
    - Jinrai creates `01-executive-summary.md`, `02-market-icp.md`, `03-product-moat.md`, `04-go-to-market.md`, `05-financials.csv`, `assumptions.yaml`, and `glossary.md`, opening `01-executive-summary.md`.
    - Whenever you chat or run `/write` in this workspace, Jinrai automatically KV-cache-pins `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md` in a stable prefix so every downstream section stays consistent with your numbers and terminology.
+
+### Working with CSV & Excel Spreadsheets (`.csv`, `.tsv`, `.xlsx`)
+1. **Inspecting & configuring delimited files (`.csv` / `.tsv`):**
+   - Attach a workspace (`Alt+W`) containing CSV/TSV files (or run `/scaffold business` which creates `05-financials.csv`), then press `Ctrl+P` and open a `.csv` or `.tsv` file.
+   - Jinrai auto-detects the delimiter (`,`, `Tab`, `|`, `;`), double-quote handling, and whether row 1 is a header, then renders a windowed interactive grid in the Document Column.
+   - **Custom delimiter or headerless flat file?** Use the compact toolbar above the grid:
+     - Click `,`, `Tab`, `|`, `;` — or type any single custom delimiter (e.g., `^` or `:`) into the **Char** box and press `Enter` (or run `/table delim ^`).
+     - Toggle **`Header: OFF`** when row 1 is data—Jinrai shifts row 1 into the data rows and automatically assigns lowercase underscore keys `col_1`, `col_2`, `col_3`, … for downstream compatibility.
+     - Toggle **`Quotes: "`** ON/OFF to control whether double quotes wrap fields when parsing, and click **`Write: Minimal|Always|Never`** to control quoting when writing changes back.
+   - Click any column header to highlight it and inspect its live **Column Summary Bar** at the bottom (`count / sum / avg / min / max` for numeric/currency/percent columns, or `count / unique / empty` for text). Click **Raw** anytime to switch to raw text view or **→ .xlsx** to convert the CSV straight into a real Excel workbook.
+2. **Multi-sheet Excel (`.xlsx`) & surgical LLM edits through the Approval Queue:**
+   - Open any `.xlsx` workbook via `Ctrl+P` (or create one via `/new budget.xlsx` or clicking **→ .xlsx** on a CSV). Click sheet tabs at the top to switch worksheets (or run `/table sheet <name>`).
+   - Ask Ollama questions or request targeted slices without dumping huge sheets raw into context:
+     ```text
+     Analyze Projections!A1:D12 and summarize margin trends across rows 1..12
+     ```
+   - Ask Ollama to update cells, formulas, rows, columns, or add new sheets in one prompt:
+     ```text
+     /write Add a Net Profit column using =B2-C2 formulas, append a Q4 projection row, and add a Summary sheet with total revenue
+     ```
+   - Ollama emits a surgical `jinrai-table` patch block. Jinrai applies it in memory and opens a clear unified diff in the Document Column **Approval Queue**—press **`Alt+Y`** to approve and write a real `.xlsx` workbook (with bold headers, typed numbers, live Excel formulas, auto-fit column widths, and a rolling `.jinrai-backups/` backup of the previous file), or **`Alt+N`** to reject.
+   - Need a quick text snapshot or export? Run `/table` to print the full schema + column stats to Results, or `/table export summary.csv` to export the active sheet to CSV.
 
 ### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
@@ -249,6 +272,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/edit <file>` | Load a Workspace document into the Prompt editor |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
+| `/table [subcmd]` | Inspect active CSV/Excel stats, switch `sheet`, set `delim`/`header`/`quotes`/`write-quotes`, or `export` |
 | `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
 | `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |

@@ -8,6 +8,7 @@ pub mod prompt_engine;
 pub mod skills;
 pub mod spell;
 pub mod storage;
+pub mod tables;
 pub mod thumbs;
 pub mod vim;
 pub mod workspace;
@@ -66,6 +67,15 @@ pub use skills::{
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord, parse_search_snippet};
+pub use tables::{
+    CellValue, ColumnProfile, ColumnType, DelimitedConfig, LoadedWorkbook, MAX_TABLE_FILE_BYTES,
+    ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TableSheet,
+    TableSliceRequest, apply_table_patch, build_table_context_for_llm, detect_delimited_config,
+    excel_col_letter, export_workbook_to_path, extract_table_patches, format_number_commas,
+    format_number_compact, is_excel_path, is_table_path, load_delimited_str, load_workbook_file,
+    normalize_column_key, parse_a1_cell, parse_excel_col_letter, parse_table_slice_requests,
+    serialize_sheet_delimited, write_workbook_file_with_backup, write_workbook_xlsx_bytes,
+};
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
 };
