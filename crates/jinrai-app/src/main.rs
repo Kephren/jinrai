@@ -293,7 +293,7 @@ fn parse_rep_label(s: &str) -> Option<f32> {
     }
 }
 
-const DEFAULT_WELCOME_DOC: &str = r#"# ⚡ jinr.ai — Workspace Preview
+const DEFAULT_WELCOME_DOC: &str = r#"# jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
 
@@ -8931,7 +8931,7 @@ impl JinraiApp {
             && self.streaming_thinking.is_empty()
         {
             return format!(
-                "# ⚡ jinr.ai\n\n*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Ollama API:** `{}`\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`⚡ jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
+                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Ollama API:** `{}`\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
                 self.api_base,
                 if self.selected_model.is_empty() {
                     "(none detected)"
@@ -11672,15 +11672,38 @@ impl JinraiApp {
                             }
                         }
                     }))
-                    .child(
+                    .child({
+                        let show_welcome_brand = self.markdown_formatted
+                            && self.turns.is_empty()
+                            && !self.busy
+                            && self.streaming_content.is_empty()
+                            && self.streaming_thinking.is_empty();
+                        let results_fg = cx.theme().foreground;
                         div()
                             .id("results-scroll")
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.results_scroll)
                             .p_4()
-                            .child(results_view),
-                    )
+                            .when(show_welcome_brand, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .mb_2()
+                                        .child(img(self.brand_logo.clone()).w(px(28.)).h(px(28.)))
+                                        .child(
+                                            div()
+                                                .text_2xl()
+                                                .font_bold()
+                                                .text_color(results_fg)
+                                                .child("jinr.ai"),
+                                        ),
+                                )
+                            })
+                            .child(results_view)
+                    })
                     .child(Scrollbar::vertical(&self.results_scroll))
                     .child(
                         div()
@@ -13920,7 +13943,7 @@ impl JinraiApp {
                 (
                     "Keyboard Shortcuts",
                     "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & Vim",
-                    IconName::Zap,
+                    None,
                     c1,
                     c2,
                     c3,
@@ -14034,7 +14057,7 @@ impl JinraiApp {
                 (
                     "Prompt Vim Reference",
                     "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
-                    IconName::Terminal,
+                    Some(IconName::Terminal),
                     c1,
                     c2,
                     c3,
@@ -14089,7 +14112,16 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(Icon::new(icon).small().text_color(accent))
+                                    .child(match icon {
+                                        Some(ic) => Icon::new(ic)
+                                            .small()
+                                            .text_color(accent)
+                                            .into_any_element(),
+                                        None => img(self.brand_logo.clone())
+                                            .w(px(22.))
+                                            .h(px(22.))
+                                            .into_any_element(),
+                                    })
                                     .child(
                                         div()
                                             .flex()
