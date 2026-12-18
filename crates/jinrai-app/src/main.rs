@@ -13757,9 +13757,18 @@ impl JinraiApp {
 
         let render_card = |title: &'static str, rows: &[(&'static str, &'static str)]| {
             let mut body = div().flex().flex_col().gap(px(1.5));
-            for &(combo, desc) in rows {
+            for (row_idx, &(combo, desc)) in rows.iter().enumerate() {
+                let tip = SharedString::from(format!("{combo} — {desc}"));
                 body = body.child(
                     div()
+                        .id(SharedString::from(format!("help-row-{title}-{row_idx}")))
+                        .w_full()
+                        .rounded_sm()
+                        .hover(|s| s.bg(bg.opacity(0.45)))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
                         .flex()
                         .items_center()
                         .gap_1p5()
@@ -14085,8 +14094,8 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-help-panel")
-                    .w(px(1240.))
-                    .max_w(px(1360.))
+                    .w(gpui_kit::relative(0.95))
+                    .max_w(px(1480.))
                     .p_2p5()
                     .gap_1p5()
                     .flex()
