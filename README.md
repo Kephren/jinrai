@@ -81,6 +81,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   - Tracks **book word count, chapter count, and live session delta** (`Book: 42,180 words (+640) • 12 ch`) right in the Document Column footer.
   - Syncs your `bible/style-guide.md` `Register:` setting straight into the offline Dictionary & Thesaurus lens.
   - Provides instant zero-token **Prose Radar** (`/radar`: echoes, filter words, `-ly` adverbs, sentence cadence monotony, dialogue ratio, and style-guide banned words), rolling chapter summaries (`/summarize` → `outline/summaries.md`), cross-manuscript **Continuity Search** (`/continuity <term>`), and single-file **Manuscript Export** (`/export`).
+- **Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11` / `/zen`) & Floating AI Command Drawer (`Ctrl+I`):** Collapse all chrome into a centered, book-width writing canvas styled with your Document font and scale—keeping Vim, Hunspell, offline Lexicon (`K`/`Alt+L`), `Ctrl+S` in-place save, `Ctrl+P` chapter switching, and optional `Alt+D` live Markdown preview split. Summon the floating `Ctrl+I` AI Command Drawer anytime to run Prose Radar, Continuity, Summarize, or Context-Pack-grounded Ollama revisions with live `Alt+Y` / `Alt+N` inline diff approval right over your prose.
 
 ### 4. Private LAN ComfyUI Diffusion
 - **Workflow Auto-Discovery:** Place API-format ComfyUI workflow JSONs in `~/.config/jinrai/comfy-workflows/`. Jinrai inspects `KSampler`, seed nodes, `ResolutionSelector`, `Empty*LatentImage`, `CLIPTextEncode`, and `CacheCleaner` nodes automatically.
@@ -207,6 +208,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/copy` | Copy latest `` ```prompt `` card (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
 | `/font` | Open Typography & Fonts modal (UI, Prompt/Mono, Document font & scale) |
+| `/zen` | Toggle distraction-free Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`) |
 | `/vim` | Toggle modal Vim editing in Prompt (`?` opens Vim Help) |
 | `/spell` | Toggle live Hunspell spellcheck in Prompt |
 
@@ -253,6 +255,9 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` anytime inside th
 | `Ctrl+Shift+F` | Global FTS5 Search across all sessions |
 | `Ctrl+B` | Toggle Sessions sidebar |
 | `Ctrl+P` | Open Workspace file switcher |
+| `Ctrl+Shift+Z` | Toggle Focus / Zen Writing Mode (also `F11`) |
+| `Ctrl+I` | Open floating inline AI Command Drawer |
+| `Ctrl+S` | Save active Workspace file in place (`:w` in Vim) |
 | `Ctrl+PageUp` | Switch to previous session |
 | `Ctrl+PageDown` | Switch to next session |
 | `Ctrl+=` | Zoom font in |

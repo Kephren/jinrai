@@ -140,6 +140,9 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         ShowShortcuts,
+        ToggleZenMode,
+        ToggleAiDrawer,
+        SaveWorkspaceDoc,
         Quit,
     ]
 );
@@ -1397,6 +1400,18 @@ pub struct JinraiApp {
     manual_skills: Vec<String>,
     help_modal: Option<HelpModalKind>,
 
+    // Focus / Zen Writing Mode (Ctrl+Shift+Z / F11) & Floating Inline AI Command Drawer (Ctrl+I)
+    zen_mode: bool,
+    zen_preview_open: bool,
+    zen_auto_opened_doc: bool,
+    ai_drawer_open: bool,
+    ai_drawer_input: Entity<InputState>,
+    ai_drawer_reply_raw: String,
+    ai_drawer_md_state: Entity<TextViewState>,
+    ai_drawer_scroll: ScrollHandle,
+    ai_drawer_busy: bool,
+    ai_drawer_cancel: Option<Arc<AtomicBool>>,
+
     thumbs_dir: Option<PathBuf>,
     brand_logo: Arc<Image>,
     cached_transcript_raw: String,
@@ -1480,6 +1495,11 @@ impl JinraiApp {
             InputState::new(window, cx)
                 .placeholder("w, q, wq, s/old/new/g, set spell, help…")
         });
+        let ai_drawer_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Ask Ollama, edit prose, /radar, /summarize, /continuity… (Enter to run)")
+        });
+        let ai_drawer_md_state = cx.new(|cx| TextViewState::markdown("", cx));
         let mut picker_trigger_bounds = HashMap::new();
         for kind in [
             PickerKind::Session,
@@ -1818,6 +1838,15 @@ impl JinraiApp {
                 if matches!(ev, InputEvent::Change) {
                     this.vim.cmdline = this.vim_cmd_input.read(cx).value().to_string();
                     cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ai_drawer_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_ai_drawer(window, cx);
                 }
             },
         ));
@@ -2174,6 +2203,16 @@ impl JinraiApp {
             discovered_skills,
             manual_skills,
             help_modal: None,
+            zen_mode: false,
+            zen_preview_open: false,
+            zen_auto_opened_doc: false,
+            ai_drawer_open: false,
+            ai_drawer_input,
+            ai_drawer_reply_raw: String::new(),
+            ai_drawer_md_state,
+            ai_drawer_scroll: ScrollHandle::new(),
+            ai_drawer_busy: false,
+            ai_drawer_cancel: None,
             thumbs_dir,
             brand_logo,
             cached_transcript_raw: String::new(),
@@ -3806,15 +3845,45 @@ impl JinraiApp {
         };
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
+                // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
+                if self.zen_mode
+                    && let Some(prev_rel) = self.editing_ws_file.clone()
+                    && prev_rel != norm_rel
+                {
+                    let cur_txt = self.prompt_input.read(cx).value().to_string();
+                    if cur_txt != self.doc_content.as_ref() {
+                        let _ = write_workspace_file(&root, &prev_rel, &cur_txt, true);
+                        self.refresh_workspace_files();
+                    }
+                }
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_title = SharedString::from(norm_rel.clone());
-                self.doc_content = SharedString::from(content);
-                self.doc_col_open = true;
+                self.doc_content = SharedString::from(content.clone());
+                if !self.zen_mode {
+                    self.doc_col_open = true;
+                }
                 self.pending_ws_approval = None;
                 self.persist_active_workspace();
-                self.sync_doc_views(window, cx);
+                if self.zen_mode {
+                    if self.editing_ws_file.is_none() {
+                        self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                        self.zen_auto_opened_doc = true;
+                    }
+                    self.editing_ws_file = Some(norm_rel.clone());
+                    if let Some(win) = window {
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(content, win, cx);
+                        });
+                        self.sync_doc_views(Some(win), cx);
+                    } else {
+                        self.sync_doc_views(None, cx);
+                    }
+                    self.status_text = SharedString::from(format!("Zen: {norm_rel}"));
+                } else {
+                    self.sync_doc_views(window, cx);
+                    self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
+                }
                 self.refresh_predictive_sources();
-                self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
                 cx.notify();
             }
             Err(err) => {
@@ -4051,13 +4120,25 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn resolve_pending_ws_approval(&mut self, approve: bool, cx: &mut Context<Self>) {
+    fn resolve_pending_ws_approval(
+        &mut self,
+        approve: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(req) = self.pending_ws_approval.take() else {
             return;
         };
         if !approve {
             if let Some(active) = self.workspace_active_doc.clone() {
-                self.open_workspace_doc(&active, None, cx);
+                if self.editing_ws_file.as_deref() == Some(active.as_str()) {
+                    let cur_txt = self.prompt_input.read(cx).value().to_string();
+                    self.doc_title = SharedString::from(active);
+                    self.doc_content = SharedString::from(cur_txt);
+                    self.sync_doc_views(window, cx);
+                } else {
+                    self.open_workspace_doc(&active, window, cx);
+                }
             }
             self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
             cx.notify();
@@ -4070,13 +4151,22 @@ impl JinraiApp {
             Ok((norm_rel, d)) => {
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_title = SharedString::from(norm_rel.clone());
-                self.doc_content = SharedString::from(req.new_content);
-                self.sync_doc_views(None, cx);
+                self.doc_content = SharedString::from(req.new_content.clone());
+                if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
+                    && let Some(win) = window
+                {
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(req.new_content, win, cx);
+                    });
+                    self.sync_doc_views(Some(win), cx);
+                } else {
+                    self.sync_doc_views(window, cx);
+                }
                 self.refresh_workspace_files();
                 self.persist_active_workspace();
                 self.refresh_predictive_sources();
                 self.status_text = SharedString::from(format!(
-                    "Approved & saved {norm_rel} (+{} / -{}) — back to chat",
+                    "Approved & saved {norm_rel} (+{} / -{})",
                     d.added, d.removed
                 ));
             }
@@ -5922,6 +6012,13 @@ impl JinraiApp {
             self.help_modal = None;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
+        } else if self.ai_drawer_busy {
+            self.stop_ai_drawer(cx);
+            return;
+        } else if self.ai_drawer_open {
+            self.ai_drawer_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
         } else if self.font_modal_open {
             self.font_modal_open = false;
             self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -6110,6 +6207,465 @@ impl JinraiApp {
         self.persist_config();
         self.status_text = SharedString::from(format!("Document font scale: {:.0}%", next * 100.0));
         cx.notify();
+    }
+
+    fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.zen_mode {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.font_modal_open = false;
+            self.help_modal = None;
+            self.global_search_open = false;
+            self.find_bar_open = false;
+            self.active_picker = None;
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.slash_matches.clear();
+
+            self.zen_mode = true;
+            if self.editing_ws_file.is_none()
+                && self.workspace_dir.is_some()
+                && (self.workspace_active_doc.is_some() || !self.workspace_files.is_empty())
+            {
+                self.start_edit_ws_file_in_prompt(None, window, cx);
+                self.zen_auto_opened_doc = self.editing_ws_file.is_some();
+            } else {
+                self.zen_auto_opened_doc = false;
+            }
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from(
+                "Zen Mode — Ctrl+I AI Drawer • Ctrl+S Save • Alt+D Preview • Ctrl+Shift+Z Exit",
+            );
+        } else {
+            self.ai_drawer_open = false;
+            self.active_picker = None;
+            if self.zen_auto_opened_doc && self.editing_ws_file.is_some() {
+                self.save_ws_file_from_prompt(true, false, window, cx);
+            }
+            self.zen_mode = false;
+            self.zen_auto_opened_doc = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from("Exited Zen Mode");
+        }
+        cx.notify();
+    }
+
+    fn save_active_doc_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_ws_file.is_some() {
+            self.save_ws_file_from_prompt(false, false, window, cx);
+        } else {
+            self.status_text =
+                SharedString::from("No Workspace file open in editor (press Alt+E to edit active doc)");
+            cx.notify();
+        }
+    }
+
+    fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_drawer_open {
+            self.ai_drawer_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+        self.lexicon_open = false;
+        self.active_picker = None;
+        self.ai_drawer_open = true;
+        self.ai_drawer_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+    fn stop_ai_drawer(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.ai_drawer_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.ai_drawer_busy = false;
+        self.status_text = SharedString::from("Stopped AI Drawer generation");
+        cx.notify();
+    }
+
+    fn set_ai_drawer_reply(&mut self, md: String, cx: &mut Context<Self>) {
+        self.ai_drawer_reply_raw = md.clone();
+        self.ai_drawer_md_state.update(cx, |st, cx| {
+            st.set_text(&md, cx);
+        });
+        cx.notify();
+    }
+
+    fn insert_ai_drawer_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.ai_drawer_reply_raw.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let (cur_val, pos) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor().min(ed.value().len()))
+        };
+        let mut next = String::with_capacity(cur_val.len() + text.len() + 4);
+        let prefix = &cur_val[..pos];
+        let suffix = &cur_val[pos..];
+        next.push_str(prefix);
+        if !prefix.is_empty() && !prefix.ends_with('\n') && !prefix.ends_with(' ') {
+            next.push_str("\n\n");
+        }
+        next.push_str(&text);
+        let new_pos = next.len();
+        if !suffix.is_empty() && !suffix.starts_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(suffix);
+
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(next.clone(), window, cx);
+            ed.set_selections(vec![(new_pos..new_pos, false)], cx);
+            ed.focus(window, cx);
+        });
+        self.on_prompt_changed(cx);
+        self.ai_drawer_open = false;
+        self.status_text = SharedString::from("Inserted AI Drawer reply at cursor");
+        cx.notify();
+    }
+
+    fn copy_ai_drawer_reply(&mut self, cx: &mut Context<Self>) {
+        let text = self.ai_drawer_reply_raw.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from("Copied AI Drawer reply");
+        cx.notify();
+    }
+
+    fn run_ai_drawer_command(&mut self, raw_cmd: String, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = raw_cmd.trim().to_string();
+        if raw.is_empty() || self.ai_drawer_busy {
+            return;
+        }
+        self.ai_drawer_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+
+        let live_prose = self.prompt_input.read(cx).value().to_string();
+        let active_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+
+        // Instant zero-token local slash commands inside the AI Drawer
+        if let Some((cmd, arg)) = parse_slash_command(&raw) {
+            match cmd.cmd {
+                "/radar" => {
+                    let target_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
+                        live_prose
+                    } else {
+                        self.doc_content.to_string()
+                    };
+                    let label = active_rel.unwrap_or_else(|| "Draft".to_string());
+                    let banned = self
+                        .workspace_dir
+                        .as_deref()
+                        .and_then(read_style_guide)
+                        .map(|sg| parse_style_guide_banned_words(&sg))
+                        .unwrap_or_default();
+                    let report = analyze_prose(&target_text, &banned);
+                    self.set_ai_drawer_reply(report.format_markdown(&label), cx);
+                    self.status_text = SharedString::from(format!(
+                        "Prose Radar ({label}): {} words • {} echoes • {} filters",
+                        report.word_count,
+                        report.echoes.len(),
+                        report.filter_words.len()
+                    ));
+                    return;
+                }
+                "/continuity" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) to run `/continuity`.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    if arg.is_empty() {
+                        self.set_ai_drawer_reply(
+                            "*Usage:* `/continuity <character, place, or item>`".to_string(),
+                            cx,
+                        );
+                        return;
+                    }
+                    let hits = search_manuscript_continuity(&root, &arg, 40);
+                    let md = if hits.is_empty() {
+                        format!("### Continuity: `{arg}`\n\n*No mentions found across the workspace.*")
+                    } else {
+                        let mut s = format!(
+                            "### Continuity: `{arg}` ({} mentions)\n\n",
+                            hits.len()
+                        );
+                        for h in &hits {
+                            s.push_str(&format!(
+                                "- **`{}`** *(L{})*: {}\n",
+                                h.rel_path, h.line_no, h.snippet
+                            ));
+                        }
+                        s
+                    };
+                    self.set_ai_drawer_reply(md, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Continuity: {} mention(s) of '{arg}'",
+                        hits.len()
+                    ));
+                    return;
+                }
+                "/manuscript" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let st = analyze_manuscript(&root);
+                    let mut md = format!(
+                        "### Manuscript Dashboard\n\n- **Total words:** {} across {} docs\n- **Chapters:** {} ({} words) • **Bible files:** {} • **Style Guide:** {} • **Summaries:** {}\n",
+                        st.total_words,
+                        st.doc_count,
+                        st.chapter_count,
+                        st.chapter_words,
+                        st.bible_files,
+                        if st.has_style_guide { "yes" } else { "no" },
+                        if st.has_summaries { "yes" } else { "no" }
+                    );
+                    if !st.chapters.is_empty() {
+                        md.push_str("\n| Chapter | Words |\n| --- | ---: |\n");
+                        for ch in &st.chapters {
+                            md.push_str(&format!("| `{}` | {} |\n", ch.rel_path, ch.words));
+                        }
+                    }
+                    self.set_ai_drawer_reply(md, cx);
+                    return;
+                }
+                "/summarize" => {
+                    self.ai_drawer_open = false;
+                    self.summarize_active_chapter(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.set_ai_drawer_reply(
+                "*Select an Ollama model (`Alt+M`) first to run AI commands.*".to_string(),
+                cx,
+            );
+            return;
+        }
+
+        // Check if this is an explicit or natural edit request targeting the active workspace file
+        let (is_write_cmd, user_instruction) = if let Some((cmd, arg)) = parse_slash_command(&raw)
+            && cmd.cmd == "/write"
+        {
+            (true, arg)
+        } else {
+            let low = raw.to_ascii_lowercase();
+            let wants_edit = active_rel.is_some()
+                && (low.starts_with("edit ")
+                    || low.starts_with("rewrite ")
+                    || low.starts_with("revise ")
+                    || low.starts_with("tighten ")
+                    || low.starts_with("polish ")
+                    || low.starts_with("expand ")
+                    || low.starts_with("fix ")
+                    || low.starts_with("update ")
+                    || low.starts_with("add ")
+                    || low.starts_with("change ")
+                    || low.contains("this chapter")
+                    || low.contains("this scene")
+                    || low.contains("the document"));
+            (wants_edit, raw.clone())
+        };
+
+        let mut msgs = Vec::new();
+        let active_doc_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
+            Some(live_prose.clone())
+        } else if !self.doc_content.trim().is_empty() {
+            Some(self.doc_content.to_string())
+        } else {
+            None
+        };
+
+        // 1. KV-cache-ordered Context Pack when inside a structured manuscript workspace
+        let mut sys_parts = Vec::new();
+        if let Some(ref root) = self.workspace_dir {
+            if is_manuscript_workspace(root) {
+                let effective_ctx = self
+                    .ctx_override
+                    .or(self.running_model_ctx)
+                    .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+                if let Some(pack) = build_manuscript_context_pack(
+                    root,
+                    active_rel.as_deref(),
+                    active_doc_text.as_deref().unwrap_or(""),
+                    &user_instruction,
+                    effective_ctx,
+                ) {
+                    if !pack.stable_prefix.is_empty() {
+                        msgs.push(ChatMessage {
+                            role: "system".to_string(),
+                            content: pack.stable_prefix,
+                        });
+                    }
+                    if !pack.scene_context.is_empty() {
+                        msgs.push(ChatMessage {
+                            role: "system".to_string(),
+                            content: pack.scene_context,
+                        });
+                    }
+                }
+            } else if let Some(ref rel) = active_rel {
+                let files = list_workspace_files(root, 40).unwrap_or_default();
+                let ws_sys = build_workspace_system_prompt(
+                    Some(rel.as_str()),
+                    active_doc_text.as_deref(),
+                    &files,
+                    is_write_cmd,
+                );
+                if !ws_sys.is_empty() {
+                    sys_parts.push(ws_sys);
+                }
+            }
+        } else if let Some(ref draft) = active_doc_text {
+            sys_parts.push(format!(
+                "You are an expert writing & editing partner inside Jinrai's Focus Mode. The user's current draft is below:\n\n```markdown\n{draft}\n```"
+            ));
+        }
+
+        if is_write_cmd && let Some(ref rel) = active_rel {
+            sys_parts.push(format!(
+                "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside:\n<<<JINRAI_WRITE_FILE path=\"{rel}\">>>\n...full updated file content...\n<<<END_JINRAI_WRITE_FILE>>>\nKeep commentary concise."
+            ));
+        } else {
+            sys_parts.push(
+                "Respond concisely and directly in clean Markdown so the user can read or insert your reply at cursor without losing writing flow."
+                    .to_string(),
+            );
+        }
+
+        msgs.push(ChatMessage {
+            role: "system".to_string(),
+            content: sys_parts.join("\n\n"),
+        });
+        msgs.push(ChatMessage {
+            role: "user".to_string(),
+            content: user_instruction,
+        });
+
+        let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
+        let temp_override = self.temp_override;
+        let repeat_penalty = self.repeat_penalty;
+        let thinking = self.thinking_enabled;
+        let rt = self.rt.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai_drawer_cancel = Some(cancel.clone());
+        self.ai_drawer_busy = true;
+        self.set_ai_drawer_reply("*Thinking…*".to_string(), cx);
+        self.status_text = SharedString::from(format!("AI Drawer ({model}) streaming…"));
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let Ok(client) = OllamaClient::new(api_base) else {
+                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
+                return;
+            };
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: temp_override,
+                repeat_penalty,
+            };
+            let _ = client
+                .chat_stream(&model, &msgs, Some(thinking), Some(&opts), cancel_bg, tx)
+                .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            let mut cancelled = false;
+            let mut last_tick = std::time::Instant::now();
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => {
+                        acc.push_str(&s);
+                        if last_tick.elapsed() >= Duration::from_millis(60) {
+                            last_tick = std::time::Instant::now();
+                            let snap = acc.clone();
+                            let _ = this.update(cx, |app, cx| {
+                                app.set_ai_drawer_reply(snap, cx);
+                            });
+                        }
+                    }
+                    StreamDelta::Thinking(_) => {}
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.ai_drawer_busy = false;
+                app.ai_drawer_cancel = None;
+                if let Some(err) = err_msg {
+                    app.set_ai_drawer_reply(format!("**Error:** {err}"), cx);
+                    app.status_text = SharedString::from(format!("AI Drawer error: {err}"));
+                } else if cancelled {
+                    if acc.trim().is_empty() {
+                        app.set_ai_drawer_reply("*Cancelled.*".to_string(), cx);
+                    } else {
+                        app.set_ai_drawer_reply(acc, cx);
+                    }
+                    app.status_text = SharedString::from("AI Drawer cancelled");
+                } else {
+                    let final_text = acc.trim().to_string();
+                    let fallback_doc = active_rel.as_deref();
+                    let proposal = if is_write_cmd {
+                        extract_file_proposal_with_fallback(&final_text, fallback_doc, true)
+                    } else {
+                        extract_file_proposal(&final_text, fallback_doc)
+                    };
+                    if let Some(prop) = proposal {
+                        app.propose_or_apply_ws_write(prop, cx);
+                        app.set_ai_drawer_reply(
+                            "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject."
+                                .to_string(),
+                            cx,
+                        );
+                    } else if final_text.is_empty() {
+                        app.set_ai_drawer_reply("*(empty response)*".to_string(), cx);
+                    } else {
+                        app.set_ai_drawer_reply(final_text, cx);
+                        app.status_text = SharedString::from("AI Drawer ready — Insert or Copy");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.ai_drawer_input.read(cx).value().to_string();
+        self.run_ai_drawer_command(raw, window, cx);
     }
 
     fn toggle_manual_skill(&mut self, path_str: String, cx: &mut Context<Self>) {
@@ -7727,6 +8283,10 @@ impl JinraiApp {
                         }
                         "/font" => {
                             self.toggle_font_modal(cx);
+                            return;
+                        }
+                        "/zen" => {
+                            self.toggle_zen_mode(window, cx);
                             return;
                         }
                         "/workflow" => {
@@ -13248,8 +13808,11 @@ impl JinraiApp {
                         ],
                     ))
                     .child(render_card(
-                        "Zoom & App  (Ctrl)",
+                        "Focus, Zoom & App  (Ctrl)",
                         &[
+                            ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
+                            ("Ctrl + I", "Open floating AI Command Drawer"),
+                            ("Ctrl + S", "Save active Workspace file in place"),
                             ("Ctrl + =", "Zoom font in"),
                             ("Ctrl + -", "Zoom font out"),
                             ("Ctrl + 0", "Reset font zoom"),
@@ -13915,6 +14478,16 @@ impl JinraiApp {
                                     edit_btn.outline()
                                 })
                                 .child(
+                                    Button::new("ws-doc-zen-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Maximize2))
+                                        .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_zen_mode(window, cx);
+                                        })),
+                                )
+                                .child(
                                     Button::new("ws-doc-open-ext-btn")
                                         .outline()
                                         .xsmall()
@@ -13973,8 +14546,8 @@ impl JinraiApp {
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject")
                                         .tooltip("Reject proposed workspace edit (Alt+N)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.resolve_pending_ws_approval(false, cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(false, Some(window), cx);
                                         })),
                                 )
                                 .child(
@@ -13984,8 +14557,8 @@ impl JinraiApp {
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve")
                                         .tooltip("Approve & write to disk (Alt+Y)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.resolve_pending_ws_approval(true, cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(true, Some(window), cx);
                                         })),
                                 ),
                         )
@@ -14034,6 +14607,872 @@ impl JinraiApp {
                                 } else {
                                     mode_str.to_string()
                                 }),
+                        )
+                    }),
+            )
+    }
+    /// Distraction-free Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`).
+    /// Keeps full Vim, Hunspell, offline Lexicon (`K`/`Alt+L`), Ghost/Predictive, live book word count,
+    /// optional side-by-side Markdown preview (`Alt+D`), and the floating `Ctrl+I` AI Command Drawer.
+    fn render_zen_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let primary = theme.primary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let has_ws_files = self.workspace_dir.is_some() && !self.workspace_files.is_empty();
+        let active_label = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone())
+            .unwrap_or_else(|| "Zen Scratchpad".to_string());
+        let editor_text = self.prompt_input.read(cx).value().to_string();
+        let is_dirty = self.editing_ws_file.is_some() && editor_text != self.doc_content.as_ref();
+
+        let live_words = editor_text.split_whitespace().count();
+        let live_lines = editor_text.lines().count().max(1);
+        let stats_str = if let Some(ref ms) = self.manuscript_stats
+            && ms.is_structured
+        {
+            let saved_words = self.doc_content.split_whitespace().count();
+            let live_book_words = ms
+                .total_words
+                .saturating_sub(saved_words)
+                .saturating_add(live_words);
+            let delta = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(_, base)| live_book_words as isize - *base as isize)
+                .unwrap_or(0);
+            let delta_part = if delta > 0 {
+                format!(" (+{delta})")
+            } else if delta < 0 {
+                format!(" ({delta})")
+            } else {
+                String::new()
+            };
+            format!("{live_words} words • Book: {live_book_words}{delta_part}")
+        } else {
+            format!("{live_words} words • {live_lines} lines")
+        };
+
+        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
+        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(11.0, 32.0);
+        let doc_font_override = {
+            let trimmed = self.config.ui.doc_font.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SharedString::from(trimmed.to_string()))
+            }
+        };
+
+        let show_vim_block = self.vim_enabled && self.vim.mode == VimMode::Normal;
+        let prompt_for_block = self.prompt_input.clone();
+        let prompt_for_menu = self.prompt_input.clone();
+
+        let editor_widget = {
+            let mut ed = Editor::new(&self.prompt_input)
+                .aria_label("Zen writing canvas")
+                .text_size(px(doc_px))
+                .gutter_style(
+                    GutterStyle::default()
+                        .with_line_number_color(muted_fg.opacity(0.35))
+                        .with_active_line_number_color(fg.opacity(0.85))
+                        .with_gap(px(14.)),
+                )
+                .context_menu(move |menu, _, cx| {
+                    let ed = prompt_for_menu.read(cx);
+                    let mis = ed.context_menu_misspelling(cx);
+                    let menu = spelling_context_menu(menu, mis.as_ref());
+                    menu.menu("Define & Synonyms (Alt+L)", Box::new(OpenLexicon))
+                        .separator()
+                        .menu("Cut", Box::new(InputCut))
+                        .menu("Copy", Box::new(InputCopy))
+                        .menu("Paste", Box::new(InputPaste))
+                        .separator()
+                        .menu("Select All", Box::new(InputSelectAll))
+                })
+                .size_full();
+            if let Some(fam) = doc_font_override.clone() {
+                ed = ed.font_family(fam);
+            }
+            ed
+        };
+
+        let zen_editor_wrap = div()
+            .id("jinrai-zen-editor")
+            .test_support()
+            .relative()
+            .size_full()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if this.lexicon_open
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                {
+                    match ks.key.as_str() {
+                        "r" => {
+                            this.cycle_lexicon_register(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "a" => {
+                            this.run_lexicon_ai_fit(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                            this.navigate_active_popup(true, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                            this.navigate_active_popup(false, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.shift
+                    && (ks.key == "space" || ks.key == " ")
+                {
+                    this.open_floating_completions(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.handle_predictive_keydown(ev, window, cx) {
+                    return;
+                }
+                this.handle_prompt_vim_keydown(ev, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.vim_enabled {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(editor_widget)
+            .when(show_vim_block, |el| {
+                el.child(
+                    div()
+                        .id("jinrai-zen-vim-block-cursor")
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |_, _, window, cx| {
+                                    let ed = prompt_for_block.read(cx);
+                                    let geom = ed.cursor_layout().or_else(|| {
+                                        ed.prepaint_caret_geometry()
+                                            .map(|g| (g.cursor_bounds(), g.line_height()))
+                                    });
+                                    if let Some((cb, line_h)) = geom {
+                                        let bw = px((doc_px * 0.60).clamp(8.0, 16.0));
+                                        let bh = cb.size.height.max(line_h * 0.88);
+                                        let rect = gpui_kit::Bounds::new(cb.origin, size(bw, bh));
+                                        window.paint_quad(gpui_kit::fill(
+                                            rect,
+                                            primary.opacity(0.58),
+                                        ));
+                                        window.paint_quad(gpui_kit::outline(
+                                            rect,
+                                            primary,
+                                            gpui_kit::BorderStyle::Solid,
+                                        ));
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+            });
+
+        let preview_btn = Button::new("zen-preview-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Columns2))
+            .label("Preview")
+            .tooltip("Toggle live Markdown preview split (Alt+D)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.zen_preview_open = !this.zen_preview_open;
+                cx.notify();
+            }));
+        let preview_btn = if self.zen_preview_open {
+            preview_btn.primary()
+        } else {
+            preview_btn.ghost()
+        };
+
+        let ai_btn = Button::new("zen-ai-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Sparkles))
+            .label("AI (Ctrl+I)")
+            .tooltip("Open floating AI Command Drawer (Ctrl+I)")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_ai_drawer(window, cx);
+            }));
+        let ai_btn = if self.ai_drawer_open {
+            ai_btn.primary()
+        } else {
+            ai_btn.outline()
+        };
+
+        let is_vim_cmd = self.vim_enabled && self.vim.mode == VimMode::Command;
+        let vim_badge_text = {
+            let pending = self.vim.pending_display();
+            if pending.is_empty() {
+                format!("-- {} --", self.vim.mode.label())
+            } else {
+                format!("-- {} --  {pending}", self.vim.mode.label())
+            }
+        };
+
+        let stage = if self.zen_preview_open {
+            let thumbs_dir = self.thumbs_dir.clone();
+            let thumb_px = self.config.comfyui.thumb_px;
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
+            let mut tv = TextView::new(&self.doc_md_state)
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, window, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, window, cx);
+                        });
+                    }
+                })
+                .selectable(true)
+                .scrollable(true)
+                .size_full();
+            if (doc_scale - 1.0).abs() > 0.01 {
+                let mut tv_style = TextViewStyle::default();
+                tv_style.heading_base_font_size = px(doc_px);
+                tv = tv.style(tv_style);
+            }
+            let mut preview_wrap = div()
+                .id("jinrai-zen-preview")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_8()
+                .py_6()
+                .border_l_1()
+                .border_color(border.opacity(0.6))
+                .text_size(px(doc_px));
+            if let Some(fam) = doc_font_override {
+                preview_wrap = preview_wrap.font_family(fam);
+            }
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_8()
+                        .py_6()
+                        .child(zen_editor_wrap),
+                )
+                .child(preview_wrap.child(tv))
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(780.))
+                        .h_full()
+                        .px_8()
+                        .py_6()
+                        .child(zen_editor_wrap),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-zen-view")
+            .test_support()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(
+                div()
+                    .h(px(38.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .bg(secondary.opacity(0.55))
+                    .border_b_1()
+                    .border_color(border.opacity(0.55))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(if has_ws_files {
+                                div()
+                                    .w(px(260.))
+                                    .child(self.render_picker_trigger(
+                                        PickerKind::WorkspaceDoc,
+                                        "zen-doc-select",
+                                        "Select chapter…",
+                                        false,
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg.opacity(0.85))
+                                    .child(active_label)
+                                    .into_any_element()
+                            })
+                            .when(is_dirty, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(theme.warning.opacity(0.18))
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(theme.warning)
+                                        .child("Modified"),
+                                )
+                            })
+                            .when(self.editing_ws_file.is_some(), |el| {
+                                el.child(
+                                    Button::new("zen-save-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Save))
+                                        .tooltip("Save in place (Ctrl+S / :w)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_active_doc_shortcut(window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("jinrai-zen-stats")
+                                    .test_support()
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.75))
+                                    .child(stats_str),
+                            )
+                            .child(preview_btn)
+                            .child(ai_btn)
+                            .child(
+                                Button::new("zen-exit-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Minimize2))
+                                    .label("Exit Zen")
+                                    .tooltip("Exit Focus / Zen Mode (Ctrl+Shift+Z / F11)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_zen_mode(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .when_some(self.pending_ws_approval.clone(), |el, pending| {
+                el.child(
+                    div()
+                        .id("jinrai-zen-approval-bar")
+                        .test_support()
+                        .w_full()
+                        .px_4()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(theme.title_bar)
+                        .border_b_1()
+                        .border_color(primary)
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(format!(
+                                    "Proposed AI edit: {} (+{} / -{})",
+                                    pending.rel_path, pending.diff.added, pending.diff.removed
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("zen-reject-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Reject (Alt+N)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(
+                                                false,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("zen-approve-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Approve (Alt+Y)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(
+                                                true,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            .child(stage)
+            .child(
+                div()
+                    .h(px(32.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .bg(secondary.opacity(0.55))
+                    .border_t_1()
+                    .border_color(border.opacity(0.55))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.vim_enabled, |el| {
+                                el.child(if is_vim_cmd {
+                                    div()
+                                        .w(px(260.))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .font_bold()
+                                                .text_color(primary)
+                                                .child(":"),
+                                        )
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&self.vim_cmd_input)
+                                                    .id("zen-vim-cmd-input")
+                                                    .aria_label("Vim Ex command")
+                                                    .xsmall(),
+                                            ),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .child(vim_badge_text)
+                                        .into_any_element()
+                                })
+                            })
+                            .child(
+                                div()
+                                    .id("jinrai-zen-status")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.84))
+                                    .truncate()
+                                    .child(self.status_text.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
+                    ),
+            )
+            .when(self.history_popup_open, |el| {
+                el.child(self.render_history_popup(cx))
+            })
+            .when(self.lexicon_open, |el| {
+                el.child(self.render_lexicon_popover(cx))
+            })
+            .when(self.predictive_popup_open && !self.predictive_items.is_empty(), |el| {
+                el.child(self.render_predictive_popup(cx))
+            })
+            .when(!self.slash_matches.is_empty(), |el| {
+                el.child(self.render_slash_popup(cx))
+            })
+    }
+
+    /// Floating Inline AI Command Drawer (`Ctrl+I`) — works over both Zen Mode and Normal Mode.
+    fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let has_reply = !self.ai_drawer_reply_raw.trim().is_empty();
+        let active_doc = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+        let ctx_tag = if let Some(ref rel) = active_doc {
+            if self
+                .manuscript_stats
+                .as_ref()
+                .map(|m| m.is_structured)
+                .unwrap_or(false)
+            {
+                format!("Context Pack • {rel}")
+            } else {
+                rel.clone()
+            }
+        } else {
+            "Active Draft".to_string()
+        };
+
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+
+        div()
+            .id("jinrai-ai-drawer-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.28))
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(56.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.ai_drawer_open = false;
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-ai-drawer-panel")
+                    .test_support()
+                    .w(px(700.))
+                    .max_w(px(780.))
+                    .p_3()
+                    .gap_2()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.primary)
+                    .shadow_xl()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Sparkles)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(theme.foreground)
+                                            .child("AI Command Drawer"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(theme.secondary)
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(ctx_tag),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("ai-drawer-radar-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label("Prose Radar")
+                                            .tooltip("Instant zero-token prose check (/radar)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.run_ai_drawer_command(
+                                                    "/radar".to_string(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when(self.workspace_dir.is_some(), |el| {
+                                        el.child(
+                                            Button::new("ai-drawer-summarize-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .label("Summarize")
+                                                .tooltip("Update outline/summaries.md (/summarize)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.run_ai_drawer_command(
+                                                        "/summarize".to_string(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("ai-drawer-close")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Close (Esc)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.ai_drawer_open = false;
+                                                this.prompt_input
+                                                    .update(cx, |ed, cx| ed.focus(window, cx));
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.ai_drawer_input)
+                                        .id("ai-drawer-input")
+                                        .aria_label("AI Drawer instruction")
+                                        .small(),
+                                ),
+                            )
+                            .child(if self.ai_drawer_busy {
+                                Button::new("ai-drawer-stop")
+                                    .danger()
+                                    .small()
+                                    .icon(Icon::new(IconName::Square))
+                                    .label("Stop")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.stop_ai_drawer(cx);
+                                    }))
+                            } else {
+                                Button::new("ai-drawer-run")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(IconName::Send))
+                                    .label("Run")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_ai_drawer(window, cx);
+                                    }))
+                            }),
+                    )
+                    .when_some(self.pending_ws_approval.clone(), |el, pending| {
+                        el.child(
+                            div()
+                                .id("ai-drawer-diff-bar")
+                                .test_support()
+                                .p_2()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.primary)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(format!(
+                                            "Diff ready for {} (+{} / -{})",
+                                            pending.rel_path,
+                                            pending.diff.added,
+                                            pending.diff.removed
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new("ai-drawer-reject")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::X))
+                                                .label("Reject (Alt+N)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.resolve_pending_ws_approval(
+                                                        false,
+                                                        Some(window),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ai-drawer-approve")
+                                                .primary()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Check))
+                                                .label("Approve (Alt+Y)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.resolve_pending_ws_approval(
+                                                        true,
+                                                        Some(window),
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(has_reply, |el| {
+                        el.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .id("ai-drawer-reply-scroll")
+                                        .w_full()
+                                        .max_h(px(360.))
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.ai_drawer_scroll)
+                                        .p_3()
+                                        .pr_4()
+                                        .child(
+                                            TextView::new(&self.ai_drawer_md_state)
+                                                .image_source(move |uri| {
+                                                    resolve_markdown_image_source(
+                                                        uri,
+                                                        &thumbs_dir,
+                                                        thumb_px,
+                                                    )
+                                                })
+                                                .selectable(true)
+                                                .scrollable(false)
+                                                .w_full(),
+                                        ),
+                                )
+                                .child(Scrollbar::vertical(&self.ai_drawer_scroll)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Enter run • Esc return to writing"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new("ai-drawer-copy")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Copy))
+                                                .label("Copy")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.copy_ai_drawer_reply(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("ai-drawer-insert")
+                                                .primary()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::CornerDownLeft))
+                                                .label("Insert at Cursor")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.insert_ai_drawer_at_cursor(window, cx);
+                                                })),
+                                        ),
+                                ),
                         )
                     }),
             )
@@ -14293,6 +15732,8 @@ impl Render for JinraiApp {
                     || this.pending_delete_turn.is_some()
                     || this.pending_delete_session.is_some()
                     || this.help_modal.is_some()
+                    || this.ai_drawer_busy
+                    || this.ai_drawer_open
                     || this.comfy_modal_open
                     || this.skills_modal_open
                     || this.font_modal_open
@@ -14313,13 +15754,23 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
-                this.send_prompt(window, cx);
+                if this.ai_drawer_open {
+                    this.submit_ai_drawer(window, cx);
+                } else if this.zen_mode && this.editing_ws_file.is_some() {
+                    this.save_ws_file_from_prompt(false, false, window, cx);
+                } else {
+                    this.send_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SendDirectSearch, window, cx| {
                 this.send_direct_search_from_prompt(window, cx);
             }))
             .on_action(cx.listener(|this, _: &StopGeneration, _, cx| {
-                this.stop_generation(cx);
+                if this.ai_drawer_busy {
+                    this.stop_ai_drawer(cx);
+                } else {
+                    this.stop_generation(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ClearPrompt, window, cx| {
                 this.clear_prompt_undoable(window, cx);
@@ -14382,14 +15833,19 @@ impl Render for JinraiApp {
                 this.toggle_sidebar(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
-                this.toggle_doc_column(cx);
+                if this.zen_mode {
+                    this.zen_preview_open = !this.zen_preview_open;
+                    cx.notify();
+                } else {
+                    this.toggle_doc_column(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
                 this.toggle_workspace_panel(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
                 if this.workspace_dir.is_some() && !this.workspace_files.is_empty() {
-                    if !this.doc_col_open {
+                    if !this.zen_mode && !this.doc_col_open {
                         this.toggle_doc_column(cx);
                     }
                     this.open_picker(PickerKind::WorkspaceDoc, window, cx);
@@ -14406,11 +15862,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
                 this.start_edit_ws_file_in_prompt(None, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, _, cx| {
-                this.resolve_pending_ws_approval(true, cx);
+            .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
+                this.resolve_pending_ws_approval(true, Some(window), cx);
             }))
-            .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, _, cx| {
-                this.resolve_pending_ws_approval(false, cx);
+            .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, window, cx| {
+                this.resolve_pending_ws_approval(false, Some(window), cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
                 this.toggle_markdown(window, cx);
@@ -14529,11 +15985,39 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.show_shortcuts_doc(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
+                this.toggle_zen_mode(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAiDrawer, window, cx| {
+                this.toggle_ai_drawer(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveWorkspaceDoc, window, cx| {
+                this.save_active_doc_shortcut(window, cx);
+            }))
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();
             })
-            .child(self.render_top_bar(cx))
-            .child(div().flex_1().min_h_0().w_full().child(main_split))
+            .child(if self.zen_mode {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_zen_view(cx))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_top_bar(cx))
+                    .child(div().flex_1().min_h_0().w_full().child(main_split))
+                    .into_any_element()
+            })
+            .when(self.ai_drawer_open, |el| {
+                el.child(self.render_ai_drawer(cx))
+            })
             .when(self.ws_panel_open, |el| {
                 el.child(self.render_workspace_modal(cx))
             })
@@ -14644,6 +16128,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-/", ShowShortcuts, None),
+        KeyBinding::new("ctrl-shift-z", ToggleZenMode, None),
+        KeyBinding::new("f11", ToggleZenMode, None),
+        KeyBinding::new("ctrl-i", ToggleAiDrawer, None),
+        KeyBinding::new("ctrl-s", SaveWorkspaceDoc, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 }
@@ -18656,6 +20144,159 @@ mod tests {
         assert!((reloaded.ui.doc_font_scale - 1.10).abs() < 1e-4);
         assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
         assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-zen-ui-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("novel");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let _ = scaffold_manuscript_workspace(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("chapters/01-opening.md"),
+            "# Chapter 1\n\nMara saw the lantern gleam. She felt the lantern sway suddenly.\n",
+        )
+        .unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(
+                &s1.id,
+                Some(&ws_dir.to_string_lossy()),
+                true,
+                Some("chapters/01-opening.md"),
+            )
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).zen_mode);
+
+            // 1. Ctrl+Shift+Z enters Zen Mode & auto-loads chapters/01-opening.md
+            window.press("ctrl-shift-z", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).zen_mode);
+            assert!(window.find("jinrai-zen-view").visible());
+            assert_eq!(
+                app_entity.read(cx).editing_ws_file.as_deref(),
+                Some("chapters/01-opening.md")
+            );
+            assert!(app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .contains("Mara saw the lantern"));
+
+            // 2. Alt+D toggles side-by-side live Markdown preview inside Zen Mode
+            assert!(!app_entity.read(cx).zen_preview_open);
+            window.press("alt-d", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).zen_preview_open);
+            assert!(window.find("jinrai-zen-preview").visible());
+
+            // 3. Edit prose & press Ctrl+S -> saves in place while staying in Zen Mode
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(
+                    "# Chapter 1\n\nMara gripped the lantern as the lantern swung suddenly beside the lantern post in the gale.\n"
+                        .to_string(),
+                    0,
+                    true,
+                    window,
+                    cx,
+                );
+            });
+            window.press("ctrl-s", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).zen_mode);
+            let on_disk = std::fs::read_to_string(ws_dir.join("chapters/01-opening.md")).unwrap();
+            assert!(on_disk.contains("beside the lantern post in the gale"));
+
+            // 4. Ctrl+I opens floating AI Command Drawer; /radar runs zero-token check right in drawer
+            window.press("ctrl-i", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).ai_drawer_open);
+            assert!(window.find("jinrai-ai-drawer-panel").visible());
+
+            window.click("ai-drawer-radar-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("Prose Radar"));
+            assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("lantern"));
+
+            // Esc closes AI Drawer WITHOUT exiting Zen Mode!
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).ai_drawer_open);
+            assert!(app_entity.read(cx).zen_mode);
+
+            // 5. Approving a proposed AI diff in Zen Mode updates the Zen editor live & writes to disk
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "chapters/01-opening.md".to_string(),
+                        new_content: "# Chapter 1\n\nMara braced against the salt wind.\n"
+                            .to_string(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approval.is_some());
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approval.is_none());
+            assert!(app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .contains("braced against the salt wind"));
+
+            // 6. F11 exits Zen Mode cleanly
+            window.press("f11", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).zen_mode);
+            assert!(window.try_find("jinrai-zen-view").is_none());
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

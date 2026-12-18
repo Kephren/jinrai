@@ -123,6 +123,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/zen",
+        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/vim",
         description: "Toggle Vim mode in Prompt (Esc=Normal, i=Insert, ?=Help)",
         needs_arg: false,
