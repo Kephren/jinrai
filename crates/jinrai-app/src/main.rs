@@ -1078,6 +1078,7 @@ enum PickerKind {
     UiFont,
     MonoFont,
     DocFont,
+    TableDelimiter,
 }
 
 impl PickerKind {
@@ -1112,6 +1113,7 @@ impl PickerKind {
             Self::UiFont => "Filter UI fonts…",
             Self::MonoFont => "Filter monospace / prompt fonts…",
             Self::DocFont => "Filter document / prose fonts…",
+            Self::TableDelimiter => "Filter or type any single delimiter…",
         }
     }
 
@@ -1127,6 +1129,7 @@ impl PickerKind {
             Self::UiFont => "UI Font",
             Self::MonoFont => "Prompt / Mono Font",
             Self::DocFont => "Document / Prose Font",
+            Self::TableDelimiter => "Delimiter",
         }
     }
 
@@ -1138,6 +1141,28 @@ impl PickerKind {
             Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
+            Self::TableDelimiter => 220.0,
+        }
+    }
+}
+
+fn parse_delim_picker_label(label: &str) -> Option<u8> {
+    let t = label.trim();
+    match t {
+        "Comma (,)" => Some(b','),
+        "Tab (\\t)" => Some(b'\t'),
+        "Pipe (|)" => Some(b'|'),
+        "Semicolon (;)" | "Semi (;)" => Some(b';'),
+        "Space ( )" => Some(b' '),
+        "Colon (:)" => Some(b':'),
+        "Caret (^)" => Some(b'^'),
+        "Tilde (~)" => Some(b'~'),
+        _ => {
+            if let Some(inner) = t.strip_prefix("Custom (").and_then(|s| s.strip_suffix(')')) {
+                DelimitedConfig::parse_delimiter(inner)
+            } else {
+                DelimitedConfig::parse_delimiter(t)
+            }
         }
     }
 }
@@ -1401,7 +1426,6 @@ pub struct JinraiApp {
     active_table_loading: bool,
     active_table_load_seq: u64,
     table_delim_configs: HashMap<String, DelimitedConfig>,
-    table_custom_delim_input: Entity<InputState>,
     table_scroll: ScrollHandle,
 
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
@@ -1528,9 +1552,6 @@ impl JinraiApp {
         let lexicon_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Look up any word… (Enter)")
         });
-        let table_custom_delim_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Char")
-        });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Ask Ollama, edit prose, /radar, /summarize, /continuity… (Enter to run)")
@@ -1548,6 +1569,7 @@ impl JinraiApp {
             PickerKind::UiFont,
             PickerKind::MonoFont,
             PickerKind::DocFont,
+            PickerKind::TableDelimiter,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -1857,15 +1879,6 @@ impl JinraiApp {
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.create_ws_file_from_input(window, cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &table_custom_delim_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.apply_table_custom_delim(window, cx);
                 }
             },
         ));
@@ -2242,7 +2255,6 @@ impl JinraiApp {
             active_table_loading: false,
             active_table_load_seq: 0,
             table_delim_configs: HashMap::new(),
-            table_custom_delim_input,
             table_scroll: ScrollHandle::new(),
             comfy_modal_open: false,
             comfy_workflows_dir,
@@ -4189,23 +4201,6 @@ impl JinraiApp {
         self.load_table_workspace_doc(&rel, false, window, cx);
     }
 
-    fn apply_table_custom_delim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.table_custom_delim_input.read(cx).value().to_string();
-        if let Some(delim) = DelimitedConfig::parse_delimiter(&raw) {
-            self.update_active_table_delim_config(
-                |cfg| cfg.delimiter = delim,
-                Some(window),
-                cx,
-            );
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
-        } else {
-            self.status_text = SharedString::from(
-                "Custom delimiter must be a single ASCII character (e.g. |, ;, ^, :, or tab)",
-            );
-            cx.notify();
-        }
-    }
-
     fn export_active_table_quick(&mut self, to_xlsx: bool, cx: &mut Context<Self>) {
         let Some(root) = self.workspace_dir.clone() else {
             return;
@@ -5889,6 +5884,15 @@ impl JinraiApp {
                     SharedString::from(s.to_string())
                 }
             }
+            PickerKind::TableDelimiter => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.delimiter_label())
+                    .unwrap_or_else(|| "Comma (,)".to_string());
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -6144,6 +6148,35 @@ impl JinraiApp {
                 };
                 (items, idx)
             }
+            PickerKind::TableDelimiter => {
+                let cur_byte = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.delimiter)
+                    .unwrap_or(b',');
+                let presets: &[(u8, &'static str)] = &[
+                    (b',', "Comma (,)"),
+                    (b'\t', "Tab (\\t)"),
+                    (b'|', "Pipe (|)"),
+                    (b';', "Semicolon (;)"),
+                    (b' ', "Space ( )"),
+                    (b':', "Colon (:)"),
+                    (b'^', "Caret (^)"),
+                    (b'~', "Tilde (~)"),
+                ];
+                let mut items: Vec<SharedString> = presets
+                    .iter()
+                    .map(|(_, l)| SharedString::from(*l))
+                    .collect();
+                let idx = if let Some(pos) = presets.iter().position(|(b, _)| *b == cur_byte) {
+                    pos
+                } else {
+                    items.push(SharedString::from(format!("Custom ({})", cur_byte as char)));
+                    items.len() - 1
+                };
+                (items, idx)
+            }
         }
     }
 
@@ -6223,6 +6256,18 @@ impl JinraiApp {
                 }
             }
             prefix_hits.extend(sub_hits);
+            if kind == PickerKind::TableDelimiter {
+                let raw_q = self.picker_search_input.read(cx).value().to_string();
+                if let Some(ch_byte) = DelimitedConfig::parse_delimiter(&raw_q) {
+                    let custom_lbl = SharedString::from(format!("Custom ({})", ch_byte as char));
+                    if !prefix_hits
+                        .iter()
+                        .any(|s| parse_delim_picker_label(s.as_ref()) == Some(ch_byte))
+                    {
+                        prefix_hits.insert(0, custom_lbl);
+                    }
+                }
+            }
             self.picker_filtered = prefix_hits;
             self.picker_selected_idx = 0;
             self.picker_scroll.scroll_to_item(0);
@@ -6364,6 +6409,15 @@ impl JinraiApp {
                         &self.config.ui.doc_font
                     }
                 ));
+            }
+            PickerKind::TableDelimiter => {
+                if let Some(delim) = parse_delim_picker_label(chosen.as_ref()) {
+                    self.update_active_table_delim_config(
+                        |c| c.delimiter = delim,
+                        Some(window),
+                        cx,
+                    );
+                }
             }
         }
 
@@ -16256,100 +16310,111 @@ impl JinraiApp {
 
         top_strip = top_strip.child(tabs_row).child(actions_row);
 
-        // 2. Delimited Configuration Toolbar (CSV / TSV)
+        // 2. Delimited Configuration Toolbar (CSV / TSV): Delimiter Dropdown + Symbol Toggles with Hover Tooltips
         let delim_bar = wb.delimited.map(|cfg| {
-            let presets: &[(u8, &'static str, &'static str)] = &[
-                (b',', ",", "table-delim-comma"),
-                (b'\t', "Tab", "table-delim-tab"),
-                (b'|', "|", "table-delim-pipe"),
-                (b';', ";", "table-delim-semi"),
-            ];
-            let mut delim_btns = div().flex().items_center().gap_1();
-            delim_btns = delim_btns.child(
-                div()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("Delim:"),
-            );
-            for &(byte, lbl, id) in presets {
-                let b = Button::new(id)
+            let header_tip = if cfg.has_header {
+                "First row is header: ON — click to treat row 1 as data (auto keys: col_1, col_2, …)"
+            } else {
+                "First row is header: OFF (auto keys: col_1, col_2, …) — click to use row 1 as headers"
+            };
+            let quotes_tip = if cfg.double_quoted {
+                "Double-quoted strings (\"): ON — parses \"...\" as quoted fields"
+            } else {
+                "Double-quoted strings (\"): OFF — treats \" literally"
+            };
+            let write_quote_tip = match cfg.quote_on_write {
+                QuoteWritePolicy::Minimal => {
+                    "Quote on write: Minimal — quotes fields only when needed (click to cycle)"
+                }
+                QuoteWritePolicy::Always => {
+                    "Quote on write: Always — double-quotes every field on write (click to cycle)"
+                }
+                QuoteWritePolicy::Never => {
+                    "Quote on write: Never — writes fields unquoted (click to cycle)"
+                }
+            };
+
+            let header_toggle = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Switch::new("table-toggle-header-btn")
+                        .xsmall()
+                        .checked(cfg.has_header)
+                        .tooltip(header_tip)
+                        .accessibility_label("First row is header")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.has_header = !c.has_header,
+                                Some(window),
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    div()
+                        .id("table-header-icon-tip")
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(header_tip)
+                                .build(window, cx)
+                        })
+                        .child(
+                            Icon::new(IconName::Heading)
+                                .xsmall()
+                                .text_color(if cfg.has_header { primary } else { muted_fg }),
+                        ),
+                );
+
+            let quotes_toggle = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Switch::new("table-toggle-quotes-btn")
+                        .xsmall()
+                        .checked(cfg.double_quoted)
+                        .tooltip(quotes_tip)
+                        .accessibility_label("Double-quoted strings")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.double_quoted = !c.double_quoted,
+                                Some(window),
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    div()
+                        .id("table-quotes-icon-tip")
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(quotes_tip)
+                                .build(window, cx)
+                        })
+                        .child(
+                            Icon::new(IconName::Quote)
+                                .xsmall()
+                                .text_color(if cfg.double_quoted { primary } else { muted_fg }),
+                        ),
+                );
+
+            let write_quote_btn = {
+                let b = Button::new("table-cycle-write-quote-btn")
                     .xsmall()
-                    .label(lbl)
-                    .tooltip(format!("Use '{lbl}' as delimiter"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .icon(Icon::new(IconName::TextQuote))
+                    .tooltip(write_quote_tip)
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.update_active_table_delim_config(
-                            |c| c.delimiter = byte,
+                            |c| c.quote_on_write = c.quote_on_write.next(),
                             Some(window),
                             cx,
                         );
                     }));
-                delim_btns = delim_btns.child(if cfg.delimiter == byte {
-                    b.primary()
-                } else {
-                    b.outline()
-                });
-            }
-            delim_btns = delim_btns.child(
-                div()
-                    .id("table-custom-delim-input")
-                    .test_support()
-                    .w(px(54.))
-                    .child(Input::new(&self.table_custom_delim_input).xsmall()),
-            );
-
-            let quote_btn = Button::new("table-toggle-quotes-btn")
-                .xsmall()
-                .label(if cfg.double_quoted {
-                    "Quotes: \""
-                } else {
-                    "Quotes: Off"
-                })
-                .tooltip("Toggle whether double-quoted strings (\") are parsed as quoted fields")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.update_active_table_delim_config(
-                        |c| c.double_quoted = !c.double_quoted,
-                        Some(window),
-                        cx,
-                    );
-                }));
-            let quote_btn = if cfg.double_quoted {
-                quote_btn.outline()
-            } else {
-                quote_btn.ghost()
-            };
-
-            let write_quote_btn = Button::new("table-cycle-write-quote-btn")
-                .xsmall()
-                .outline()
-                .label(format!("Write: {}", cfg.quote_on_write.label()))
-                .tooltip("Quote policy when writing edits back to CSV/TSV (Minimal / Always / Never)")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.update_active_table_delim_config(
-                        |c| c.quote_on_write = c.quote_on_write.next(),
-                        Some(window),
-                        cx,
-                    );
-                }));
-
-            let header_btn = Button::new("table-toggle-header-btn")
-                .xsmall()
-                .label(if cfg.has_header {
-                    "Header: ON"
-                } else {
-                    "Header: OFF"
-                })
-                .tooltip("Toggle first row as header (OFF generates lowercase col_1, col_2, ... keys)")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.update_active_table_delim_config(
-                        |c| c.has_header = !c.has_header,
-                        Some(window),
-                        cx,
-                    );
-                }));
-            let header_btn = if cfg.has_header {
-                header_btn.primary()
-            } else {
-                header_btn.outline()
+                match cfg.quote_on_write {
+                    QuoteWritePolicy::Always => b.primary(),
+                    QuoteWritePolicy::Minimal => b.outline(),
+                    QuoteWritePolicy::Never => b.ghost(),
+                }
             };
 
             div()
@@ -16359,21 +16424,31 @@ impl JinraiApp {
                 .px_2()
                 .py_1()
                 .flex()
-                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap_1p5()
+                .gap_2()
                 .bg(bg)
                 .border_b_1()
                 .border_color(border)
-                .child(delim_btns)
+                .child(
+                    div()
+                        .w(px(136.))
+                        .flex_shrink_0()
+                        .child(self.render_picker_trigger(
+                            PickerKind::TableDelimiter,
+                            "table-delim-select",
+                            "Delimiter…",
+                            false,
+                            cx,
+                        )),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .child(header_btn)
-                        .child(quote_btn)
+                        .gap_3()
+                        .child(header_toggle)
+                        .child(quotes_toggle)
                         .child(write_quote_btn),
                 )
         });
@@ -23357,13 +23432,20 @@ mod tests {
                 QuoteWritePolicy::Always
             );
 
-            // 2. Custom delimiter `^` on caret.csv via custom delimiter input
+            // 2. Custom delimiter `^` on caret.csv via Delimiter dropdown picker
             app_entity.update(cx, |app, cx| {
                 app.open_workspace_doc("caret.csv", Some(window), cx);
-                app.table_custom_delim_input
-                    .update(cx, |inp, cx| inp.set_value("^", window, cx));
-                app.apply_table_custom_delim(window, cx);
             });
+            window.render_frame(cx);
+            window.click("table-delim-select", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::TableDelimiter));
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input
+                    .update(cx, |inp, cx| inp.set_value("^", window, cx));
+                app.recompute_picker_matches(cx);
+            });
+            window.press("enter", cx);
             window.render_frame(cx);
             {
                 let app = app_entity.read(cx);
