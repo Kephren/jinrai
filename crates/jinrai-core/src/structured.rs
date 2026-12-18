@@ -1675,7 +1675,11 @@ pub fn apply_structured_splice(
     splice: &ProposedStructuredSplice,
 ) -> Result<(String, DiffSummary)> {
     let raw = &doc.raw;
-    let repl_trimmed = splice.replacement.trim_end_matches('\n');
+    let repl_trimmed = if splice.target.is_some() {
+        trim_trailing_blank_lines(&splice.replacement)
+    } else {
+        splice.replacement.trim_end_matches('\n')
+    };
 
     let mut target_scalar_key: Option<String> = None;
     let (byte_start, byte_end, base_indent, trailing_newline) =
@@ -1795,6 +1799,23 @@ fn leading_whitespace(line: &str) -> &str {
         .take_while(|&b| b == b' ' || b == b'\t')
         .count();
     &line[..n]
+}
+
+/// Strips trailing newlines AND trailing whitespace-only lines from a node replacement
+/// so accidental blank/indented lines at the bottom of a plucked snippet can never accumulate.
+fn trim_trailing_blank_lines(text: &str) -> &str {
+    let mut end = text.len();
+    while end > 0 {
+        let without_nl = text[..end].trim_end_matches(['\r', '\n']);
+        end = without_nl.len();
+        let line_start = text[..end].rfind('\n').map_or(0, |p| p + 1);
+        if text[line_start..end].trim().is_empty() && line_start > 0 {
+            end = line_start;
+        } else {
+            break;
+        }
+    }
+    text[..end].trim_end_matches(['\r', '\n'])
 }
 
 fn reindent_multiline_after_first(text: &str, base_indent: &str) -> String {
@@ -2017,7 +2038,7 @@ milestones:
                 rel_path: "assumptions.yaml".into(),
                 target: Some("unit_economics".into()),
                 line_range: None,
-                replacement: edited,
+                replacement: edited.clone(),
             },
         )
         .unwrap();
@@ -2025,5 +2046,19 @@ milestones:
             spliced,
             "company:\n  name: Aether\n\nunit_economics:\n  margin: 70.0\n\nchannels:\n  - name: DTC\n"
         );
+
+        // Trailing blank/whitespace-only lines typed in a plucked snippet MUST NOT accumulate!
+        let noisy_edit = format!("{edited}\n    \n\n  \n");
+        let (spliced_clean, _) = apply_structured_splice(
+            &bdoc,
+            &ProposedStructuredSplice {
+                rel_path: "assumptions.yaml".into(),
+                target: Some("unit_economics".into()),
+                line_range: None,
+                replacement: noisy_edit,
+            },
+        )
+        .unwrap();
+        assert_eq!(spliced_clean, spliced);
     }
 }
