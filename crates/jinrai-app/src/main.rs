@@ -1314,12 +1314,14 @@ pub struct JinraiApp {
     lexicon_tab_full_def: bool,
     lexicon_register: LexiconRegister,
     lexicon_span: Option<(usize, usize, String)>,
+    lexicon_replace_span: bool,
     lexicon_scratch_word: Option<String>,
     lexicon_history: Vec<String>,
     lexicon_search_input: Entity<InputState>,
     lexicon_sentence: String,
     lexicon_entry: Option<LexiconEntry>,
     lexicon_candidates: Vec<LexiconSynonym>,
+    lexicon_suggestions: Vec<String>,
     lexicon_selected_idx: usize,
     lexicon_scroll: ScrollHandle,
     lexicon_ai_busy: bool,
@@ -1379,6 +1381,7 @@ pub struct JinraiApp {
     pending_ws_idx: usize,
     editing_ws_file: Option<String>,
     ws_edit_saved_draft: String,
+    ws_edit_original_content: String,
     manuscript_stats: Option<ManuscriptStats>,
     manuscript_baseline_words: Option<(PathBuf, usize)>,
     manuscript_style_register: Option<LexiconRegister>,
@@ -2142,12 +2145,14 @@ impl JinraiApp {
             lexicon_tab_full_def: false,
             lexicon_register: LexiconRegister::Prose,
             lexicon_span: None,
+            lexicon_replace_span: false,
             lexicon_scratch_word: None,
             lexicon_history: Vec::new(),
             lexicon_search_input,
             lexicon_sentence: String::new(),
             lexicon_entry: None,
             lexicon_candidates: Vec::new(),
+            lexicon_suggestions: Vec::new(),
             lexicon_selected_idx: 0,
             lexicon_scroll: ScrollHandle::new(),
             lexicon_ai_busy: false,
@@ -2196,6 +2201,7 @@ impl JinraiApp {
             pending_ws_idx: 0,
             editing_ws_file: None,
             ws_edit_saved_draft: String::new(),
+            ws_edit_original_content: String::new(),
             manuscript_stats: None,
             manuscript_baseline_words: None,
             manuscript_style_register: None,
@@ -3002,8 +3008,14 @@ impl JinraiApp {
     /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
     fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
         if self.lexicon_open {
-            if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
-                let len = self.lexicon_candidates.len();
+            let len = if !self.lexicon_suggestions.is_empty() {
+                self.lexicon_suggestions.len()
+            } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
+                self.lexicon_candidates.len()
+            } else {
+                0
+            };
+            if len > 0 {
                 self.lexicon_selected_idx = if down {
                     (self.lexicon_selected_idx + 1) % len
                 } else {
@@ -3974,6 +3986,31 @@ impl JinraiApp {
         if self.busy {
             return;
         }
+        if let Some(active_edit) = self.editing_ws_file.clone()
+            && (rel_opt.is_none() || rel_opt.as_deref() == Some(active_edit.as_str()))
+        {
+            let cur_text = self.prompt_input.read(cx).value().to_string();
+            if cur_text == self.ws_edit_original_content {
+                self.editing_ws_file = None;
+                self.ws_edit_original_content.clear();
+                let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(restored, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.open_workspace_doc(&active_edit, Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Closed editor for {active_edit} (no changes)"
+                ));
+            } else {
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!(
+                    "Unsaved changes in {active_edit} — press Ctrl+Enter to commit or Ctrl+L to clear and discard changes"
+                ));
+            }
+            cx.notify();
+            return;
+        }
         let Some(root) = self.workspace_dir.clone() else {
             self.status_text = SharedString::from("Attach a Workspace folder first (Alt+W)");
             cx.notify();
@@ -3996,17 +4033,19 @@ impl JinraiApp {
                 self.clear_pending_ws_approvals();
                 self.ws_panel_open = false;
                 self.editing_ws_file = Some(norm_rel.clone());
+                self.ws_edit_original_content = content.clone();
                 self.workspace_active_doc = Some(norm_rel.clone());
                 self.doc_col_open = true;
                 self.doc_title = SharedString::from(norm_rel.clone());
                 self.doc_content = SharedString::from(content.clone());
                 self.prompt_input.update(cx, |ed, cx| {
                     ed.set_value(content, window, cx);
+                    ed.focus(window, cx);
                 });
                 self.persist_active_workspace();
                 self.sync_doc_views(Some(window), cx);
                 self.status_text = SharedString::from(format!(
-                    "Editing {norm_rel} — Ctrl+Enter commits • Ctrl+L discards • Vim :w / :wq"
+                    "Editing {norm_rel} — Ctrl+Enter commits • Alt+E / Ctrl+L closes • Vim :w / :wq"
                 ));
                 cx.notify();
             }
@@ -4040,6 +4079,7 @@ impl JinraiApp {
                 self.refresh_predictive_sources();
                 if close_after {
                     self.editing_ws_file = None;
+                    self.ws_edit_original_content.clear();
                     let next_prompt = if discuss {
                         format!("Let's discuss {norm_rel}: ")
                     } else {
@@ -4054,6 +4094,7 @@ impl JinraiApp {
                         diff.added, diff.removed
                     ));
                 } else {
+                    self.ws_edit_original_content = self.doc_content.to_string();
                     self.status_text = SharedString::from(format!(
                         "Saved {norm_rel} (+{} / -{}) — still editing",
                         diff.added, diff.removed
@@ -4071,6 +4112,7 @@ impl JinraiApp {
         let Some(rel) = self.editing_ws_file.take() else {
             return;
         };
+        self.ws_edit_original_content.clear();
         let restored = std::mem::take(&mut self.ws_edit_saved_draft);
         self.prompt_input.update(cx, |ed, cx| {
             ed.set_value(restored, window, cx);
@@ -4335,6 +4377,7 @@ impl JinraiApp {
                 if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
                     && let Some(win) = window.as_deref_mut()
                 {
+                    self.ws_edit_original_content = req.new_content.clone();
                     self.prompt_input.update(cx, |ed, cx| {
                         ed.set_value(req.new_content.clone(), win, cx);
                     });
@@ -5957,7 +6000,7 @@ impl JinraiApp {
     fn ensure_lexicon_loaded(&mut self) -> bool {
         if self.lexicon_store.is_none()
             && let Ok(store) = LexiconStore::open_readonly(&self.lexicon_db_path)
-            && store.status().installed
+            && store.is_installed()
         {
             self.lexicon_store = Some(store);
         }
@@ -5994,8 +6037,10 @@ impl JinraiApp {
         let sentence = extract_sentence_at_cursor(&text, cursor);
 
         self.lexicon_span = span.clone();
+        self.lexicon_replace_span = span.is_some();
         self.lexicon_scratch_word = None;
         self.lexicon_history.clear();
+        self.lexicon_suggestions.clear();
         self.lexicon_sentence = sentence;
         self.lexicon_tab_full_def = false;
         self.lexicon_ai_picks.clear();
@@ -6045,6 +6090,7 @@ impl JinraiApp {
         self.lexicon_scratch_word = Some(trimmed.clone());
         self.lexicon_ai_picks.clear();
         self.lexicon_ai_note = None;
+        self.lexicon_suggestions.clear();
         self.lexicon_selected_idx = 0;
         self.lexicon_scroll.scroll_to_item(0);
         self.lexicon_search_input.update(cx, |inp, cx| {
@@ -6052,6 +6098,19 @@ impl JinraiApp {
         });
         self.refresh_lexicon_lookup(cx);
         cx.notify();
+    }
+
+    fn accept_lexicon_suggestion(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picked) = self.lexicon_suggestions.get(idx).cloned() else {
+            return;
+        };
+        // Pick the corrected spelling and immediately load its full definition + synonyms
+        self.lookup_lexicon_word_scratch(picked, true, window, cx);
     }
 
     fn lexicon_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6069,6 +6128,7 @@ impl JinraiApp {
         };
         self.lexicon_ai_picks.clear();
         self.lexicon_ai_note = None;
+        self.lexicon_suggestions.clear();
         self.lexicon_selected_idx = 0;
         self.lexicon_scroll.scroll_to_item(0);
         self.lexicon_search_input.update(cx, |inp, cx| {
@@ -6085,7 +6145,11 @@ impl JinraiApp {
         }
         let active = self.active_lexicon_word().unwrap_or_default();
         if !typed.eq_ignore_ascii_case(&active) || self.lexicon_entry.is_none() {
+            // Explicit fresh search: scratch mode (does not overwrite an unrelated cursor word)
+            self.lexicon_replace_span = false;
             self.lookup_lexicon_word_scratch(typed, true, window, cx);
+        } else if !self.lexicon_suggestions.is_empty() {
+            self.accept_lexicon_suggestion(self.lexicon_selected_idx, window, cx);
         } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
             self.accept_lexicon_synonym(self.lexicon_selected_idx, window, cx);
         }
@@ -6093,6 +6157,7 @@ impl JinraiApp {
 
     fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
         self.lexicon_candidates.clear();
+        self.lexicon_suggestions.clear();
         self.lexicon_entry = None;
         if !self.ensure_lexicon_loaded() {
             cx.notify();
@@ -6108,28 +6173,42 @@ impl JinraiApp {
             .as_ref()
             .map(|st| st.lookup(&word, self.lexicon_register, ws.as_deref()));
         if let Some(entry) = entry {
-            let mut candidates = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for (ai_word, ai_note) in &self.lexicon_ai_picks {
-                if seen.insert(ai_word.to_lowercase()) {
-                    candidates.push(LexiconSynonym {
-                        word: ai_word.clone(),
-                        source: "ai".to_string(),
-                        register_tags: Vec::new(),
-                        gloss_hint: None,
-                        ai_note: Some(ai_note.clone()),
-                    });
+            if entry.is_empty() {
+                let mut spell_hints: Vec<String> = Vec::new();
+                if let Ok(sc) = self.spell_checker.lock() {
+                    spell_hints.extend(sc.suggest(&word, 16));
+                    spell_hints.extend(sc.complete_prefix(&word, 8));
                 }
-            }
-            for syn in entry.selectable_synonyms(40) {
-                if seen.insert(syn.word.to_lowercase()) {
-                    candidates.push(syn);
+                if let Some(st) = self.lexicon_store.as_ref() {
+                    self.lexicon_suggestions = st.suggest_words(&word, &spell_hints, 10);
                 }
+                self.lexicon_entry = Some(entry);
+                self.lexicon_selected_idx = 0;
+                self.lexicon_scroll.scroll_to_item(0);
+            } else {
+                let mut candidates = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for (ai_word, ai_note) in &self.lexicon_ai_picks {
+                    if seen.insert(ai_word.to_lowercase()) {
+                        candidates.push(LexiconSynonym {
+                            word: ai_word.clone(),
+                            source: "ai".to_string(),
+                            register_tags: Vec::new(),
+                            gloss_hint: None,
+                            ai_note: Some(ai_note.clone()),
+                        });
+                    }
+                }
+                for syn in entry.selectable_synonyms(40) {
+                    if seen.insert(syn.word.to_lowercase()) {
+                        candidates.push(syn);
+                    }
+                }
+                self.lexicon_candidates = candidates;
+                self.lexicon_entry = Some(entry);
+                self.lexicon_selected_idx = 0;
+                self.lexicon_scroll.scroll_to_item(0);
             }
-            self.lexicon_candidates = candidates;
-            self.lexicon_entry = Some(entry);
-            self.lexicon_selected_idx = 0;
-            self.lexicon_scroll.scroll_to_item(0);
         }
         cx.notify();
     }
@@ -6151,18 +6230,22 @@ impl JinraiApp {
         let Some(syn) = self.lexicon_candidates.get(idx).cloned() else {
             return;
         };
+        self.apply_lexicon_word(&syn.word, window, cx);
+    }
+
+    fn apply_lexicon_word(&mut self, chosen: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (text, cur) = {
             let ed = self.prompt_input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        if self.lexicon_scratch_word.is_none()
+        if self.lexicon_replace_span
             && let Some((start, end, orig_word)) = self.lexicon_span.clone()
             && start <= end
             && end <= text.len()
             && text.is_char_boundary(start)
             && text.is_char_boundary(end)
         {
-            let replacement = match_word_case(&orig_word, &syn.word);
+            let replacement = match_word_case(&orig_word, chosen);
             if self.vim_enabled {
                 self.vim_undo_stack.push((text.clone(), cur));
                 if self.vim_undo_stack.len() > 100 {
@@ -6197,14 +6280,14 @@ impl JinraiApp {
                 }
                 self.vim_redo_stack.clear();
             }
-            let mut next = String::with_capacity(text.len() + syn.word.len());
+            let mut next = String::with_capacity(text.len() + chosen.len());
             next.push_str(&text[..ins_pos]);
-            next.push_str(&syn.word);
-            let new_cur = ins_pos + syn.word.len();
+            next.push_str(chosen);
+            let new_cur = ins_pos + chosen.len();
             next.push_str(&text[ins_pos..]);
             self.lexicon_open = false;
             self.set_prompt_text_at(next, new_cur, true, window, cx);
-            self.status_text = SharedString::from(format!("Inserted '{}'", syn.word));
+            self.status_text = SharedString::from(format!("Inserted '{chosen}'"));
             cx.notify();
         } else {
             self.lexicon_open = false;
@@ -11736,15 +11819,90 @@ impl JinraiApp {
             }
 
             if entry.is_empty() {
-                body = body.child(
-                    div()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("No dictionary or thesaurus entry found for '{query_word}'.")),
-                );
+                if self.lexicon_suggestions.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_2()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "No dictionary or thesaurus entry found for '{query_word}'."
+                            )),
+                    );
+                } else {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(theme.warning)
+                            .child(format!(
+                                "No exact match for '{query_word}' — did you mean? (↑↓ select • Enter to look up)"
+                            )),
+                    );
+                    for (idx, sugg) in self.lexicon_suggestions.iter().enumerate() {
+                        let selected = idx == self.lexicon_selected_idx;
+                        let row_bg = if selected {
+                            theme.primary.opacity(0.18)
+                        } else {
+                            theme.background
+                        };
+                        let row_border = if selected {
+                            theme.primary
+                        } else {
+                            theme.border.opacity(0.5)
+                        };
+                        body = body.child(
+                            div()
+                                .id(SharedString::from(format!("lexicon-didyoumean-{idx}")))
+                                .test_support()
+                                .flex_shrink_0()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(row_border)
+                                .bg(row_bg)
+                                .hover(|s| {
+                                    if selected {
+                                        s
+                                    } else {
+                                        s.bg(theme.list_hover)
+                                    }
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.accept_lexicon_suggestion(idx, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(theme.foreground)
+                                        .child(sugg.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.primary)
+                                        .child("Look up →"),
+                                ),
+                        );
+                    }
+                }
             } else if !self.lexicon_tab_full_def {
                 // Default view: 1-line primary definition header + selectable synonyms
                 if let Some(first) = entry.senses.first() {
@@ -12065,7 +12223,31 @@ impl JinraiApp {
                                     .text_color(theme.foreground)
                                     .truncate()
                                     .child(header_word),
-                            ),
+                            )
+                            .when(has_entry && self.lexicon_scratch_word.is_some(), |row| {
+                                let hw = self
+                                    .lexicon_entry
+                                    .as_ref()
+                                    .map(|e| e.word.clone())
+                                    .unwrap_or_else(|| query_word.clone());
+                                let lbl = if self.lexicon_replace_span {
+                                    "Replace"
+                                } else {
+                                    "Insert"
+                                };
+                                row.child(
+                                    Button::new("lexicon-use-headword-btn")
+                                        .xsmall()
+                                        .outline()
+                                        .label(lbl)
+                                        .tooltip(format!(
+                                            "{lbl} '{hw}' directly into the prompt"
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.apply_lexicon_word(&hw, window, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -12132,6 +12314,7 @@ impl JinraiApp {
                                         .trim()
                                         .to_string();
                                     if !val.is_empty() {
+                                        this.lexicon_replace_span = false;
                                         this.lookup_lexicon_word_scratch(val, true, window, cx);
                                     }
                                 })),
@@ -12153,7 +12336,9 @@ impl JinraiApp {
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(if self.lexicon_scratch_word.is_some() || self.lexicon_span.is_none() {
+                    .child(if !self.lexicon_suggestions.is_empty() {
+                        "↑↓ / Ctrl+J/K select spelling • Enter look up & list synonyms • Esc close"
+                    } else if !self.lexicon_replace_span {
                         "↑↓ / Ctrl+J/K select • Enter insert • → hop • / search • b back • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
                     } else {
                         "↑↓ / Ctrl+J/K select • Enter replace • → hop • / search • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
@@ -13149,7 +13334,11 @@ impl JinraiApp {
                     return;
                 }
                 if this.lexicon_open {
-                    if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
+                    if this.lexicon_search_focused(window, cx) {
+                        this.submit_lexicon_search(window, cx);
+                    } else if !this.lexicon_suggestions.is_empty() {
+                        this.accept_lexicon_suggestion(this.lexicon_selected_idx, window, cx);
+                    } else if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
                         this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
                     }
                     cx.stop_propagation();
@@ -13180,8 +13369,12 @@ impl JinraiApp {
                     return;
                 }
                 if this.lexicon_open {
-                    if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
-                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    if this.lexicon_search_focused(window, cx) {
+                        // Let Backspace delete characters normally inside the Lexicon search box
+                        return;
+                    }
+                    if !this.lexicon_history.is_empty() {
+                        this.lexicon_go_back(window, cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -13202,8 +13395,11 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &InputDelete, _, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+            .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
+                {
                     return;
                 }
                 if this.vim_enabled
@@ -13215,6 +13411,7 @@ impl JinraiApp {
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
                 if this.active_picker.is_some()
                     || this.global_search_open
+                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
                     || (this.vim_enabled && this.vim.mode == VimMode::Command)
                 {
                     return;
@@ -16566,7 +16763,7 @@ impl Render for JinraiApp {
                     }
                 }),
             )
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
                 if this.active_picker.is_some() {
                     if !this.picker_filtered.is_empty() {
                         this.picker_selected_idx =
@@ -16585,12 +16782,12 @@ impl Render for JinraiApp {
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
+                } else if this.lexicon_open {
                     this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 if this.active_picker.is_some() {
                     if !this.picker_filtered.is_empty() {
                         let len = this.picker_filtered.len();
@@ -16609,7 +16806,7 @@ impl Render for JinraiApp {
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
+                } else if this.lexicon_open {
                     this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
                 }
@@ -16624,8 +16821,14 @@ impl Render for JinraiApp {
                 } else if this.global_search_open {
                     this.accept_selected_global_search(window, cx);
                     cx.stop_propagation();
-                } else if this.lexicon_open && this.lexicon_search_focused(window, cx) {
-                    this.submit_lexicon_search(window, cx);
+                } else if this.lexicon_open {
+                    if this.lexicon_search_focused(window, cx) {
+                        this.submit_lexicon_search(window, cx);
+                    } else if !this.lexicon_suggestions.is_empty() {
+                        this.accept_lexicon_suggestion(this.lexicon_selected_idx, window, cx);
+                    } else if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    }
                     cx.stop_propagation();
                 } else if this.renaming_session {
                     this.commit_rename_session(window, cx);
@@ -21486,6 +21689,103 @@ mod tests {
                 app_entity.read(cx).workspace_active_doc.as_deref(),
                 Some("01-executive-summary.md")
             );
+
+            // 6. Lexicon search: Backspace works cleanly inside search box, and misspellings show
+            //    selectable "Did you mean…" list -> Enter picks word -> lists & navigates synonyms!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            });
+            window.press("alt-l", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+            app_entity.update(cx, |app, cx| {
+                app.lexicon_search_input
+                    .update(cx, |inp, cx| inp.set_value("brghtx", window, cx));
+            });
+            window.press("backspace", cx);
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).lexicon_open,
+                "Backspace inside search box must not close or accept synonym"
+            );
+            assert_eq!(
+                app_entity.read(cx).lexicon_search_input.read(cx).value().as_str(),
+                "brght"
+            );
+            // Submit misspelled "brght" -> shows fuzzy suggestions with "bright" at index 0
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .lexicon_suggestions
+                    .first()
+                    .map(String::as_str),
+                Some("bright")
+            );
+            assert!(window.find("lexicon-didyoumean-0").visible());
+            // Press Enter to pick "bright" -> clears suggestions and lists synonyms to navigate!
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).lexicon_suggestions.is_empty());
+            assert_eq!(
+                app_entity.read(cx).active_lexicon_word().as_deref(),
+                Some("bright")
+            );
+            assert!(app_entity.read(cx).lexicon_candidates.len() >= 2);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
+            let picked_syn = app_entity.read(cx).lexicon_candidates[1].word.clone();
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).lexicon_open);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+                picked_syn.as_str()
+            );
+
+            // 7. Alt+E quick-undo toggle: unchanged Alt+E clears/restores prompt; edited Alt+E warns & keeps edits
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(String::new(), 0, true, window, cx);
+            });
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).editing_ws_file.as_deref(),
+                Some("01-executive-summary.md")
+            );
+            assert!(!app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+            // Pressing Alt+E again with NO edits clears prompt & exits editor mode cleanly
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+            assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_str(), "");
+
+            // Open again with Alt+E, make an edit, then press Alt+E -> warns & suggests Ctrl+L!
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_some());
+            app_entity.update(cx, |app, cx| {
+                let mut cur = app.prompt_input.read(cx).value().to_string();
+                cur.push_str("\n- Edited line\n");
+                app.set_prompt_text_at(cur, 0, true, window, cx);
+            });
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).editing_ws_file.is_some(),
+                "Alt+E must NOT discard unsaved edits"
+            );
+            assert!(
+                app_entity.read(cx).status_text.contains("Ctrl+L"),
+                "Status warning should suggest Ctrl+L, got: {}",
+                app_entity.read(cx).status_text
+            );
+            // Ctrl+L still discards cleanly
+            window.press("ctrl-l", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
         })
         .unwrap();
 

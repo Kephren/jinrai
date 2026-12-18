@@ -110,9 +110,10 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   5. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
 
 ### Exploring Words with the Offline Lexicon Workbench
-1. **Test a word outside your prompt (scratch lookup):**
+1. **Test a word outside your prompt (scratch lookup + fuzzy spelling recovery):**
    - Place your cursor on blank space (or an empty Prompt) and press `Alt+L` (or `K` in Vim Normal mode).
    - Because there is no word under the cursor, the search input inside the Lexicon popover auto-focuses. Type any word (e.g., `resilient`) and press `Enter` to view its definitions and synonyms instantly (`<1 ms` local SQLite).
+   - **Misspelled or partial word?** Type `resiliant` (or `brght`) and press `Enter`—Jinrai displays a selectable **Did you mean…** list ranked by fuzzy edit distance and Hunspell spelling hints. Pick the intended word with `↑`/`↓` + `Enter` (or click) to immediately load its definitions and navigate its synonyms!
    - *(Already opened `Alt+L` on a word in your prompt? Press `/` to jump into the search bar and test another word without closing the popover.)*
 2. **Follow chains of meaning (synonym hopping):**
    - Click the `→` button on the right edge of any synonym row (e.g., `tenacious`) to jump straight to that word's definitions and synonyms.
@@ -167,7 +168,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    Update the Main Heading in architecture.md to System Architecture
    ```
 4. Inspect the unified diff right in the Document Column and press `Alt+Y` to apply (or `Alt+N` to reject).
-5. To make manual edits yourself with live Markdown preview, press `Alt+E` (loads the file into Prompt), edit with or without Vim mode, press `:w` to save while staying in editor mode, or `Ctrl+Enter` / `:wq` to commit and return to chat.
+5. To make manual edits yourself with live Markdown preview, press `Alt+E` (loads the file into Prompt), edit with or without Vim mode, press `:w` / `Ctrl+S` to save while staying in editor mode, or `Ctrl+Enter` / `:wq` to commit and return to chat. If you haven't made any edits yet, pressing `Alt+E` a second time acts as a quick undo—clearing the prompt and exiting editor mode (if you *have* made unsaved edits, `Alt+E` warns you in the status bar and reminds you to use `Ctrl+L` to discard).
 
 ### Writing a Novel or Long-Form Book
 1. Attach an empty or existing folder with `Alt+W`, then run `/manuscript init` to scaffold `bible/` (`style-guide.md`, `characters.md`, `world.md`, `glossary.md`), `outline/` (`plot.md`, `summaries.md`), and `chapters/01-opening.md`.
