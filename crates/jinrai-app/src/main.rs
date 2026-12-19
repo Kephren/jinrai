@@ -18093,6 +18093,7 @@ impl JinraiApp {
             .border_b_1()
             .border_color(theme.border)
             .child(
+                // Left partition: LLM Provider + Model + Model settings (Ctx / Temp / Rep / Refresh)
                 div()
                     .flex_1()
                     .min_w_0()
@@ -18133,29 +18134,6 @@ impl JinraiApp {
                             ),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(
-                                Icon::new(IconName::Paintbrush)
-                                    .xsmall()
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div().w(px(156.)).child(
-                                    self.render_picker_trigger(
-                                        PickerKind::ComfyBar,
-                                        "comfy-bar-select",
-                                        "ComfyUI…",
-                                        false,
-                                        cx,
-                                    ),
-                                ),
-                            ),
-                    )
                     .when(
                         !active_prov.is_local() && !self.config.providers.global_online,
                         |el| {
@@ -18174,13 +18152,7 @@ impl JinraiApp {
                                     .child("Online OFF"),
                             )
                         },
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+                    )
                     .when(caps.supports_num_ctx, |el| {
                         el.child(
                             div()
@@ -18244,6 +18216,37 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_models(cx);
                             })),
+                    ),
+            )
+            .child(
+                // Right partition: Vertical divider + ComfyUI Server selector
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Paintbrush)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div().w(px(180.)).child(
+                                    self.render_picker_trigger(
+                                        PickerKind::ComfyBar,
+                                        "comfy-bar-select",
+                                        "ComfyUI…",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            ),
                     ),
             )
     }
