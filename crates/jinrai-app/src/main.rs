@@ -2473,11 +2473,20 @@ impl JinraiApp {
         subs.push(cx.subscribe_in(
             &table_editor_cell_input,
             window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.table_editor_commit_cell_input(cx);
-                    this.table_editor_move(1, 0, false, false, window, cx);
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { secondary, shift } => {
+                    if *secondary {
+                        this.save_table_editor_to_disk(true, Some(window), cx);
+                    } else {
+                        this.table_editor_commit_cell_input(cx);
+                        let delta_r = if *shift { -1 } else { 1 };
+                        this.table_editor_move(delta_r, 0, false, false, window, cx);
+                    }
                 }
+                InputEvent::Blur => {
+                    this.table_editor_commit_cell_input(cx);
+                }
+                _ => {}
             },
         ));
         subs.push(cx.observe(&results_md_images, |this, _, cx| {
@@ -18472,6 +18481,8 @@ impl JinraiApp {
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                 if this.active_picker.is_some()
                     || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
                     || (this.vim_enabled && this.vim.mode == VimMode::Command)
                 {
                     return;
@@ -18502,6 +18513,8 @@ impl JinraiApp {
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.active_picker.is_some()
                     || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
                     || (this.vim_enabled && this.vim.mode == VimMode::Command)
                 {
                     return;
@@ -18530,7 +18543,11 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                {
                     return;
                 }
                 if ev.secondary || ev.shift {
@@ -18568,7 +18585,11 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
-                if this.active_picker.is_some() || this.global_search_open {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                {
                     return;
                 }
                 if this.lexicon_open {
@@ -18601,6 +18622,8 @@ impl JinraiApp {
             .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
                 if this.active_picker.is_some()
                     || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
                     || (this.lexicon_open && this.lexicon_search_focused(window, cx))
                 {
                     return;
@@ -18614,6 +18637,8 @@ impl JinraiApp {
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
                 if this.active_picker.is_some()
                     || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
                     || (this.lexicon_open && this.lexicon_search_focused(window, cx))
                     || (this.vim_enabled && this.vim.mode == VimMode::Command)
                 {
@@ -21654,6 +21679,16 @@ impl JinraiApp {
             .flex()
             .items_center()
             .gap_1p5()
+            .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if ev.secondary {
+                    this.save_table_editor_to_disk(true, Some(window), cx);
+                } else {
+                    this.table_editor_commit_cell_input(cx);
+                    let delta_r = if ev.shift { -1 } else { 1 };
+                    this.table_editor_move(delta_r, 0, false, false, window, cx);
+                }
+                cx.stop_propagation();
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
@@ -21959,7 +21994,25 @@ impl JinraiApp {
                             this.table_editor_commit_cell_input(cx);
                             cx.stop_propagation();
                         }
-                        _ => {}
+                        _ => {
+                            // Spreadsheet-style instant type-to-edit on a selected cell!
+                            // (In Vim mode, `h/j/k/l/i/u` stay grid commands above while numbers/formulas/other chars edit right away.)
+                            if let Some(ch_str) = ks.key_char.as_deref()
+                                && ch_str.chars().count() == 1
+                                && !ch_str.chars().next().unwrap().is_control()
+                            {
+                                let initial = ch_str.to_string();
+                                if let Some(te) = this.active_table_editor.as_mut() {
+                                    te.editing_cell = true;
+                                }
+                                this.table_editor_cell_input.update(cx, |inp, cx| {
+                                    inp.set_value(initial, window, cx);
+                                    inp.focus(window, cx);
+                                });
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        }
                     }
                 }
             }))
@@ -24894,6 +24947,7 @@ impl Render for JinraiApp {
                     || this.find_bar_open
                     || this.renaming_session
                     || this.editing_turn.is_some()
+                    || this.active_table_editor.as_ref().is_some_and(|te| te.editing_cell)
                     || (this.vim_enabled && this.vim.mode != VimMode::Normal)
                     || this.busy;
                 if any_overlay {
@@ -25078,6 +25132,11 @@ impl Render for JinraiApp {
                     this.confirm_selected_picker_item(window, cx);
                 } else if this.global_search_open {
                     this.accept_selected_global_search(window, cx);
+                } else if let Some(te) = this.active_table_editor.as_ref()
+                    && !this.ai_drawer_open
+                {
+                    let keep_edit = te.editing_cell;
+                    this.table_editor_move(0, 1, true, keep_edit, window, cx);
                 } else if !this.accept_active_suggestion(window, cx) {
                     cx.propagate();
                 }
@@ -31749,8 +31808,11 @@ Launch Q3.
             assert!(window.find("jinrai-table-viewer").visible());
             assert!(app_entity.read(cx).prompt_height >= 280.0);
 
-            // 3. Click cell (row 1, col 1 = 46500) in Document Column Preview -> syncs active cell in Prompt Table Editor!
+            // 3. Enable Vim Normal mode + focus cell (row 1, col 1 = 46500):
+            // verify real Backspace & Enter keystrokes edit and commit the individual cell!
             app_entity.update(cx, |app, cx| {
+                app.vim_enabled = true;
+                app.vim.mode = VimMode::Normal;
                 app.table_editor_select_cell(Some(1), 1, true, Some(window), cx);
             });
             window.render_frame(cx);
@@ -31758,12 +31820,34 @@ Launch Q3.
                 app_entity.read(cx).table_editor_cell_input.read(cx).value().as_ref(),
                 "46500"
             );
-            // Update cell value to 50000 and commit cell
+            // Press Backspace inside focused cell input while Vim is in Normal mode -> deletes trailing '0' ("4650")!
+            window.press("backspace", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).table_editor_cell_input.read(cx).value().as_ref(),
+                "4650"
+            );
+            // Press Enter -> commits "4650" into the live sheet!
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .sheets[0]
+                    .rows[1][1]
+                    .as_number(),
+                Some(4650.0)
+            );
+            // Update cell value to 50000 and commit via Enter
             app_entity.update(cx, |app, cx| {
+                app.table_editor_select_cell(Some(1), 1, true, Some(window), cx);
                 app.table_editor_cell_input
                     .update(cx, |inp, cx| inp.set_value("50000", window, cx));
-                app.table_editor_commit_cell_input(cx);
             });
+            window.press("enter", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity
