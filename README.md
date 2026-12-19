@@ -670,6 +670,13 @@ cargo test -p jinrai-app
 
 Jinrai isolates all business logic in a zero-UI core crate so the engine remains 100% headless, unit-testable, and decoupled from the GPU presentation layer:
 
+### Interaction State Machine, Trigger Contract & Unified Dataspace
+*3-Region Orthogonal FSM (`OverlayState` + `PromptWorkbenchState` with `DraftStash` + independent `DocumentViewState`), deterministic Trigger Classifier, and unified `::` / `.` / `["..."]` Dataspace addressing ([vector SVG source](assets/diagrams/jinrai-fsm-architecture.svg)):*
+
+<p align="center">
+  <img src="assets/diagrams/jinrai-fsm-architecture.png" alt="Jinrai 3-Region Orthogonal FSM, Trigger Contract, and Unified Dataspace Architecture Diagram" width="100%" />
+</p>
+
 ```text
 jinrai/
 ├── crates/
@@ -678,7 +685,7 @@ jinrai/
 │   │                  # Skills loader, Hunspell spellcheck, Modal Vim, Omarchy palette, Workspace + diffs
 │   └── jinrai-app/    # Native GPUI + gpui-kit desktop shell (Linux Wayland/X11, macOS, Windows)
 ├── packaging/         # Arch/Omarchy PKGBUILD, Linux .desktop + install-local.sh, macOS bundle
-├── assets/            # README banner (jinrai-banner.png), app icon (jinrai.png) & logo (jinrai-logo.svg)
+├── assets/            # Banner, icons, screenshots, and architecture diagrams (assets/diagrams/)
 └── skills/            # Bundled self-contained skills (web-search, image-search, comfyui, workspace)
 ```
 
