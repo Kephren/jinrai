@@ -1286,7 +1286,7 @@ pub async fn stream_provider_chat(
             }
         },
         LlmProtocol::OpenAiCompatible => {
-            stream_openai_compatible(provider, api_key, model, messages, options, cancel, tx).await;
+            stream_openai_compatible(provider, api_key, model, messages, think, options, cancel, tx).await;
         }
         LlmProtocol::Anthropic => {
             stream_anthropic(provider, api_key, model, messages, think, options, cancel, tx).await;
@@ -1345,20 +1345,20 @@ async fn stream_openai_compatible(
     api_key: Option<&str>,
     model: String,
     messages: Vec<ChatMessage>,
+    think: Option<bool>,
     options: ChatOptions,
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<StreamDelta>,
 ) {
     let base = normalized_openai_v1_base(&provider.base_url);
     let url = format!("{base}/chat/completions");
-    let mut payload = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "stream": true,
-    });
-    if let Some(temp) = options.temperature {
-        payload["temperature"] = serde_json::json!(temp);
-    }
+    let payload = crate::provider_adapters::OpenAiAdapter::build_chat_payload(
+        &provider.base_url,
+        &model,
+        &messages,
+        think,
+        &options,
+    );
 
     let mut req = build_http_client(300).post(&url).json(&payload);
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
@@ -1457,33 +1457,12 @@ async fn stream_anthropic(
         ));
         return;
     };
-    let mut sys_parts = Vec::new();
-    let mut chat_msgs = Vec::new();
-    for m in messages {
-        if m.role == "system" {
-            if !m.content.trim().is_empty() {
-                sys_parts.push(m.content);
-            }
-        } else {
-            let role = if m.role == "assistant" { "assistant" } else { "user" };
-            chat_msgs.push(serde_json::json!({ "role": role, "content": m.content }));
-        }
-    }
-    let max_tokens: u32 = if think == Some(true) { 8192 } else { 4096 };
-    let mut payload = serde_json::json!({
-        "model": model,
-        "max_tokens": max_tokens,
-        "messages": chat_msgs,
-        "stream": true,
-    });
-    if !sys_parts.is_empty() {
-        payload["system"] = serde_json::json!(sys_parts.join("\n\n"));
-    }
-    if think == Some(true) {
-        payload["thinking"] = serde_json::json!({ "type": "enabled", "budget_tokens": 2048 });
-    } else if let Some(temp) = options.temperature {
-        payload["temperature"] = serde_json::json!(temp.clamp(0.0, 1.0));
-    }
+    let payload = crate::provider_adapters::AnthropicAdapter::build_messages_payload(
+        &model,
+        &messages,
+        think,
+        &options,
+    );
 
     let base = provider.base_url.trim().trim_end_matches('/');
     let url = format!("{base}/v1/messages");
@@ -1571,42 +1550,12 @@ async fn stream_gemini(
         ));
         return;
     };
-    let mut sys_parts = Vec::new();
-    let mut contents = Vec::new();
-    for m in messages {
-        if m.role == "system" {
-            if !m.content.trim().is_empty() {
-                sys_parts.push(m.content);
-            }
-        } else {
-            let role = if m.role == "assistant" { "model" } else { "user" };
-            contents.push(serde_json::json!({
-                "role": role,
-                "parts": [{ "text": m.content }]
-            }));
-        }
-    }
-    let mut gen_cfg = serde_json::Map::new();
-    if let Some(temp) = options.temperature {
-        gen_cfg.insert("temperature".into(), serde_json::json!(temp));
-    }
-    if think == Some(true) {
-        gen_cfg.insert(
-            "thinkingConfig".into(),
-            serde_json::json!({ "includeThoughts": true }),
-        );
-    }
-    let mut payload = serde_json::json!({
-        "contents": contents,
-    });
-    if !sys_parts.is_empty() {
-        payload["systemInstruction"] = serde_json::json!({
-            "parts": [{ "text": sys_parts.join("\n\n") }]
-        });
-    }
-    if !gen_cfg.is_empty() {
-        payload["generationConfig"] = serde_json::Value::Object(gen_cfg);
-    }
+    let payload = crate::provider_adapters::GeminiAdapter::build_generate_payload(
+        &model,
+        &messages,
+        think,
+        &options,
+    );
 
     let base = provider.base_url.trim().trim_end_matches('/');
     let model_clean = model.strip_prefix("models/").unwrap_or(&model);

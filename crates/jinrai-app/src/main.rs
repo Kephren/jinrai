@@ -81,7 +81,7 @@ use jinrai_core::{
     parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
     parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
-    provider_browser_auth_kind, provider_console_key_url, read_style_guide, read_workspace_file,
+    provider_browser_auth_kind, provider_capabilities, provider_console_key_url, read_style_guide, read_workspace_file,
     relative_luminance, render_pdf_page_image, resolve_comfy_workflow, resolve_structured_targets,
     resolve_workspace_path, run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
@@ -18018,9 +18018,9 @@ impl JinraiApp {
     fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let active_prov = self.active_llm_provider();
-        let is_ollama = active_prov.protocol == LlmProtocol::Ollama;
+        let caps = provider_capabilities(&active_prov, &self.selected_model, self.thinking_enabled);
         let refresh_tip = if self.models.is_empty() {
-            if is_ollama {
+            if caps.supports_gpu_telemetry {
                 "Refresh models & GPU VRAM (F5)".to_string()
             } else {
                 "Refresh models (F5)".to_string()
@@ -18028,7 +18028,11 @@ impl JinraiApp {
         } else {
             format!(
                 "Refresh models{} (F5 — {} {})",
-                if is_ollama { " & GPU VRAM" } else { "" },
+                if caps.supports_gpu_telemetry {
+                    " & GPU VRAM"
+                } else {
+                    ""
+                },
                 self.models.len(),
                 if self.models.len() == 1 {
                     "model"
@@ -18095,7 +18099,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(is_ollama, |el| {
+                    .when(caps.supports_preload, |el| {
                         el.child(
                             Button::new("preload-model")
                                 .outline()
@@ -18177,7 +18181,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(is_ollama, |el| {
+                    .when(caps.supports_num_ctx, |el| {
                         el.child(
                             div()
                                 .flex()
@@ -18195,23 +18199,25 @@ impl JinraiApp {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(temp_auto_btn)
-                            .child(
-                                div().w(px(66.)).child(
-                                    Select::new(&self.temp_select)
-                                        .id("temp-select")
-                                        .xsmall()
-                                        .accessibility_label("Temperature")
-                                        .menu_width(px(84.)),
+                    .when(caps.supports_temperature, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(temp_auto_btn)
+                                .child(
+                                    div().w(px(66.)).child(
+                                        Select::new(&self.temp_select)
+                                            .id("temp-select")
+                                            .xsmall()
+                                            .accessibility_label("Temperature")
+                                            .menu_width(px(84.)),
+                                    ),
                                 ),
-                            ),
-                    )
-                    .when(is_ollama, |el| {
+                        )
+                    })
+                    .when(caps.supports_repeat_penalty, |el| {
                         el.child(
                             div()
                                 .flex()
@@ -18405,7 +18411,12 @@ impl JinraiApp {
                     .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
             )
             .when(
-                self.active_llm_provider().protocol == LlmProtocol::Ollama,
+                provider_capabilities(
+                    &self.active_llm_provider(),
+                    &self.selected_model,
+                    self.thinking_enabled,
+                )
+                .supports_gpu_telemetry,
                 |el| el.child(gpu_pill),
             )
             .when_some(self.last_tok_per_sec, |el, tps| {
@@ -20670,16 +20681,27 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_4()
-                            .child(self.render_toggle_switch(
-                                "toggle-thinking",
-                                IconName::Lightbulb,
-                                "Thinking",
-                                self.thinking_enabled,
-                                false,
-                                "Enable/disable model thinking traces (Ctrl+Shift+T)",
-                                |this, _, _, cx| this.toggle_thinking(cx),
-                                cx,
-                            ))
+                            .child({
+                                let caps = provider_capabilities(
+                                    &self.active_llm_provider(),
+                                    &self.selected_model,
+                                    self.thinking_enabled,
+                                );
+                                self.render_toggle_switch(
+                                    "toggle-thinking",
+                                    IconName::Lightbulb,
+                                    "Thinking",
+                                    self.thinking_enabled && caps.supports_thinking,
+                                    !caps.supports_thinking,
+                                    if caps.supports_thinking {
+                                        "Enable/disable model thinking traces (Ctrl+Shift+T)"
+                                    } else {
+                                        "Selected model does not expose thinking traces"
+                                    },
+                                    |this, _, _, cx| this.toggle_thinking(cx),
+                                    cx,
+                                )
+                            })
                             .child(self.render_toggle_switch(
                                 "toggle-diffusion",
                                 IconName::Paintbrush,

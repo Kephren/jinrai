@@ -7,6 +7,7 @@ pub mod manuscript;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
+pub mod provider_adapters;
 pub mod providers;
 pub mod reader;
 pub mod skills;
@@ -75,6 +76,11 @@ pub use prompt_engine::{
     compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
     filter_slash_commands, list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions, token_at_cursor,
+};
+pub use provider_adapters::{
+    AnthropicAdapter, GeminiAdapter, GeminiThinkingMode, OpenAiAdapter, ProviderCapabilities,
+    anthropic_supports_thinking, coalesce_strict_alternating_turns, gemini_thinking_mode,
+    is_openai_reasoning_model, provider_capabilities,
 };
 pub use providers::{
     BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode, ComfyProviderConfig,
