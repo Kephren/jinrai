@@ -73,7 +73,8 @@ use jinrai_core::{
     format_structured_document, format_web_search_context_for_llm,
     format_wikimedia_photos_markdown, has_pdftoppm, index_markdown_sections, install_lexicon,
     is_deck_path, is_html_path, is_local_or_lan_url, is_manuscript_workspace, is_pdf_path,
-    is_readonly_doc_path, is_structured_path, is_table_path, join_dataspace_segment,
+    is_readonly_doc_path, is_structured_path, is_table_path, is_unusable_model_error,
+    join_dataspace_segment,
     list_comfy_session_images, list_comfy_workflows, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
     lookup_cached_thumbnail, match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
@@ -2073,6 +2074,7 @@ pub struct JinraiApp {
     provider_oauth_cancel: Option<Arc<AtomicBool>>,
     provider_oauth_in_flight: bool,
     provider_test_status: SharedString,
+    unavailable_models: std::collections::HashSet<(String, String)>,
     comfy_edit_id: String,
     comfy_name_input: Entity<InputState>,
     comfy_auth_user_input: Entity<InputState>,
@@ -3110,6 +3112,7 @@ impl JinraiApp {
             provider_oauth_cancel: None,
             provider_oauth_in_flight: false,
             provider_test_status: SharedString::default(),
+            unavailable_models: std::collections::HashSet::new(),
             comfy_edit_id,
             comfy_name_input,
             comfy_auth_user_input,
@@ -3836,6 +3839,7 @@ impl JinraiApp {
         }
         self.secrets.set_llm_key(&edit_id, &key);
         self.secrets.set_oauth_client_secret(&edit_id, &oauth_csec);
+        self.unavailable_models.retain(|(pid, _)| pid != &edit_id);
         self.persist_config();
         self.persist_secrets();
         if edit_id == self.active_provider_id {
@@ -14379,6 +14383,7 @@ impl JinraiApp {
         if cfg!(test) {
             return;
         }
+        let prov_id_for_filter = prov.id.clone();
         let prov_name = prov.name.clone();
         let rt = self.rt.clone();
         self.status_text = SharedString::from(format!("Connecting to {prov_name}…"));
@@ -14400,7 +14405,11 @@ impl JinraiApp {
 
             let _ = this.update(cx, |app, cx| {
                 match result {
-                    Ok(Ok(models)) => {
+                    Ok(Ok(mut models)) => {
+                        models.retain(|m| {
+                            !app.unavailable_models
+                                .contains(&(prov_id_for_filter.clone(), m.name.clone()))
+                        });
                         let count = models.len();
                         if app.selected_model.is_empty()
                             && let Some(first) = models.first()
@@ -17097,7 +17106,36 @@ impl JinraiApp {
                             app.thinking_started_at = None;
                             app.thinking_finished_elapsed = None;
                             app.cancel_flag = None;
-                            app.status_text = SharedString::from(format!("Error: {err}"));
+                            if is_unusable_model_error(&err) {
+                                let pid = app.active_provider_id.clone();
+                                let bad_model = app.selected_model.clone();
+                                if !bad_model.is_empty() {
+                                    app.unavailable_models.insert((pid, bad_model.clone()));
+                                    app.models.retain(|m| m.name != bad_model);
+                                    if let Some(next) = app.models.first().map(|m| m.name.clone()) {
+                                        app.selected_model = next.clone();
+                                        let _ = app
+                                            .store
+                                            .update_session_model(&app.active_session_id, &next);
+                                        if let Some(s) = app
+                                            .sessions
+                                            .iter_mut()
+                                            .find(|s| s.id == app.active_session_id)
+                                        {
+                                            s.model = next.clone();
+                                        }
+                                        app.status_text = SharedString::from(format!(
+                                            "{err} — switched to {next}"
+                                        ));
+                                    } else {
+                                        app.status_text = SharedString::from(format!("Error: {err}"));
+                                    }
+                                } else {
+                                    app.status_text = SharedString::from(format!("Error: {err}"));
+                                }
+                            } else {
+                                app.status_text = SharedString::from(format!("Error: {err}"));
+                            }
                         }
                     }
                     app.sync_results_views(None, cx);

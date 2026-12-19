@@ -888,6 +888,188 @@ fn normalized_openai_v1_base(raw: &str) -> String {
     }
 }
 
+/// Filters out non-chat, deprecated, TTS, image-gen, video, robotics, and experimental
+/// models from Google's `/v1beta/models` catalog.
+pub fn is_chat_capable_gemini_model(id: &str, description: &str) -> bool {
+    let low = id.to_ascii_lowercase();
+    let desc = description.to_ascii_lowercase();
+    if desc.contains("deprecated")
+        || desc.contains("discontinued")
+        || desc.contains("legacy model")
+    {
+        return false;
+    }
+    for blocked in [
+        "embedding",
+        "aqa",
+        "imagen",
+        "veo",
+        "lyria",
+        "-tts",
+        "tts-",
+        "-image",
+        "image-generation",
+        "native-audio",
+        "audio-dialog",
+        "robotics",
+        "computer-use",
+        "deep-research",
+        "nano-banana",
+        "customtools",
+        "learnlm",
+        "-exp",
+        "exp-",
+    ] {
+        if low.contains(blocked) {
+            return false;
+        }
+    }
+    low.starts_with("gemini-") || low.starts_with("gemma-")
+}
+
+/// Ranks Gemini models so proven high-availability general chat models (`gemini-2.5-flash`,
+/// `gemini-2.5-flash-lite`, `gemini-2.5-pro`, `gemini-3-*`, `gemini-2.0-flash`) appear first.
+pub fn gemini_model_sort_key(id: &str) -> (u8, String) {
+    let low = id.to_ascii_lowercase();
+    let rank = match low.as_str() {
+        "gemini-2.5-flash" => 0,
+        "gemini-2.5-flash-lite" => 1,
+        "gemini-2.5-pro" => 2,
+        "gemini-3-flash" | "gemini-3-flash-preview" => 3,
+        "gemini-3-pro" | "gemini-3-pro-preview" => 4,
+        "gemini-2.0-flash" => 5,
+        "gemini-2.0-flash-lite" => 6,
+        _ if low.starts_with("gemini-2.5-flash") && !low.contains("preview") => 10,
+        _ if low.starts_with("gemini-2.5-pro") && !low.contains("preview") => 12,
+        _ if low.starts_with("gemini-3") && !low.contains("preview") => 14,
+        _ if low.starts_with("gemini-2.5") => 20,
+        _ if low.starts_with("gemini-3") => 22,
+        _ if low.starts_with("gemini-2.0") => 25,
+        _ if low.starts_with("gemini-") && !low.contains("preview") => 30,
+        _ if low.starts_with("gemini-") => 40,
+        _ if low.starts_with("gemma-") => 60,
+        _ => 80,
+    };
+    (rank, low)
+}
+
+/// Filters non-chat endpoints (Whisper, TTS, DALL-E, embeddings, moderation, legacy completions)
+/// when listing models directly from `api.openai.com`.
+pub fn is_chat_capable_openai_model(id: &str) -> bool {
+    let low = id.to_ascii_lowercase();
+    for blocked in [
+        "whisper",
+        "tts-",
+        "dall-e",
+        "embedding",
+        "moderation",
+        "sora",
+        "realtime",
+        "transcribe",
+        "image-",
+        "-image",
+        "-audio",
+        "babbage",
+        "davinci",
+        "curie",
+        "ada",
+    ] {
+        if low.contains(blocked) {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn openai_model_sort_key(id: &str) -> (u8, String) {
+    let low = id.to_ascii_lowercase();
+    let rank = match low.as_str() {
+        "gpt-4.1" => 0,
+        "gpt-4.1-mini" => 1,
+        "gpt-4o" => 2,
+        "gpt-4o-mini" => 3,
+        "o4-mini" => 4,
+        "o3" => 5,
+        "o3-mini" => 6,
+        _ if low.starts_with("gpt-5") => 10,
+        _ if low.starts_with("gpt-4.1") => 12,
+        _ if low.starts_with("gpt-4o") => 14,
+        _ if low.starts_with("o4") || low.starts_with("o3") => 18,
+        _ if low.starts_with("gpt-") => 25,
+        _ => 50,
+    };
+    (rank, low)
+}
+
+/// Parses provider HTTP error responses into concise, human-readable diagnostics and
+/// detects permanent tier/model unavailability (`limit: 0`, `404 model not found`).
+pub fn format_provider_http_error(
+    provider_name: &str,
+    model: &str,
+    status: u16,
+    body: &str,
+) -> (String, bool) {
+    let raw_msg = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message").and_then(|m| m.as_str()).map(str::to_string))
+                .or_else(|| v.get("message").and_then(|m| m.as_str()).map(str::to_string))
+        })
+        .unwrap_or_else(|| body.trim().to_string());
+    let low_all = format!("{} {}", raw_msg, body).to_ascii_lowercase();
+
+    let is_limit_zero = status == 429
+        && (low_all.contains("limit: 0")
+            || low_all.contains("\"quotavalue\": \"0\"")
+            || low_all.contains("\"quotavalue\":\"0\"")
+            || low_all.contains("free_tier_requests, limit: 0"));
+    let is_not_found = status == 404
+        || low_all.contains("model_not_found")
+        || low_all.contains("is not found for api version")
+        || low_all.contains("does not exist or you do not have access");
+
+    if is_limit_zero {
+        return (
+            format!(
+                "{provider_name} model '{model}' has quota limit: 0 on your current API tier (hidden from dropdown). Try another model (e.g. gemini-2.5-flash) or enable billing in your provider console."
+            ),
+            true,
+        );
+    }
+    if is_not_found {
+        return (
+            format!(
+                "{provider_name} model '{model}' is not available for this account/API version (hidden from dropdown)."
+            ),
+            true,
+        );
+    }
+    let compact = raw_msg
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let clipped = if compact.len() > 260 {
+        format!("{}…", &compact[..260])
+    } else {
+        compact
+    };
+    (format!("{provider_name} HTTP {status}: {clipped}"), false)
+}
+
+/// Returns `true` when an error string indicates a model is permanently unavailable on the
+/// user's current API tier (e.g. `limit: 0` or `404`), so Jinrai can quarantine it from the dropdown.
+pub fn is_unusable_model_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("quota limit: 0")
+        || low.contains("limit: 0")
+        || low.contains("not available for this account")
+        || low.contains("hidden from dropdown")
+}
+
 /// Lists available models from any configured LLM provider, enforcing the Global Online gate.
 pub async fn list_provider_models(
     provider: &LlmProviderConfig,
@@ -919,12 +1101,14 @@ pub async fn list_provider_models(
                 return Err(anyhow!("{} returned HTTP {st}: {}", provider.name, body.trim()));
             }
             let val: serde_json::Value = resp.json().await?;
+            let is_official_openai = base.to_ascii_lowercase().contains("api.openai.com");
             let mut models: Vec<OllamaModelInfo> = val
                 .get("data")
                 .and_then(|d| d.as_array())
                 .map(|arr| {
                     arr.iter()
                         .filter_map(|m| m.get("id").and_then(|id| id.as_str()))
+                        .filter(|id| !is_official_openai || is_chat_capable_openai_model(id))
                         .map(|id| OllamaModelInfo {
                             name: id.to_string(),
                             size_bytes: 0,
@@ -934,7 +1118,11 @@ pub async fn list_provider_models(
                         .collect()
                 })
                 .unwrap_or_default();
-            models.sort_by(|a, b| a.name.cmp(&b.name));
+            if is_official_openai {
+                models.sort_by_key(|m| openai_model_sort_key(&m.name));
+            } else {
+                models.sort_by(|a, b| a.name.cmp(&b.name));
+            }
             Ok(models)
         }
         LlmProtocol::Anthropic => {
@@ -1022,19 +1210,29 @@ pub async fn list_provider_models(
                                         .iter()
                                         .any(|x| x.as_str() == Some("generateContent"))
                                 })
-                                .unwrap_or(true)
+                                .unwrap_or(false)
                         })
-                        .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
-                        .map(|name| OllamaModelInfo {
-                            name: name.strip_prefix("models/").unwrap_or(name).to_string(),
-                            size_bytes: 0,
-                            parameter_size: None,
-                            quantization_level: None,
+                        .filter_map(|m| {
+                            let raw_name = m.get("name").and_then(|n| n.as_str())?;
+                            let clean = raw_name.strip_prefix("models/").unwrap_or(raw_name);
+                            let desc = m
+                                .get("description")
+                                .and_then(|d| d.as_str())
+                                .unwrap_or("");
+                            if !is_chat_capable_gemini_model(clean, desc) {
+                                return None;
+                            }
+                            Some(OllamaModelInfo {
+                                name: clean.to_string(),
+                                size_bytes: 0,
+                                parameter_size: None,
+                                quantization_level: None,
+                            })
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            models.sort_by(|a, b| a.name.cmp(&b.name));
+            models.sort_by_key(|m| gemini_model_sort_key(&m.name));
             Ok(models)
         }
     }
@@ -1172,13 +1370,10 @@ async fn stream_openai_compatible(
         }
     };
     if !resp.status().is_success() {
-        let st = resp.status();
+        let st = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        let _ = tx.send(StreamDelta::Error(format!(
-            "{} HTTP {st}: {}",
-            provider.name,
-            body.trim()
-        )));
+        let (msg, _) = format_provider_http_error(&provider.name, &model, st, &body);
+        let _ = tx.send(StreamDelta::Error(msg));
         return;
     }
 
@@ -1298,13 +1493,10 @@ async fn stream_anthropic(
         }
     };
     if !resp.status().is_success() {
-        let st = resp.status();
+        let st = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        let _ = tx.send(StreamDelta::Error(format!(
-            "{} HTTP {st}: {}",
-            provider.name,
-            body.trim()
-        )));
+        let (msg, _) = format_provider_http_error(&provider.name, &model, st, &body);
+        let _ = tx.send(StreamDelta::Error(msg));
         return;
     }
 
@@ -1425,13 +1617,10 @@ async fn stream_gemini(
         }
     };
     if !resp.status().is_success() {
-        let st = resp.status();
+        let st = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        let _ = tx.send(StreamDelta::Error(format!(
-            "{} HTTP {st}: {}",
-            provider.name,
-            body.trim()
-        )));
+        let (msg, _) = format_provider_http_error(&provider.name, &model, st, &body);
+        let _ = tx.send(StreamDelta::Error(msg));
         return;
     }
 
@@ -2527,5 +2716,37 @@ mod tests {
             remote.build_auth_header(secrets.resolve_comfy_profile_token("comfy-remote").as_deref()),
             Some(("Authorization".to_string(), "Bearer remote-bearer-tok".to_string()))
         );
+    }
+
+    #[test]
+    fn filters_non_chat_models_ranks_gemini_flash_first_and_detects_limit_zero() {
+        assert!(is_chat_capable_gemini_model("gemini-2.5-flash", "Fast general model"));
+        assert!(!is_chat_capable_gemini_model("gemini-2.5-flash-tts", "TTS"));
+        assert!(!is_chat_capable_gemini_model("deep-research-pro-preview-12-2025", "Research"));
+        assert!(!is_chat_capable_gemini_model("gemini-2.0-flash-exp", "Experimental"));
+        assert!(!is_chat_capable_gemini_model("gemini-1.0-pro", "Deprecated legacy model"));
+
+        let mut names = vec![
+            "gemma-3-27b-it".to_string(),
+            "gemini-2.5-pro".to_string(),
+            "gemini-2.0-flash".to_string(),
+            "gemini-2.5-flash".to_string(),
+            "gemini-2.5-flash-lite".to_string(),
+        ];
+        names.sort_by_key(|n| gemini_model_sort_key(n));
+        assert_eq!(names[0], "gemini-2.5-flash");
+        assert_eq!(names[1], "gemini-2.5-flash-lite");
+        assert_eq!(names[2], "gemini-2.5-pro");
+
+        assert!(is_chat_capable_openai_model("gpt-4.1"));
+        assert!(!is_chat_capable_openai_model("whisper-1"));
+        assert!(!is_chat_capable_openai_model("text-embedding-3-large"));
+        assert!(!is_chat_capable_openai_model("dall-e-3"));
+
+        let google_429 = r#"{"error":{"code":429,"message":"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0","status":"RESOURCE_EXHAUSTED"}}"#;
+        let (msg, unavail) = format_provider_http_error("Google Gemini", "gemini-2.5-pro", 429, google_429);
+        assert!(unavail);
+        assert!(is_unusable_model_error(&msg));
+        assert!(msg.contains("limit: 0"));
     }
 }

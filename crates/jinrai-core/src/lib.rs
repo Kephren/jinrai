@@ -80,8 +80,10 @@ pub use providers::{
     BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode, ComfyProviderConfig,
     DEFAULT_LOCAL_COMFY_ID, DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig,
     OAuthTokenRecord, ProvidersConfig, SecretsStore, chat_once_provider,
-    enforce_global_online_gate, ensure_fresh_oauth_credential, generate_pkce_pair,
-    is_local_or_lan_url, list_provider_models, pkce_challenge_s256, provider_browser_auth_kind,
+    enforce_global_online_gate, ensure_fresh_oauth_credential, format_provider_http_error,
+    gemini_model_sort_key, generate_pkce_pair, is_chat_capable_gemini_model,
+    is_chat_capable_openai_model, is_local_or_lan_url, is_unusable_model_error,
+    list_provider_models, openai_model_sort_key, pkce_challenge_s256, provider_browser_auth_kind,
     provider_console_key_url, refresh_google_oauth_token, resolve_secret_value,
     run_browser_oauth_pkce, stream_provider_chat,
 };
