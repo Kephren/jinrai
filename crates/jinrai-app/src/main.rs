@@ -37,8 +37,8 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
-    ChatMessage, ChatOptions, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions,
+    BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS,
+    COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions,
     ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, CompletionItem,
     DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ExportFormat,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
@@ -60,7 +60,8 @@ use jinrai_core::{
     chat_once_provider, classify_prompt_intent, compute_ghost_suggestion,
     create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
     default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
-    discover_user_skills, enforce_global_online_gate, ensure_thumbnail, estimate_reading_minutes,
+    discover_user_skills, enforce_global_online_gate, ensure_fresh_oauth_credential,
+    ensure_thumbnail, estimate_reading_minutes,
     excel_col_letter, expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
     export_workspace_document, extract_dataspace_addresses, extract_file_proposals,
     extract_file_proposals_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
@@ -78,9 +79,9 @@ use jinrai_core::{
     parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
     parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
-    read_style_guide, read_workspace_file, relative_luminance, render_pdf_page_image,
-    resolve_comfy_workflow, resolve_structured_targets, resolve_workspace_path,
-    scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
+    provider_browser_auth_kind, provider_console_key_url, read_style_guide, read_workspace_file,
+    relative_luminance, render_pdf_page_image, resolve_comfy_workflow, resolve_structured_targets,
+    resolve_workspace_path, run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
     stream_provider_chat, strip_file_anchor, suggest_completions, token_at_cursor, unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
@@ -2056,6 +2057,10 @@ pub struct JinraiApp {
     provider_url_input: Entity<InputState>,
     provider_key_input: Entity<InputState>,
     provider_key_revealed: bool,
+    provider_oauth_client_id_input: Entity<InputState>,
+    provider_oauth_client_secret_input: Entity<InputState>,
+    provider_oauth_cancel: Option<Arc<AtomicBool>>,
+    provider_oauth_in_flight: bool,
     provider_test_status: SharedString,
     comfy_auth_user_input: Entity<InputState>,
     comfy_auth_token_input: Entity<InputState>,
@@ -2274,6 +2279,25 @@ impl JinraiApp {
             InputState::new(window, cx)
                 .placeholder("API key or env:OPENAI_API_KEY (saved in 0600 secrets.toml)…")
                 .default_value(initial_edit_key)
+                .masked(true)
+        });
+        let initial_oauth_cid = initial_edit_prov
+            .oauth_client_id
+            .clone()
+            .unwrap_or_default();
+        let initial_oauth_csec = secrets
+            .oauth_record(&initial_edit_prov.id)
+            .map(|r| r.client_secret.clone())
+            .unwrap_or_default();
+        let provider_oauth_client_id_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Google Cloud Desktop OAuth Client ID (optional)…")
+                .default_value(initial_oauth_cid)
+        });
+        let provider_oauth_client_secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Desktop OAuth Client Secret (optional, saved in 0600 secrets.toml)…")
+                .default_value(initial_oauth_csec)
                 .masked(true)
         });
         let comfy_auth_user_val = match config.comfyui.auth_mode {
@@ -3055,6 +3079,10 @@ impl JinraiApp {
             provider_url_input,
             provider_key_input,
             provider_key_revealed: false,
+            provider_oauth_client_id_input,
+            provider_oauth_client_secret_input,
+            provider_oauth_cancel: None,
+            provider_oauth_in_flight: false,
             provider_test_status: SharedString::default(),
             comfy_auth_user_input,
             comfy_auth_token_input,
@@ -3593,6 +3621,12 @@ impl JinraiApp {
         self.provider_test_status = SharedString::default();
         self.provider_key_revealed = false;
         let raw_key = self.secrets.raw_llm_key(&prov.id);
+        let oauth_cid = prov.oauth_client_id.clone().unwrap_or_default();
+        let oauth_csec = self
+            .secrets
+            .oauth_record(&prov.id)
+            .map(|r| r.client_secret.clone())
+            .unwrap_or_default();
         self.provider_name_input.update(cx, |inp, cx| {
             inp.set_value(prov.name.clone(), window, cx);
         });
@@ -3602,6 +3636,13 @@ impl JinraiApp {
         self.provider_key_input.update(cx, |inp, cx| {
             inp.set_masked(true, window, cx);
             inp.set_value(raw_key, window, cx);
+        });
+        self.provider_oauth_client_id_input.update(cx, |inp, cx| {
+            inp.set_value(oauth_cid, window, cx);
+        });
+        self.provider_oauth_client_secret_input.update(cx, |inp, cx| {
+            inp.set_masked(true, window, cx);
+            inp.set_value(oauth_csec, window, cx);
         });
         cx.notify();
     }
@@ -3616,6 +3657,18 @@ impl JinraiApp {
             .trim_end_matches('/')
             .to_string();
         let key = self.provider_key_input.read(cx).value().trim().to_string();
+        let oauth_cid = self
+            .provider_oauth_client_id_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let oauth_csec = self
+            .provider_oauth_client_secret_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         let edit_id = self.provider_edit_id.clone();
         if let Some(prov) = self.config.providers.find_by_id_mut(&edit_id) {
             if !name.is_empty() {
@@ -3627,8 +3680,14 @@ impl JinraiApp {
                     self.config.ollama.default_url = url.clone();
                 }
             }
+            prov.oauth_client_id = if oauth_cid.is_empty() {
+                None
+            } else {
+                Some(oauth_cid)
+            };
         }
         self.secrets.set_llm_key(&edit_id, &key);
+        self.secrets.set_oauth_client_secret(&edit_id, &oauth_csec);
         self.persist_config();
         self.persist_secrets();
         if edit_id == self.active_provider_id {
@@ -3683,6 +3742,7 @@ impl JinraiApp {
         let del_id = self.provider_edit_id.clone();
         self.config.providers.llm.retain(|p| p.id != del_id);
         self.secrets.llm.remove(&del_id);
+        self.secrets.oauth.remove(&del_id);
         self.config
             .providers
             .normalize(&self.config.ollama.default_url);
@@ -3697,6 +3757,179 @@ impl JinraiApp {
         cx.notify();
     }
 
+    fn cancel_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.provider_oauth_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if self.provider_oauth_in_flight {
+            self.provider_oauth_in_flight = false;
+            self.provider_test_status = SharedString::from("Browser sign-in cancelled");
+            cx.notify();
+        }
+    }
+
+    fn open_provider_console_keys(&mut self, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(url) = provider_console_key_url(&prov) {
+            if !cfg!(test) {
+                open_external_target(url);
+            }
+            self.provider_test_status = SharedString::from(format!("Opened {url} in browser"));
+            cx.notify();
+        }
+    }
+
+    fn sign_out_provider_oauth(&mut self, cx: &mut Context<Self>) {
+        let eid = self.provider_edit_id.clone();
+        self.secrets.clear_oauth_tokens(&eid);
+        self.persist_secrets();
+        self.provider_test_status = SharedString::from("Signed out of browser OAuth session");
+        cx.notify();
+    }
+
+    fn start_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
+        if self.provider_oauth_in_flight {
+            self.cancel_provider_browser_auth(cx);
+            return;
+        }
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.provider_test_status = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let kind = provider_browser_auth_kind(&prov);
+        if matches!(kind, BrowserAuthKind::GoogleOAuth2Pkce)
+            && prov
+                .oauth_client_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            self.provider_test_status = SharedString::from(
+                "Enter a Google Cloud Desktop OAuth Client ID first, or click Get Key ↗ for an AI Studio API key",
+            );
+            cx.notify();
+            return;
+        }
+        if cfg!(test) {
+            self.provider_test_status =
+                SharedString::from(format!("Browser sign-in queued for {}", prov.name));
+            cx.notify();
+            return;
+        }
+
+        let client_secret = self
+            .secrets
+            .oauth_record(&prov.id)
+            .and_then(|r| jinrai_core::resolve_secret_value(&r.client_secret));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.provider_oauth_cancel = Some(cancel.clone());
+        self.provider_oauth_in_flight = true;
+        self.provider_test_status =
+            SharedString::from(format!("Starting local sign-in listener for {}…", prov.name));
+        cx.notify();
+
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<jinrai_core::BrowserAuthStart>();
+        let prov_id = prov.id.clone();
+        let prov_name = prov.name.clone();
+        let rt = self.rt.clone();
+
+        cx.spawn(async move |this, cx| {
+            let auth_handle = rt.spawn(async move {
+                let mut ready_slot = Some(ready_tx);
+                run_browser_oauth_pkce(
+                    &prov,
+                    client_secret.as_deref(),
+                    global_online,
+                    cancel,
+                    move |start| {
+                        open_external_target(&start.auth_url);
+                        if let Some(tx) = ready_slot.take() {
+                            let _ = tx.send(start);
+                        }
+                    },
+                )
+                .await
+            });
+
+            if let Ok(start) = ready_rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.provider_test_status = SharedString::from(format!(
+                        "Browser opened — waiting for {prov_name} callback on 127.0.0.1:{}…",
+                        start.callback_port
+                    ));
+                    cx.notify();
+                });
+            }
+
+            let res = auth_handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.provider_oauth_in_flight = false;
+                app.provider_oauth_cancel = None;
+                match res {
+                    Ok(Ok(BrowserAuthOutcome::ApiKey(key))) => {
+                        app.secrets.set_llm_key(&prov_id, &key);
+                        app.persist_secrets();
+                        app.provider_test_status = SharedString::from(format!(
+                            "Signed in to {prov_name} ✓ — API key saved to 0600 secrets.toml"
+                        ));
+                        app.status_text = app.provider_test_status.clone();
+                        if app.active_provider_id == prov_id {
+                            app.refresh_models(cx);
+                        }
+                    }
+                    Ok(Ok(BrowserAuthOutcome::OAuthTokens {
+                        access_token,
+                        refresh_token,
+                        expires_at_unix,
+                    })) => {
+                        app.secrets.set_oauth_tokens(
+                            &prov_id,
+                            access_token,
+                            refresh_token,
+                            expires_at_unix,
+                        );
+                        app.persist_secrets();
+                        app.provider_test_status = SharedString::from(format!(
+                            "Signed in to {prov_name} (OAuth 2.0) ✓ — tokens saved to 0600 secrets.toml"
+                        ));
+                        app.status_text = app.provider_test_status.clone();
+                        if app.active_provider_id == prov_id {
+                            app.refresh_models(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        app.provider_test_status = SharedString::from(format!("Sign-in: {err}"));
+                    }
+                    Err(e) => {
+                        app.provider_test_status = SharedString::from(format!("Task error: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn test_edited_provider_connection(&mut self, cx: &mut Context<Self>) {
         self.save_current_provider_edit(cx);
         let Some(prov) = self
@@ -3707,7 +3940,8 @@ impl JinraiApp {
         else {
             return;
         };
-        let api_key = self.active_llm_api_key(&prov);
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         self.provider_test_status = SharedString::from(format!("Testing {}…", prov.name));
         cx.notify();
@@ -3716,6 +3950,13 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
+                    let api_key = ensure_fresh_oauth_credential(
+                        &prov,
+                        secrets_path.as_deref(),
+                        &secrets_snap,
+                        global_online,
+                    )
+                    .await;
                     list_provider_models(&prov, api_key.as_deref(), global_online).await
                 })
                 .await;
@@ -13895,7 +14136,8 @@ impl JinraiApp {
 
     fn refresh_models(&mut self, cx: &mut Context<Self>) {
         let prov = self.active_llm_provider();
-        let api_key = self.active_llm_api_key(&prov);
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
             self.models.clear();
@@ -13914,6 +14156,13 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move {
+                    let api_key = ensure_fresh_oauth_credential(
+                        &prov,
+                        secrets_path.as_deref(),
+                        &secrets_snap,
+                        global_online,
+                    )
+                    .await;
                     list_provider_models(&prov, api_key.as_deref(), global_online).await
                 })
                 .await;
@@ -14444,6 +14693,7 @@ impl JinraiApp {
         self.persist_secrets();
         self.refresh_predictive_sources();
         if close_modal {
+            self.cancel_provider_browser_auth(cx);
             self.comfy_modal_open = false;
         }
         self.status_text = SharedString::from(format!(
@@ -16378,13 +16628,21 @@ impl JinraiApp {
         }
 
         let prov = self.active_llm_provider();
-        let api_key = self.active_llm_api_key(&prov);
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let model_for_net = model.clone();
         let rt = self.rt.clone();
 
         rt.spawn(async move {
+            let api_key = ensure_fresh_oauth_credential(
+                &prov,
+                secrets_path.as_deref(),
+                &secrets_snap,
+                global_online,
+            )
+            .await;
             let mut final_messages = messages;
             if let Some(q) = run_web_query
                 && !cancel.load(Ordering::SeqCst)
@@ -21401,7 +21659,27 @@ impl JinraiApp {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
 
-        let edited_is_local = is_local_or_lan_url(self.provider_url_input.read(cx).value().trim());
+        let edited_prov_live = {
+            let mut p = self
+                .config
+                .providers
+                .find_by_id(&self.provider_edit_id)
+                .cloned()
+                .unwrap_or_default();
+            let u = self.provider_url_input.read(cx).value().trim().to_string();
+            if !u.is_empty() {
+                p.base_url = u;
+            }
+            p
+        };
+        let edited_auth_kind = provider_browser_auth_kind(&edited_prov_live);
+        let edited_console_url = provider_console_key_url(&edited_prov_live);
+        let edited_oauth_connected = self
+            .secrets
+            .oauth_record(&self.provider_edit_id)
+            .map(|r| r.is_connected())
+            .unwrap_or(false);
+        let edited_is_local = is_local_or_lan_url(&edited_prov_live.base_url);
         let comfy_url_is_local = is_local_or_lan_url(self.comfy_url_input.read(cx).value().trim());
         let secrets_hint = self
             .secrets_path
@@ -21667,7 +21945,146 @@ impl JinraiApp {
                                             });
                                             cx.notify();
                                         })),
-                                ),
+                                )
+                                .when(edited_console_url.is_some(), |row| {
+                                    row.child(
+                                        Button::new("provider-console-key-btn")
+                                            .ghost()
+                                            .small()
+                                            .icon(Icon::new(IconName::ExternalLink))
+                                            .label("Get Key")
+                                            .tooltip("Open this provider's API key console in your browser")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_provider_console_keys(cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .when(
+                            matches!(
+                                edited_auth_kind,
+                                BrowserAuthKind::OpenRouterPkce | BrowserAuthKind::GoogleOAuth2Pkce
+                            ),
+                            |el2| {
+                                let is_google =
+                                    matches!(edited_auth_kind, BrowserAuthKind::GoogleOAuth2Pkce);
+                                el2.when(is_google, |el3| {
+                                    el3.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(90.))
+                                                    .text_sm()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("OAuth ID"),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.provider_oauth_client_id_input)
+                                                        .id("provider-oauth-cid-input")
+                                                        .aria_label("Google Desktop OAuth Client ID")
+                                                        .small(),
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(90.))
+                                                    .text_sm()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("Client Secret"),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(
+                                                        &self.provider_oauth_client_secret_input,
+                                                    )
+                                                    .id("provider-oauth-csec-input")
+                                                    .aria_label(
+                                                        "Google Desktop OAuth Client Secret (optional)",
+                                                    )
+                                                    .small(),
+                                                ),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .child("Browser Auth"),
+                                        )
+                                        .child(
+                                            Button::new("provider-browser-signin-btn")
+                                                .outline()
+                                                .small()
+                                                .icon(Icon::new(if self.provider_oauth_in_flight {
+                                                    IconName::X
+                                                } else {
+                                                    IconName::Globe
+                                                }))
+                                                .label(if self.provider_oauth_in_flight {
+                                                    "Cancel Sign-In"
+                                                } else if is_google && edited_oauth_connected {
+                                                    "Re-authenticate"
+                                                } else {
+                                                    "Sign in with Browser"
+                                                })
+                                                .tooltip(if is_google {
+                                                    "Google OAuth 2.0 Desktop PKCE (127.0.0.1 callback; stores refresh token in 0600 secrets.toml)"
+                                                } else {
+                                                    "OpenRouter OAuth PKCE (127.0.0.1 callback; saves sk-or-v1 key straight to 0600 secrets.toml)"
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.start_provider_browser_auth(cx);
+                                                })),
+                                        )
+                                        .when(is_google && edited_oauth_connected, |row| {
+                                            row.child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child("OAuth Connected ✓"),
+                                            )
+                                            .child(
+                                                Button::new("provider-oauth-signout-btn")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .label("Sign Out")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.sign_out_provider_oauth(cx);
+                                                    })),
+                                            )
+                                        })
+                                        .when(!(is_google && edited_oauth_connected), |row| {
+                                            row.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(if is_google {
+                                                        "OAuth 2.0 PKCE (optional — or use AI Studio key)"
+                                                    } else {
+                                                        "Zero-config PKCE → saves key to 0600 secrets.toml"
+                                                    }),
+                                            )
+                                        }),
+                                )
+                            },
                         )
                         .when(!self.provider_test_status.is_empty(), |el2| {
                             el2.child(
@@ -35567,6 +35984,7 @@ Launch Q3.
             window.press("enter", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).provider_edit_id, "openai");
+            assert!(window.find("provider-console-key-btn").visible());
             app_entity.update(cx, |app, cx| {
                 app.provider_key_input.update(cx, |inp, cx| {
                     inp.set_value("sk-phase16-secret".to_string(), window, cx);
@@ -35574,6 +35992,24 @@ Launch Q3.
                 app.save_current_provider_edit(cx);
             });
             window.render_frame(cx);
+
+            // Add OpenRouter from Preset dropdown -> verify native Browser Sign-In button is visible & gated behind Global Online!
+            window.click("provider-add-preset-select", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input.update(cx, |inp, cx| {
+                    inp.set_value("OpenRouter".to_string(), window, cx);
+                });
+                app.recompute_picker_matches(cx);
+            });
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).provider_edit_id, "openrouter");
+            assert!(window.find("provider-browser-signin-btn").visible());
+            window.click("provider-browser-signin-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).provider_test_status.contains("Global Online is OFF"));
 
             // Verify API key is stored in secrets.toml (0600) and NEVER leaked into config.toml!
             let cfg_raw = std::fs::read_to_string(&cfg_path).unwrap();

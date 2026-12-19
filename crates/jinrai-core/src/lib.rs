@@ -77,9 +77,12 @@ pub use prompt_engine::{
     search_prompt_history, suggest_completions, token_at_cursor,
 };
 pub use providers::{
-    ComfyAuthMode, DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig, ProvidersConfig,
-    SecretsStore, chat_once_provider, enforce_global_online_gate, is_local_or_lan_url,
-    list_provider_models, resolve_secret_value, stream_provider_chat,
+    BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode,
+    DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig, OAuthTokenRecord, ProvidersConfig,
+    SecretsStore, chat_once_provider, enforce_global_online_gate, ensure_fresh_oauth_credential,
+    generate_pkce_pair, is_local_or_lan_url, list_provider_models, pkce_challenge_s256,
+    provider_browser_auth_kind, provider_console_key_url, refresh_google_oauth_token,
+    resolve_secret_value, run_browser_oauth_pkce, stream_provider_chat,
 };
 pub use reader::{
     DeckBullet, DeckKind, DeckSlide, DeckTable, HtmlSection, LoadedDeckDoc, LoadedHtmlDoc,

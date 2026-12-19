@@ -130,6 +130,9 @@ pub struct LlmProviderConfig {
     pub protocol: LlmProtocol,
     pub base_url: String,
     pub enabled: bool,
+    /// Optional non-secret OAuth 2.0 Desktop Client ID (e.g. for Google Gemini OAuth browser sign-in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
 }
 
 impl Default for LlmProviderConfig {
@@ -162,6 +165,7 @@ impl LlmProviderConfig {
                 url.trim().to_string()
             },
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -172,6 +176,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "https://api.openai.com/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -182,6 +187,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "https://openrouter.ai/api/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -192,6 +198,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::Anthropic,
             base_url: "https://api.anthropic.com".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -202,6 +209,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::Gemini,
             base_url: "https://generativelanguage.googleapis.com".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -212,6 +220,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "https://api.groq.com/openai/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -222,6 +231,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "https://api.mistral.ai/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -232,6 +242,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "https://api.deepseek.com/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -242,6 +253,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "http://127.0.0.1:1234/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -252,6 +264,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "http://127.0.0.1:8000/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -262,6 +275,7 @@ impl LlmProviderConfig {
             protocol: LlmProtocol::OpenAiCompatible,
             base_url: "http://127.0.0.1:8080/v1".to_string(),
             enabled: true,
+            oauth_client_id: None,
         }
     }
 
@@ -432,11 +446,37 @@ pub fn enforce_global_online_gate(
 // Separate `0600` `secrets.toml` credential storage (+ env:VAR & env fallback)
 // ---------------------------------------------------------------------------
 
+/// OAuth 2.0 tokens & optional desktop client secret stored strictly inside `0600` `secrets.toml`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OAuthTokenRecord {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at_unix: i64,
+    pub client_secret: String,
+}
+
+impl OAuthTokenRecord {
+    pub fn is_connected(&self) -> bool {
+        !self.access_token.trim().is_empty()
+    }
+
+    pub fn is_expiring_soon(&self, margin_secs: i64) -> bool {
+        if self.expires_at_unix <= 0 {
+            return false;
+        }
+        let now = chrono::Utc::now().timestamp();
+        now + margin_secs >= self.expires_at_unix
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct SecretsStore {
     /// Map of LLM provider ID -> API key or `env:VAR_NAME`.
     pub llm: BTreeMap<String, String>,
+    /// Map of LLM provider ID -> OAuth 2.0 tokens & optional client secret.
+    pub oauth: BTreeMap<String, OAuthTokenRecord>,
     /// Optional ComfyUI token/password (or `env:VAR_NAME`).
     pub comfyui_token: String,
 }
@@ -491,13 +531,64 @@ impl SecretsStore {
         }
     }
 
-    /// Resolves the effective API key for a provider:
-    /// 1. Explicit value in `secrets.toml` (expanding `env:VAR_NAME` if prefixed)
-    /// 2. Standard environment-variable fallback matching the provider/protocol
+    pub fn oauth_record(&self, provider_id: &str) -> Option<&OAuthTokenRecord> {
+        self.oauth.get(provider_id)
+    }
+
+    pub fn set_oauth_tokens(
+        &mut self,
+        provider_id: &str,
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at_unix: i64,
+    ) {
+        let entry = self.oauth.entry(provider_id.to_string()).or_default();
+        entry.access_token = access_token;
+        if let Some(rt) = refresh_token.filter(|s| !s.trim().is_empty()) {
+            entry.refresh_token = rt;
+        }
+        entry.expires_at_unix = expires_at_unix;
+    }
+
+    pub fn set_oauth_client_secret(&mut self, provider_id: &str, secret: &str) {
+        let trimmed = secret.trim();
+        if trimmed.is_empty() {
+            if let Some(rec) = self.oauth.get_mut(provider_id) {
+                rec.client_secret.clear();
+                if !rec.is_connected() && rec.refresh_token.is_empty() {
+                    self.oauth.remove(provider_id);
+                }
+            }
+        } else {
+            let entry = self.oauth.entry(provider_id.to_string()).or_default();
+            entry.client_secret = trimmed.to_string();
+        }
+    }
+
+    pub fn clear_oauth_tokens(&mut self, provider_id: &str) {
+        if let Some(rec) = self.oauth.get_mut(provider_id) {
+            rec.access_token.clear();
+            rec.refresh_token.clear();
+            rec.expires_at_unix = 0;
+            if rec.client_secret.is_empty() {
+                self.oauth.remove(provider_id);
+            }
+        }
+    }
+
+    /// Resolves the effective credential for a provider:
+    /// 1. Explicit static API key in `secrets.toml` (expanding `env:VAR_NAME` if prefixed)
+    /// 2. Stored OAuth 2.0 Bearer access token in `secrets.toml` (prefixed with `"oauth:"`)
+    /// 3. Standard environment-variable fallback matching the provider/protocol
     pub fn resolve_llm_api_key(&self, provider: &LlmProviderConfig) -> Option<String> {
         if let Some(raw) = self.llm.get(&provider.id) {
             if let Some(resolved) = resolve_secret_value(raw) {
                 return Some(resolved);
+            }
+        }
+        if let Some(rec) = self.oauth.get(&provider.id) {
+            if rec.is_connected() {
+                return Some(format!("oauth:{}", rec.access_token.trim()));
             }
         }
         // Smart env-var fallback for well-known cloud providers
@@ -590,7 +681,8 @@ pub async fn list_provider_models(
             let url = format!("{base}/models");
             let mut req = build_http_client(20).get(&url);
             if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-                req = req.bearer_auth(key);
+                let bearer = key.strip_prefix("oauth:").unwrap_or(key);
+                req = req.bearer_auth(bearer);
             }
             let resp = req
                 .send()
@@ -673,12 +765,16 @@ pub async fn list_provider_models(
         LlmProtocol::Gemini => {
             let key = api_key
                 .filter(|k| !k.is_empty())
-                .ok_or_else(|| anyhow!("Google Gemini requires an API key (configure in Providers or set GEMINI_API_KEY)"))?;
+                .ok_or_else(|| anyhow!("Google Gemini requires an API key or Browser OAuth sign-in (configure in Providers or set GEMINI_API_KEY)"))?;
             let base = provider.base_url.trim().trim_end_matches('/');
             let url = format!("{base}/v1beta/models");
-            let resp = build_http_client(20)
-                .get(&url)
-                .header("x-goog-api-key", key)
+            let mut req = build_http_client(20).get(&url);
+            if let Some(bearer) = key.strip_prefix("oauth:") {
+                req = req.bearer_auth(bearer);
+            } else {
+                req = req.header("x-goog-api-key", key);
+            }
+            let resp = req
                 .send()
                 .await
                 .with_context(|| format!("failed to reach {}", provider.name))?;
@@ -830,7 +926,8 @@ async fn stream_openai_compatible(
 
     let mut req = build_http_client(300).post(&url).json(&payload);
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-        req = req.bearer_auth(key);
+        let bearer = key.strip_prefix("oauth:").unwrap_or(key);
+        req = req.bearer_auth(bearer);
     }
     if base.contains("openrouter.ai") {
         req = req
@@ -1085,12 +1182,13 @@ async fn stream_gemini(
     let model_clean = model.strip_prefix("models/").unwrap_or(&model);
     let url = format!("{base}/v1beta/models/{model_clean}:streamGenerateContent?alt=sse");
     let t0 = Instant::now();
-    let resp = match build_http_client(300)
-        .post(&url)
-        .header("x-goog-api-key", key)
-        .json(&payload)
-        .send()
-        .await
+    let mut req = build_http_client(300).post(&url).json(&payload);
+    if let Some(bearer) = key.strip_prefix("oauth:") {
+        req = req.bearer_auth(bearer);
+    } else {
+        req = req.header("x-goog-api-key", key);
+    }
+    let resp = match req.send().await
     {
         Ok(r) => r,
         Err(err) => {
@@ -1279,6 +1377,651 @@ pub fn parse_gemini_sse_data(
     out
 }
 
+// ---------------------------------------------------------------------------
+// Browser Loopback OAuth PKCE Engine & Console Key Deep-Links (Option A)
+// ---------------------------------------------------------------------------
+
+/// Describes the browser authentication capability of an LLM provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserAuthKind {
+    /// OpenRouter zero-config OAuth PKCE (`https://openrouter.ai/auth` -> `sk-or-v1-...` API key).
+    OpenRouterPkce,
+    /// Google OAuth 2.0 Desktop PKCE (`accounts.google.com` -> `access_token` + `refresh_token`).
+    /// Requires a non-secret `oauth_client_id` configured on the provider profile.
+    GoogleOAuth2Pkce,
+    /// Provider uses static API keys from its developer console (opens exact key page in browser).
+    ConsoleApiKeyOnly {
+        console_url: &'static str,
+        label: &'static str,
+    },
+    /// Local/LAN or unrecognized custom endpoint.
+    None,
+}
+
+/// Returns the browser authentication mode for a provider profile.
+pub fn provider_browser_auth_kind(provider: &LlmProviderConfig) -> BrowserAuthKind {
+    let url = provider.base_url.to_ascii_lowercase();
+    if url.contains("openrouter.ai") {
+        return BrowserAuthKind::OpenRouterPkce;
+    }
+    if provider.protocol == LlmProtocol::Gemini || url.contains("generativelanguage.googleapis.com")
+    {
+        return BrowserAuthKind::GoogleOAuth2Pkce;
+    }
+    if url.contains("api.openai.com") {
+        return BrowserAuthKind::ConsoleApiKeyOnly {
+            console_url: "https://platform.openai.com/api-keys",
+            label: "OpenAI API Keys",
+        };
+    }
+    if provider.protocol == LlmProtocol::Anthropic || url.contains("api.anthropic.com") {
+        return BrowserAuthKind::ConsoleApiKeyOnly {
+            console_url: "https://console.anthropic.com/settings/keys",
+            label: "Anthropic Console Keys",
+        };
+    }
+    if url.contains("groq.com") {
+        return BrowserAuthKind::ConsoleApiKeyOnly {
+            console_url: "https://console.groq.com/keys",
+            label: "Groq API Keys",
+        };
+    }
+    if url.contains("mistral.ai") {
+        return BrowserAuthKind::ConsoleApiKeyOnly {
+            console_url: "https://console.mistral.ai/api-keys/",
+            label: "Mistral API Keys",
+        };
+    }
+    if url.contains("deepseek.com") {
+        return BrowserAuthKind::ConsoleApiKeyOnly {
+            console_url: "https://platform.deepseek.com/api_keys",
+            label: "DeepSeek API Keys",
+        };
+    }
+    BrowserAuthKind::None
+}
+
+/// Returns the direct developer console API-key URL for well-known cloud providers.
+pub fn provider_console_key_url(provider: &LlmProviderConfig) -> Option<&'static str> {
+    let url = provider.base_url.to_ascii_lowercase();
+    if url.contains("openrouter.ai") {
+        Some("https://openrouter.ai/settings/keys")
+    } else if provider.protocol == LlmProtocol::Gemini
+        || url.contains("generativelanguage.googleapis.com")
+    {
+        Some("https://aistudio.google.com/apikey")
+    } else if url.contains("api.openai.com") {
+        Some("https://platform.openai.com/api-keys")
+    } else if provider.protocol == LlmProtocol::Anthropic || url.contains("api.anthropic.com") {
+        Some("https://console.anthropic.com/settings/keys")
+    } else if url.contains("groq.com") {
+        Some("https://console.groq.com/keys")
+    } else if url.contains("mistral.ai") {
+        Some("https://console.mistral.ai/api-keys/")
+    } else if url.contains("deepseek.com") {
+        Some("https://platform.deepseek.com/api_keys")
+    } else {
+        None
+    }
+}
+
+/// Information emitted once the temporary `127.0.0.1:<port>` callback server is listening.
+#[derive(Debug, Clone)]
+pub struct BrowserAuthStart {
+    pub auth_url: String,
+    pub callback_port: u16,
+}
+
+/// Credential produced by a completed browser OAuth PKCE flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserAuthOutcome {
+    /// Persistent user API key (e.g. OpenRouter `sk-or-v1-...`).
+    ApiKey(String),
+    /// OAuth 2.0 access/refresh tokens with Unix expiry timestamp (e.g. Google Gemini).
+    OAuthTokens {
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at_unix: i64,
+    },
+}
+
+/// RFC 6234 SHA-256 (zero external crate dependency).
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// RFC 4648 base64url encoding without `=` padding (required by RFC 7636 PKCE).
+pub fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    let mut i = 0;
+    while i + 3 <= input.len() {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rem = input.len() - i;
+    if rem == 1 {
+        let n = (input[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+    } else if rem == 2 {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+    }
+    out
+}
+
+/// Computes the RFC 7636 `S256` PKCE challenge for a given `code_verifier`.
+pub fn pkce_challenge_s256(verifier: &str) -> String {
+    base64url_encode(&sha256_bytes(verifier.as_bytes()))
+}
+
+/// Generates a fresh cryptographically random `(code_verifier, code_challenge)` PKCE S256 pair.
+pub fn generate_pkce_pair() -> (String, String) {
+    let mut raw = [0u8; 32];
+    let u1 = uuid::Uuid::new_v4();
+    let u2 = uuid::Uuid::new_v4();
+    raw[..16].copy_from_slice(u1.as_bytes());
+    raw[16..].copy_from_slice(u2.as_bytes());
+    let verifier = base64url_encode(&raw);
+    let challenge = pkce_challenge_s256(&verifier);
+    (verifier, challenge)
+}
+
+fn percent_encode_uri(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn percent_decode_uri(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(v) = u8::from_str_radix(hex, 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_callback_query(target: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Some((_, q)) = target.split_once('?') else {
+        return map;
+    };
+    for pair in q.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        map.insert(percent_decode_uri(k), percent_decode_uri(v));
+    }
+    map
+}
+
+fn callback_html_response(ok: bool, headline: &str, detail: &str) -> String {
+    let accent = if ok { "#22c55e" } else { "#ef4444" };
+    let body = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Jinr.ai Sign-In</title>\
+         <style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;\
+         background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}}\
+         .card{{max-width:460px;padding:28px 32px;border-radius:12px;background:#1e293b;\
+         border:1px solid #334155;box-shadow:0 12px 32px rgba(0,0,0,.35);}}\
+         h1{{margin:0 0 8px;font-size:20px;color:{accent};}}p{{margin:0;color:#cbd5e1;line-height:1.5;}}</style>\
+         </head><body><div class=\"card\"><h1>{headline}</h1><p>{detail}</p></div></body></html>"
+    );
+    let status = if ok { "200 OK" } else { "400 Bad Request" };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Waits on an already-bound `127.0.0.1:<port>` loopback listener for `/callback?code=...`.
+async fn await_loopback_oauth_code(
+    listener: tokio::net::TcpListener,
+    expected_state: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    timeout: Duration,
+) -> Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(anyhow!("Browser sign-in cancelled"));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(anyhow!(
+                "Browser sign-in timed out — please try again"
+            ));
+        }
+        let slice = Duration::from_millis(250).min(deadline - now);
+        let accepted = tokio::time::timeout(slice, listener.accept()).await;
+        let Ok(Ok((mut stream, _addr))) = accepted else {
+            continue;
+        };
+
+        let mut buf = [0u8; 8192];
+        let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => n,
+            _ => continue,
+        };
+        let req_text = String::from_utf8_lossy(&buf[..n]);
+        let first_line = req_text.lines().next().unwrap_or("");
+        let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+        if !target.starts_with("/callback") {
+            let not_found =
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(not_found.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            continue;
+        }
+        let params = parse_callback_query(target);
+        if let Some(err) = params.get("error") {
+            let desc = params
+                .get("error_description")
+                .map(String::as_str)
+                .unwrap_or(err.as_str());
+            let resp = callback_html_response(
+                false,
+                "Sign-In Declined",
+                "You can close this browser tab and return to Jinr.ai.",
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return Err(anyhow!("Provider sign-in failed: {desc}"));
+        }
+        if let Some(want_state) = expected_state {
+            let got_state = params.get("state").map(String::as_str).unwrap_or("");
+            if got_state != want_state {
+                let resp = callback_html_response(
+                    false,
+                    "State Mismatch",
+                    "Security check failed. Please retry sign-in from Jinr.ai.",
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.shutdown().await;
+                return Err(anyhow!("OAuth state mismatch — aborting sign-in"));
+            }
+        }
+        let Some(code) = params.get("code").filter(|c| !c.trim().is_empty()) else {
+            let resp = callback_html_response(
+                false,
+                "Missing Authorization Code",
+                "No authorization code was returned. You can close this tab.",
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return Err(anyhow!("OAuth callback missing `code` parameter"));
+        };
+        let resp = callback_html_response(
+            true,
+            "Signed In to Jinr.ai",
+            "Authentication complete. You can close this browser tab and return to Jinr.ai.",
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return Ok(code.trim().to_string());
+    }
+}
+
+/// Runs a full Browser Loopback OAuth PKCE flow for supported providers (`OpenRouter` or
+/// `Google Gemini` with a configured Desktop OAuth Client ID).
+/// Enforces `enforce_global_online_gate` before binding or opening the browser.
+pub async fn run_browser_oauth_pkce<F>(
+    provider: &LlmProviderConfig,
+    client_secret: Option<&str>,
+    global_online: bool,
+    cancel: Arc<AtomicBool>,
+    on_ready: F,
+) -> Result<BrowserAuthOutcome>
+where
+    F: FnOnce(BrowserAuthStart) + Send,
+{
+    enforce_global_online_gate(&provider.base_url, global_online, &provider.name)?;
+    let kind = provider_browser_auth_kind(provider);
+    let (verifier, challenge) = generate_pkce_pair();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .context("failed to bind local OAuth callback listener on 127.0.0.1")?;
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    match kind {
+        BrowserAuthKind::OpenRouterPkce => {
+            let auth_url = format!(
+                "https://openrouter.ai/auth?callback_url={}&code_challenge={}&code_challenge_method=S256",
+                percent_encode_uri(&redirect_uri),
+                percent_encode_uri(&challenge),
+            );
+            on_ready(BrowserAuthStart {
+                auth_url,
+                callback_port: port,
+            });
+            let code =
+                await_loopback_oauth_code(listener, None, cancel, Duration::from_secs(300)).await?;
+            let resp = build_http_client(30)
+                .post("https://openrouter.ai/api/v1/auth/keys")
+                .json(&serde_json::json!({
+                    "code": code,
+                    "code_verifier": verifier,
+                    "code_challenge_method": "S256",
+                }))
+                .send()
+                .await
+                .context("failed to exchange OpenRouter auth code")?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("OpenRouter key exchange HTTP {st}: {}", body.trim()));
+            }
+            let val: serde_json::Value = resp.json().await?;
+            let key = val
+                .get("key")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("OpenRouter response missing `key` field"))?;
+            Ok(BrowserAuthOutcome::ApiKey(key.to_string()))
+        }
+        BrowserAuthKind::GoogleOAuth2Pkce => {
+            let client_id = provider
+                .oauth_client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Google Gemini OAuth requires a Google Cloud Desktop OAuth Client ID (enter one below, or click Get Key ↗ for an instant AI Studio API key)"
+                    )
+                })?;
+            let state = base64url_encode(uuid::Uuid::new_v4().as_bytes());
+            let scope = "https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/cloud-platform";
+            let auth_url = format!(
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
+                percent_encode_uri(client_id),
+                percent_encode_uri(&redirect_uri),
+                percent_encode_uri(scope),
+                percent_encode_uri(&challenge),
+                percent_encode_uri(&state),
+            );
+            on_ready(BrowserAuthStart {
+                auth_url,
+                callback_port: port,
+            });
+            let code = await_loopback_oauth_code(
+                listener,
+                Some(&state),
+                cancel,
+                Duration::from_secs(300),
+            )
+            .await?;
+
+            let mut form: Vec<(&str, String)> = vec![
+                ("grant_type", "authorization_code".to_string()),
+                ("code", code),
+                ("code_verifier", verifier),
+                ("redirect_uri", redirect_uri),
+                ("client_id", client_id.to_string()),
+            ];
+            if let Some(cs) = client_secret.map(str::trim).filter(|s| !s.is_empty()) {
+                form.push(("client_secret", cs.to_string()));
+            }
+            let resp = build_http_client(30)
+                .post("https://oauth2.googleapis.com/token")
+                .form(&form)
+                .send()
+                .await
+                .context("failed to exchange Google OAuth code")?;
+            if !resp.status().is_success() {
+                let st = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(anyhow!("Google OAuth token exchange HTTP {st}: {}", body.trim()));
+            }
+            let val: serde_json::Value = resp.json().await?;
+            let access_token = val
+                .get("access_token")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("Google OAuth response missing `access_token`"))?
+                .to_string();
+            let refresh_token = val
+                .get("refresh_token")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let expires_in = val
+                .get("expires_in")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(3600);
+            let expires_at_unix = chrono::Utc::now().timestamp() + expires_in;
+            Ok(BrowserAuthOutcome::OAuthTokens {
+                access_token,
+                refresh_token,
+                expires_at_unix,
+            })
+        }
+        BrowserAuthKind::ConsoleApiKeyOnly { label, .. } => Err(anyhow!(
+            "{label} uses API keys rather than third-party OAuth — click Get Key ↗ to open the console in your browser"
+        )),
+        BrowserAuthKind::None => Err(anyhow!(
+            "Provider `{}` does not support browser OAuth sign-in",
+            provider.name
+        )),
+    }
+}
+
+/// Silently refreshes an expiring Google OAuth 2.0 access token using its stored refresh token.
+pub async fn refresh_google_oauth_token(
+    client_id: &str,
+    client_secret: Option<&str>,
+    refresh_token: &str,
+    global_online: bool,
+) -> Result<(String, Option<String>, i64)> {
+    enforce_global_online_gate(
+        "https://oauth2.googleapis.com/token",
+        global_online,
+        "Google OAuth Refresh",
+    )?;
+    let mut form: Vec<(&str, String)> = vec![
+        ("grant_type", "refresh_token".to_string()),
+        ("client_id", client_id.trim().to_string()),
+        ("refresh_token", refresh_token.trim().to_string()),
+    ];
+    if let Some(cs) = client_secret.map(str::trim).filter(|s| !s.is_empty()) {
+        form.push(("client_secret", cs.to_string()));
+    }
+    let resp = build_http_client(20)
+        .post("https://oauth2.googleapis.com/token")
+        .form(&form)
+        .send()
+        .await
+        .context("failed to refresh Google OAuth access token")?;
+    if !resp.status().is_success() {
+        let st = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!("Google OAuth refresh HTTP {st}: {}", body.trim()));
+    }
+    let val: serde_json::Value = resp.json().await?;
+    let access_token = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Google OAuth refresh response missing `access_token`"))?
+        .to_string();
+    let new_refresh = val
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let expires_in = val
+        .get("expires_in")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(3600);
+    let expires_at_unix = chrono::Utc::now().timestamp() + expires_in;
+    Ok((access_token, new_refresh, expires_at_unix))
+}
+
+/// Ensures an OAuth-authenticated provider has a fresh access token before issuing API calls,
+/// silently refreshing and persisting back to `0600` `secrets.toml` when within 120s of expiry.
+pub async fn ensure_fresh_oauth_credential(
+    provider: &LlmProviderConfig,
+    secrets_path: Option<&Path>,
+    secrets: &SecretsStore,
+    global_online: bool,
+) -> Option<String> {
+    // Explicit static API key takes precedence
+    if let Some(raw) = secrets.llm.get(&provider.id)
+        && let Some(resolved) = resolve_secret_value(raw)
+    {
+        return Some(resolved);
+    }
+    if let Some(rec) = secrets.oauth.get(&provider.id) {
+        if rec.is_connected() && !rec.is_expiring_soon(120) {
+            return Some(format!("oauth:{}", rec.access_token.trim()));
+        }
+        if !rec.refresh_token.trim().is_empty()
+            && let Some(cid) = provider
+                .oauth_client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let secret_opt = resolve_secret_value(&rec.client_secret);
+            if let Ok((new_tok, new_rt, exp)) = refresh_google_oauth_token(
+                cid,
+                secret_opt.as_deref(),
+                &rec.refresh_token,
+                global_online,
+            )
+            .await
+            {
+                if let Some(path) = secrets_path {
+                    let mut updated = SecretsStore::load_or_default(path);
+                    updated.set_oauth_tokens(&provider.id, new_tok.clone(), new_rt, exp);
+                    let _ = updated.save_to(path);
+                }
+                return Some(format!("oauth:{new_tok}"));
+            }
+        }
+        if rec.is_connected() {
+            return Some(format!("oauth:{}", rec.access_token.trim()));
+        }
+    }
+    secrets.resolve_llm_api_key(provider)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1398,5 +2141,131 @@ mod tests {
             ]
         );
         assert_eq!((gpt, get), (Some(9), Some(5)));
+    }
+
+    #[test]
+    fn pkce_sha256_matches_rfc7636_test_vector() {
+        // Official RFC 7636 Appendix B test vector:
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let expected_challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+        assert_eq!(pkce_challenge_s256(verifier), expected_challenge);
+
+        let (v, c) = generate_pkce_pair();
+        assert_eq!(v.len(), 43);
+        assert_eq!(pkce_challenge_s256(&v), c);
+    }
+
+    #[test]
+    fn browser_auth_kind_and_console_links_map_all_providers() {
+        assert_eq!(
+            provider_browser_auth_kind(&LlmProviderConfig::preset_openrouter()),
+            BrowserAuthKind::OpenRouterPkce
+        );
+        assert_eq!(
+            provider_browser_auth_kind(&LlmProviderConfig::preset_gemini()),
+            BrowserAuthKind::GoogleOAuth2Pkce
+        );
+        assert!(matches!(
+            provider_browser_auth_kind(&LlmProviderConfig::preset_openai()),
+            BrowserAuthKind::ConsoleApiKeyOnly { .. }
+        ));
+        assert!(matches!(
+            provider_browser_auth_kind(&LlmProviderConfig::preset_anthropic()),
+            BrowserAuthKind::ConsoleApiKeyOnly { .. }
+        ));
+        assert_eq!(
+            provider_browser_auth_kind(&LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL)),
+            BrowserAuthKind::None
+        );
+        assert_eq!(
+            provider_console_key_url(&LlmProviderConfig::preset_openai()),
+            Some("https://platform.openai.com/api-keys")
+        );
+        assert_eq!(
+            provider_console_key_url(&LlmProviderConfig::preset_anthropic()),
+            Some("https://console.anthropic.com/settings/keys")
+        );
+        assert_eq!(
+            provider_console_key_url(&LlmProviderConfig::preset_gemini()),
+            Some("https://aistudio.google.com/apikey")
+        );
+    }
+
+    #[test]
+    fn oauth_token_store_roundtrips_with_0600_and_resolves_bearer_prefix() {
+        let dir = std::env::temp_dir().join(format!("jinrai_oauth_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("secrets.toml");
+
+        let mut store = SecretsStore::default();
+        store.set_oauth_client_secret("gemini", "g-client-secret");
+        store.set_oauth_tokens(
+            "gemini",
+            "ya29.test-access-token".into(),
+            Some("1//refresh-tok".into()),
+            chrono::Utc::now().timestamp() + 3600,
+        );
+        store.save_to(&path).unwrap();
+
+        let reloaded = SecretsStore::load_or_default(&path);
+        let gemini = LlmProviderConfig::preset_gemini();
+        assert_eq!(
+            reloaded.resolve_llm_api_key(&gemini).as_deref(),
+            Some("oauth:ya29.test-access-token")
+        );
+        let rec = reloaded.oauth_record("gemini").unwrap();
+        assert!(rec.is_connected());
+        assert!(!rec.is_expiring_soon(120));
+        assert_eq!(rec.refresh_token, "1//refresh-tok");
+        assert_eq!(rec.client_secret, "g-client-secret");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_server_ignores_favicon_and_captures_code() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let server_task = tokio::spawn(await_loopback_oauth_code(
+            listener,
+            Some("state-xyz"),
+            cancel,
+            Duration::from_secs(5),
+        ));
+
+        // Browser favicon request should be cleanly ignored with 404
+        {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            s.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                .await
+                .unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp).await;
+            assert!(resp.starts_with("HTTP/1.1 404"));
+        }
+
+        // Valid OAuth callback should return 200 HTML confirmation & yield the code
+        {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            s.write_all(
+                b"GET /callback?code=AUTH_CODE_99&state=state-xyz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            let mut resp = String::new();
+            let _ = s.read_to_string(&mut resp).await;
+            assert!(resp.starts_with("HTTP/1.1 200 OK"));
+            assert!(resp.contains("Signed In to Jinr.ai"));
+        }
+
+        let captured = server_task.await.unwrap().unwrap();
+        assert_eq!(captured, "AUTH_CODE_99");
     }
 }
