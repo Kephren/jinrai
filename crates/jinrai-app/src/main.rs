@@ -138,6 +138,8 @@ gpui_kit::actions!(
         DataspaceBreadthNext,
         DataspaceDepthAscend,
         DataspaceDepthDescend,
+        InsertDataspacePath,
+        InsertFullDataspacePath,
         EditActiveWorkspaceDoc,
         EditActiveStructuredSnippet,
         ApproveWorkspaceEdit,
@@ -378,8 +380,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+D` | Duplicate active session |
 | `Ctrl+Shift+Backspace` | Delete active session |
 | `F2` | Rename active session inline |
-| `Alt+Up` | Move active session up in sidebar |
-| `Alt+Down` | Move active session down in sidebar |
+| `Alt+Shift+Up` | Move active session up in sidebar (`⌘+⌥+Shift+↑` on macOS) |
+| `Alt+Shift+Down` | Move active session down in sidebar (`⌘+⌥+Shift+↓` on macOS) |
 | `Ctrl+Shift+M` | Toggle Formatted / Table Grid / Structured vs Raw view |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
@@ -401,9 +403,11 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
 | `Ctrl+P` | Open Workspace file switcher |
-| `Alt+[` | Cycle to previous Workspace document |
-| `Alt+]` | Cycle to next Workspace document |
-| `Alt+E` | Edit active Workspace file in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
+| `Alt+Left` / `Alt+Right` | 2D Dataspace Breadth: prev / next sibling at current depth (Files, Sheets, Pages, Slides, Sections, Rows, Cells — `⌘+⌥+←`/`→` on macOS) |
+| `Alt+Up` / `Alt+Down` | 2D Dataspace Depth: ascend to parent / descend into child (`⌘+⌥+↑`/`↓` on macOS) |
+| `Alt+.` | Insert focused Dataspace node address at Prompt cursor without disturbing draft (`⌘+⌥+.` on macOS) |
+| `Alt+Shift+.` | Insert full `file::node` canonical Dataspace address at Prompt cursor (`⌘+⌥+Shift+.` on macOS) |
+| `Alt+E` | Edit active Workspace file or Table Grid in Prompt (`Ctrl+Enter` commits, `Ctrl+L` discards) |
 | `Alt+Shift+E` | Pluck focused snippet (MD section, Table row/col/cell, or JSON/YAML/TOML/XML node) into Prompt |
 | `Alt+Y` | Approve inline Workspace diff |
 | `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
@@ -8221,6 +8225,173 @@ impl JinraiApp {
                 cx.notify();
             }
         }
+    }
+
+    /// Computes the canonical Phase 15 dataspace address of whatever node/item is currently focused
+    /// in Column 2 (across Files, Tables, JSON/YAML/TOML/XML, Markdown, HTML, PDF, and Slide Decks).
+    fn focused_dataspace_address(&self, include_file_anchor: bool) -> Option<String> {
+        if !self.doc_col_open {
+            return None;
+        }
+        let rel = self.workspace_active_doc.as_deref()?;
+        if self.dataspace_depth == 0 {
+            return Some(rel.to_string());
+        }
+
+        let node_part: Option<String> = if let Some(wb) = self.active_table.as_ref() {
+            let sh = wb.active_sheet(self.active_table_sheet)?;
+            let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+            let sh_ident = format_dataspace_ident(&sh.name);
+            let prefix = |tail: String| {
+                if include_sheet {
+                    format!("{sh_ident}.{tail}")
+                } else {
+                    tail
+                }
+            };
+            if let (Some(r), Some(c)) = (
+                self.active_table_selected_row,
+                self.active_table_selected_col,
+            ) {
+                let coord = format!(
+                    "{}{}",
+                    excel_col_letter(c),
+                    if sh.has_header { r + 2 } else { r + 1 }
+                );
+                Some(prefix(format!("cell[{coord}]")))
+            } else if let Some(r) = self.active_table_selected_row {
+                Some(prefix(format!("row[{}]", r + 1)))
+            } else if let Some(c) = self.active_table_selected_col {
+                if let Some(col) = sh.columns.get(c) {
+                    Some(prefix(format!("col[{}]", col.key)))
+                } else {
+                    Some(prefix(format!("col[{}]", excel_col_letter(c))))
+                }
+            } else if include_sheet {
+                Some(sh_ident)
+            } else {
+                None
+            }
+        } else if let Some(doc) = self.active_structured.as_ref() {
+            self.active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+                .map(|n| {
+                    if doc.format == StructuredFormat::Xml {
+                        n.path
+                            .trim_start_matches('/')
+                            .replace('/', ".")
+                            .replace("[@", "[")
+                    } else {
+                        n.path.clone()
+                    }
+                })
+        } else if self.active_pdf.is_some() {
+            Some(format!("page[{}]", self.active_pdf_page + 1))
+        } else if self.active_deck.is_some() {
+            Some(format!("slide[{}]", self.active_deck_slide + 1))
+        } else if let Some(html) = self.active_html.as_ref() {
+            self.active_html_section
+                .and_then(|i| html.sections.get(i))
+                .map(|s| format!("section[{}]", s.slug))
+        } else if !self.active_md_sections.is_empty() {
+            self.active_md_section
+                .and_then(|i| self.active_md_sections.get(i))
+                .map(|s| format!("section[{}]", s.slug.trim_start_matches('#')))
+        } else {
+            None
+        };
+
+        Some(match node_part {
+            Some(np) if include_file_anchor => format!("{rel}::{np}"),
+            Some(np) => np,
+            None => rel.to_string(),
+        })
+    }
+
+    /// Inserts the focused Column 2 dataspace address (`Alt+.` concise / `Alt+Shift+.` full `file::node`)
+    /// cleanly at the active cursor in the Prompt (or `Ctrl+I` AI Drawer) without disturbing existing text.
+    fn insert_focused_dataspace_path(
+        &mut self,
+        include_file_anchor: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let overlay = self.current_overlay_state();
+        if overlay != OverlayState::None && overlay != OverlayState::CommandPopup {
+            return;
+        }
+        let Some(addr) = self.focused_dataspace_address(include_file_anchor) else {
+            self.status_text = SharedString::from(
+                "Open a document in Column 2 (Ctrl+P) before inserting a dataspace path (Alt+.)",
+            );
+            cx.notify();
+            return;
+        };
+
+        let splice_with_smart_spaces = |existing: &str, cursor: usize, token: &str| -> (String, usize) {
+            let mut cur = cursor.min(existing.len());
+            while cur > 0 && !existing.is_char_boundary(cur) {
+                cur -= 1;
+            }
+            let before = &existing[..cur];
+            let after = &existing[cur..];
+            let need_leading_space = before.chars().last().is_some_and(|ch| {
+                !ch.is_whitespace() && !matches!(ch, '(' | '[' | '"' | '\'' | ':' | '`')
+            });
+            let need_trailing_space = after.chars().next().is_some_and(|ch| {
+                !ch.is_whitespace()
+                    && !matches!(ch, '.' | ',' | ';' | ':' | ')' | ']' | '?' | '!' | '"' | '\'' | '`')
+            });
+            let mut out = String::with_capacity(existing.len() + token.len() + 2);
+            out.push_str(before);
+            if need_leading_space {
+                out.push(' ');
+            }
+            out.push_str(token);
+            let next_cur = out.len();
+            if need_trailing_space {
+                out.push(' ');
+            }
+            out.push_str(after);
+            (out, next_cur)
+        };
+
+        if self.ai_drawer_open {
+            let (cur_val, cur_pos) = {
+                let inp = self.ai_drawer_input.read(cx);
+                (inp.value().to_string(), inp.cursor())
+            };
+            let (next_val, next_cur) = splice_with_smart_spaces(&cur_val, cur_pos, &addr);
+            self.ai_drawer_input.update(cx, |inp, cx| {
+                inp.set_value(next_val, window, cx);
+                inp.set_selections(vec![(next_cur..next_cur, false)], cx);
+                inp.focus(window, cx);
+            });
+            self.status_text = SharedString::from(format!("Inserted `{addr}` into AI Drawer"));
+            cx.notify();
+            return;
+        }
+
+        // If the Prompt is currently hosting a Document or Table Editor, copy non-destructively instead of mutating file content.
+        if self.editing_ws_file.is_some() || self.active_table_editor.is_some() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(addr.clone()));
+            self.status_text = SharedString::from(format!(
+                "Copied `{addr}` to clipboard (editor active)"
+            ));
+            cx.notify();
+            return;
+        }
+
+        let (cur_val, cur_pos) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let (next_val, next_cur) = splice_with_smart_spaces(&cur_val, cur_pos, &addr);
+        self.set_prompt_text_at(next_val, next_cur, true, window, cx);
+        self.on_prompt_changed(cx);
+        self.sync_vim_cursor(cx);
+        self.status_text = SharedString::from(format!("Inserted `{addr}` at cursor"));
+        cx.notify();
     }
 
     fn current_pending_ws_approval(&self) -> Option<&PendingWsApproval> {
@@ -26303,6 +26474,12 @@ impl Render for JinraiApp {
                     this.dataspace_step_depth(false, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &InsertDataspacePath, window, cx| {
+                this.insert_focused_dataspace_path(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &InsertFullDataspacePath, window, cx| {
+                this.insert_focused_dataspace_path(true, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
                 this.start_edit_ws_file_in_prompt(None, window, cx);
             }))
@@ -26602,6 +26779,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", DataspaceBreadthNext, None),
         KeyBinding::new("alt-up", DataspaceDepthAscend, None),
         KeyBinding::new("alt-down", DataspaceDepthDescend, None),
+        KeyBinding::new("alt-.", InsertDataspacePath, None),
+        KeyBinding::new("alt-shift-.", InsertFullDataspacePath, None),
+        KeyBinding::new("alt->", InsertFullDataspacePath, None),
         KeyBinding::new("alt-shift-up", MoveSessionUp, None),
         KeyBinding::new("alt-shift-down", MoveSessionDown, None),
     ]);
@@ -26614,6 +26794,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-right", DataspaceBreadthNext, None),
         KeyBinding::new("cmd-alt-up", DataspaceDepthAscend, None),
         KeyBinding::new("cmd-alt-down", DataspaceDepthDescend, None),
+        KeyBinding::new("cmd-alt-.", InsertDataspacePath, None),
+        KeyBinding::new("cmd-alt-shift-.", InsertFullDataspacePath, None),
+        KeyBinding::new("cmd-alt->", InsertFullDataspacePath, None),
         KeyBinding::new("cmd-alt-shift-up", MoveSessionUp, None),
         KeyBinding::new("cmd-alt-shift-down", MoveSessionDown, None),
         KeyBinding::new("cmd-enter", SendPrompt, None),
@@ -33308,13 +33491,33 @@ Launch Q3.
                 assert_eq!(app.current_document_view_state(), DocumentViewState::Preview);
             }
 
-            // Alt+Right steps sections inside notes.md; Alt+Up ascends to Depth 0 (Files); Alt+Right switches to pricing.json!
+            // Alt+Right steps sections inside notes.md; Alt+. inserts section path at cursor without disturbing existing text!
             window.press("alt-right", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_md_section, Some(0));
             window.press("alt-right", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+            app_entity.update(cx, |app, cx| {
+                let draft = "Review".to_string();
+                app.set_prompt_text_at(draft.clone(), draft.len(), true, window, cx);
+            });
+            window.press("alt-.", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Review section[risks]"
+            );
+            app_entity.update(cx, |app, cx| {
+                let draft = "Compare".to_string();
+                app.set_prompt_text_at(draft.clone(), draft.len(), true, window, cx);
+            });
+            window.press("alt-shift-.", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Compare notes.md::section[risks]"
+            );
             window.press("alt-up", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).dataspace_depth, 0);

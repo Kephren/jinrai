@@ -357,6 +357,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      - **Depth 2 (Items):** table rows or nested structured keys.
      - **Depth 3 (Leaves):** individual table cells.
    - **Depth (`Alt+Up` / `Alt+Down`)** ascends toward workspace files (`Alt+Up`) or descends into the focused container/row/cell (`Alt+Down`).
+   - **Drop Path at Cursor (`Alt+.` / `Alt+Shift+.`):** Once you land on a node with `Alt+Arrows`, press **`Alt+.`** (`⌘+⌥+.` on macOS) to insert its concise Dataspace address (`Projections.row[2]`, `section[risks]`, `slide[2]`) cleanly at your Prompt cursor (or `Ctrl+I` AI Drawer cursor) with smart spacing and without disturbing existing text—or **`Alt+Shift+.`** for the full `file::node` form. Press **`Alt+Shift+E`** instead to yank the node's content into the editor.
    - *(Want tree-style `Left/Right = Depth`, `Up/Down = Breadth`? Set `dataspace_arrows = "tree"` in `[ui]` inside `config.toml`; default is `"tabs"`.)*
 2. **Pre-Send Intent Pill & Strict Question Guard:**
    - As you type in the Prompt, the clickable **Intent Pill** right next to **Send** shows the exact deterministic route before you hit `Ctrl+Enter`: `▸ Chat`, `✎ Edit <file>`, `◈ Render`, `⊕ Web Search`, or `⌘ /cmd`.
@@ -592,6 +593,8 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Alt+Shift+E` | Pluck focused snippet (MD section, Table row/col/cell, or JSON/YAML/TOML/XML node) into Prompt |
 | `Alt+Left` / `Alt+Right` | 2D Dataspace Breadth: prev / next sibling at current depth (Files, Sheets, Pages, Slides, Sections, Rows, Cells — `⌘+⌥+←`/`→` on macOS) |
 | `Alt+Up` / `Alt+Down` | 2D Dataspace Depth: ascend to parent / descend into child (`⌘+⌥+↑`/`↓` on macOS) |
+| `Alt+.` | Insert focused Dataspace node address at Prompt / `Ctrl+I` cursor without disturbing draft (`⌘+⌥+.` on macOS) |
+| `Alt+Shift+.` | Insert full `file::node` canonical Dataspace address at cursor (`⌘+⌥+Shift+.` on macOS) |
 | `Alt+Y` | Approve inline Workspace diff (auto-snaps Column 2 back to active editor) |
 | `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
