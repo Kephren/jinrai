@@ -2,9 +2,10 @@
 set -euo pipefail
 
 # Builds self-contained Linux release artifacts in target/release/bundle/:
-#   - <tag>-linux-<arch>.tar.gz  (portable precompiled binary + skills + icons + install.sh/uninstall.sh)
-#   - <tag>-linux-<arch>.run     (1-file self-extracting installer with --prefix and --uninstall)
-#   - <tag>-linux-<arch>.deb     (Debian/Ubuntu native package, when dpkg-deb is available)
+#   - <tag>-linux-<arch>.tar.gz       (portable precompiled binary + skills + icons + install.sh/uninstall.sh)
+#   - <tag>-linux-<arch>.run          (1-file self-extracting installer with --prefix and --uninstall)
+#   - <tag>-linux-<arch>.deb          (Debian/Ubuntu native package, when dpkg-deb is available)
+#   - <tag>-linux-<arch>.pkg.tar.zst  (Arch Linux / Omarchy native pacman package, when zstd is available)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKG_VER="$(awk -F'"' '/^version *=/{print $2; exit}' "$ROOT_DIR/Cargo.toml")"
@@ -188,4 +189,66 @@ CTRL_EOF
   DEB_OUT="$OUT_DIR/${RELEASE_TAG}-linux-${ARCH_LABEL}.deb"
   dpkg-deb --root-owner-group --build "$DEB_ROOT" "$DEB_OUT" >/dev/null
   echo "Created $DEB_OUT"
+fi
+
+# 4. Build native Arch Linux / Omarchy `.pkg.tar.zst` package (`sudo pacman -U ...`)
+if command -v zstd >/dev/null 2>&1; then
+  ARCH_PKG_ROOT="$STAGE_ROOT/archpkg"
+  mkdir -p "$ARCH_PKG_ROOT/usr/bin" \
+           "$ARCH_PKG_ROOT/usr/share/applications" \
+           "$ARCH_PKG_ROOT/usr/share/icons/hicolor/256x256/apps" \
+           "$ARCH_PKG_ROOT/usr/share/icons/hicolor/64x64/apps" \
+           "$ARCH_PKG_ROOT/usr/share/jinrai" \
+           "$ARCH_PKG_ROOT/usr/share/licenses/jinrai"
+  install -m 755 "$BIN_SRC" "$ARCH_PKG_ROOT/usr/bin/jinrai"
+  install -m 644 "$ROOT_DIR/packaging/linux/jinrai.desktop" "$ARCH_PKG_ROOT/usr/share/applications/jinrai.desktop"
+  install -m 644 "$ROOT_DIR/assets/jinrai-256.png" "$ARCH_PKG_ROOT/usr/share/icons/hicolor/256x256/apps/jinrai.png"
+  install -m 644 "$ROOT_DIR/assets/jinrai-64.png" "$ARCH_PKG_ROOT/usr/share/icons/hicolor/64x64/apps/jinrai.png"
+  cp -R "$ROOT_DIR/skills" "$ARCH_PKG_ROOT/usr/share/jinrai/skills"
+  install -m 644 "$ROOT_DIR/LICENSE" "$ARCH_PKG_ROOT/usr/share/licenses/jinrai/LICENSE"
+
+  PKG_BYTES="$(du -sb "$ARCH_PKG_ROOT/usr" | awk '{print $1}')"
+  BUILD_EPOCH="$(date -u +%s)"
+  case "$ARCH_LABEL" in
+    arm64) PACMAN_ARCH="aarch64" ;;
+    *) PACMAN_ARCH="$ARCH_LABEL" ;;
+  esac
+
+  cat > "$ARCH_PKG_ROOT/.PKGINFO" <<PKGINFO_EOF
+pkgname = jinrai
+pkgbase = jinrai
+pkgver = ${PKG_VER}-1
+pkgdesc = Jinr.ai — Local-first native Rust + GPUI AI workstation (${RELEASE_TAG})
+url = https://jinr.ai
+builddate = ${BUILD_EPOCH}
+packager = Kephren Newton <kephren@jinr.ai>
+size = ${PKG_BYTES}
+arch = ${PACMAN_ARCH}
+license = MIT
+depend = wayland
+depend = libxkbcommon
+depend = libxkbcommon-x11
+depend = libxcb
+depend = vulkan-icd-loader
+depend = fontconfig
+optdepend = ollama: local LLM inference backend
+optdepend = poppler: rasterized PDF page-image previews
+optdepend = hunspell-en_us: live spellchecking dictionary
+optdepend = xdg-desktop-portal: native folder picker for Workspaces
+PKGINFO_EOF
+
+  PKG_OUT="$OUT_DIR/${RELEASE_TAG}-linux-${ARCH_LABEL}.pkg.tar.zst"
+  if command -v bsdtar >/dev/null 2>&1; then
+    (
+      cd "$ARCH_PKG_ROOT"
+      LC_ALL=C bsdtar -czf .MTREE --format=mtree \
+        --options='!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link' \
+        .PKGINFO usr
+      LC_ALL=C bsdtar --uid 0 --gid 0 --uname root --gname root -cf - .PKGINFO .MTREE usr \
+        | zstd -T0 -19 -q -o "$PKG_OUT"
+    )
+  else
+    tar --owner=0 --group=0 -C "$ARCH_PKG_ROOT" -cf - .PKGINFO usr | zstd -T0 -19 -q -o "$PKG_OUT"
+  fi
+  echo "Created $PKG_OUT"
 fi

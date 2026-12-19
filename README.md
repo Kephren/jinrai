@@ -629,6 +629,7 @@ Download the latest release (`jinrai-v0.<phase>.<build>-<YYYY-MM-DD>`, e.g. `jin
     ```sh
     chmod +x jinrai-v0.15.0-2026-12-19-linux-x86_64.run && ./jinrai-v0.15.0-2026-12-19-linux-x86_64.run
     ```
+  - **Arch Linux / Omarchy (`.pkg.tar.zst`):** `sudo pacman -U jinrai-v0.15.0-2026-12-19-linux-x86_64.pkg.tar.zst`
   - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v0.15.0-2026-12-19-linux-x86_64.deb`
   - **Portable tarball (`.tar.gz`):** extract and run `./jinrai/install.sh` (or run `./jinrai/jinrai` directly).
 - **macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 13+):**

@@ -138,9 +138,9 @@ jobs:
         if: matrix.kind == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev zstd libarchive-tools
 
-      - name: Build & Package Linux (.run, .deb, .tar.gz)
+      - name: Build & Package Linux (.run, .deb, .pkg.tar.zst, .tar.gz)
         if: matrix.kind == 'linux'
         run: |
           cargo build --release --locked --target "${{ matrix.target }}" -p jinrai-app --bin jinrai
@@ -191,6 +191,7 @@ jobs:
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.tar.gz
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.run
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.deb
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.pkg.tar.zst
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.dmg
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.msi
             target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.zip
@@ -234,7 +235,7 @@ jobs:
             \`\`\`sh
             chmod +x ${TAG}-linux-x86_64.run && ./${TAG}-linux-x86_64.run
             \`\`\`
-            *(Or Debian/Ubuntu: \`sudo apt install ./${TAG}-linux-x86_64.deb\`, or extract \`${TAG}-linux-x86_64.tar.gz\` and run \`./install.sh\`.)*
+            *(Arch / Omarchy: \`sudo pacman -U ${TAG}-linux-x86_64.pkg.tar.zst\` • Debian/Ubuntu: \`sudo apt install ./${TAG}-linux-x86_64.deb\` • Portable: extract \`${TAG}-linux-x86_64.tar.gz\` and run \`./install.sh\`.)*
           - **macOS (Apple Silicon \`arm64\` or Intel \`x86_64\`):**
             Open \`${TAG}-macos-arm64.dmg\` (or \`x86_64.dmg\`) and drag **Jinr.ai.app** into **Applications**.
             *(Unsigned local/CI build: run \`xattr -dr com.apple.quarantine /Applications/Jinr.ai.app\` on first launch if Gatekeeper prompts.)*
