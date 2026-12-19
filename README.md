@@ -695,10 +695,14 @@ jinrai lexicon install --full
 - **Windows `.msi` (WiX):** `packaging/windows/jinrai.wxs`
 - **Bump version & cut a dated GitHub Release (`jinrai-v<X.Y.Z>-<YYYY-MM-DD>`):**
   ```sh
-  ./packaging/release.sh 1.0.0 --date 2026-12-19 --tag
-  git push kephren main jinrai-v1.0.0-2026-12-19
+  # Auto-increment build number (1.0.0 -> 1.0.1), stamp today's date, commit & tag:
+  ./packaging/release.sh build --commit --tag
+  # Or bump minor for a new Phase milestone (1.0.4 -> 1.1.0):
+  ./packaging/release.sh minor --commit --tag
+  # Push main + tag to build & publish all installers to GitHub Releases:
+  git push kephren main --follow-tags
   ```
-  Pushing a `jinrai-v*` tag (or running the **CI & Cross-Platform Release** workflow manually via GitHub Actions `workflow_dispatch`) builds all Linux, macOS (`arm64` + `x86_64`), and Windows installers, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
+  You can also click **Run workflow** on the **CI & Cross-Platform Release** workflow in GitHub Actions—`bump: build` (default) auto-increments the build number + UTC date, commits the bump back to `main`, tags it, builds all Linux/macOS/Windows installers, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
 
 ### Running Tests
 ```sh

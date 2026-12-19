@@ -9,8 +9,18 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Release tag (e.g. jinrai-v1.0.0-2026-12-19; leave blank to auto-generate from Cargo.toml + UTC date)"
+      bump:
+        description: "Version increment (build auto-increments X.Y.Z+1; minor resets Z to 0)"
+        type: choice
+        required: true
+        default: build
+        options:
+          - build
+          - minor
+          - major
+          - none
+      explicit_version:
+        description: "Optional explicit X.Y.Z (overrides bump selector when set)"
         required: false
         default: ""
 
@@ -39,29 +49,54 @@ jobs:
       - run: cargo check -p jinrai-app --bin jinrai --locked
 
   resolve-release:
-    name: Resolve Release Metadata
+    name: Resolve & Bump Release Version
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.meta.outputs.release_tag }}
       semver: ${{ steps.meta.outputs.semver }}
+      checkout_ref: ${{ steps.meta.outputs.checkout_ref }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'workflow_dispatch'
       - id: meta
         shell: bash
         run: |
-          SEMVER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            TAG="${{ inputs.release_tag }}"
-            if [[ -z "$TAG" ]]; then
-              TAG="jinrai-v${SEMVER}-$(date -u +%Y-%m-%d)"
+            MODE="${{ inputs.explicit_version }}"
+            if [[ -z "$MODE" ]]; then
+              MODE="${{ inputs.bump }}"
             fi
+            DATE_STR="$(date -u +%Y-%m-%d)"
+            chmod +x packaging/release.sh
+            ./packaging/release.sh "$MODE" --date "$DATE_STR"
+            SEMVER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+            TAG="jinrai-v${SEMVER}-${DATE_STR}"
+
+            if [[ "$MODE" != "none" ]]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add Cargo.toml Cargo.lock packaging/macos/Info.plist packaging/windows/jinrai.wxs packaging/arch/PKGBUILD
+              if ! git diff --cached --quiet; then
+                git commit -m "Release ${TAG} [skip ci]"
+                git push origin "HEAD:${GITHUB_REF_NAME}"
+              fi
+              git tag -f -a "$TAG" -m "Release ${TAG}"
+              git push origin "refs/tags/${TAG}" --force
+            fi
+            CHECKOUT_REF="$(git rev-parse HEAD)"
           else
+            SEMVER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
             TAG="${GITHUB_REF_NAME}"
+            CHECKOUT_REF="${GITHUB_SHA}"
           fi
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
-          echo "Resolved release tag: ${TAG} (SemVer: ${SEMVER})"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} (SemVer: ${SEMVER} @ ${CHECKOUT_REF})"
 
   build-release:
     name: Release Build (${{ matrix.label }})
@@ -92,6 +127,8 @@ jobs:
       JINRAI_RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.checkout_ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -165,6 +202,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-release.outputs.checkout_ref }}
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
