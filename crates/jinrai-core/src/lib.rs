@@ -1,5 +1,6 @@
 pub mod comfy;
 pub mod config;
+pub mod dataspace;
 pub mod export;
 pub mod lexicon;
 pub mod manuscript;
@@ -31,6 +32,11 @@ pub use comfy::{
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
+};
+pub use dataspace::{
+    DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
+    extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
+    is_question_prompt, join_dataspace_segment,
 };
 pub use export::{
     ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,

@@ -76,6 +76,9 @@ pub struct UiConfig {
     pub session_sort: String,
     /// Sort direction: `false` = descending (default for Recent), `true` = ascending
     pub session_sort_asc: bool,
+    /// 2D Dataspace navigation arrow orientation: `"tabs"` (Left/Right=Breadth, Up/Down=Depth)
+    /// or `"tree"` (Up/Down=Breadth, Left/Right=Depth).
+    pub dataspace_arrows: String,
 }
 
 impl Default for UiConfig {
@@ -97,6 +100,7 @@ impl Default for UiConfig {
             show_images: true,
             session_sort: "recent".to_string(),
             session_sort_asc: false,
+            dataspace_arrows: "tabs".to_string(),
         }
     }
 }

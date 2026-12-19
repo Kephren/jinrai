@@ -28,8 +28,8 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/prompt",
-        description: "Draft/refine a snippet only (ComfyUI locked off)",
+        cmd: "/draft",
+        description: "Draft/refine an image snippet only (ComfyUI locked off)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -64,7 +64,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/edit",
-        description: "Edit a file or pluck a snippet (/edit <file | #heading | path | B2 | row 2 | col B | A1:D4>)",
+        description: "Open a file or pluck an address into the editor (/edit <file | address>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/yank",
+        description: "Jump to a dataspace address and pluck it straight into the editor (/yank <address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -93,18 +98,13 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/path",
-        description: "Jump inside active doc: key/path/tag, #heading, cell/row/col/sheet, page, or slide (/path <target>)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
-        cmd: "/page",
-        description: "Jump active PDF page, slide deck slide, or HTML section (/page 2 | /page next | /page summary)",
+        cmd: "/go",
+        description: "Universal dataspace jump: file::path, key, cell/row/col/sheet, section, page, or slide (/go <address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/manuscript",
-        description: "Show manuscript stats or scaffold novel folders (/manuscript init)",
+        description: "Show manuscript stats & chapter overview",
         needs_arg: false,
     },
     SlashCommandSpec {
@@ -129,18 +129,8 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/export",
-        description: "Stitch all chapters/*.md into one compiled Markdown manuscript",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/export-html",
-        description: "Export active doc or project (`all`) to standalone styled HTML ([clean|business|manuscript] [out.html])",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/export-pdf",
-        description: "Export active doc or project (`all`) to print-ready PDF ([clean|business|manuscript] [out.pdf])",
-        needs_arg: false,
+        description: "Export active doc or project (`all`) to PDF, HTML, or MD (/export <pdf|html|md> [preset] [out])",
+        needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/copy",

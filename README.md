@@ -195,60 +195,60 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      ```
    - Ollama emits a surgical `jinrai-table` patch block. Jinrai applies it in memory and opens a clear unified diff in the Document Column **Approval Queue**—press **`Alt+Y`** to approve and write a real `.xlsx` workbook (with bold headers, typed numbers, live Excel formulas, auto-fit column widths, and a rolling `.jinrai-backups/` backup of the previous file), or **`Alt+N`** to reject.
    - Need a quick text snapshot or export? Run `/table` to print the full schema + column stats to Results, or `/table export summary.csv` to export the active sheet to CSV.
-3. **Direct Cell / Row / Column / Range Snippet Editing on Excel (`.xlsx`) & CSV/TSV (`Alt+Shift+E` / `/edit` / `/path`):**
-   - For Excel workbooks, the **worksheet is part of the structure/path** (`Projections/D2`, `Projections!D2`, or `Projections.D2` all resolve identically, and focus-scoped autopredict offers `Projections`, `Projections/revenue`, `Projections!revenue`, etc. while the workbook is open).
-   - Click any row `#` cell to select a row, click any column header to select a column, or jump directly with `/path`:
+3. **Direct Cell / Row / Column / Range Snippet Editing on Excel (`.xlsx`) & CSV/TSV (`Alt+Shift+E` / `/yank` / `/go`):**
+   - For Excel workbooks, the **worksheet is part of the unified Dataspace address** (`budget.xlsx::Projections.cell[D2]`, `Projections.row[2].revenue`, `["Q1 / Q2 Budget"]["Revenue ($)"]` — omit `file::` for the active file, and focus-scoped autopredict offers canonical paths while the workbook is open).
+   - Click any row `#` cell to select a row, click any column header to select a column, or jump directly with `/go` (or jump + pluck in one shot with `/yank`):
      ```text
-     /path Projections/D2
-     /path Projections/row 2
-     /path Projections/row 2/revenue
-     /path Projections/col revenue
-     /path Projections/A1:D4
+     /go Projections.cell[D2]
+     /go Projections.row[2]
+     /go Projections.row[2].revenue
+     /go Projections.col[revenue]
+     /go Projections.range[A1:D4]
+     /yank budget.xlsx::Projections.row[2]
      ```
-   - Press **`Alt+Shift+E`** (or click **`Pluck row N`** / **`Pluck col B`** in the summary bar, or run `/edit <coord>`):
-     - **Single cell (`/edit Projections/D2` or `/edit D2`):** pulls the exact raw value or live Excel formula (e.g. `=B2-C2`) into the Prompt.
-     - **Full row (click row `#` → `Alt+Shift+E` or `/edit Projections/row 2`):** pulls clean `column_key: raw_value` lines (`month: 2026-02`, `revenue: 46500`, `gross_profit: =B3-C3`).
-     - **Full column (click header → `Alt+Shift+E` or `/edit Projections/col revenue`):** pulls A1-keyed lines (`B1: Revenue`, `B2: 42000`, `B3: 46500`).
-     - **Rectangular range (`/edit Projections/A1:D4`):** pulls a clean tab-separated raw grid.
+   - Press **`Alt+Shift+E`** (or click **`Pluck row N`** / **`Pluck col B`** in the summary bar, or run `/yank <address>` / `/edit <coord>`):
+     - **Single cell (`/yank Projections.cell[D2]` or `/edit D2`):** pulls the exact raw value or live Excel formula (e.g. `=B2-C2`) into the Prompt.
+     - **Full row (click row `#` → `Alt+Shift+E` or `/yank Projections.row[2]`):** pulls clean `column_key: raw_value` lines (`month: 2026-02`, `revenue: 46500`, `gross_profit: =B3-C3`).
+     - **Full column (click header → `Alt+Shift+E` or `/yank Projections.col[revenue]`):** pulls A1-keyed lines (`B1: Revenue`, `B2: 42000`, `B3: 46500`).
+     - **Rectangular range (`/yank Projections.range[A1:D4]`):** pulls a clean tab-separated raw grid.
    - Edit with full Prompt / Vim controls and press **`Ctrl+Enter`** (`:wq`) to commit back to `.xlsx` / `.csv` / `.tsv` with a rolling `.jinrai-backups/` backup and instant live grid reload (`Ctrl+S`/`:w` saves in place, `Ctrl+L`/`:q!` discards).
 
 ### Navigating & Section-Splicing Markdown Documents (`.md`)
-1. **Inline Markdown Dataspace Breadcrumb & `/path`:**
+1. **Inline Markdown Dataspace Breadcrumb & `/go`:**
    - Open any Markdown file with `#` headings (`Ctrl+P`). The Document Column header automatically shows the **Dataspace Breadcrumb** (`[ design_concept.md ▼ ] / [ All sections (4) ▼ ]`, cleanly ignoring `# comments` inside fenced code blocks).
-   - Pick any heading from the dropdown—or jump with `/path`:
+   - Step between headings with `Alt+Left` / `Alt+Right` (`⌘+⌥+←`/`→` on macOS), pick any heading from the dropdown, or jump with `/go`:
      ```text
-     /path #visual-themes
-     /path dark mode
-     /path L24
-     /path all
+     /go section[visual-themes]
+     /go notes.md::section[risks]
+     /go L24
+     /go all
      ```
-   - Focusing a section displays ONLY that section in the Document Column with **`Pluck`** (`Alt+Shift+E`) and **`Show All`** (`/path all`) buttons.
-2. **Pluck & Splice a Markdown Section (`Alt+Shift+E` / `/edit <#heading>`):**
-   - Press **`Alt+Shift+E`** on the focused section (or run `/edit #dark-mode`) to pull ONLY that section into the Prompt editor while keeping the rest of the file untouched.
+   - Focusing a section displays ONLY that section in the Document Column with **`Pluck`** (`Alt+Shift+E`) and **`Show All`** (`/go all`) buttons.
+2. **Pluck & Splice a Markdown Section (`Alt+Shift+E` / `/yank`):**
+   - Press **`Alt+Shift+E`** on the focused section—or run `/yank notes.md::section[dark-mode]` to jump and pluck in one command—to pull ONLY that section into the Prompt editor while keeping the rest of the file untouched.
    - Press **`Ctrl+Enter`** (`:wq`) to splice the edited section cleanly back into the full file on disk (preserving surrounding sections, blank separators, and rolling `.jinrai-backups/`).
 
 ### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
 1. **Open any structured file & navigate its Dataspace Breadcrumb:**
-   - Attach your Workspace (`Alt+W`) and open a `.json`, `.yaml` / `.yml`, `.toml`, or `.xml` file (`Ctrl+P` or `Alt+[` / `Alt+]`).
+   - Attach your Workspace (`Alt+W`) and open a `.json`, `.yaml` / `.yml`, `.toml`, or `.xml` file (`Ctrl+P` or `Alt+Up` then `Alt+Left`/`Alt+Right`).
    - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ pricing_model.json ▼ ] / [ pricing.tiers[1] (L12–L18) ▼ ]`.
-   - Click the second breadcrumb dropdown—or use the zero-token **`/path`** command—to jump straight to any nested key, array item, TOML section, XML tag/XPath, or line number (even across 300-line pages):
+   - Click the second breadcrumb dropdown—or use the zero-token **`/go`** command—to jump straight to any nested key, array item, TOML section, XML attribute selector, or line number (even across 300-line pages):
      ```text
-     /path pricing.tiers[1]
-     /path <shipping>
-     /path L315
+     /go pricing.tiers[1]
+     /go order.xml::order.customer[id="CUST-88"].name
+     /go L315
      ```
    - Click any line in the viewer to select its innermost structural node, or press **`Ctrl+Shift+M`** (the top **Markdown** toggle) anytime to flip between the line-numbered Structured Viewer and plain Raw text.
 2. **Use Focus-Scoped English-First Progressive Autopredict (`Tab` / `Ctrl+Space`):**
-   - While a file is open and visible in Column 2, Jinrai indexes up to 260 breadth-first symbols from **only that active file** (JSON/YAML/TOML paths, XML `<tag>`/XPaths, CSV/Excel sheets & column keys, Markdown `#headings`).
+   - While a file is open and visible in Column 2, Jinrai indexes up to 260 breadth-first canonical symbols from **only that active file** (JSON/YAML/TOML paths, XML dot paths, CSV/Excel sheets & column keys with `["..."]` quoting when names contain spaces/slashes, Markdown `section[...]`, PDF `page[N]`, Slide `slide[N]`).
    - **Normal English words always win first**, and hitting `Tab` steps cleanly into structural identifiers just like Fish shell path completion:
      - With `pricing_model.json` open, type `Update prici` → English **`pricing`** ghosts first → press `Tab` → prompt becomes `Update pricing` and the next ghost immediately offers **`.currency`** / **`.tiers`** → press `Tab` → next ghost offers **`pricing.tiers[0]`**.
      - With a table open (`revenue_model.csv`), type `Check gros` → English **`gross`** → `Tab` → **`gross_margin_pct`** (or type `col_` → **`col_1`** immediately).
-     - With `fulfillment_order.xml` open, type `Update <shi` → **`<shipping>`** ghosts immediately.
-     - Press **`Ctrl+Space`** anytime to browse all matching symbols with a highlighted `[node]` badge (or type `/path ` then `Ctrl+Space` to list the active file's nodes).
-   - Switch to another file (`Ctrl+P` / `Alt+]`) or close Column 2 (`Alt+D`) and the previous file's structural symbols purge instantaneously.
-3. **Pluck & Splice a highlighted snippet manually (`Alt+Shift+E`):**
-   - Highlight any node in the Document Column (click a line, use the Dataspace Breadcrumb, or run `/path channels[1]`).
-   - Press **`Alt+Shift+E`** (or click **`Pluck`** in the structured toolbar, or run `/edit pricing.tiers[1]`).
+     - Press **`Ctrl+Space`** anytime to browse all matching symbols with a highlighted `[node]` badge (or type `/go ` or `/yank ` then `Ctrl+Space` to list the active file's nodes).
+   - Switch to another file (`Ctrl+P` / `Alt+Arrows`) or close Column 2 (`Alt+D`) and the previous file's structural symbols purge instantaneously.
+3. **Pluck & Splice a highlighted snippet manually (`Alt+Shift+E` / `/yank`):**
+   - Highlight any node in the Document Column (click a line, use `Alt+Arrows`, use the Dataspace Breadcrumb, or run `/go channels[1]`).
+   - Press **`Alt+Shift+E`** (or click **`Pluck`** in the structured toolbar, or run `/yank pricing.tiers[1]`).
    - **Only** that exact subtree loads into the Prompt editor (`Editing snippet: pricing_model.json :: pricing.tiers[1]` banner), while the full file stays visible and highlighted in Column 2.
    - Edit with full Prompt / Vim ergonomics (`ciw`, `:%s/...`, `Alt+L`), then press **`Ctrl+Enter`** (or `:wq`):
      - Jinrai runs the same `apply_structured_splice()` + native parser validator used for LLM edits **before** touching disk—if you accidentally broke a quote, comma, or tag, the write is blocked with the exact `L{line}:{col}` error in the status bar while your snippet stays open so you can fix it.
@@ -263,10 +263,10 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      Update channels[1].share_pct to 40
      ```
      ```text
-     /write Update pricing.tiers[1] in pricing_model.json to price 69 and add an annual field set to 690
+     /write Update pricing_model.json::pricing.tiers[1] to price 69 and add an annual field set to 690
      ```
      ```text
-     /write Update <shipping> in fulfillment_order.xml to Express method at cost 24.99
+     /write Update fulfillment_order.xml::order.shipping to Express method at cost 24.99
      ```
      ```text
      Review lines 10..28 in service_config.toml and tighten the retry timeouts
@@ -278,52 +278,53 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 ### Reading & Querying PDFs and HTML Reports (`.pdf`, `.html`, `.htm` — Read-Only)
 1. **Page-by-page PDF reading & visual previews:**
    - Open any `.pdf` in your attached Workspace (`Ctrl+P`, e.g., `executive_summary.pdf`). PDFs larger than 512 KiB parse automatically off the UI thread so the window never stutters.
-   - Use the inline **Dataspace Breadcrumb** (`[ executive_summary.pdf ▼ ] / [ Page 1 / 3 ▼ ]`), the **`«` / `»`** toolbar buttons, or **`/page`** commands to navigate:
+   - Use **`Alt+Left` / `Alt+Right`** (`⌘+⌥+←`/`→` on macOS), the inline **Dataspace Breadcrumb** (`[ executive_summary.pdf ▼ ] / [ Page 1 / 3 ▼ ]`), the **`«` / `»`** toolbar buttons, or **`/go`** commands to navigate:
      ```text
-     /page 2
-     /page next
-     /page last
+     /go page[2]
+     /go next
+     /go last
      ```
    - When Poppler (`pdftoppm`) is installed, Jinrai renders crisp cached **Page Images** off-thread; click **`Text`** in the PDF toolbar anytime to switch to selectable/copyable Markdown text, or press **`Ctrl+Shift+M`** to view plain extracted page text.
 2. **Section-indexed HTML reading:**
    - Open any `.html` / `.htm` file (`Ctrl+P`, e.g., `market_brief.html`). Jinrai converts headings, lists, links, tables, and code blocks into clean readable Markdown in `<1 ms` (stripping `<script>`/`<style>` noise).
-   - Pick any heading from the **Dataspace Breadcrumb** (`[ market_brief.html ▼ ] / [ ## Competitor Snapshot ▼ ]`) or run `/page competitors` to focus a single section (click **Show All** or `/page all` to return to the full document), and press **`Ctrl+Shift+M`** to toggle between Rendered view and Raw HTML source.
+   - Step sections with **`Alt+Left` / `Alt+Right`**, pick any heading from the **Dataspace Breadcrumb** (`[ market_brief.html ▼ ] / [ ## Competitor Snapshot ▼ ]`), or run `/go section[competitors]` to focus a single section (click **Show All** or `/go all` to return to the full document), and press **`Ctrl+Shift+M`** to toggle between Rendered view and Raw HTML source.
 3. **Smart budgeted LLM Q&A & extraction into new workspace files:**
-   - Ask Ollama targeted questions citing specific pages or sections (autopredicted via `p.1`, `p.2`, `#competitors`):
+   - Ask Ollama targeted questions citing specific pages or sections (autopredicted via `page[1]`, `page[2]`, `section[competitors]`):
      ```text
-     Summarize the financial highlights on page 2 of executive_summary.pdf
+     Summarize the financial highlights on page[2] of executive_summary.pdf
      ```
      ```text
      Compare pages 1..3 of executive_summary.pdf and write key takeaways into notes/summary.md
      ```
    - For large multi-page PDFs or long HTML docs, Jinrai never dumps the entire file raw into context—it injects a compact Page/Section Index plus **only** the explicitly requested pages/sections (or your active visible page + top keyword-matched pages). Read-only PDF/HTML files are strictly protected against accidental overwrites (`Alt+E` and LLM writes are blocked).
 
-### Exporting Polished HTML & Print-Ready PDFs (`/export-html`, `/export-pdf`)
+### Exporting Polished HTML & Print-Ready PDFs (`/export <pdf|html|md>`)
 1. **1-click Export Picker from the Document Column:**
-   - Open any Workspace document (`.md`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, `.xml`, or `.html`) via `Ctrl+P`, then click the **Export** (`↓`) icon button in the Document Column header bar.
+   - Open any Workspace document (`.md`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, `.xml`, `.pptx`, `.odp`, or `.html`) via `Ctrl+P`, then click the **Export** (`↓`) icon button in the Document Column header bar.
    - Choose a format and preset (`PDF — Business Plan (Cover + TOC)`, `PDF — Manuscript (Submission Serif)`, `HTML — Standalone`, or `Compile entire project (all)`).
    - Jinrai generates the file offline in `<15 ms` (saving rolling backups in `.jinrai-backups/` if overwriting a prior export) and **immediately opens the generated `.pdf` or `.html` right inside Jinrai's Document Column** for instant visual inspection.
 2. **Export with exact presets & paths from Prompt (or the `Ctrl+I` AI Drawer):**
    - **Business Plan PDF with Cover Page, Table of Contents, styled tables & page numbers:**
      ```text
-     /export-pdf business exports/growth-plan.pdf
+     /export pdf business exports/growth-plan.pdf
      ```
    - **Standalone HTML (self-contained CSS, `@media print` rules, and local images embedded inline as base64 data URIs):**
      ```text
-     /export-html business exports/growth-plan.html
+     /export html business exports/growth-plan.html
      ```
    - **Short Story / Novel Manuscript PDF (classic 1-inch margins, serif font, indented prose paragraphs, centered chapter headings & running header):**
      ```text
-     /export-pdf manuscript story_draft.md exports/story_submission.pdf
+     /export pdf manuscript story_draft.md exports/story_submission.pdf
      ```
    - **Export a CSV or multi-sheet Excel workbook straight to a formatted PDF/HTML report** (includes every worksheet plus an auto-generated numeric Column Summary table):
      ```text
-     /export-pdf business business_plan_budget.xlsx exports/budget-report.pdf
+     /export pdf business business_plan_budget.xlsx exports/budget-report.pdf
      ```
    - **Compile an entire Manuscript (`chapters/*.md`) or Business Plan workspace into one file:**
      ```text
-     /export-pdf all
-     /export-html all exports/complete-plan.html
+     /export pdf all
+     /export html all exports/complete-plan.html
+     /export md book.md
      ```
 
 ### Reviewing & Critiquing Read-Only Slide Decks (`.pptx`, `.odp`)
@@ -331,22 +332,41 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Press `Ctrl+P` and select a presentation (for example `investor_deck.pptx` or `product_roadmap.odp`).
    - Compact decks parse in `<5 ms`; larger media-heavy decks extract off-thread via `spawn_blocking` so scrolling and typing never hitch.
 2. **Navigate slides & toggle Speaker Notes:**
-   - Click the inline **Dataspace Breadcrumb** (`[ investor_deck.pptx ▼ ] / [ Slide 1 / 3 ▼ ]`) to fuzzy-jump to any slide by number or title, use `«` / `»` in the viewer toolbar, or run slash commands from the Prompt:
+   - Press **`Alt+Left` / `Alt+Right`** (`⌘+⌥+←`/`→` on macOS) to step slides, click the inline **Dataspace Breadcrumb** (`[ investor_deck.pptx ▼ ] / [ Slide 1 / 3 ▼ ]`) to fuzzy-jump by number or title, use `«` / `»` in the viewer toolbar, or run `/go`:
      ```text
-     /page 2
-     /page next
-     /path s.3
-     /path traction
+     /go slide[2]
+     /go next
+     /go investor_deck.pptx::slide[3]
+     /go traction
      ```
    - Click **Notes** in the toolbar to show or hide speaker notes inline below the slide body.
    - Press `Ctrl+Shift+M` (or click **Markdown**) to flip between the formatted slide view and clean copy-ready Plain Text.
 3. **Slide-indexed LLM critique, rewriting suggestions & handout export:**
-   - Type `s.` in the Prompt to get focus-scoped slide autopredict (`s.1`, `s.2`, `s.3`), then ask Ollama to critique specific slides or synthesize notes into a new Markdown doc:
+   - Type `slide[` in the Prompt to get focus-scoped slide autopredict (`slide[1]`, `slide[2]`, `slide[3]`), then ask Ollama to critique specific slides or synthesize notes into a new Markdown doc:
      ```text
-     Critique slide 2 and slide 3 of investor_deck.pptx — flag weak proof points and draft sharper speaker notes into notes/deck_feedback.md
+     Critique slide[2] and slide[3] of investor_deck.pptx — flag weak proof points and draft sharper speaker notes into notes/deck_feedback.md
      ```
    - Jinrai injects a compact Slide Index plus **only** the addressed slides (with bullets, tables, media list, and speaker notes) so large decks never bloat VRAM, while blocking accidental overwrites on read-only `.pptx`/`.odp` files.
-   - Click the Document Column **Export** (`↓`) button or run `/export-pdf business` to compile all slides + speaker notes into a print-ready multi-page PDF handout with page breaks between slides.
+   - Click the Document Column **Export** (`↓`) button or run `/export pdf business` to compile all slides + speaker notes into a print-ready multi-page PDF handout with page breaks between slides.
+
+### Unified 2D Dataspace Navigation, Live Intent Pill & Non-Disruptive Draft Stashing
+1. **Navigate any file in 2D (`Alt+Arrows` on Linux/Windows, `⌘+⌥+Arrows` on macOS):**
+   - **Breadth (`Alt+Left` / `Alt+Right`)** steps across siblings at your current depth:
+     - **Depth 0 (Files):** previous / next file in the workspace.
+     - **Depth 1 (Containers):** Excel worksheets, PDF pages, PPTX/ODP slides, Markdown/HTML sections, or top-level JSON/YAML/TOML/XML keys.
+     - **Depth 2 (Items):** table rows or nested structured keys.
+     - **Depth 3 (Leaves):** individual table cells.
+   - **Depth (`Alt+Up` / `Alt+Down`)** ascends toward workspace files (`Alt+Up`) or descends into the focused container/row/cell (`Alt+Down`).
+   - *(Want tree-style `Left/Right = Depth`, `Up/Down = Breadth`? Set `dataspace_arrows = "tree"` in `[ui]` inside `config.toml`; default is `"tabs"`.)*
+2. **Pre-Send Intent Pill & Strict Question Guard:**
+   - As you type in the Prompt, the clickable **Intent Pill** right next to **Send** shows the exact deterministic route before you hit `Ctrl+Enter`: `▸ Chat`, `✎ Edit <file>`, `◈ Render`, `⊕ Web Search`, or `⌘ /cmd`.
+   - Questions (`What should we change in pricing.json?`, `Should I render a castle?`) are strictly guarded as `▸ Chat` and never accidentally arm file writes or image renders.
+   - Click the pill anytime to override the route for that message (e.g., force `▸ Chat` or force `✎ Edit <file>`).
+3. **Cross-File LLM Edits & Non-Disruptive `DraftStash` (`●`):**
+   - Suppose you are actively editing `notes.md` (or a live table grid) in the Prompt editor, and you open **`Ctrl+I`** to ask Ollama to edit **`pricing.json`** (File B).
+   - Your unsaved edit in `notes.md` stays untouched in the Prompt editor while Column 2 shows the unified **`ApprovalDiff`** for `pricing.json`.
+   - Press **`Alt+Y`** (Approve) or **`Alt+N`** (Reject) — `pricing.json` writes to disk and Column 2 **automatically snaps right back to `notes.md`**.
+   - Prefer to manually edit `pricing.json` instead? Click **`Edit pricing.json`** in the approval bar (or `/yank pricing.json::...`). Jinrai automatically stashes your unsaved `notes.md` draft in memory, marks it with **`●`** in `Ctrl+P`, and shows a 1-click **`← notes.md ●`** chip in the editor header to swap right back without losing a single keystroke.
 
 ### Interactive Prompt Table Editor, Universal Delimited Paste & `Ctrl+I` While Editing
 1. **Inspect & Copy in the Document Column (Strictly Copy-Only Preview):**
@@ -361,7 +381,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Flip the **Markdown** toggle (`Ctrl+Shift+M`) OFF anytime to see 100% raw untruncated data with zero truncation anywhere.
 3. **Talk to Ollama or Run Any `/command` Without Leaving the Table Editor (`Ctrl+I`):**
    - Press `Ctrl+I` (or click **AI (`Ctrl+I`)**) while the Table Editor is open. The popup automatically sees your **live unsaved grid + active cell** (`Live Grid • budget.csv (Sheet1!B3)`).
-   - Keep **Session** active to send prompts or any `/command` (`/table`, `/export-pdf`, `/new`, etc.) straight into Results without disturbing your open grid, or switch to **Scratchpad** for an ephemeral side-question with 1-click **Insert** into the active cell. Press `Esc` to return focus straight to your active cell.
+   - Keep **Session** active to send prompts or any `/command` (`/table`, `/export pdf`, `/new`, etc.) straight into Results without disturbing your open grid, or switch to **Scratchpad** for an ephemeral side-question with 1-click **Insert** into the active cell. Press `Esc` to return focus straight to your active cell.
 4. **Tight LLM Tables in Results (`Copy CSV` & `Save .csv`):**
    - When Ollama replies with a Markdown table in Results, Jinrai renders it with tight single-line (`nowrap`) rows, **zero data truncation**, and smooth horizontal scrolling, plus inline **Copy CSV** and **Save `.csv`** links right on the reply header.
 
@@ -384,14 +404,14 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 2. Write directly in `chapters/*.md` (`Alt+E` to edit in Prompt with live Markdown preview and Vim/`Alt+L` Thesaurus), or ask Ollama to draft/revise scenes—Jinrai automatically sends the KV-cache-ordered **Context Pack** (`style-guide` + rolling `summaries` + only the `bible/` entries mentioned in the current chapter).
 3. Run `/radar` anytime for instant zero-token prose diagnostics (word echoes, filter words, `-ly` adverbs, cadence streaks, dialogue %, and banned words from `style-guide.md`).
 4. Run `/summarize` when finishing a chapter to append/update its rolling summary in `outline/summaries.md`.
-5. Run `/continuity <name or item>` to trace every mention across `bible/`, `outline/`, and `chapters/`, or `/export book.md` to stitch all chapters into one Markdown file.
+5. Run `/continuity <name or item>` to trace every mention across `bible/`, `outline/`, and `chapters/`, or `/export md book.md` to stitch all chapters into one Markdown file.
 
 ### Crafting & Rendering Images with LAN ComfyUI
 1. Put one or more API-format workflow JSON files into `~/.config/jinrai/comfy-workflows/` (for example `moss-turbo.json` and `moss-quality.json`).
 2. Press `Alt+G` (or click **ComfyUI**), enter your LAN ComfyUI URL (e.g., `http://192.168.1.50:8188`), click **Test**, pick your default workflow, batch size, and resolution cap, then toggle **Diffusion** ON (`Ctrl+Shift+G`).
 3. **Draft a render snippet with Ollama (without rendering yet):**
    ```text
-   /prompt stormy mountain peak at night with electric blue lightning
+   /draft stormy mountain peak at night with electric blue lightning
    ```
 4. **Render the latest snippet with on-the-fly overrides:**
    ```text
@@ -446,7 +466,7 @@ Type `/` in the Prompt for live autocomplete:
 | `/render [opts]` | Render latest snippet in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
 | `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips Ollama LLM) |
 | `/draw <idea>` | Ask Ollama to craft a snippet and auto-render once in ComfyUI |
-| `/prompt <idea>` | Draft or refine a snippet only (ComfyUI locked off) |
+| `/draft <idea>` | Draft or refine an image render snippet only (ComfyUI locked off) |
 | `/workflow <name>` | Switch active session's ComfyUI workflow preset |
 | `/web <query>` | Search the live web & read pages (never triggers diffusion) |
 | `/pic <query>` | Look up real photos on Wikipedia/Wikimedia Commons (never draws) |
@@ -455,21 +475,19 @@ Type `/` in the Prompt for live autocomplete:
 | `/new <f1> [f2 ...]` | Create one or multiple empty Workspace files in one shot |
 | `/scaffold <kind>` | Scaffold a workspace: `story` (short story), `business` (business plan), or `novel` |
 | `/read <file>` | Discuss a Workspace document with Ollama |
-| `/edit <file\|target>` | Edit a Workspace file, or pluck a Markdown `#heading`, Table cell/row/col/range (`B2`, `row 2`, `col B`, `A1:D4`), or structured node |
+| `/go <address>` | Unified Dataspace jump (`file::sheet.row[2]`, `pricing.tiers[1]`, `section[slug]`, `page[2]`, `slide[3]`, `L42`, `all`) |
+| `/yank <address>` | Jump to any Dataspace address AND pluck it into the Prompt editor in one command |
+| `/edit <file\|target>` | Edit a Workspace file, or pluck a Markdown section, Table cell/row/col/range, or structured node |
 | `/save <file.md>` | Save the latest reply straight to a Workspace file |
 | `/open <file>` | Open a Workspace document in your default OS editor |
 | `/table [subcmd]` | Inspect active CSV/Excel stats, switch `sheet`, set `delim`/`header`/`quotes`/`write-quotes`, or `export` |
 | `/validate` | Validate active JSON/YAML/TOML/XML file with exact `line:col` error reporting & jump |
 | `/format` | Pretty-format active JSON/YAML/TOML/XML file (respects Approval Queue / YOLO) |
-| `/path <target>` | Unified Dataspace jump: Markdown `#heading`/`all`, Table cell/row/col/sheet, JSON/YAML/TOML/XML node/`L42`, or PDF/HTML page/section |
-| `/page <N\|section>` | Jump active PDF to page `N` (`next`/`prev`/`first`/`last`) or HTML doc to a section (`all`) |
 | `/manuscript [init]` | Show novel stats/chapters, or scaffold `bible/`, `outline/`, `chapters/` |
 | `/radar` | Instant zero-token Prose Radar on the active chapter (echoes, filters, adverbs, cadence, banned words) |
 | `/summarize` | Summarize active chapter into `outline/summaries.md` (rolling KV-cache context) |
 | `/continuity <term>` | Search every mention of a character, place, or item across `bible/`, `outline/`, and `chapters/` |
-| `/export [file.md]` | Stitch all `chapters/*.md` in natural order into a single Markdown manuscript |
-| `/export-html [preset] [out.html]` | Export active doc (or `all`) to standalone HTML (`clean` / `business` / `manuscript`, embeds local images) |
-| `/export-pdf [preset] [out.pdf]` | Export active doc (or `all`) to print-ready PDF (`clean` / `business` / `manuscript`, opens in PDF viewer) |
+| `/export <pdf\|html\|md> [preset] [target] [out]` | Unified export: print-ready PDF, standalone HTML (`clean`/`business`/`manuscript`, `all`), or compiled Markdown |
 | `/copy` | Copy latest snippet (or last reply) to clipboard |
 | `/compact` | Compact older context messages into a summary (`Ctrl+Shift+K`) |
 | `/font` | Open Typography & Fonts modal (UI, Prompt/Mono, Document font & scale) |
@@ -572,13 +590,13 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Alt+W` | Open Workspace Manager modal |
 | `Alt+E` | Edit active Workspace file in Prompt |
 | `Alt+Shift+E` | Pluck focused snippet (MD section, Table row/col/cell, or JSON/YAML/TOML/XML node) into Prompt |
-| `Alt+[` | Cycle to previous Workspace document |
-| `Alt+]` | Cycle to next Workspace document |
-| `Alt+Y` | Approve inline Workspace diff |
+| `Alt+Left` / `Alt+Right` | 2D Dataspace Breadth: prev / next sibling at current depth (Files, Sheets, Pages, Slides, Sections, Rows, Cells — `⌘+⌥+←`/`→` on macOS) |
+| `Alt+Up` / `Alt+Down` | 2D Dataspace Depth: ascend to parent / descend into child (`⌘+⌥+↑`/`↓` on macOS) |
+| `Alt+Y` | Approve inline Workspace diff (auto-snaps Column 2 back to active editor) |
 | `Alt+Shift+Y` | Approve all queued inline Workspace diffs |
 | `Alt+N` | Reject inline Workspace diff |
-| `Alt+Up` | Move active session up in sidebar |
-| `Alt+Down` | Move active session down in sidebar |
+| `Alt+Shift+Up` | Move active session up in sidebar (`⌘+⌥+Shift+↑` on macOS) |
+| `Alt+Shift+Down` | Move active session down in sidebar (`⌘+⌥+Shift+↓` on macOS) |
 
 ---
 

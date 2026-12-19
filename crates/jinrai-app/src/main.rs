@@ -39,13 +39,16 @@ use gpui_kit::{
 use jinrai_core::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
     ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
-    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
-    ExportFormat, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
+    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DataspaceAddress,
+    DelimitedConfig, DiffSummary,
+    ExportFormat, IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
+    LexiconPack,
     LexiconProgress,
     LexiconRegister, LexiconStore, LexiconSynonym, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc,
     LoadedStructuredDoc, LoadedWorkbook,
     ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
-    PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
+    PredictiveContext, ProjectScaffoldKind, PromptIntent, ProposedFileWrite,
+    ProposedStructuredSplice,
     ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
     SlashCommandSpec, StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation,
     SuggestionSource, TableFileKind, TableSheet, TableSnippetTarget, TurnRecord, VimEffect,
@@ -59,26 +62,28 @@ use jinrai_core::{
     build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_pdf_context_for_llm,
     build_prompt_draft_system_prompt, build_structured_context_for_llm,
-    build_table_context_for_llm, build_workspace_system_prompt,
+    build_table_context_for_llm, build_workspace_system_prompt, classify_prompt_intent,
     compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
-    default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
+    default_lexicon_db_path, default_thumbs_cache_dir,
     detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
     ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
     export_manuscript_markdown,
-    export_workbook_to_path, export_workspace_document, extract_file_proposals,
+    export_workbook_to_path, export_workspace_document, extract_dataspace_addresses,
+    extract_file_proposals,
     extract_file_proposals_with_fallback,
     extract_latest_prompt_card, extract_local_file_paths, extract_markdown_tables_as_csv,
     extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patches, extract_table_snippet,
     filter_slash_commands, find_markdown_section,
-    find_mentioned_workspace_file, format_rendered_images_markdown,
+    find_mentioned_workspace_file, format_dataspace_ident, format_rendered_images_markdown,
     format_structured_document,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_sections,
     install_lexicon, is_deck_path, is_html_path, is_manuscript_workspace,
     is_pdf_path,
-    is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
+    is_readonly_doc_path, is_structured_path, is_table_path, join_dataspace_segment,
+    list_comfy_session_images,
     list_comfy_workflows, list_workspace_files, load_deck_file, load_html_file,
     load_omarchy_palette,
     load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
@@ -129,8 +134,10 @@ gpui_kit::actions!(
         ToggleDocColumn,
         ToggleWorkspacePanel,
         OpenWorkspaceFiles,
-        CycleWorkspaceDocPrev,
-        CycleWorkspaceDocNext,
+        DataspaceBreadthPrev,
+        DataspaceBreadthNext,
+        DataspaceDepthAscend,
+        DataspaceDepthDescend,
         EditActiveWorkspaceDoc,
         EditActiveStructuredSnippet,
         ApproveWorkspaceEdit,
@@ -1342,6 +1349,52 @@ enum AiDrawerMode {
     Scratchpad,
 }
 
+/// Phase 15 Region 1: Exclusive top modal/popup focus owner (at most ONE active at a time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayState {
+    None,
+    CommandPopup,
+    Picker(PickerKind),
+    Lexicon,
+    GlobalSearch,
+    FindBar,
+    HelpModal,
+    SettingsModal,
+    ConfirmDelete,
+}
+
+/// Phase 15 Region 2: Bottom Prompt Workbench state (owns keyboard focus when OverlayState == None).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptWorkbenchState {
+    Chat,
+    MarkdownEditor,
+    TableEditor,
+    ZenEditor,
+}
+
+/// Phase 15 Region 3: Independent Document Column view state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentViewState {
+    Closed,
+    Preview,
+    ApprovalDiff,
+}
+
+/// In-memory unsaved draft preserved when switching files without saving or discarding.
+#[derive(Debug, Clone)]
+enum StashedDraft {
+    Text {
+        content: String,
+        original: String,
+        snippet: Option<ActiveSnippetEdit>,
+    },
+    Table {
+        sheet_idx: usize,
+        live_sheet: TableSheet,
+        editor: PromptTableEditor,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PickerKind {
     Session,
@@ -1899,6 +1952,14 @@ pub struct JinraiApp {
     ws_new_name_input: Entity<InputState>,
     pending_ws_approvals: Vec<PendingWsApproval>,
     pending_ws_idx: usize,
+    /// Phase 15: Document to auto-snap Column 2 back to after resolving a cross-file ApprovalDiff.
+    approval_return_doc: Option<String>,
+    /// Phase 15: In-memory unsaved draft stash keyed by workspace relative path.
+    draft_stash: HashMap<String, StashedDraft>,
+    /// Phase 15: Current 2D dataspace depth (0 = File, 1 = Sheet/Section/Slide/Page/Node, 2 = Row/Child, 3 = Cell).
+    dataspace_depth: u8,
+    /// Phase 15: User override on the Live Pre-Send Intent Pill (resets to Auto after send).
+    prompt_intent_override: IntentOverride,
     editing_ws_file: Option<String>,
     editing_ws_snippet: Option<ActiveSnippetEdit>,
     ws_edit_saved_draft: String,
@@ -2823,6 +2884,10 @@ impl JinraiApp {
             ws_new_name_input,
             pending_ws_approvals: Vec::new(),
             pending_ws_idx: 0,
+            approval_return_doc: None,
+            draft_stash: HashMap::new(),
+            dataspace_depth: 1,
+            prompt_intent_override: IntentOverride::Auto,
             editing_ws_file: None,
             editing_ws_snippet: None,
             ws_edit_saved_draft: String::new(),
@@ -7379,6 +7444,754 @@ impl JinraiApp {
         cx.notify();
     }
 
+    // -----------------------------------------------------------------------
+    // Phase 15: 3-Region Orthogonal FSM & Non-Disruptive In-Memory DraftStash
+    // -----------------------------------------------------------------------
+
+    fn current_overlay_state(&self) -> OverlayState {
+        if self.pending_delete_session.is_some() || self.pending_delete_turn.is_some() {
+            OverlayState::ConfirmDelete
+        } else if let Some(pk) = self.active_picker {
+            OverlayState::Picker(pk)
+        } else if self.ai_drawer_open {
+            OverlayState::CommandPopup
+        } else if self.lexicon_open {
+            OverlayState::Lexicon
+        } else if self.global_search_open {
+            OverlayState::GlobalSearch
+        } else if self.find_bar_open {
+            OverlayState::FindBar
+        } else if self.help_modal.is_some() {
+            OverlayState::HelpModal
+        } else if self.comfy_modal_open
+            || self.skills_modal_open
+            || self.font_modal_open
+            || self.ws_panel_open
+        {
+            OverlayState::SettingsModal
+        } else {
+            OverlayState::None
+        }
+    }
+
+    fn current_workbench_state(&self) -> PromptWorkbenchState {
+        if self.zen_mode {
+            PromptWorkbenchState::ZenEditor
+        } else if self.active_table_editor.is_some() {
+            PromptWorkbenchState::TableEditor
+        } else if self.editing_ws_file.is_some() {
+            PromptWorkbenchState::MarkdownEditor
+        } else {
+            PromptWorkbenchState::Chat
+        }
+    }
+
+    fn current_document_view_state(&self) -> DocumentViewState {
+        if !self.doc_col_open {
+            DocumentViewState::Closed
+        } else if !self.pending_ws_approvals.is_empty() {
+            DocumentViewState::ApprovalDiff
+        } else {
+            DocumentViewState::Preview
+        }
+    }
+
+    fn active_editing_doc_rel(&self) -> Option<String> {
+        self.active_table_editor
+            .as_ref()
+            .map(|te| te.rel_path.clone())
+            .or_else(|| self.editing_ws_file.clone())
+    }
+
+    fn latest_stashed_draft_rel(&self) -> Option<String> {
+        let active = self.active_editing_doc_rel();
+        let mut keys: Vec<&String> = self
+            .draft_stash
+            .keys()
+            .filter(|k| active.as_deref() != Some(k.as_str()))
+            .collect();
+        keys.sort();
+        keys.into_iter().next().cloned()
+    }
+
+    /// Stashes the active Prompt Markdown/Snippet or Table Editor into `self.draft_stash` if dirty,
+    /// cleanly clearing the Prompt editor slot without writing to disk or losing unsaved edits.
+    fn stash_active_editor_if_dirty(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        match self.current_workbench_state() {
+            PromptWorkbenchState::Chat => None,
+            PromptWorkbenchState::TableEditor => {
+                let te = self.active_table_editor.clone()?;
+                self.table_editor_commit_cell_input(cx);
+                let dirty = self.table_editor_is_dirty(cx);
+                let saved_h = te.saved_prompt_height;
+                if dirty
+                    && let Some(live_sheet) = self
+                        .active_table
+                        .as_ref()
+                        .and_then(|wb| wb.sheets.get(te.sheet_idx))
+                        .cloned()
+                {
+                    let rel = te.rel_path.clone();
+                    let sheet_idx = te.sheet_idx;
+                    self.draft_stash.insert(
+                        rel.clone(),
+                        StashedDraft::Table {
+                            sheet_idx,
+                            live_sheet,
+                            editor: te,
+                        },
+                    );
+                    self.active_table_editor = None;
+                    self.prompt_height = saved_h;
+                    return Some(rel);
+                }
+                self.active_table_editor = None;
+                self.prompt_height = saved_h;
+                None
+            }
+            PromptWorkbenchState::MarkdownEditor | PromptWorkbenchState::ZenEditor => {
+                let rel = self.editing_ws_file.take()?;
+                let cur_txt = self.prompt_input.read(cx).value().to_string();
+                let orig = std::mem::take(&mut self.ws_edit_original_content);
+                let snip = self.editing_ws_snippet.take();
+                if cur_txt != orig {
+                    self.draft_stash.insert(
+                        rel.clone(),
+                        StashedDraft::Text {
+                            content: cur_txt,
+                            original: orig,
+                            snippet: snip,
+                        },
+                    );
+                    return Some(rel);
+                }
+                None
+            }
+        }
+    }
+
+    /// Restores a previously stashed unsaved draft (Markdown/Snippet or Table Grid) for `rel`.
+    fn restore_stashed_draft(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(stashed) = self.draft_stash.remove(rel) else {
+            return false;
+        };
+        let _ = self.stash_active_editor_if_dirty(cx);
+        match stashed {
+            StashedDraft::Text {
+                content,
+                original,
+                snippet,
+            } => {
+                self.open_workspace_doc(rel, Some(window), cx);
+                self.editing_ws_file = Some(rel.to_string());
+                self.editing_ws_snippet = snippet;
+                self.ws_edit_original_content = original;
+                self.doc_col_open = true;
+                self.doc_title = SharedString::from(rel.to_string());
+                if self.editing_ws_snippet.is_none() {
+                    self.doc_content = SharedString::from(content.clone());
+                    self.sync_doc_views(Some(window), cx);
+                }
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(content, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!("Restored stashed draft: {rel}"));
+                cx.notify();
+                true
+            }
+            StashedDraft::Table {
+                sheet_idx,
+                live_sheet,
+                editor,
+            } => {
+                self.open_workspace_doc(rel, Some(window), cx);
+                if let Some(wb) = self.active_table.as_mut()
+                    && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+                {
+                    *sh = live_sheet;
+                }
+                self.active_table_sheet = sheet_idx;
+                if self.prompt_height < 280.0 {
+                    self.prompt_height = 280.0;
+                }
+                let active_row = editor.active_row;
+                let active_col = editor.active_col;
+                self.active_table_editor = Some(editor);
+                self.table_editor_select_cell(active_row, active_col, false, Some(window), cx);
+                self.table_editor_sync_raw_preview(cx);
+                self.status_text =
+                    SharedString::from(format!("Restored stashed table grid: {rel}"));
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    /// Switches both Document Column and Prompt Editor to `rel`, auto-stashing any dirty draft first.
+    fn switch_to_edit_with_stash(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_editing_doc_rel().as_deref() == Some(rel) {
+            return;
+        }
+        let stashed = self.stash_active_editor_if_dirty(cx);
+        if self.restore_stashed_draft(rel, window, cx) {
+            return;
+        }
+        self.open_workspace_doc(rel, Some(window), cx);
+        self.start_edit_ws_file_in_prompt(Some(rel.to_string()), window, cx);
+        if let Some(prev) = stashed {
+            self.status_text = SharedString::from(format!(
+                "Stashed {prev} ● — now editing {rel}"
+            ));
+            cx.notify();
+        }
+    }
+
+    /// Snaps the Document Column back to the user's open Prompt editor file after resolving
+    /// a cross-file ApprovalDiff (Region 3 orthogonal auto-snap-back!).
+    fn snap_doc_col_back_to_editor(
+        &mut self,
+        return_rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(te) = self.active_table_editor.as_ref()
+            && te.rel_path == return_rel
+            && self
+                .active_table
+                .as_ref()
+                .is_some_and(|wb| wb.rel_path == return_rel)
+        {
+            self.workspace_active_doc = Some(return_rel.to_string());
+            self.doc_title = SharedString::from(return_rel.to_string());
+            self.table_editor_sync_raw_preview(cx);
+            return;
+        }
+        if self.editing_ws_file.as_deref() == Some(return_rel) {
+            self.workspace_active_doc = Some(return_rel.to_string());
+            self.doc_title = SharedString::from(return_rel.to_string());
+            if self.editing_ws_snippet.is_none() {
+                let cur_txt = self.prompt_input.read(cx).value().to_string();
+                self.doc_content = SharedString::from(cur_txt);
+                self.sync_doc_views(window, cx);
+            } else {
+                self.open_workspace_doc(return_rel, window, cx);
+            }
+            return;
+        }
+        self.open_workspace_doc(return_rel, window, cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 15: Unified /go, /yank, /export <pdf|html|md> & 2D Dataspace Nav
+    // -----------------------------------------------------------------------
+
+    /// Universal dataspace jump (`/go <addr>`) and optional jump-and-pluck (`/yank <addr>`).
+    /// Supports canonical `file::path.to["Special Name"][0]`, axes (`row[2]`, `col[revenue]`,
+    /// `cell[B2]`, `range[A1:D4]`, `section[slug]`, `page[3]`, `slide[2]`, `L12..L28`), and
+    /// backwards-compatible shorthands.
+    fn navigate_to_dataspace_address(
+        &mut self,
+        raw: &str,
+        pluck_into_editor: bool,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let q = raw.trim();
+        if q.is_empty() {
+            self.status_text = SharedString::from(if pluck_into_editor {
+                "Usage: /yank <address> (e.g. budget.xlsx::Projections.row[2], pricing.json::tiers[1], section[overview])"
+            } else {
+                "Usage: /go <address> (e.g. budget.xlsx::Projections.cell[B2], deck.pptx::slide[2], section[overview], L15)"
+            });
+            cx.notify();
+            return false;
+        }
+
+        let parsed = DataspaceAddress::parse(q);
+        // 1. If a `file::` anchor is present, switch Document Column (auto-stashing if yanking!)
+        if let Some(ref addr) = parsed
+            && let Some(ref target_file) = addr.file
+        {
+            if self.workspace_active_doc.as_deref() != Some(target_file.as_str()) {
+                if pluck_into_editor {
+                    let _ = self.stash_active_editor_if_dirty(cx);
+                }
+                self.open_workspace_doc(target_file, window.as_deref_mut(), cx);
+            }
+            if addr.segments.is_empty() {
+                if pluck_into_editor
+                    && let Some(win) = window
+                {
+                    self.start_edit_ws_file_in_prompt(Some(target_file.clone()), win, cx);
+                }
+                return true;
+            }
+        }
+
+        // 2. Translate canonical address into the active document's native target query
+        let translated = if let Some(ref addr) = parsed {
+            if self.active_table.is_some() {
+                addr.to_table_query()
+            } else if let Some(doc) = self.active_structured.as_ref() {
+                addr.to_structured_query(doc.format == StructuredFormat::Xml)
+            } else if self.active_pdf.is_some() || self.active_deck.is_some() {
+                addr.to_page_or_slide_query()
+            } else if self.active_html.is_some() || !self.active_md_sections.is_empty() {
+                addr.to_section_query()
+            } else {
+                q.to_string()
+            }
+        } else {
+            q.to_string()
+        };
+
+        let effective_q = if translated.trim().is_empty() {
+            q.to_string()
+        } else {
+            translated
+        };
+
+        // 3. Jump Document Column to the exact target
+        let jumped = if self.active_pdf.is_some()
+            || self.active_html.is_some()
+            || self.active_deck.is_some()
+        {
+            self.jump_to_page_or_section(&effective_q, window.as_deref_mut(), cx);
+            true
+        } else {
+            self.jump_to_structured_target(&effective_q, cx)
+        };
+
+        // 4. `/yank` jumps AND plucks the resolved target straight into the Prompt editor!
+        if pluck_into_editor && let Some(win) = window {
+            let _ = self.stash_active_editor_if_dirty(cx);
+            self.start_edit_ws_snippet_in_prompt(Some(&effective_q), win, cx);
+        }
+        jumped
+    }
+
+    /// Unified `/export <pdf|html|md> [preset] [target] [out]` command (Phase 15).
+    fn run_unified_export_command(
+        &mut self,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let trimmed = raw_arg.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let head = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let rest = parts.next().unwrap_or("").trim();
+
+        match head.as_str() {
+            "pdf" => self.run_workspace_export(ExportFormat::Pdf, rest, window, cx),
+            "html" | "htm" => self.run_workspace_export(ExportFormat::Html, rest, window, cx),
+            "md" | "markdown" | "" => {
+                let Some(root) = self.workspace_dir.clone() else {
+                    let msg = "Attach a Workspace folder first to export".to_string();
+                    self.status_text = SharedString::from(msg.clone());
+                    cx.notify();
+                    return Err(msg);
+                };
+                match export_manuscript_markdown(&root, rest) {
+                    Ok((out_rel, ch_n, words)) => {
+                        self.refresh_workspace_files();
+                        self.open_workspace_doc(&out_rel, window, cx);
+                        let msg = format!("Exported {ch_n} chapters ({words} words) → {out_rel}");
+                        self.status_text = SharedString::from(msg.clone());
+                        cx.notify();
+                        Ok(msg)
+                    }
+                    Err(err) => {
+                        let msg = format!("Export failed: {err}");
+                        self.status_text = SharedString::from(msg.clone());
+                        cx.notify();
+                        Err(msg)
+                    }
+                }
+            }
+            other if other.ends_with(".pdf") => {
+                self.run_workspace_export(ExportFormat::Pdf, trimmed, window, cx)
+            }
+            other if other.ends_with(".html") || other.ends_with(".htm") => {
+                self.run_workspace_export(ExportFormat::Html, trimmed, window, cx)
+            }
+            _ => {
+                let msg = "Usage: /export <pdf | html | md> [clean|business|manuscript|all] [out]".to_string();
+                self.status_text = SharedString::from(msg.clone());
+                cx.notify();
+                Err(msg)
+            }
+        }
+    }
+
+    /// 2D Dataspace Navigation — Breadth (Prev/Next sibling at current depth).
+    fn dataspace_step_breadth(
+        &mut self,
+        delta: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_overlay_state() != OverlayState::None {
+            return;
+        }
+        match self.current_document_view_state() {
+            DocumentViewState::ApprovalDiff => return,
+            DocumentViewState::Closed => {
+                self.dataspace_depth = 0;
+                self.cycle_workspace_doc(delta as isize, window, cx);
+                return;
+            }
+            DocumentViewState::Preview => {
+                if self.workspace_active_doc.is_none() || self.dataspace_depth == 0 {
+                    self.dataspace_depth = 0;
+                    self.cycle_workspace_doc(delta as isize, window, cx);
+                    return;
+                }
+            }
+        }
+
+        // 1. Tables (.xlsx / .csv / .tsv): Depth 1 = Sheets, Depth 2 = Rows, Depth 3 = Cells (Cols)
+        if let Some(wb) = self.active_table.as_ref() {
+            let num_sheets = wb.sheets.len();
+            if self.dataspace_depth == 1 {
+                if num_sheets > 1 {
+                    let next = (self.active_table_sheet as i32 + delta).rem_euclid(num_sheets as i32)
+                        as usize;
+                    let name = wb.sheets[next].name.clone();
+                    let rel = wb.rel_path.clone();
+                    self.active_table_sheet = next;
+                    self.active_table_page = 0;
+                    self.active_table_selected_col = None;
+                    self.active_table_selected_row = None;
+                    self.active_table_selected_cell = None;
+                    self.table_scroll.scroll_to_item(0);
+                    self.refresh_predictive_sources();
+                    self.status_text = SharedString::from(format!(
+                        "Worksheet: {rel}::{}",
+                        format_dataspace_ident(&name)
+                    ));
+                    cx.notify();
+                } else {
+                    // Single-sheet CSV/TSV at depth 1 -> step rows smoothly!
+                    self.dataspace_depth = 2;
+                    self.dataspace_step_breadth(delta, window, cx);
+                }
+                return;
+            }
+            if let Some(sh) = wb.active_sheet(self.active_table_sheet) {
+                let rows = sh.rows.len();
+                let cols = sh.columns.len();
+                if self.dataspace_depth == 2 && rows > 0 {
+                    let cur = self.active_table_selected_row.unwrap_or(0) as i32;
+                    let next = (cur + delta).clamp(0, rows as i32 - 1) as usize;
+                    self.active_table_selected_row = Some(next);
+                    self.active_table_selected_cell =
+                        self.active_table_selected_col.map(|c| (next, c));
+                    self.active_table_page = next / TABLE_PAGE_SIZE;
+                    self.status_text = SharedString::from(format!(
+                        "{}::{}.row[{}]",
+                        wb.rel_path,
+                        format_dataspace_ident(&sh.name),
+                        next + 1
+                    ));
+                    cx.notify();
+                    return;
+                }
+                if self.dataspace_depth >= 3 && cols > 0 {
+                    let r = self.active_table_selected_row.unwrap_or(0).min(rows.saturating_sub(1));
+                    let cur_c = self.active_table_selected_col.unwrap_or(0) as i32;
+                    let next_c = (cur_c + delta).clamp(0, cols as i32 - 1) as usize;
+                    self.active_table_selected_row = (rows > 0).then_some(r);
+                    self.active_table_selected_col = Some(next_c);
+                    self.active_table_selected_cell = (rows > 0).then_some((r, next_c));
+                    let coord = format!(
+                        "{}{}",
+                        excel_col_letter(next_c),
+                        if sh.has_header { r + 2 } else { r + 1 }
+                    );
+                    self.status_text = SharedString::from(format!(
+                        "{}::{}.cell[{coord}]",
+                        wb.rel_path,
+                        format_dataspace_ident(&sh.name)
+                    ));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        // 2. Slide Decks (.pptx / .odp): Prev / Next slide
+        if let Some(deck) = self.active_deck.as_ref() {
+            let total = deck.slide_count();
+            if total > 0 {
+                let next = (self.active_deck_slide as i32 + delta).clamp(0, total as i32 - 1) as usize;
+                self.select_deck_slide(next, Some(window), cx);
+            }
+            return;
+        }
+
+        // 3. PDF: Prev / Next page
+        if let Some(pdf) = self.active_pdf.as_ref() {
+            let total = pdf.page_count();
+            if total > 0 {
+                let next = (self.active_pdf_page as i32 + delta).clamp(0, total as i32 - 1) as usize;
+                self.select_pdf_page(next, Some(window), cx);
+            }
+            return;
+        }
+
+        // 4. HTML: Prev / Next section
+        if let Some(html) = self.active_html.as_ref() {
+            let total = html.sections.len();
+            if total > 0 {
+                let next = match self.active_html_section {
+                    None => if delta >= 0 { 0 } else { total - 1 },
+                    Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
+                };
+                self.select_html_section(Some(next), Some(window), cx);
+            }
+            return;
+        }
+
+        // 5. Structured Data (JSON / YAML / TOML / XML): Prev / Next sibling node at current depth
+        if let Some(doc) = self.active_structured.as_ref()
+            && !doc.nodes.is_empty()
+        {
+            let target_depth = self
+                .active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+                .map(|n| n.depth)
+                .unwrap_or(1);
+            let siblings: Vec<usize> = doc
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.depth == target_depth)
+                .map(|(i, _)| i)
+                .collect();
+            if !siblings.is_empty() {
+                let next_idx = match self
+                    .active_structured_node
+                    .and_then(|cur| siblings.iter().position(|&i| i == cur))
+                {
+                    Some(pos) => siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize],
+                    None => if delta >= 0 { siblings[0] } else { *siblings.last().unwrap() },
+                };
+                let (path, line, page) = {
+                    let n = &doc.nodes[next_idx];
+                    (n.path.clone(), n.line_start, n.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE)
+                };
+                self.active_structured_node = Some(next_idx);
+                self.active_structured_page = page;
+                self.status_text = SharedString::from(format!("Dataspace: {path} (L{line})"));
+                cx.notify();
+            }
+            return;
+        }
+
+        // 6. Markdown: Prev / Next section
+        if !self.active_md_sections.is_empty() {
+            let total = self.active_md_sections.len();
+            let next = match self.active_md_section {
+                None => if delta >= 0 { 0 } else { total - 1 },
+                Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
+            };
+            self.select_md_section(Some(next), Some(window), cx);
+            return;
+        }
+
+        self.cycle_workspace_doc(delta as isize, window, cx);
+    }
+
+    /// 2D Dataspace Navigation — Depth (Ascend parent ↔ Descend child).
+    fn dataspace_step_depth(
+        &mut self,
+        ascend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.current_overlay_state() != OverlayState::None {
+            return;
+        }
+        if !self.doc_col_open {
+            self.toggle_doc_column(cx);
+            return;
+        }
+
+        // Tables: File(0) <-> Sheet(1) <-> Row(2) <-> Cell(3)
+        if let Some(wb) = self.active_table.as_ref() {
+            let rel = wb.rel_path.clone();
+            let num_sheets = wb.sheets.len();
+            let sh_name = wb
+                .active_sheet(self.active_table_sheet)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            if ascend {
+                let next_d = if self.dataspace_depth == 2 && num_sheets <= 1 {
+                    0
+                } else {
+                    self.dataspace_depth.saturating_sub(1)
+                };
+                self.dataspace_depth = next_d;
+                if next_d == 0 {
+                    self.status_text = SharedString::from(format!(
+                        "Depth 0 (Files): {rel} — Alt+←/→ cycles files"
+                    ));
+                } else if next_d == 1 {
+                    self.status_text = SharedString::from(format!(
+                        "Depth 1 (Sheets): {rel}::{} — Alt+←/→ cycles worksheets",
+                        format_dataspace_ident(&sh_name)
+                    ));
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "Depth 2 (Rows): {rel}::{} — Alt+←/→ cycles rows",
+                        format_dataspace_ident(&sh_name)
+                    ));
+                }
+            } else {
+                let next_d = if self.dataspace_depth == 0 && num_sheets <= 1 {
+                    2
+                } else {
+                    (self.dataspace_depth + 1).min(3)
+                };
+                self.dataspace_depth = next_d;
+                if next_d >= 2 && self.active_table_selected_row.is_none() {
+                    self.active_table_selected_row = Some(0);
+                }
+                if next_d >= 3 && self.active_table_selected_col.is_none() {
+                    self.active_table_selected_col = Some(0);
+                    self.active_table_selected_cell = Some((
+                        self.active_table_selected_row.unwrap_or(0),
+                        0,
+                    ));
+                }
+                self.status_text = SharedString::from(match next_d {
+                    1 => format!("Depth 1 (Sheets): {rel}::{}", format_dataspace_ident(&sh_name)),
+                    2 => format!("Depth 2 (Rows): {rel}::{}.row[{}]", format_dataspace_ident(&sh_name), self.active_table_selected_row.unwrap_or(0) + 1),
+                    _ => format!("Depth 3 (Cells): {rel}::{}", format_dataspace_ident(&sh_name)),
+                });
+            }
+            cx.notify();
+            return;
+        }
+
+        // Structured Data: ascend to parent node (or Depth 0 File), descend to first child node
+        if let Some(doc) = self.active_structured.as_ref()
+            && !doc.nodes.is_empty()
+        {
+            if ascend {
+                if let Some(cur_idx) = self.active_structured_node {
+                    let cur_depth = doc.nodes[cur_idx].depth;
+                    if let Some(parent_idx) = (0..cur_idx)
+                        .rev()
+                        .find(|&i| doc.nodes[i].depth < cur_depth)
+                    {
+                        let n = &doc.nodes[parent_idx];
+                        self.active_structured_node = Some(parent_idx);
+                        self.active_structured_page =
+                            n.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+                        self.dataspace_depth = (n.depth as u8).max(1);
+                        self.status_text = SharedString::from(format!(
+                            "Ascended → {} (L{})",
+                            n.path, n.line_start
+                        ));
+                    } else {
+                        self.active_structured_node = None;
+                        self.dataspace_depth = 0;
+                        self.status_text = SharedString::from(format!(
+                            "Depth 0 (Files): {} — Alt+←/→ cycles files",
+                            doc.rel_path
+                        ));
+                    }
+                } else {
+                    self.dataspace_depth = 0;
+                    self.status_text = SharedString::from(format!(
+                        "Depth 0 (Files): {} — Alt+←/→ cycles files",
+                        doc.rel_path
+                    ));
+                }
+            } else {
+                let next_idx = if let Some(cur_idx) = self.active_structured_node {
+                    let cur_depth = doc.nodes[cur_idx].depth;
+                    let cur_end = doc.nodes[cur_idx].line_end;
+                    ((cur_idx + 1)..doc.nodes.len()).find(|&i| {
+                        doc.nodes[i].line_start <= cur_end && doc.nodes[i].depth == cur_depth + 1
+                    })
+                } else {
+                    Some(0)
+                };
+                if let Some(ni) = next_idx {
+                    let n = &doc.nodes[ni];
+                    self.active_structured_node = Some(ni);
+                    self.active_structured_page =
+                        n.line_start.saturating_sub(1) / STRUCTURED_PAGE_SIZE;
+                    self.dataspace_depth = (n.depth as u8).max(1);
+                    self.status_text = SharedString::from(format!(
+                        "Descended → {} (L{})",
+                        n.path, n.line_start
+                    ));
+                } else {
+                    self.status_text = SharedString::from("Already at leaf node");
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        // Markdown / HTML / PDF / Slide Deck: Depth 0 (Files) <-> Depth 1 (Sections / Pages / Slides)
+        if ascend {
+            if self.active_md_section.is_some() {
+                self.select_md_section(None, Some(window), cx);
+                self.dataspace_depth = 0;
+            } else if self.active_html_section.is_some() {
+                self.select_html_section(None, Some(window), cx);
+                self.dataspace_depth = 0;
+            } else {
+                self.dataspace_depth = 0;
+                let fname = self
+                    .workspace_active_doc
+                    .as_deref()
+                    .unwrap_or("Workspace");
+                self.status_text = SharedString::from(format!(
+                    "Depth 0 (Files): {fname} — Alt+←/→ cycles files"
+                ));
+                cx.notify();
+            }
+        } else {
+            self.dataspace_depth = 1;
+            if !self.active_md_sections.is_empty() && self.active_md_section.is_none() {
+                self.select_md_section(Some(0), Some(window), cx);
+            } else if self.active_html.is_some() && self.active_html_section.is_none() {
+                self.select_html_section(Some(0), Some(window), cx);
+            } else if let Some(deck) = self.active_deck.as_ref() {
+                self.status_text = SharedString::from(format!(
+                    "Depth 1 (Slides): {}::slide[{}] — Alt+←/→ steps slides",
+                    deck.rel_path,
+                    self.active_deck_slide + 1
+                ));
+                cx.notify();
+            } else if let Some(pdf) = self.active_pdf.as_ref() {
+                self.status_text = SharedString::from(format!(
+                    "Depth 1 (Pages): {}::page[{}] — Alt+←/→ steps pages",
+                    pdf.rel_path,
+                    self.active_pdf_page + 1
+                ));
+                cx.notify();
+            }
+        }
+    }
+
     fn current_pending_ws_approval(&self) -> Option<&PendingWsApproval> {
         self.pending_ws_approvals.get(self.pending_ws_idx)
     }
@@ -7914,6 +8727,18 @@ impl JinraiApp {
                 }
             }
             WorkspaceMode::Approval => {
+                // Record return-to-doc when reviewing a cross-file diff while editing File A in Prompt!
+                if self.pending_ws_approvals.is_empty() {
+                    let editing_rel = self.active_editing_doc_rel();
+                    let first_target = prepared.first().map(|p| p.rel_path.as_str());
+                    if let Some(ed_rel) = editing_rel
+                        && Some(ed_rel.as_str()) != first_target
+                    {
+                        self.approval_return_doc = Some(ed_rel);
+                    } else {
+                        self.approval_return_doc = None;
+                    }
+                }
                 let mut first_inserted_idx: Option<usize> = None;
                 for item in prepared {
                     if let Some(existing_idx) = self
@@ -7979,20 +8804,27 @@ impl JinraiApp {
                     self.pending_ws_approvals.len()
                 ));
             } else {
-                if let Some(active) = self.workspace_active_doc.clone() {
-                    if self.active_table_editor.as_ref().is_some_and(|te| te.rel_path == active) {
-                        // Preserve live unsaved grid edits in Document Column preview
-                        self.doc_title = SharedString::from(active);
-                    } else if self.editing_ws_file.as_deref() == Some(active.as_str()) {
-                        let cur_txt = self.prompt_input.read(cx).value().to_string();
-                        self.doc_title = SharedString::from(active);
-                        self.doc_content = SharedString::from(cur_txt);
-                        self.sync_doc_views(window, cx);
-                    } else {
-                        self.open_workspace_doc(&active, window, cx);
+                if let Some(ret_rel) = self.approval_return_doc.take() {
+                    self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Rejected edit to {} — returned preview to {ret_rel}",
+                        req.rel_path
+                    ));
+                } else {
+                    if let Some(active) = self.workspace_active_doc.clone() {
+                        if self.active_table_editor.as_ref().is_some_and(|te| te.rel_path == active) {
+                            self.doc_title = SharedString::from(active);
+                        } else if self.editing_ws_file.as_deref() == Some(active.as_str()) {
+                            let cur_txt = self.prompt_input.read(cx).value().to_string();
+                            self.doc_title = SharedString::from(active);
+                            self.doc_content = SharedString::from(cur_txt);
+                            self.sync_doc_views(window, cx);
+                        } else {
+                            self.open_workspace_doc(&active, window, cx);
+                        }
                     }
+                    self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
                 }
-                self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
             }
             cx.notify();
             return;
@@ -8029,6 +8861,15 @@ impl JinraiApp {
                         d.added,
                         d.removed,
                         self.pending_ws_approvals.len()
+                    ));
+                } else if let Some(ret_rel) = self.approval_return_doc.take()
+                    && ret_rel != norm_rel
+                    && self.active_editing_doc_rel().as_deref() == Some(ret_rel.as_str())
+                {
+                    self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{}) — returned preview to {ret_rel}",
+                        d.added, d.removed
                     ));
                 } else if is_table_path(std::path::Path::new(&norm_rel)) {
                     let prev_sheet = self
@@ -8129,7 +8970,11 @@ impl JinraiApp {
             }
         }
 
-        if let Some((last_rel, last_content, focus_tgt, focus_ln)) = saved.last() {
+        if let Some(ret_rel) = self.approval_return_doc.take()
+            && self.active_editing_doc_rel().as_deref() == Some(ret_rel.as_str())
+        {
+            self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+        } else if let Some((last_rel, last_content, focus_tgt, focus_ln)) = saved.last() {
             if is_table_path(std::path::Path::new(last_rel)) {
                 self.load_table_workspace_doc(last_rel, true, window, cx);
             } else {
@@ -8181,7 +9026,8 @@ impl JinraiApp {
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut push = |raw: &str, cap: usize| -> bool {
             let s = raw.trim();
-            if s.len() < 2 || s.len() > 72 || s.chars().any(char::is_whitespace) {
+            let quoted_ok = s.contains("[\"");
+            if s.len() < 2 || s.len() > 80 || (!quoted_ok && s.chars().any(char::is_whitespace)) {
                 return out.len() < cap;
             }
             if out.len() < cap && seen.insert(s.to_ascii_lowercase()) {
@@ -8192,36 +9038,27 @@ impl JinraiApp {
 
         if let Some(wb) = self.active_table.as_ref() {
             let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
-            // Active sheet first: worksheet name + worksheet-prefixed structure paths (`Projections/revenue`, `Projections!revenue`) + bare column keys
+            // Active sheet first: canonical Phase 15 dot / bracket-quoted paths (zero `/` inside structures!)
             if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
-                if include_sheet && !sheet.name.contains(char::is_whitespace) {
-                    push(&sheet.name, MAX_DOC_STRUCTURES);
-                    push(&format!("{}/", sheet.name), MAX_DOC_STRUCTURES);
-                    push(&format!("{}!", sheet.name), MAX_DOC_STRUCTURES);
+                let sh_ident = format_dataspace_ident(&sheet.name);
+                if include_sheet {
+                    push(&sh_ident, MAX_DOC_STRUCTURES);
                     for col in &sheet.columns {
-                        push(&format!("{}/{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
-                        push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
+                        push(&join_dataspace_segment(&sh_ident, &col.key), MAX_DOC_STRUCTURES);
                     }
                 }
                 for col in &sheet.columns {
                     push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
-            // Other worksheets and their worksheet-prefixed structure paths
             for (idx, sheet) in wb.sheets.iter().enumerate() {
                 if idx == self.active_table_sheet {
                     continue;
                 }
-                if !sheet.name.contains(char::is_whitespace) {
-                    push(&sheet.name, MAX_DOC_STRUCTURES);
-                    push(&format!("{}/", sheet.name), MAX_DOC_STRUCTURES);
-                    push(&format!("{}!", sheet.name), MAX_DOC_STRUCTURES);
-                }
+                let sh_ident = format_dataspace_ident(&sheet.name);
+                push(&sh_ident, MAX_DOC_STRUCTURES);
                 for col in &sheet.columns {
-                    if !sheet.name.contains(char::is_whitespace) {
-                        push(&format!("{}/{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
-                        push(&format!("{}!{}", sheet.name, col.key), MAX_DOC_STRUCTURES);
-                    }
+                    push(&join_dataspace_segment(&sh_ident, &col.key), MAX_DOC_STRUCTURES);
                     push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
@@ -8229,14 +9066,23 @@ impl JinraiApp {
         }
 
         if let Some(doc) = self.active_structured.as_ref() {
+            let fmt_node = |p: &str| -> String {
+                if doc.format == StructuredFormat::Xml {
+                    p.trim_start_matches('/')
+                        .replace('/', ".")
+                        .replace("[@", "[")
+                } else {
+                    p.to_string()
+                }
+            };
             // 1. Prioritize currently selected node & its immediate children
             if let Some(sel) = self
                 .active_structured_node
                 .and_then(|i| doc.nodes.get(i))
             {
-                push(&sel.path, MAX_DOC_STRUCTURES);
+                push(&fmt_node(&sel.path), MAX_DOC_STRUCTURES);
                 if let Some(alt) = sel.alt_path.as_deref() {
-                    push(alt, MAX_DOC_STRUCTURES);
+                    push(&fmt_node(alt), MAX_DOC_STRUCTURES);
                 }
                 if doc.format == StructuredFormat::Xml {
                     push(&format!("<{}>", sel.key), MAX_DOC_STRUCTURES);
@@ -8250,7 +9096,7 @@ impl JinraiApp {
                             || n.path.starts_with(&child_prefix_idx)
                             || n.path.starts_with(&child_prefix_slash))
                     {
-                        push(&n.path, MAX_DOC_STRUCTURES);
+                        push(&fmt_node(&n.path), MAX_DOC_STRUCTURES);
                         if doc.format == StructuredFormat::Xml {
                             push(&format!("<{}>", n.key), MAX_DOC_STRUCTURES);
                         }
@@ -8263,11 +9109,11 @@ impl JinraiApp {
             order.sort_by_key(|&i| (doc.nodes[i].depth, doc.nodes[i].line_start));
             for i in order {
                 let n = &doc.nodes[i];
-                if !push(&n.path, MAX_DOC_STRUCTURES) {
+                if !push(&fmt_node(&n.path), MAX_DOC_STRUCTURES) {
                     break;
                 }
                 if let Some(alt) = n.alt_path.as_deref() {
-                    push(alt, MAX_DOC_STRUCTURES);
+                    push(&fmt_node(alt), MAX_DOC_STRUCTURES);
                 }
                 if doc.format == StructuredFormat::Xml {
                     push(&format!("<{}>", n.key), MAX_DOC_STRUCTURES);
@@ -8280,7 +9126,7 @@ impl JinraiApp {
 
         if let Some(pdf) = self.active_pdf.as_ref() {
             for p in pdf.pages.iter().take(60) {
-                if !push(&format!("p.{}", p.page_num), MAX_DOC_STRUCTURES) {
+                if !push(&format!("page[{}]", p.page_num), MAX_DOC_STRUCTURES) {
                     break;
                 }
             }
@@ -8290,9 +9136,9 @@ impl JinraiApp {
         if let Some(html) = self.active_html.as_ref() {
             for sec in html.sections.iter().take(80) {
                 if let Some(id) = sec.id.as_deref() {
-                    push(&format!("#{id}"), MAX_DOC_STRUCTURES);
+                    push(&format!("section[{id}]"), MAX_DOC_STRUCTURES);
                 }
-                if !push(&format!("#{}", sec.slug), MAX_DOC_STRUCTURES) {
+                if !push(&format!("section[{}]", sec.slug), MAX_DOC_STRUCTURES) {
                     break;
                 }
             }
@@ -8301,15 +9147,17 @@ impl JinraiApp {
 
         if let Some(deck) = self.active_deck.as_ref() {
             for slide in deck.slides.iter().take(60) {
-                if !push(&format!("s.{}", slide.slide_num), MAX_DOC_STRUCTURES) {
+                if !push(&format!("slide[{}]", slide.slide_num), MAX_DOC_STRUCTURES) {
                     break;
                 }
             }
             return out;
         }
 
-        // 3. Markdown headings (indexed cleanly ignoring code fences!)
+        // 3. Markdown headings (canonical `section[slug]` + `#slug` shorthand)
         for sec in self.active_md_sections.iter().take(80) {
+            let bare = sec.slug.trim_start_matches('#');
+            push(&format!("section[{bare}]"), MAX_DOC_STRUCTURES);
             if !push(&sec.slug, MAX_DOC_STRUCTURES) {
                 break;
             }
@@ -9442,10 +10290,19 @@ impl JinraiApp {
                 let items: Vec<SharedString> = self
                     .workspace_files
                     .iter()
-                    .map(|f| SharedString::from(f.rel.clone()))
+                    .map(|f| {
+                        if self.draft_stash.contains_key(&f.rel) {
+                            SharedString::from(format!("{} ●", f.rel))
+                        } else {
+                            SharedString::from(f.rel.clone())
+                        }
+                    })
                     .collect();
                 let cur = self.workspace_active_doc.as_deref().unwrap_or("");
-                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                let idx = items
+                    .iter()
+                    .position(|n| n.as_ref().trim_end_matches(" ●") == cur)
+                    .unwrap_or(0);
                 (items, idx)
             }
             PickerKind::ComfyWorkflow => {
@@ -9977,7 +10834,12 @@ impl JinraiApp {
                 self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
             }
             PickerKind::WorkspaceDoc => {
-                self.open_workspace_doc(chosen.as_ref(), Some(window), cx);
+                let clean = chosen.as_ref().trim_end_matches(" ●").to_string();
+                if self.draft_stash.contains_key(&clean) {
+                    self.restore_stashed_draft(&clean, window, cx);
+                } else {
+                    self.open_workspace_doc(&clean, Some(window), cx);
+                }
             }
             PickerKind::ComfyWorkflow => {
                 self.set_session_comfy_workflow(chosen.as_ref(), cx);
@@ -11419,25 +12281,18 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
-                "/path" => {
-                    self.jump_to_structured_target(&arg, cx);
+                "/go" => {
+                    self.navigate_to_dataspace_address(&arg, false, Some(window), cx);
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
-                "/page" => {
-                    self.jump_to_page_or_section(&arg, Some(window), cx);
-                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                "/yank" => {
+                    self.ai_drawer_open = false;
+                    self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                     return;
                 }
-                "/export-html" => {
-                    let msg = match self.run_workspace_export(ExportFormat::Html, &arg, Some(window), cx) {
-                        Ok(m) | Err(m) => m,
-                    };
-                    self.set_ai_drawer_reply(msg, cx);
-                    return;
-                }
-                "/export-pdf" => {
-                    let msg = match self.run_workspace_export(ExportFormat::Pdf, &arg, Some(window), cx) {
+                "/export" => {
+                    let msg = match self.run_unified_export_command(&arg, Some(window), cx) {
                         Ok(m) | Err(m) => m,
                     };
                     self.set_ai_drawer_reply(msg, cx);
@@ -13118,9 +13973,9 @@ impl JinraiApp {
                     extra_system_prompt = Some(build_draw_system_prompt().to_string());
                     prompt = arg;
                 }
-                "/prompt" => {
+                "/draft" => {
                     if arg.is_empty() {
-                        self.status_text = SharedString::from("Usage: /prompt <describe or refine image prompt>");
+                        self.status_text = SharedString::from("Usage: /draft <describe or refine image snippet>");
                         cx.notify();
                         return;
                     }
@@ -13538,12 +14393,12 @@ impl JinraiApp {
                             self.format_active_structured_doc(cx);
                             return;
                         }
-                        "/path" => {
-                            self.jump_to_structured_target(&arg, cx);
+                        "/go" => {
+                            self.navigate_to_dataspace_address(&arg, false, Some(window), cx);
                             return;
                         }
-                        "/page" => {
-                            self.jump_to_page_or_section(&arg, Some(window), cx);
+                        "/yank" => {
+                            self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                             return;
                         }
                         "/manuscript" => {
@@ -13743,32 +14598,7 @@ impl JinraiApp {
                             return;
                         }
                         "/export" => {
-                            let Some(root) = self.workspace_dir.clone() else {
-                                self.status_text = SharedString::from("Attach a Workspace folder first to export");
-                                cx.notify();
-                                return;
-                            };
-                            match export_manuscript_markdown(&root, &arg) {
-                                Ok((out_rel, ch_n, words)) => {
-                                    self.refresh_workspace_files();
-                                    self.open_workspace_doc(&out_rel, Some(window), cx);
-                                    self.status_text = SharedString::from(format!(
-                                        "Exported {ch_n} chapters ({words} words) → {out_rel}"
-                                    ));
-                                }
-                                Err(err) => {
-                                    self.status_text = SharedString::from(format!("Export failed: {err}"));
-                                }
-                            }
-                            cx.notify();
-                            return;
-                        }
-                        "/export-html" => {
-                            let _ = self.run_workspace_export(ExportFormat::Html, &arg, Some(window), cx);
-                            return;
-                        }
-                        "/export-pdf" => {
-                            let _ = self.run_workspace_export(ExportFormat::Pdf, &arg, Some(window), cx);
+                            let _ = self.run_unified_export_command(&arg, Some(window), cx);
                             return;
                         }
                         "/vim" => {
@@ -13967,23 +14797,40 @@ impl JinraiApp {
         };
         self.in_place_streaming_turn_id = in_place_turn_id.clone();
 
-        let target_ws_doc = find_mentioned_workspace_file(&prompt, &self.workspace_files)
+        let active_override = std::mem::take(&mut self.prompt_intent_override);
+        let classified = classify_prompt_intent(
+            &prompt,
+            active_override,
+            self.doc_col_open,
+            self.workspace_active_doc.as_deref(),
+            &self.workspace_files,
+            self.diffusion_enabled,
+            self.online_enabled,
+            &self.cached_comfy_images,
+        );
+        if matches!(classified, PromptIntent::WebSearch)
+            && web_search_query.is_none()
+            && self.online_enabled
+        {
+            web_search_query = Some(prompt.clone());
+        }
+
+        let addr_file = extract_dataspace_addresses(&prompt)
+            .into_iter()
+            .find_map(|a| a.file);
+        let target_ws_doc = addr_file
+            .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace_files))
             .or_else(|| self.workspace_active_doc.clone());
         let ws_write_armed = self.workspace_dir.is_some()
             && !auto_render_after_draw
-            && (force_ws_write
-                || detect_workspace_write_intent(
-                    &prompt,
-                    self.doc_col_open,
-                    target_ws_doc.as_deref(),
-                ));
-        // Natural-language ComfyUI trigger when Diffusion is ON (e.g. "Draw me a tree in a lake")
+            && (force_ws_write || matches!(classified, PromptIntent::WorkspaceEdit { .. }));
+        // Natural-language ComfyUI trigger when Diffusion is ON (respecting Question Guard & Intent Pill override!)
         if self.diffusion_enabled
             && !auto_render_after_draw
             && !ws_write_armed
             && !lock_online_off_for_turn
             && web_search_query.is_none()
-            && detect_natural_render_intent(&prompt)
+            && matches!(classified, PromptIntent::ComfyRender { target_image: None })
         {
             auto_render_after_draw = true;
             draw_render_overrides = parse_render_overrides(&prompt, &self.comfy_workflows);
@@ -17895,6 +18742,21 @@ impl JinraiApp {
                                             );
                                         })),
                                 )
+                                .when_some(self.latest_stashed_draft_rel(), |row, stashed_rel| {
+                                    let back_rel = stashed_rel.clone();
+                                    row.child(
+                                        Button::new("ws-edit-stash-return-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label(format!("← {stashed_rel} ●"))
+                                            .tooltip(format!(
+                                                "Stash current edits and return to unsaved draft: {stashed_rel}"
+                                            ))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.restore_stashed_draft(&back_rel, window, cx);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("ws-edit-discuss-btn")
                                         .outline()
@@ -18418,6 +19280,49 @@ impl JinraiApp {
                                                 this.send_direct_comfy_from_prompt(window, cx);
                                             })),
                                     )
+                                },
+                            )
+                            .when(
+                                !busy
+                                    && self.editing_ws_file.is_none()
+                                    && self.active_table_editor.is_none(),
+                                |el| {
+                                    let live_prompt = self.prompt_input.read(cx).value().to_string();
+                                    let live_intent = classify_prompt_intent(
+                                        &live_prompt,
+                                        self.prompt_intent_override,
+                                        self.doc_col_open,
+                                        self.workspace_active_doc.as_deref(),
+                                        &self.workspace_files,
+                                        self.diffusion_enabled,
+                                        self.online_enabled,
+                                        &self.cached_comfy_images,
+                                    );
+                                    let forced = self.prompt_intent_override != IntentOverride::Auto;
+                                    let lbl = live_intent.pill_label(forced);
+                                    let btn = Button::new("jinrai-intent-pill")
+                                        .xsmall()
+                                        .label(lbl)
+                                        .tooltip(
+                                            "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prompt_intent_override =
+                                                this.prompt_intent_override.cycle_next(
+                                                    this.workspace_dir.is_some()
+                                                        && this.workspace_active_doc.is_some(),
+                                                    this.diffusion_enabled,
+                                                    this.online_enabled,
+                                                );
+                                            cx.notify();
+                                        }));
+                                    el.child(if forced
+                                        || !matches!(live_intent, PromptIntent::Chat)
+                                    {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    })
                                 },
                             )
                             .when(
@@ -19970,8 +20875,8 @@ impl JinraiApp {
                         ("F2", "Rename active session inline"),
                         ("Ctrl + Shift + [", "Switch to previous session (or Ctrl+PgUp)"),
                         ("Ctrl + Shift + ]", "Switch to next session (or Ctrl+PgDn)"),
-                        ("Alt + ↑", "Move session up in sidebar"),
-                        ("Alt + ↓", "Move session down in sidebar"),
+                        ("Alt + Shift + ↑", "Move session up in sidebar"),
+                        ("Alt + Shift + ↓", "Move session down in sidebar"),
                     ],
                 ),
             ],
@@ -20000,14 +20905,14 @@ impl JinraiApp {
                         ("Alt + D", "Toggle Document column"),
                         ("Alt + W", "Open Workspace Manager modal"),
                         ("Ctrl + P", "Open Workspace file switcher"),
-                        ("Alt + E", "Edit active Workspace file (or Excel snippet) in Prompt"),
+                        ("Alt + E", "Edit active Workspace file or open Prompt Table Editor"),
                         ("Alt + Shift + E", "Pluck focused snippet (MD section, Table row/col/cell, or node)"),
-                        ("Alt + [", "Previous Workspace document"),
-                        ("Alt + ]", "Next Workspace document"),
+                        ("Alt + ← / →", "Dataspace Breadth: prev/next sibling (File, Sheet, Slide, Page, Section, Key)"),
+                        ("Alt + ↑ / ↓", "Dataspace Depth: ascend parent / descend child (macOS: Cmd+Opt+Arrows)"),
                         ("Alt + Y", "Approve inline Workspace diff"),
                         ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
                         ("Alt + N", "Reject inline Workspace diff"),
-                        ("/", "Open live slash-command menu (/path, /edit, /table, /page…)"),
+                        ("/", "Open live slash-command menu (/go, /yank, /edit, /draft, /export…)"),
                         ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
                     ],
                 ),
@@ -21645,6 +22550,21 @@ impl JinraiApp {
                                 this.toggle_ai_drawer(window, cx);
                             })),
                     )
+                    .when_some(self.latest_stashed_draft_rel(), |row, stashed_rel| {
+                        let back_rel = stashed_rel.clone();
+                        row.child(
+                            Button::new("tbl-ed-stash-return")
+                                .xsmall()
+                                .outline()
+                                .label(format!("← {stashed_rel} ●"))
+                                .tooltip(format!(
+                                    "Stash current table edits and return to unsaved draft: {stashed_rel}"
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.restore_stashed_draft(&back_rel, window, cx);
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("tbl-ed-save")
                             .xsmall()
@@ -23251,6 +24171,35 @@ impl JinraiApp {
                                             })),
                                     )
                                 })
+                                .when_some(
+                                    self.approval_return_doc
+                                        .as_ref()
+                                        .filter(|ret| ret.as_str() != pending.rel_path.as_str())
+                                        .cloned(),
+                                    |row, ret_rel| {
+                                        let target_rel = pending.rel_path.clone();
+                                        row.child(
+                                            Button::new("ws-approval-edit-target-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .label(format!("Edit {target_rel}"))
+                                                .tooltip(format!(
+                                                    "Stash unsaved draft ({ret_rel} ●) and switch editor to {target_rel}"
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.clear_pending_ws_approvals();
+                                                        this.approval_return_doc = None;
+                                                        this.switch_to_edit_with_stash(
+                                                            &target_rel,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    },
+                                )
                                 .child(
                                     Button::new("ws-reject-btn")
                                         .outline()
@@ -25055,11 +26004,33 @@ impl Render for JinraiApp {
                     this.toggle_workspace_panel(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CycleWorkspaceDocPrev, window, cx| {
-                this.cycle_workspace_doc(-1, window, cx);
+            .on_action(cx.listener(|this, _: &DataspaceBreadthPrev, window, cx| {
+                if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
+                    this.dataspace_step_depth(true, window, cx);
+                } else {
+                    this.dataspace_step_breadth(-1, window, cx);
+                }
             }))
-            .on_action(cx.listener(|this, _: &CycleWorkspaceDocNext, window, cx| {
-                this.cycle_workspace_doc(1, window, cx);
+            .on_action(cx.listener(|this, _: &DataspaceBreadthNext, window, cx| {
+                if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
+                    this.dataspace_step_depth(false, window, cx);
+                } else {
+                    this.dataspace_step_breadth(1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DataspaceDepthAscend, window, cx| {
+                if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
+                    this.dataspace_step_breadth(-1, window, cx);
+                } else {
+                    this.dataspace_step_depth(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DataspaceDepthDescend, window, cx| {
+                if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
+                    this.dataspace_step_breadth(1, window, cx);
+                } else {
+                    this.dataspace_step_depth(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
                 this.start_edit_ws_file_in_prompt(None, window, cx);
@@ -25311,8 +26282,6 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-d", ToggleDocColumn, None),
         KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
         KeyBinding::new("ctrl-p", OpenWorkspaceFiles, None),
-        KeyBinding::new("alt-[", CycleWorkspaceDocPrev, None),
-        KeyBinding::new("alt-]", CycleWorkspaceDocNext, None),
         KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
         KeyBinding::new("alt-shift-e", EditActiveStructuredSnippet, None),
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
@@ -25331,8 +26300,6 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-d", DuplicateSession, None),
         KeyBinding::new("ctrl-shift-backspace", DeleteSession, None),
         KeyBinding::new("f2", RenameSession, None),
-        KeyBinding::new("alt-up", MoveSessionUp, None),
-        KeyBinding::new("alt-down", MoveSessionDown, None),
         KeyBinding::new("ctrl-shift-[", PrevSession, None),
         KeyBinding::new("ctrl-shift-{", PrevSession, None),
         KeyBinding::new("ctrl-{", PrevSession, None),
@@ -25356,10 +26323,28 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 
+    // Phase 15 Option 1 + Default B: 2D Multidimensional Dataspace Navigation (Linux / Windows)
+    // Left/Right = Breadth (siblings), Up/Down = Depth (parent <-> child); Session reorder moved to Alt+Shift+Up/Down.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        KeyBinding::new("alt-left", DataspaceBreadthPrev, None),
+        KeyBinding::new("alt-right", DataspaceBreadthNext, None),
+        KeyBinding::new("alt-up", DataspaceDepthAscend, None),
+        KeyBinding::new("alt-down", DataspaceDepthDescend, None),
+        KeyBinding::new("alt-shift-up", MoveSessionUp, None),
+        KeyBinding::new("alt-shift-down", MoveSessionDown, None),
+    ]);
+
     // Native macOS Command (⌘) keybindings alongside Ctrl+ so Mac users get expected ⌘ shortcuts
-    // while keeping Ctrl+W / Ctrl+U / Ctrl+R / Ctrl+J / Ctrl+K / Ctrl+[ / Ctrl+Space for Vim & terminal ergonomics.
+    // while keeping Option+Arrows native for macOS word/paragraph navigation & Ctrl+Arrows for Mission Control.
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-alt-left", DataspaceBreadthPrev, None),
+        KeyBinding::new("cmd-alt-right", DataspaceBreadthNext, None),
+        KeyBinding::new("cmd-alt-up", DataspaceDepthAscend, None),
+        KeyBinding::new("cmd-alt-down", DataspaceDepthDescend, None),
+        KeyBinding::new("cmd-alt-shift-up", MoveSessionUp, None),
+        KeyBinding::new("cmd-alt-shift-down", MoveSessionDown, None),
         KeyBinding::new("cmd-enter", SendPrompt, None),
         KeyBinding::new("cmd-shift-enter", SendDirectSearch, None),
         KeyBinding::new("cmd-.", StopGeneration, None),
@@ -30579,7 +31564,7 @@ mod tests {
             assert_eq!(app_entity.read(cx).active_structured_page, 1);
 
             app_entity.update(cx, |app, cx| {
-                app.set_prompt_text_at("/path L15".to_string(), 9, true, window, cx);
+                app.set_prompt_text_at("/go L15".to_string(), 7, true, window, cx);
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
@@ -30890,17 +31875,17 @@ mod tests {
                 let pdf = app.active_pdf.as_ref().unwrap();
                 assert_eq!(pdf.page_count(), 3);
                 assert_eq!(app.active_pdf_page, 0);
-                assert!(app.cached_doc_structures.iter().any(|s| s == "p.2"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "page[2]"));
             }
 
-            // Next page button -> Page 2; `/page 3` -> Page 3
+            // Next page button -> Page 2; `/go page[3]` -> Page 3
             window.click("pdf-page-next-btn", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_pdf_page, 1);
             assert!(app_entity.read(cx).doc_content.contains("1,010,400"));
 
             app_entity.update(cx, |app, cx| {
-                app.set_prompt_text_at("/page 3".to_string(), 7, true, window, cx);
+                app.set_prompt_text_at("/go page[3]".to_string(), 11, true, window, cx);
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
@@ -30953,13 +31938,13 @@ mod tests {
                 let html = app.active_html.as_ref().unwrap();
                 assert_eq!(html.sections.len(), 3);
                 assert!(app.doc_content.contains("| Roaster | Price |"));
-                assert!(app.cached_doc_structures.iter().any(|s| s == "#competitors"));
-                assert!(!app.cached_doc_structures.iter().any(|s| s == "p.2"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "section[competitors]"));
+                assert!(!app.cached_doc_structures.iter().any(|s| s == "page[2]"));
             }
 
-            // `/page competitors` focuses just Competitor Snapshot and reveals Show All button
+            // `/go section[competitors]` focuses just Competitor Snapshot and reveals Show All button
             app_entity.update(cx, |app, cx| {
-                app.set_prompt_text_at("/page competitors".to_string(), 17, true, window, cx);
+                app.set_prompt_text_at("/go section[competitors]".to_string(), 24, true, window, cx);
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
@@ -31090,9 +32075,9 @@ Launch Q3.
                     assert!(!app.cached_doc_structures.iter().any(|s| s == "#not-a-heading"));
                 }
 
-                // `/path #visual-themes` focuses the section & shows Pluck + Show All
+                // `/go section[visual-themes]` focuses the section & shows Pluck + Show All
                 app_entity.update(cx, |app, cx| {
-                    app.set_prompt_text_at("/path #visual-themes".to_string(), 20, true, window, cx);
+                    app.set_prompt_text_at("/go section[visual-themes]".to_string(), 26, true, window, cx);
                     app.send_prompt(window, cx);
                 });
                 window.render_frame(cx);
@@ -31129,15 +32114,15 @@ Launch Q3.
                 assert!(updated_md.contains("Obsidian surfaces with cyan accents.\n\n## Roadmap\n"));
                 assert!(updated_md.contains("High-level vision."));
 
-                // `/path all` restores full Markdown view
+                // `/go all` restores full Markdown view
                 app_entity.update(cx, |app, cx| {
-                    app.set_prompt_text_at("/path all".to_string(), 9, true, window, cx);
+                    app.set_prompt_text_at("/go all".to_string(), 7, true, window, cx);
                     app.send_prompt(window, cx);
                 });
                 window.render_frame(cx);
                 assert_eq!(app_entity.read(cx).active_md_section, None);
 
-                // Now test Excel `.xlsx` unified `/path`, row selection, `Pluck`, cell/row/col snippet editing!
+                // Now test Excel `.xlsx` unified `/go`, row selection, `Pluck`, cell/row/col snippet editing!
                 app_entity.update(cx, |app, cx| {
                     app.open_workspace_doc("budget.xlsx", Some(window), cx);
                 });
@@ -31145,25 +32130,20 @@ Launch Q3.
                 assert!(window.find("jinrai-table-viewer").visible());
                 assert!(window.find("table-pluck-btn").visible());
 
-                // Verify worksheet is part of focus-scoped structure/path symbols (`Projections`, `Projections/revenue`, `Projections!revenue`)!
+                // Verify canonical dot-delimited worksheet structure/path symbols (`Projections`, `Projections.revenue`)!
                 {
                     let app = app_entity.read(cx);
                     assert!(app.cached_doc_structures.iter().any(|s| s == "Projections"));
                     assert!(
                         app.cached_doc_structures
                             .iter()
-                            .any(|s| s == "Projections/revenue")
-                    );
-                    assert!(
-                        app.cached_doc_structures
-                            .iter()
-                            .any(|s| s == "Projections!revenue")
+                            .any(|s| s == "Projections.revenue")
                     );
                 }
 
-                // `/path Projections/D2` highlights cell D2 and previews its live formula `=B2-C2` with worksheet path!
+                // `/go Projections.cell[D2]` highlights cell D2 and previews its live formula `=B2-C2` with worksheet path!
                 app_entity.update(cx, |app, cx| {
-                    app.set_prompt_text_at("/path Projections/D2".to_string(), 20, true, window, cx);
+                    app.set_prompt_text_at("/go Projections.cell[D2]".to_string(), 24, true, window, cx);
                     app.send_prompt(window, cx);
                 });
                 window.render_frame(cx);
@@ -31320,9 +32300,9 @@ Launch Q3.
             window.press("escape", cx);
             window.render_frame(cx);
 
-            // 2. `/export-html business exports/plan.html` creates standalone HTML & opens it in HTML Viewer!
+            // 2. `/export html business exports/plan.html` creates standalone HTML & opens it in HTML Viewer!
             app_entity.update(cx, |app, cx| {
-                let cmd = "/export-html business exports/plan.html".to_string();
+                let cmd = "/export html business exports/plan.html".to_string();
                 app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                 app.send_prompt(window, cx);
             });
@@ -31333,9 +32313,9 @@ Launch Q3.
             assert!(html_out.contains("class=\"cover\""));
             assert!(html_out.contains("$188,500"));
 
-            // 3. `/export-pdf business plan.md exports/plan.pdf` creates multi-page PDF & opens it in PDF Viewer!
+            // 3. `/export pdf business plan.md exports/plan.pdf` creates multi-page PDF & opens it in PDF Viewer!
             app_entity.update(cx, |app, cx| {
-                let cmd = "/export-pdf business plan.md exports/plan.pdf".to_string();
+                let cmd = "/export pdf business plan.md exports/plan.pdf".to_string();
                 app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                 app.send_prompt(window, cx);
             });
@@ -31351,9 +32331,9 @@ Launch Q3.
                 assert!(pdf.pages[1].text.contains("$188,500"));
             }
 
-            // 4. `/export-pdf all` compiles all `chapters/*.md` into Manuscript PDF with chapter page breaks!
+            // 4. `/export pdf all` compiles all `chapters/*.md` into Manuscript PDF with chapter page breaks!
             app_entity.update(cx, |app, cx| {
-                let cmd = "/export-pdf all".to_string();
+                let cmd = "/export pdf all".to_string();
                 app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                 app.send_prompt(window, cx);
             });
@@ -31638,8 +32618,8 @@ Launch Q3.
                 assert!(app.doc_content.contains("Aether Coffee Roasters"));
                 assert!(app.doc_content.contains("Open with origin story."));
                 assert!(app.doc_content.contains("hero.png"));
-                assert!(app.cached_doc_structures.iter().any(|s| s == "s.1"));
-                assert!(app.cached_doc_structures.iter().any(|s| s == "s.3"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "slide[1]"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "slide[3]"));
             }
 
             // 2. Toggle Speaker Notes OFF then ON
@@ -31974,6 +32954,220 @@ Launch Q3.
             let saved_disk = std::fs::read_to_string(ws_dir.join(&saved_rel)).unwrap();
             assert!(saved_disk.contains("Tier,Price"));
             assert!(saved_disk.contains("Pro,$49"));
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gpui-phase15-fsm-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("budget.csv"),
+            "Month,Revenue,COGS\n2026-01,42000,14700\n2026-02,46500,16275\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("notes.md"),
+            "# Strategy\n\nIntro.\n\n## Risks\n\nBean supply risk.\n\n## Goals\n\nHit $1M.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("pricing.json"),
+            "{\n  \"tiers\": [\n    {\"name\": \"Starter\", \"price\": 19},\n    {\"name\": \"Pro\", \"price\": 49}\n  ]\n}\n",
+        )
+        .unwrap();
+
+        let db_path = tmp_dir.join("jinrai-test.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Phase15", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open notes.md -> verify all 3 FSM regions + 2D Breadth/Depth navigation (Default B: Left/Right=Breadth, Up/Down=Depth)
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("notes.md", Some(window), cx);
+            });
+            window.render_frame(cx);
+            {
+                let app = app_entity.read(cx);
+                assert_eq!(app.current_overlay_state(), OverlayState::None);
+                assert_eq!(app.current_workbench_state(), PromptWorkbenchState::Chat);
+                assert_eq!(app.current_document_view_state(), DocumentViewState::Preview);
+            }
+
+            // Alt+Right steps sections inside notes.md; Alt+Up ascends to Depth 0 (Files); Alt+Right switches to pricing.json!
+            window.press("alt-right", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_md_section, Some(0));
+            window.press("alt-right", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+            window.press("alt-up", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).dataspace_depth, 0);
+            assert_eq!(app_entity.read(cx).active_md_section, None);
+            window.press("alt-right", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("pricing.json")
+            );
+
+            // 2. `/go budget.csv::row[2]` jumps across files, and `/yank notes.md::section[risks]` jumps + plucks in ONE command!
+            app_entity.update(cx, |app, cx| {
+                let c = "/go budget.csv::row[2]".to_string();
+                app.set_prompt_text_at(c.clone(), c.len(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("budget.csv")
+            );
+            assert_eq!(app_entity.read(cx).active_table_selected_row, Some(1));
+
+            app_entity.update(cx, |app, cx| {
+                let c = "/yank notes.md::section[risks]".to_string();
+                app.set_prompt_text_at(c.clone(), c.len(), true, window, cx);
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).current_workbench_state(),
+                PromptWorkbenchState::MarkdownEditor
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .contains("Bean supply risk.")
+            );
+
+            // 3. Cross-file ApprovalDiff auto-snap-back + DraftStash!
+            // Modify plucked notes.md snippet (dirty), then queue an ApprovalDiff for pricing.json (File B)
+            app_entity.update(cx, |app, cx| {
+                let edited = "## Risks\n\nBean supply + freight risk.".to_string();
+                app.set_prompt_text_at(edited.clone(), edited.len(), true, window, cx);
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "pricing.json".into(),
+                        new_content: "{\n  \"tiers\": [\n    {\"name\": \"Starter\", \"price\": 19},\n    {\"name\": \"Pro\", \"price\": 59}\n  ]\n}\n".into(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).current_document_view_state(),
+                DocumentViewState::ApprovalDiff
+            );
+            assert_eq!(
+                app_entity.read(cx).approval_return_doc.as_deref(),
+                Some("notes.md")
+            );
+            assert!(window.find("ws-approval-edit-target-btn").visible());
+
+            // Approve pricing.json -> pricing.json saves to disk AND Column 2 auto-snaps back to notes.md while Prompt keeps our unsaved edit!
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            assert!(
+                std::fs::read_to_string(ws_dir.join("pricing.json"))
+                    .unwrap()
+                    .contains("59")
+            );
+            assert_eq!(
+                app_entity.read(cx).workspace_active_doc.as_deref(),
+                Some("notes.md")
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .contains("freight risk.")
+            );
+
+            // Switch to edit budget.csv via switch_to_edit_with_stash -> notes.md auto-stashes with `← notes.md ●` chip!
+            app_entity.update(cx, |app, cx| {
+                app.switch_to_edit_with_stash("budget.csv", window, cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).current_workbench_state(),
+                PromptWorkbenchState::TableEditor
+            );
+            assert!(app_entity.read(cx).draft_stash.contains_key("notes.md"));
+            assert!(window.find("tbl-ed-stash-return").visible());
+
+            // Click `← notes.md ●` -> restores our exact unsaved notes.md snippet!
+            window.click("tbl-ed-stash-return", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).editing_ws_file.as_deref(),
+                Some("notes.md")
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .contains("freight risk.")
+            );
+
+            // Cancel edit -> back to Chat -> verify Live Pre-Send Intent Pill & click override!
+            window.press("ctrl-l", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).current_workbench_state(), PromptWorkbenchState::Chat);
+            assert!(window.find("jinrai-intent-pill").visible());
+            window.click("jinrai-intent-pill", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).prompt_intent_override, IntentOverride::Chat);
         })
         .unwrap();
 
