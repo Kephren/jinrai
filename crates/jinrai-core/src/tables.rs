@@ -2096,8 +2096,17 @@ pub fn parse_table_snippet_target(
         }
     }
     if !explicit_sheet && trimmed.contains('!') {
-        // Explicit `UnknownSheet!B2` must NOT silently fall back to active sheet
-        return None;
+        if wb.kind.is_delimited()
+            && wb.sheets.len() == 1
+            && let Some((left, right)) = trimmed.split_once('!')
+            && left.trim().eq_ignore_ascii_case("sheet1")
+        {
+            sheet_idx = 0;
+            rest = right.trim();
+        } else {
+            // Explicit `UnknownSheet!B2` must NOT silently fall back to active sheet
+            return None;
+        }
     }
     if rest.is_empty() {
         return None;
@@ -2105,7 +2114,11 @@ pub fn parse_table_snippet_target(
     let sheet = wb.sheets.get(sheet_idx)?;
 
     // Normalize nested `row 2/revenue` or `row_2.revenue` into space-separated tokens for step 3
-    let normalized_nested = if !rest.contains(':') {
+    // (skip `col <name>` so column headers containing `/` or `.` stay untouched!)
+    let normalized_nested = if !rest.contains(':')
+        && !rest.to_ascii_lowercase().starts_with("col ")
+        && !rest.to_ascii_lowercase().starts_with("column ")
+    {
         if let Some((a, b)) = rest.split_once('/').or_else(|| rest.split_once('.')) {
             format!("{} {}", a.trim(), b.trim())
         } else {

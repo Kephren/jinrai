@@ -253,20 +253,33 @@ impl DataspaceAddress {
             };
         }
         if is_xml {
+            if self.segments.len() == 1
+                && let DataspaceSegment::Ident(s) = &self.segments[0]
+                && s.starts_with('<')
+                && s.ends_with('>')
+            {
+                return s.trim_matches(|c| c == '<' || c == '>').to_string();
+            }
             let mut out = String::new();
             for seg in &self.segments {
                 match seg {
                     DataspaceSegment::Ident(s) => {
+                        let clean = s.trim_matches(|c| c == '<' || c == '>');
                         out.push('/');
-                        out.push_str(s);
+                        out.push_str(clean);
                     }
                     DataspaceSegment::Index(i) => {
-                        out.push_str(&format!("[{}]", i + 1));
+                        // XML sibling indices are 1-based (`item[2]`), while `[0]` gracefully maps to `[1]`.
+                        let idx_1based = if *i == 0 { 1 } else { *i };
+                        out.push_str(&format!("[{idx_1based}]"));
                     }
                     DataspaceSegment::Attr { key, value } => {
                         out.push_str(&format!("[@{key}=\"{value}\"]"));
                     }
                     DataspaceSegment::Axis { name, arg } => {
+                        if name == "line" {
+                            return format!("L{arg}");
+                        }
                         out.push('/');
                         out.push_str(name);
                         out.push_str(&format!("[{arg}]"));

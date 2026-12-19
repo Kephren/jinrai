@@ -36,7 +36,7 @@ pub use config::{
 pub use dataspace::{
     DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
-    is_question_prompt, join_dataspace_segment,
+    is_question_prompt, join_dataspace_segment, strip_file_anchor,
 };
 pub use export::{
     ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,

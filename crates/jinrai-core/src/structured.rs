@@ -237,24 +237,44 @@ impl LoadedStructuredDoc {
         best.map(|(i, _, _)| i)
     }
 
-    /// Resolves a path, canonical Phase 15 address (`file::...`, XML dot/attr paths), XPath,
-    /// XML tag (`<shipping>`), or bare key name to an indexed node.
+    /// Resolves a path, canonical Phase 15 address (`file::...`, XML dot/attr paths, `L42`),
+    /// XPath, XML tag (`<shipping>`), or bare key name to an indexed node.
     pub fn find_node_by_target(&self, raw_target: &str) -> Option<&StructuralNode> {
         let stripped_anchor = crate::dataspace::strip_file_anchor(raw_target);
-        let cleaned = stripped_anchor
+        let pre = stripped_anchor
             .trim()
             .trim_matches('`')
             .trim_matches('"')
             .trim_matches('\'')
-            .trim_start_matches('<')
-            .trim_end_matches('>')
             .trim_end_matches('/')
             .trim();
+        if pre.is_empty() {
+            return None;
+        }
+        // Strip leading `/` before `<tag>` so both `<shipping>` and `/<shipping>` resolve cleanly!
+        let cleaned = if let Some(after_slash) = pre.strip_prefix('/')
+            && after_slash.starts_with('<')
+            && after_slash.ends_with('>')
+        {
+            after_slash
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .trim()
+        } else {
+            pre.trim_start_matches('<').trim_end_matches('>').trim()
+        };
         if cleaned.is_empty() {
             return None;
         }
+        // Line-number resolution (`L15`, `line[15]`) -> innermost node covering that line
+        if let Some(line_num) = parse_target_line_num(cleaned) {
+            return self
+                .innermost_node_at_line(line_num)
+                .and_then(|i| self.nodes.get(i));
+        }
         // If this is XML and the caller passed a canonical Phase 15 dot/attr path
-        // (e.g. `order.customer[id="CUST-81"].name`), translate it to canonical XPath too.
+        // (e.g. `order.customer[id="CUST-81"].name`, `order.items.item[2].title`),
+        // translate it to canonical XPath too.
         let xml_translated = if self.format == StructuredFormat::Xml && !cleaned.starts_with('/') {
             crate::dataspace::DataspaceAddress::parse(cleaned)
                 .filter(|a| !a.segments.is_empty())
@@ -288,8 +308,8 @@ impl LoadedStructuredDoc {
             return Some(n);
         }
         // Normalize single quotes to double quotes in XPath predicates (e.g. `[@id='CUST-88']`)
-        if cleaned.contains('\'') {
-            let norm_q = cleaned.replace('\'', "\"");
+        if lookup_key.contains('\'') || cleaned.contains('\'') {
+            let norm_q = lookup_key.replace('\'', "\"");
             if let Some(n) = self.nodes.iter().find(|n| {
                 n.path.eq_ignore_ascii_case(&norm_q)
                     || n.alt_path
@@ -297,6 +317,52 @@ impl LoadedStructuredDoc {
                         .is_some_and(|a| a.eq_ignore_ascii_case(&norm_q))
             }) {
                 return Some(n);
+            }
+        }
+
+        // 1.5. Flexible segment-by-segment XML XPath match: allows mixing plain tags, `[1]`
+        // first-child indices, and `[@attr="val"]` predicates across ancestors
+        // (e.g. `/order/customer[@id="CUST-81"]/name` matches node with path `/order/customer/name`
+        // and alt_path `/order[@id="ORD-402"]/customer[@id="CUST-81"]/name`, and `item[1]` == `item`).
+        if self.format == StructuredFormat::Xml {
+            let norm_lookup = lookup_key.replace('\'', "\"");
+            let q_segs: Vec<&str> = norm_lookup
+                .trim_start_matches('/')
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !q_segs.is_empty() {
+                let seg_eq = |a: &str, b: &str| -> bool {
+                    let a_norm = a.strip_suffix("[1]").unwrap_or(a);
+                    let b_norm = b.strip_suffix("[1]").unwrap_or(b);
+                    a_norm.eq_ignore_ascii_case(b_norm)
+                };
+                if let Some(n) = self.nodes.iter().find(|n| {
+                    let p_segs: Vec<&str> = n
+                        .path
+                        .trim_start_matches('/')
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if p_segs.len() != q_segs.len() {
+                        return false;
+                    }
+                    let alt_segs: Option<Vec<&str>> = n.alt_path.as_deref().map(|ap| {
+                        ap.trim_start_matches('/')
+                            .split('/')
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    });
+                    q_segs.iter().enumerate().all(|(i, qs)| {
+                        seg_eq(qs, p_segs[i])
+                            || alt_segs
+                                .as_ref()
+                                .and_then(|asg| asg.get(i))
+                                .is_some_and(|as_| seg_eq(qs, as_))
+                    })
+                }) {
+                    return Some(n);
+                }
             }
         }
 
@@ -318,6 +384,21 @@ impl LoadedStructuredDoc {
         key_hits.sort_by_key(|n| (matches!(n.kind, NodeKind::Scalar), n.depth, n.line_start));
         key_hits.into_iter().next()
     }
+}
+
+fn parse_target_line_num(s: &str) -> Option<usize> {
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix('L').or_else(|| t.strip_prefix('l'))
+        && !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+    {
+        return rest.parse::<usize>().ok().filter(|&n| n >= 1);
+    }
+    let low = t.to_ascii_lowercase();
+    if let Some(inner) = low.strip_prefix("line[").and_then(|r| r.strip_suffix(']')) {
+        return inner.trim().parse::<usize>().ok().filter(|&n| n >= 1);
+    }
+    None
 }
 
 /// Parses, validates, and builds a `<1 ms` Structural Address Index for JSON, YAML, TOML, or XML.
@@ -2108,7 +2189,20 @@ pub fn find_markdown_section<'a>(
     sections: &'a [MarkdownSection],
     query: &str,
 ) -> Option<&'a MarkdownSection> {
-    let q = query.trim();
+    let raw_q = crate::dataspace::strip_file_anchor(query).trim();
+    // Unwrap canonical Phase 15 `section[slug]` syntax seamlessly
+    let unwrapped = if raw_q.len() >= 10
+        && raw_q[..8].eq_ignore_ascii_case("section[")
+        && raw_q.ends_with(']')
+    {
+        raw_q[8..raw_q.len() - 1]
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+    } else {
+        raw_q
+    };
+    let q = unwrapped.trim();
     if q.is_empty() || sections.is_empty() {
         return None;
     }
