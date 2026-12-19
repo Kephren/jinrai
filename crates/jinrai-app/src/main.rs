@@ -12,9 +12,9 @@ use gpui_kit::{
     Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent,
     MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, SharedString, SharedUri, StyledText, Subscription, Task, TestSupportExt as _,
-    WeakEntity, Window, WindowBounds, WindowOptions, anchored, img,
+    MouseDownEvent, MouseMoveEvent, Overflow, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, SharedString, SharedUri, StyleRefinement, StyledText, Subscription, Task,
+    TestSupportExt as _, WeakEntity, WhiteSpace, Window, WindowBounds, WindowOptions, anchored, img,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
     component::{
@@ -48,7 +48,8 @@ use jinrai_core::{
     PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
     ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
     SlashCommandSpec, StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation,
-    SuggestionSource, TableFileKind, TableSnippetTarget, TurnRecord, VimEffect, VimEngine,
+    SuggestionSource, TableFileKind, TableSheet, TableSnippetTarget, TurnRecord, VimEffect,
+    VimEngine,
     VimExAction, VimMode,
     WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
     analyze_structured_doc, apply_structured_splice, apply_table_patch, apply_table_snippet,
@@ -62,17 +63,20 @@ use jinrai_core::{
     compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
     default_lexicon_db_path, default_thumbs_cache_dir, detect_natural_render_intent,
     detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
-    ensure_thumbnail, estimate_reading_minutes, expand_tilde_path, export_manuscript_markdown,
+    ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
+    export_manuscript_markdown,
     export_workbook_to_path, export_workspace_document, extract_file_proposals,
     extract_file_proposals_with_fallback,
-    extract_latest_prompt_card, extract_local_file_paths, extract_prompt_cards,
+    extract_latest_prompt_card, extract_local_file_paths, extract_markdown_tables_as_csv,
+    extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patches, extract_table_snippet,
     filter_slash_commands, find_markdown_section,
-    find_mentioned_workspace_file, format_rendered_images_markdown, format_structured_document,
+    find_mentioned_workspace_file, format_rendered_images_markdown,
+    format_structured_document,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_sections,
-    install_lexicon, is_deck_path, is_excel_path, is_html_path, is_manuscript_workspace,
+    install_lexicon, is_deck_path, is_html_path, is_manuscript_workspace,
     is_pdf_path,
     is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
     list_comfy_workflows, list_workspace_files, load_deck_file, load_html_file,
@@ -80,13 +84,15 @@ use jinrai_core::{
     load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
     parse_html_document,
-    parse_image_prompt_update, parse_render_overrides, parse_search_snippet, parse_slash_command,
+    parse_image_prompt_update, parse_pasted_delimited_grid, parse_render_overrides,
+    parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
     read_style_guide,
     read_workspace_file, relative_luminance, render_pdf_page_image, resolve_comfy_workflow,
     resolve_structured_targets, resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
-    search_prompt_history, splice_markdown_section, suggest_completions, token_at_cursor,
+    search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
+    suggest_completions, token_at_cursor,
     unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
     write_workspace_file,
@@ -585,6 +591,36 @@ fn open_external_target(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+/// Tight, single-line (`nowrap`), zero-truncation table styling for LLM-crafted Markdown tables
+/// in Results, Document Column Markdown/HTML/Slide Decks, and `Ctrl+I` Scratchpad.
+/// Columns expand to full content width and scroll horizontally instead of wrapping or truncating.
+fn compact_markdown_table_style(base_font_px: f32, doc_heading_px: Option<f32>) -> TextViewStyle {
+    let mut style = TextViewStyle::default();
+    if let Some(h_px) = doc_heading_px {
+        style.heading_base_font_size = px(h_px);
+    }
+    let mut tbl = StyleRefinement::default();
+    tbl.overflow.x = Some(Overflow::Scroll);
+    style.table = tbl;
+
+    let cell_sz = (base_font_px - 1.5).clamp(11.0, 14.5);
+    let mut head = StyleRefinement::default()
+        .px(px(6.))
+        .py(px(2.))
+        .text_size(px(cell_sz))
+        .font_semibold();
+    head.text.white_space = Some(WhiteSpace::Nowrap);
+    style.table_head = head;
+
+    let mut cell = StyleRefinement::default()
+        .px(px(6.))
+        .py(px(2.))
+        .text_size(px(cell_sz));
+    cell.text.white_space = Some(WhiteSpace::Nowrap);
+    style.table_cell = cell;
+    style
 }
 
 fn build_code_block_action_bar(
@@ -1265,6 +1301,47 @@ impl ActiveSnippetEdit {
     }
 }
 
+/// Phase 14: Prompt-area interactive table editor state (Document Column stays copy-only preview).
+#[derive(Debug, Clone)]
+struct PromptTableEditor {
+    rel_path: String,
+    sheet_idx: usize,
+    /// `None` = header row (when `has_header`), `Some(r)` = 0-based data row.
+    active_row: Option<usize>,
+    active_col: usize,
+    /// True while typing inside the active cell bar; false = grid navigation mode.
+    editing_cell: bool,
+    original_sheet: TableSheet,
+    undo_stack: Vec<TableSheet>,
+    saved_prompt_height: f32,
+}
+
+impl PromptTableEditor {
+    fn coord_label(&self, sheet: &TableSheet) -> String {
+        let col_letter = excel_col_letter(self.active_col);
+        let row_num = match self.active_row {
+            None => 1,
+            Some(r) => {
+                if sheet.has_header {
+                    r + 2
+                } else {
+                    r + 1
+                }
+            }
+        };
+        format!("{}!{col_letter}{row_num}", sheet.name)
+    }
+}
+
+/// Destination mode for the upgraded `Ctrl+I` Unified Command & AI Popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AiDrawerMode {
+    /// Submits directly into the active Session chat stream (persisted in SQLite, visible in Results).
+    Session,
+    /// Ephemeral sidecar scratchpad inside the popup (doesn't clutter Session history; ideal in Zen mode).
+    Scratchpad,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PickerKind {
     Session,
@@ -1831,16 +1908,21 @@ pub struct JinraiApp {
     manuscript_style_register: Option<LexiconRegister>,
     workspace_target_words: Option<usize>,
 
-    // Phase 9: High-Performance CSV / TSV / Excel Table Engine & Windowed Grid
+    // Phase 9 & 14: High-Performance CSV / TSV / Excel Table Engine, Copy-Only Preview & Prompt Grid Editor
     active_table: Option<LoadedWorkbook>,
     active_table_sheet: usize,
     active_table_selected_col: Option<usize>,
     active_table_selected_row: Option<usize>,
+    active_table_selected_cell: Option<(usize, usize)>,
     active_table_page: usize,
     active_table_loading: bool,
     active_table_load_seq: u64,
     table_delim_configs: HashMap<String, DelimitedConfig>,
     table_scroll: ScrollHandle,
+    active_table_editor: Option<PromptTableEditor>,
+    table_editor_cell_input: Entity<InputState>,
+    table_editor_focus: FocusHandle,
+    table_editor_scroll: ScrollHandle,
 
     // Phase 10: Structured Data Formats (JSON / YAML / TOML / XML) + Line Numbers & Dataspace Index
     active_structured: Option<LoadedStructuredDoc>,
@@ -1898,12 +1980,15 @@ pub struct JinraiApp {
     help_modal: Option<HelpModalKind>,
     help_search_input: Entity<InputState>,
 
-    // Focus / Zen Writing Mode (Ctrl+Shift+Z / F11) & Floating Inline AI Command Drawer (Ctrl+I)
+    // Focus / Zen Writing Mode (Ctrl+Shift+Z / F11) & Unified Command / AI Popup (Ctrl+I)
     zen_mode: bool,
     zen_preview_open: bool,
     zen_auto_opened_doc: bool,
     ai_drawer_open: bool,
+    ai_drawer_mode: AiDrawerMode,
     ai_drawer_input: Entity<InputState>,
+    ai_drawer_slash_matches: Vec<&'static SlashCommandSpec>,
+    ai_drawer_slash_idx: usize,
     ai_drawer_reply_raw: String,
     ai_drawer_md_state: Entity<TextViewState>,
     ai_drawer_scroll: ScrollHandle,
@@ -2001,8 +2086,13 @@ impl JinraiApp {
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Ask Ollama, edit prose, /radar, /summarize, /continuity… (Enter to run)")
+                .placeholder("Ask Ollama or run any /command (Enter to run • Tab completes /cmd)…")
         });
+        let table_editor_cell_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Cell value or =formula… (Enter commits & moves down • Tab next col)")
+        });
+        let table_editor_focus = cx.focus_handle();
         let ai_drawer_md_state = cx.new(|cx| TextViewState::markdown("", cx));
         let mut picker_trigger_bounds = HashMap::new();
         for kind in [
@@ -2365,9 +2455,28 @@ impl JinraiApp {
         subs.push(cx.subscribe_in(
             &ai_drawer_input,
             window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_ai_drawer(window, cx);
+                }
+                InputEvent::Change => {
+                    let val = this.ai_drawer_input.read(cx).value().to_string();
+                    this.ai_drawer_slash_matches = filter_slash_commands(&val);
+                    if this.ai_drawer_slash_idx >= this.ai_drawer_slash_matches.len() {
+                        this.ai_drawer_slash_idx = 0;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &table_editor_cell_input,
+            window,
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_ai_drawer(window, cx);
+                    this.table_editor_commit_cell_input(cx);
+                    this.table_editor_move(1, 0, false, false, window, cx);
                 }
             },
         ));
@@ -2717,11 +2826,16 @@ impl JinraiApp {
             active_table_sheet: 0,
             active_table_selected_col: None,
             active_table_selected_row: None,
+            active_table_selected_cell: None,
             active_table_page: 0,
             active_table_loading: false,
             active_table_load_seq: 0,
             table_delim_configs: HashMap::new(),
             table_scroll: ScrollHandle::new(),
+            active_table_editor: None,
+            table_editor_cell_input,
+            table_editor_focus,
+            table_editor_scroll: ScrollHandle::new(),
             active_structured: None,
             active_structured_node: None,
             active_structured_page: 0,
@@ -2770,7 +2884,10 @@ impl JinraiApp {
             zen_preview_open: false,
             zen_auto_opened_doc: false,
             ai_drawer_open: false,
+            ai_drawer_mode: AiDrawerMode::Session,
             ai_drawer_input,
+            ai_drawer_slash_matches: Vec::new(),
+            ai_drawer_slash_idx: 0,
             ai_drawer_reply_raw: String::new(),
             ai_drawer_md_state,
             ai_drawer_scroll: ScrollHandle::new(),
@@ -3697,7 +3814,11 @@ impl JinraiApp {
     }
 
     fn clear_prompt_undoable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Ctrl+L acts as `:q!` force-discard when editing a Workspace file in Prompt
+        // Ctrl+L cancels/discards the active Prompt Table Editor or Workspace file editor
+        if self.active_table_editor.is_some() {
+            self.cancel_table_editor(Some(window), cx);
+            return;
+        }
         if self.editing_ws_file.is_some() {
             self.cancel_edit_ws_file(window, cx);
             return;
@@ -3751,6 +3872,56 @@ impl JinraiApp {
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
             self.request_delete_entry_by_id(turn_id, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://copy-csv/") {
+            if let Some(turn) = self.turns.iter().find(|t| t.id == turn_id) {
+                let csvs = extract_markdown_tables_as_csv(&turn.content);
+                if !csvs.is_empty() {
+                    let joined = csvs.join("\n\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(joined));
+                    self.status_text = SharedString::from(if csvs.len() == 1 {
+                        "Copied Results table as CSV".to_string()
+                    } else {
+                        format!("Copied {} Results tables as CSV", csvs.len())
+                    });
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://save-csv/") {
+            let Some(root) = self.workspace_dir.clone() else {
+                self.status_text =
+                    SharedString::from("Attach a Workspace folder (Alt+W) first to save CSV");
+                cx.notify();
+                return;
+            };
+            let csv_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_markdown_tables_as_csv(&t.content).into_iter().next());
+            if let Some(csv_body) = csv_opt {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let fname = format!("table-{ts}.csv");
+                match write_workspace_file(&root, &fname, &csv_body, true) {
+                    Ok((norm_rel, _)) => {
+                        self.refresh_workspace_files();
+                        self.open_workspace_doc(&norm_rel, Some(window), cx);
+                        self.status_text =
+                            SharedString::from(format!("Saved Results table → {norm_rel}"));
+                    }
+                    Err(err) => {
+                        self.status_text =
+                            SharedString::from(format!("Save CSV failed: {err}"));
+                    }
+                }
+                cx.notify();
+            }
             return;
         }
         if url.starts_with("file://")
@@ -4307,6 +4478,8 @@ impl JinraiApp {
         self.active_table_sheet = 0;
         self.active_table_selected_col = None;
         self.active_table_selected_row = None;
+        self.active_table_selected_cell = None;
+        self.active_table_editor = None;
         self.active_table_page = 0;
         self.active_table_loading = false;
         self.active_structured = None;
@@ -4661,6 +4834,10 @@ impl JinraiApp {
             self.active_table_sheet = 0;
             self.active_table_selected_col = None;
             self.active_table_selected_row = None;
+            self.active_table_selected_cell = None;
+            if let Some(te) = self.active_table_editor.take() {
+                self.prompt_height = te.saved_prompt_height;
+            }
             self.active_table_page = 0;
         }
         self.persist_active_workspace();
@@ -4934,6 +5111,24 @@ impl JinraiApp {
         if self.busy {
             return;
         }
+        if let Some(te) = self.active_table_editor.clone()
+            && (rel_opt.is_none() || rel_opt.as_deref() == Some(te.rel_path.as_str()))
+        {
+            if !self.table_editor_is_dirty(cx) {
+                self.cancel_table_editor(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Closed table editor for {} (no changes)",
+                    te.rel_path
+                ));
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "Unsaved table edits in {} — press Ctrl+Enter to commit or Ctrl+L to discard",
+                    te.rel_path
+                ));
+            }
+            cx.notify();
+            return;
+        }
         if let Some(active_edit) = self.editing_ws_file.clone()
             && self.editing_ws_snippet.is_none()
             && (rel_opt.is_none() || rel_opt.as_deref() == Some(active_edit.as_str()))
@@ -4974,7 +5169,7 @@ impl JinraiApp {
             cx.notify();
             return;
         };
-        if is_excel_path(std::path::Path::new(&rel)) {
+        if is_table_path(std::path::Path::new(&rel)) {
             if self
                 .workspace_active_doc
                 .as_deref()
@@ -4985,7 +5180,8 @@ impl JinraiApp {
             }
             if let Some(wb) = self.active_table.as_ref() {
                 if wb.kind.is_writable() {
-                    self.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    let norm = wb.rel_path.clone();
+                    self.start_table_editor_in_prompt(&norm, window, cx);
                 } else {
                     self.status_text = SharedString::from(format!(
                         "{} is read-only ({}) — export to .xlsx or .csv first (`/table export out.xlsx`)",
@@ -4996,7 +5192,7 @@ impl JinraiApp {
                 }
             } else {
                 self.status_text = SharedString::from(
-                    "Wait for workbook to finish loading, then press Alt+Shift+E or run `/edit row 1` / `/edit B2`",
+                    "Wait for table to finish loading, then press Alt+E to open the Prompt Table Editor",
                 );
                 cx.notify();
             }
@@ -6551,6 +6747,629 @@ impl JinraiApp {
         cx.notify();
     }
 
+    // -----------------------------------------------------------------------
+    // Phase 14: Prompt-Area Interactive Table Editor (Option A/C) & Copy-Only Preview
+    // -----------------------------------------------------------------------
+
+    fn start_table_editor_in_prompt(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wb) = self.active_table.as_ref() else {
+            return;
+        };
+        if !wb.kind.is_writable() {
+            self.status_text = SharedString::from(format!(
+                "{} is read-only ({}) — export to .xlsx or .csv first",
+                wb.rel_path,
+                wb.kind.label()
+            ));
+            cx.notify();
+            return;
+        }
+        let sheet_idx = self
+            .active_table_sheet
+            .min(wb.sheets.len().saturating_sub(1));
+        let Some(sheet) = wb.sheets.get(sheet_idx).cloned() else {
+            return;
+        };
+        let (init_row, init_col) = if let Some((r, c)) = self.active_table_selected_cell {
+            (
+                if sheet.rows.is_empty() {
+                    if sheet.has_header { None } else { Some(0) }
+                } else {
+                    Some(r.min(sheet.rows.len() - 1))
+                },
+                c.min(sheet.columns.len().saturating_sub(1)),
+            )
+        } else {
+            let r = if sheet.rows.is_empty() {
+                if sheet.has_header { None } else { Some(0) }
+            } else {
+                Some(
+                    self.active_table_selected_row
+                        .unwrap_or(0)
+                        .min(sheet.rows.len() - 1),
+                )
+            };
+            let c = self
+                .active_table_selected_col
+                .unwrap_or(0)
+                .min(sheet.columns.len().saturating_sub(1));
+            (r, c)
+        };
+
+        let saved_prompt_height = self.prompt_height;
+        if self.prompt_height < 280.0 {
+            self.prompt_height = 280.0;
+        }
+
+        self.editing_ws_file = None;
+        self.editing_ws_snippet = None;
+        self.editing_turn = None;
+        self.clear_pending_ws_approvals();
+        self.ws_panel_open = false;
+        self.doc_col_open = true;
+
+        let initial_val = sheet.raw_cell_text(init_row, init_col);
+        let editor = PromptTableEditor {
+            rel_path: rel.to_string(),
+            sheet_idx,
+            active_row: init_row,
+            active_col: init_col,
+            editing_cell: false,
+            original_sheet: sheet.clone(),
+            undo_stack: Vec::new(),
+            saved_prompt_height,
+        };
+        let coord = editor.coord_label(&sheet);
+        self.active_table_selected_col = Some(init_col);
+        self.active_table_selected_row = init_row;
+        self.active_table_selected_cell = init_row.map(|r| (r, init_col));
+        self.active_table_editor = Some(editor);
+        self.table_editor_cell_input.update(cx, |inp, cx| {
+            inp.set_value(initial_val, window, cx);
+        });
+        window.focus(&self.table_editor_focus, cx);
+        self.status_text = SharedString::from(format!(
+            "Table Editor: {rel} ({coord}) — Arrows/Tab/hjkl move • Enter/i edit • Ctrl+V paste delimited • Ctrl+I AI/Cmd • Ctrl+Enter save"
+        ));
+        cx.notify();
+    }
+
+    fn table_editor_is_dirty(&self, cx: &App) -> bool {
+        let Some(te) = self.active_table_editor.as_ref() else {
+            return false;
+        };
+        let Some(sheet) = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(te.sheet_idx))
+        else {
+            return false;
+        };
+        if !te.undo_stack.is_empty() {
+            return true;
+        }
+        let cur_input = self.table_editor_cell_input.read(cx).value().to_string();
+        if cur_input != sheet.raw_cell_text(te.active_row, te.active_col) {
+            return true;
+        }
+        sheet.rows != te.original_sheet.rows
+            || sheet.columns.len() != te.original_sheet.columns.len()
+            || sheet
+                .columns
+                .iter()
+                .zip(te.original_sheet.columns.iter())
+                .any(|(a, b)| a.header != b.header)
+    }
+
+    fn table_editor_sync_cell_input(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(te) = self.active_table_editor.as_ref() else {
+            return;
+        };
+        let val = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(te.sheet_idx))
+            .map(|sh| sh.raw_cell_text(te.active_row, te.active_col))
+            .unwrap_or_default();
+        if let Some(win) = window {
+            self.table_editor_cell_input.update(cx, |inp, cx| {
+                inp.set_value(val, win, cx);
+            });
+        }
+    }
+
+    fn table_editor_push_undo(&mut self) {
+        let Some(te) = self.active_table_editor.as_mut() else {
+            return;
+        };
+        if let Some(sheet) = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(te.sheet_idx))
+            .cloned()
+        {
+            if te.undo_stack.len() >= 64 {
+                te.undo_stack.remove(0);
+            }
+            te.undo_stack.push(sheet);
+        }
+    }
+
+    fn table_editor_sync_raw_preview(&mut self, cx: &mut Context<Self>) {
+        if let Some(wb) = self.active_table.as_ref() {
+            let sheet_idx = self
+                .active_table_editor
+                .as_ref()
+                .map(|te| te.sheet_idx)
+                .unwrap_or(self.active_table_sheet);
+            if let Some(sh) = wb.active_sheet(sheet_idx) {
+                let cfg = wb.delimited.unwrap_or_default();
+                self.doc_content =
+                    SharedString::from(serialize_sheet_delimited(sh, &cfg).unwrap_or_default());
+                self.doc_raw_dirty = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn table_editor_commit_cell_input(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((sheet_idx, active_row, active_col)) = self
+            .active_table_editor
+            .as_ref()
+            .map(|te| (te.sheet_idx, te.active_row, te.active_col))
+        else {
+            return false;
+        };
+        let new_val = self.table_editor_cell_input.read(cx).value().to_string();
+        let cur_val = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(sheet_idx))
+            .map(|sh| sh.raw_cell_text(active_row, active_col))
+            .unwrap_or_default();
+        if new_val == cur_val {
+            return false;
+        }
+        self.table_editor_push_undo();
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            sh.set_cell_raw(active_row, active_col, &new_val);
+        }
+        self.table_editor_sync_raw_preview(cx);
+        true
+    }
+
+    fn table_editor_select_cell(
+        &mut self,
+        row: Option<usize>,
+        col: usize,
+        enter_edit: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((sheet_idx, has_header, num_rows, num_cols)) =
+            self.active_table_editor.as_ref().and_then(|te| {
+                let sh = self.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
+                Some((te.sheet_idx, sh.has_header, sh.rows.len(), sh.columns.len()))
+            })
+        else {
+            return;
+        };
+        let clamped_col = if num_cols == 0 {
+            0
+        } else {
+            col.min(num_cols - 1)
+        };
+        let clamped_row = match row {
+            None if has_header => None,
+            None => (num_rows > 0).then_some(0),
+            Some(r) if num_rows > 0 => Some(r.min(num_rows - 1)),
+            Some(_) => {
+                if has_header {
+                    None
+                } else {
+                    Some(0)
+                }
+            }
+        };
+        if let Some(te) = self.active_table_editor.as_mut() {
+            te.active_row = clamped_row;
+            te.active_col = clamped_col;
+            te.editing_cell = enter_edit;
+        }
+        self.active_table_selected_col = Some(clamped_col);
+        self.active_table_selected_row = clamped_row;
+        self.active_table_selected_cell = clamped_row.map(|r| (r, clamped_col));
+        // Keep Document Column preview pagination aligned with the active row
+        if let Some(r) = clamped_row {
+            self.active_table_page = r / TABLE_PAGE_SIZE;
+        }
+        let val = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(sheet_idx))
+            .map(|sh| sh.raw_cell_text(clamped_row, clamped_col))
+            .unwrap_or_default();
+        if let Some(win) = window {
+            self.table_editor_cell_input.update(cx, |inp, cx| {
+                inp.set_value(val, win, cx);
+                if enter_edit {
+                    inp.focus(win, cx);
+                }
+            });
+            if !enter_edit {
+                win.focus(&self.table_editor_focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn table_editor_move(
+        &mut self,
+        d_row: i32,
+        d_col: i32,
+        wrap_row: bool,
+        keep_edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((cur_row, cur_col, has_header, num_rows, num_cols)) =
+            self.active_table_editor.as_ref().and_then(|te| {
+                let sh = self.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
+                Some((
+                    te.active_row,
+                    te.active_col,
+                    sh.has_header,
+                    sh.rows.len(),
+                    sh.columns.len().max(1),
+                ))
+            })
+        else {
+            return;
+        };
+
+        let min_r: i32 = if has_header { -1 } else { 0 };
+        let max_r: i32 = if num_rows == 0 {
+            min_r
+        } else {
+            (num_rows - 1) as i32
+        };
+        let mut r_i: i32 = match cur_row {
+            None => -1,
+            Some(r) => r as i32,
+        };
+        let mut c_i: i32 = cur_col as i32 + d_col;
+
+        if wrap_row {
+            if c_i >= num_cols as i32 {
+                c_i = 0;
+                r_i += 1;
+            } else if c_i < 0 {
+                c_i = (num_cols - 1) as i32;
+                r_i -= 1;
+            }
+        }
+        r_i = (r_i + d_row).clamp(min_r, max_r);
+        c_i = c_i.clamp(0, (num_cols - 1) as i32);
+
+        let next_row = if r_i < 0 { None } else { Some(r_i as usize) };
+        self.table_editor_select_cell(next_row, c_i as usize, keep_edit, Some(window), cx);
+    }
+
+    fn table_editor_undo(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some((sheet_idx, prev)) = self
+            .active_table_editor
+            .as_mut()
+            .and_then(|te| Some((te.sheet_idx, te.undo_stack.pop()?)))
+        else {
+            self.status_text = SharedString::from("Nothing to undo in table editor");
+            cx.notify();
+            return;
+        };
+        let (rows_len, cols_len) = (prev.rows.len(), prev.columns.len());
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            *sh = prev;
+        }
+        if let Some(te) = self.active_table_editor.as_mut() {
+            if let Some(r) = te.active_row
+                && rows_len > 0
+                && r >= rows_len
+            {
+                te.active_row = Some(rows_len - 1);
+            }
+            if cols_len > 0 && te.active_col >= cols_len {
+                te.active_col = cols_len - 1;
+            }
+        }
+        self.table_editor_sync_raw_preview(cx);
+        self.table_editor_sync_cell_input(window, cx);
+        self.status_text = SharedString::from("Undid last table edit");
+        cx.notify();
+    }
+
+    fn table_editor_add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((sheet_idx, insert_at, col)) = self.active_table_editor.as_ref().map(|te| {
+            let at = match te.active_row {
+                None => 0,
+                Some(r) => r + 1,
+            };
+            (te.sheet_idx, at, te.active_col)
+        }) else {
+            return;
+        };
+        self.table_editor_push_undo();
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            sh.insert_blank_row(insert_at);
+        }
+        self.table_editor_sync_raw_preview(cx);
+        self.table_editor_select_cell(Some(insert_at), col, false, Some(window), cx);
+        self.status_text = SharedString::from(format!("Inserted row {}", insert_at + 1));
+        cx.notify();
+    }
+
+    fn table_editor_delete_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((sheet_idx, row_opt, col)) = self
+            .active_table_editor
+            .as_ref()
+            .map(|te| (te.sheet_idx, te.active_row, te.active_col))
+        else {
+            return;
+        };
+        let Some(r) = row_opt else {
+            self.status_text = SharedString::from("Select a data row to delete");
+            cx.notify();
+            return;
+        };
+        self.table_editor_push_undo();
+        let mut new_len = 0usize;
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            sh.delete_row(r);
+            new_len = sh.rows.len();
+        }
+        let next_row = if new_len == 0 {
+            None
+        } else {
+            Some(r.min(new_len - 1))
+        };
+        self.table_editor_sync_raw_preview(cx);
+        self.table_editor_select_cell(next_row, col, false, Some(window), cx);
+        self.status_text = SharedString::from(format!("Deleted row {}", r + 1));
+        cx.notify();
+    }
+
+    fn table_editor_add_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((sheet_idx, row)) = self
+            .active_table_editor
+            .as_ref()
+            .map(|te| (te.sheet_idx, te.active_row))
+        else {
+            return;
+        };
+        self.table_editor_push_undo();
+        let mut new_col = 0usize;
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            new_col = sh.add_column(None);
+        }
+        self.table_editor_sync_raw_preview(cx);
+        self.table_editor_select_cell(row, new_col, false, Some(window), cx);
+        self.status_text = SharedString::from(format!(
+            "Added column {} (col_{})",
+            excel_col_letter(new_col),
+            new_col + 1
+        ));
+        cx.notify();
+    }
+
+    fn table_editor_paste_text(
+        &mut self,
+        raw_text: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let grid = parse_pasted_delimited_grid(raw_text);
+        if grid.is_empty() {
+            self.status_text = SharedString::from("Clipboard is empty — nothing to paste");
+            cx.notify();
+            return;
+        }
+        let Some((sheet_idx, active_row, active_col)) = self
+            .active_table_editor
+            .as_ref()
+            .map(|te| (te.sheet_idx, te.active_row, te.active_col))
+        else {
+            return;
+        };
+        self.table_editor_push_undo();
+        let mut pasted = (0usize, 0usize);
+        let mut coord = String::new();
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+        {
+            pasted = sh.paste_grid_at(active_row, active_col, &grid);
+            if let Some(te) = self.active_table_editor.as_ref() {
+                coord = te.coord_label(sh);
+            }
+        }
+        self.table_editor_sync_raw_preview(cx);
+        self.table_editor_sync_cell_input(window, cx);
+        self.status_text = SharedString::from(format!(
+            "Pasted {}×{} cell(s) at {coord} (Ctrl+Z to undo)",
+            pasted.0, pasted.1
+        ));
+        cx.notify();
+    }
+
+    fn table_editor_paste_delimited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text().map(|s| s.to_string()))
+            .unwrap_or_default();
+        self.table_editor_paste_text(&text, Some(window), cx);
+    }
+
+    fn table_editor_copy_selection(&mut self, whole_row: bool, cx: &mut Context<Self>) {
+        let Some(te) = self.active_table_editor.as_ref() else {
+            return;
+        };
+        let Some(wb) = self.active_table.as_ref() else {
+            return;
+        };
+        let Some(sh) = wb.sheets.get(te.sheet_idx) else {
+            return;
+        };
+        let (text, desc) = if whole_row {
+            let mut tsv_cfg = wb.delimited.unwrap_or_default();
+            tsv_cfg.delimiter = b'\t';
+            let row_str = sh.format_row_delimited(te.active_row, tsv_cfg);
+            let lbl = match te.active_row {
+                None => "header row".to_string(),
+                Some(r) => format!("row {}", r + 1),
+            };
+            (row_str, lbl)
+        } else {
+            (sh.raw_cell_text(te.active_row, te.active_col), te.coord_label(sh))
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from(format!("Copied {desc}"));
+        cx.notify();
+    }
+
+    /// Copy-Only action for the Document Column Table Preview (copies selected cell, row, or sheet as TSV).
+    fn copy_doc_table_selection(&mut self, whole_sheet: bool, cx: &mut Context<Self>) {
+        let Some(wb) = self.active_table.as_ref() else {
+            return;
+        };
+        let Some(sh) = wb.active_sheet(self.active_table_sheet) else {
+            return;
+        };
+        let mut tsv_cfg = wb.delimited.unwrap_or_default();
+        tsv_cfg.delimiter = b'\t';
+        let (text, desc) = if whole_sheet {
+            (
+                serialize_sheet_delimited(sh, &tsv_cfg).unwrap_or_default(),
+                format!("sheet '{}' ({} rows as TSV)", sh.name, sh.rows.len()),
+            )
+        } else if let Some((r, c)) = self.active_table_selected_cell {
+            let coord = format!(
+                "{}{}",
+                excel_col_letter(c),
+                if sh.has_header { r + 2 } else { r + 1 }
+            );
+            (sh.raw_cell_text(Some(r), c), format!("cell {coord}"))
+        } else if let Some(r) = self.active_table_selected_row {
+            (
+                sh.format_row_delimited(Some(r), tsv_cfg),
+                format!("row {} (TSV)", r + 1),
+            )
+        } else {
+            (
+                serialize_sheet_delimited(sh, &tsv_cfg).unwrap_or_default(),
+                format!("sheet '{}' ({} rows as TSV)", sh.name, sh.rows.len()),
+            )
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from(format!("Copied {desc} from Document Preview"));
+        cx.notify();
+    }
+
+    fn save_table_editor_to_disk(
+        &mut self,
+        close_after: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.table_editor_commit_cell_input(cx);
+        let Some((rel, sheet_idx, saved_h)) = self
+            .active_table_editor
+            .as_ref()
+            .map(|te| (te.rel_path.clone(), te.sheet_idx, te.saved_prompt_height))
+        else {
+            return;
+        };
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let Some(wb) = self.active_table.clone() else {
+            return;
+        };
+        match write_workbook_file_with_backup(&root, &rel, &wb, true) {
+            Ok((norm_rel, _)) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                if close_after {
+                    self.active_table_editor = None;
+                    self.prompt_height = saved_h;
+                    if let Some(win) = window {
+                        self.prompt_input.update(cx, |ed, cx| ed.focus(win, cx));
+                    }
+                    self.status_text = SharedString::from(format!(
+                        "Saved table edits to {norm_rel} (backup in .jinrai-backups/)"
+                    ));
+                } else {
+                    if let Some(te) = self.active_table_editor.as_mut()
+                        && let Some(sh) = wb.sheets.get(sheet_idx).cloned()
+                    {
+                        te.original_sheet = sh;
+                        te.undo_stack.clear();
+                    }
+                    self.status_text = SharedString::from(format!(
+                        "Saved {norm_rel} in place — keep editing or press Ctrl+Enter to finish"
+                    ));
+                }
+                self.table_editor_sync_raw_preview(cx);
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Table save failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn cancel_table_editor(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some(te) = self.active_table_editor.take() else {
+            return;
+        };
+        if let Some(wb) = self.active_table.as_mut()
+            && let Some(sh) = wb.sheets.get_mut(te.sheet_idx)
+        {
+            *sh = te.original_sheet;
+        }
+        self.prompt_height = te.saved_prompt_height;
+        self.table_editor_sync_raw_preview(cx);
+        if let Some(win) = window {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(win, cx));
+        }
+        self.status_text = SharedString::from(format!(
+            "Closed table editor for {} (unsaved edits discarded)",
+            te.rel_path
+        ));
+        cx.notify();
+    }
+
     fn current_pending_ws_approval(&self) -> Option<&PendingWsApproval> {
         self.pending_ws_approvals.get(self.pending_ws_idx)
     }
@@ -7152,7 +7971,10 @@ impl JinraiApp {
                 ));
             } else {
                 if let Some(active) = self.workspace_active_doc.clone() {
-                    if self.editing_ws_file.as_deref() == Some(active.as_str()) {
+                    if self.active_table_editor.as_ref().is_some_and(|te| te.rel_path == active) {
+                        // Preserve live unsaved grid edits in Document Column preview
+                        self.doc_title = SharedString::from(active);
+                    } else if self.editing_ws_file.as_deref() == Some(active.as_str()) {
                         let cur_txt = self.prompt_input.read(cx).value().to_string();
                         self.doc_title = SharedString::from(active);
                         self.doc_content = SharedString::from(cur_txt);
@@ -7200,7 +8022,28 @@ impl JinraiApp {
                         self.pending_ws_approvals.len()
                     ));
                 } else if is_table_path(std::path::Path::new(&norm_rel)) {
-                    self.load_table_workspace_doc(&norm_rel, true, window, cx);
+                    let prev_sheet = self
+                        .active_table
+                        .as_ref()
+                        .and_then(|wb| wb.active_sheet(self.active_table_sheet))
+                        .cloned();
+                    self.load_table_workspace_doc(&norm_rel, true, window.as_deref_mut(), cx);
+                    if let Some(te) = self.active_table_editor.as_mut()
+                        && te.rel_path == norm_rel
+                    {
+                        if let Some(prev) = prev_sheet {
+                            te.undo_stack.push(prev);
+                        }
+                        if let Some(new_sh) = self
+                            .active_table
+                            .as_ref()
+                            .and_then(|wb| wb.active_sheet(te.sheet_idx))
+                            .cloned()
+                        {
+                            te.original_sheet = new_sh;
+                        }
+                        self.table_editor_sync_cell_input(window, cx);
+                    }
                     self.status_text = SharedString::from(format!(
                         "Approved & saved {norm_rel} (+{} / -{})",
                         d.added, d.removed
@@ -10038,7 +10881,17 @@ impl JinraiApp {
             return;
         } else if self.ai_drawer_open {
             self.ai_drawer_open = false;
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
+            changed = true;
+        } else if let Some(te) = self.active_table_editor.as_mut()
+            && te.editing_cell
+        {
+            self.table_editor_commit_cell_input(cx);
+            if let Some(te2) = self.active_table_editor.as_mut() {
+                te2.editing_cell = false;
+            }
+            window.focus(&self.table_editor_focus, cx);
             changed = true;
         } else if self.font_modal_open {
             self.font_modal_open = false;
@@ -10274,7 +11127,9 @@ impl JinraiApp {
     }
 
     fn save_active_doc_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing_ws_file.is_some() {
+        if self.active_table_editor.is_some() {
+            self.save_table_editor_to_disk(false, Some(window), cx);
+        } else if self.editing_ws_file.is_some() {
             self.save_ws_file_from_prompt(false, false, window, cx);
         } else {
             self.status_text =
@@ -10283,10 +11138,24 @@ impl JinraiApp {
         }
     }
 
+    fn focus_after_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(te) = self.active_table_editor.as_ref() {
+            if te.editing_cell {
+                self.table_editor_cell_input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            } else {
+                window.focus(&self.table_editor_focus, cx);
+            }
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+    }
+
     fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.ai_drawer_open {
             self.ai_drawer_open = false;
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
             cx.notify();
             return;
         }
@@ -10296,6 +11165,11 @@ impl JinraiApp {
         self.slash_matches.clear();
         self.lexicon_open = false;
         self.active_picker = None;
+        self.ai_drawer_mode = if self.zen_mode {
+            AiDrawerMode::Scratchpad
+        } else {
+            AiDrawerMode::Session
+        };
         self.ai_drawer_open = true;
         self.ai_drawer_input.update(cx, |inp, cx| inp.focus(window, cx));
         cx.notify();
@@ -10321,6 +11195,14 @@ impl JinraiApp {
     fn insert_ai_drawer_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.ai_drawer_reply_raw.trim().to_string();
         if text.is_empty() {
+            return;
+        }
+        if self.active_table_editor.is_some() {
+            self.table_editor_paste_text(&text, Some(window), cx);
+            self.ai_drawer_open = false;
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
+            cx.notify();
             return;
         }
         let (cur_val, pos) = {
@@ -10364,7 +11246,30 @@ impl JinraiApp {
 
     fn run_ai_drawer_command(&mut self, raw_cmd: String, window: &mut Window, cx: &mut Context<Self>) {
         let raw = raw_cmd.trim().to_string();
-        if raw.is_empty() || self.ai_drawer_busy {
+        if raw.is_empty() {
+            return;
+        }
+        self.ai_drawer_slash_matches.clear();
+        self.ai_drawer_slash_idx = 0;
+
+        // Commit any in-flight active cell edit before sending live table context to Ollama or a command
+        if self.active_table_editor.is_some() {
+            self.table_editor_commit_cell_input(cx);
+        }
+
+        // Session mode: full command & multi-turn chat parity straight into Results without touching
+        // the Prompt Table Editor or Markdown Editor underneath!
+        if self.ai_drawer_mode == AiDrawerMode::Session {
+            self.ai_drawer_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.ai_drawer_open = false;
+            self.focus_after_overlay(window, cx);
+            self.send_prompt_from_text(raw, false, window, cx);
+            return;
+        }
+
+        if self.ai_drawer_busy {
             return;
         }
         self.ai_drawer_input.update(cx, |inp, cx| {
@@ -10676,13 +11581,23 @@ impl JinraiApp {
                                 .and_then(|(p, r)| load_workbook_file(&p, &r, None).ok())
                         })
                 {
-                    let tbl_ctx = build_table_context_for_llm(
+                    let mut tbl_ctx = build_table_context_for_llm(
                         &wb,
                         self.active_table_sheet,
                         &raw_cmd,
                         60,
                         is_write_cmd,
                     );
+                    if let Some(te) = self.active_table_editor.as_ref()
+                        && te.rel_path == *rel
+                        && let Some(sh) = wb.sheets.get(te.sheet_idx)
+                    {
+                        tbl_ctx.push_str(&format!(
+                            "\nActive Prompt Table Editor cell: `{}` = `{}` (live unsaved grid state included above).\n",
+                            te.coord_label(sh),
+                            sh.raw_cell_text(te.active_row, te.active_col)
+                        ));
+                    }
                     sys_parts.push(tbl_ctx);
                 } else if is_structured_path(std::path::Path::new(rel))
                     && let Some(doc) = self
@@ -12028,12 +12943,30 @@ impl JinraiApp {
         if self.busy {
             return;
         }
-        // In Prompt File-Editor mode, Ctrl+Enter / Commit saves to disk and returns to chat!
+        // In Prompt Table Editor or File-Editor mode, Ctrl+Enter commits straight to disk!
+        if self.active_table_editor.is_some() {
+            self.save_table_editor_to_disk(true, Some(window), cx);
+            return;
+        }
         if self.editing_ws_file.is_some() {
             self.save_ws_file_from_prompt(true, false, window, cx);
             return;
         }
-        let mut prompt = self.prompt_input.read(cx).value().trim().to_string();
+        let prompt = self.prompt_input.read(cx).value().trim().to_string();
+        self.send_prompt_from_text(prompt, true, window, cx);
+    }
+
+    fn send_prompt_from_text(
+        &mut self,
+        mut prompt: String,
+        clear_main_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        prompt = prompt.trim().to_string();
         if prompt.is_empty() {
             return;
         }
@@ -12086,9 +13019,11 @@ impl JinraiApp {
                         cx.notify();
                         return;
                     }
-                    self.prompt_input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                    });
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
                     let session_id = self.active_session_id.clone();
                     let stored_user = format!("/comfy {arg}");
                     let _ = self.store.push_prompt_history(&session_id, &stored_user);
@@ -12120,9 +13055,11 @@ impl JinraiApp {
                         cx.notify();
                         return;
                     }
-                    self.prompt_input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                    });
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
                     let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
                         self.edit_saved_draft.clear();
                         id
@@ -12142,9 +13079,11 @@ impl JinraiApp {
                         cx.notify();
                         return;
                     }
-                    self.prompt_input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                    });
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
                     let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
                         self.edit_saved_draft.clear();
                         id
@@ -12212,9 +13151,11 @@ impl JinraiApp {
                     prompt = arg;
                 }
                 _ if !is_editing => {
-                    self.prompt_input.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
-                    });
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
                     match spec.cmd {
                         "/compact" => {
                             self.compact_session(cx);
@@ -12876,9 +13817,11 @@ impl JinraiApp {
                 cx.notify();
                 return;
             }
-            self.prompt_input.update(cx, |input, cx| {
-                input.set_value("", window, cx);
-            });
+            if clear_main_prompt {
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+            }
             let session_id = self.active_session_id.clone();
             let _ = self.store.push_prompt_history(&session_id, &prompt);
             self.prompt_history.push(prompt.clone());
@@ -12898,9 +13841,11 @@ impl JinraiApp {
                 cx.notify();
                 return;
             }
-            self.prompt_input.update(cx, |input, cx| {
-                input.set_value("", window, cx);
-            });
+            if clear_main_prompt {
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+            }
             let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
                 self.edit_saved_draft.clear();
                 id
@@ -12926,9 +13871,11 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
-                self.prompt_input.update(cx, |input, cx| {
-                    input.set_value("", window, cx);
-                });
+                if clear_main_prompt {
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                }
                 let session_id = self.active_session_id.clone();
                 let _ = self.store.push_prompt_history(&session_id, &prompt);
                 self.prompt_history.push(prompt.clone());
@@ -12984,9 +13931,11 @@ impl JinraiApp {
             return;
         }
 
-        self.prompt_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        if clear_main_prompt {
+            self.prompt_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
 
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &prompt);
@@ -13116,7 +14065,17 @@ impl JinraiApp {
                 } else {
                     0
                 };
-                let tbl_ctx = build_table_context_for_llm(&wb, sheet_idx, &prompt, 60, ws_write_armed);
+                let mut tbl_ctx = build_table_context_for_llm(&wb, sheet_idx, &prompt, 60, ws_write_armed);
+                if let Some(te) = self.active_table_editor.as_ref()
+                    && te.rel_path == rel
+                    && let Some(sh) = wb.sheets.get(te.sheet_idx)
+                {
+                    tbl_ctx.push_str(&format!(
+                        "\nActive Prompt Table Editor cell: `{}` = `{}` (live unsaved grid state included above).\n",
+                        te.coord_label(sh),
+                        sh.raw_cell_text(te.active_row, te.active_col)
+                    ));
+                }
                 messages.push(ChatMessage {
                     role: "system".to_string(),
                     content: tbl_ctx,
@@ -13710,7 +14669,23 @@ impl JinraiApp {
                 } else {
                     t.model.as_str()
                 };
-                md.push_str(&format!("`[{mlabel}]`\n\n"));
+                let has_md_table = t.content.contains('|')
+                    && !extract_markdown_tables_as_csv(&t.content).is_empty();
+                if has_md_table {
+                    if self.workspace_dir.is_some() {
+                        md.push_str(&format!(
+                            "`[{mlabel}]` · [⧉ Copy CSV](jinrai://copy-csv/{}) · [↓ Save .csv](jinrai://save-csv/{})\n\n",
+                            t.id, t.id
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "`[{mlabel}]` · [⧉ Copy CSV](jinrai://copy-csv/{})\n\n",
+                            t.id
+                        ));
+                    }
+                } else {
+                    md.push_str(&format!("`[{mlabel}]`\n\n"));
+                }
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
                     let est_toks = (t.thinking.len() / 4).max(1);
@@ -16724,6 +17699,7 @@ impl JinraiApp {
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
             TextView::new(state)
+                .style(compact_markdown_table_style(self.config.ui.font_size, None))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
@@ -16851,7 +17827,7 @@ impl JinraiApp {
         } else {
             0.0
         };
-        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h).clamp(56.0, 480.0);
+        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h).clamp(56.0, 520.0);
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -17002,7 +17978,14 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .child(
+            .child(if self.active_table_editor.is_some() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_prompt_table_editor(editor_h, cx))
+                    .into_any_element()
+            } else {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -17221,9 +18204,10 @@ impl JinraiApp {
                                     btn.ghost()
                                 }
                             }),
-                    ),
-            )
-            .when(self.vim_enabled, |el| {
+                    )
+                    .into_any_element()
+            })
+            .when(self.vim_enabled && self.active_table_editor.is_none(), |el| {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
                 let is_cmd = self.vim.mode == VimMode::Command;
@@ -19976,8 +20960,8 @@ impl JinraiApp {
                 .child(write_quote_dropdown)
         });
 
-        // Compute smart per-column pixel widths from header + first 40 visible rows
-        let cell_px = (doc_px - 1.5).clamp(11.5, 16.0);
+        // Compute smart per-column pixel widths from header + first 40 visible rows (tighter Phase 14 density!)
+        let cell_px = (doc_px - 2.0).clamp(11.0, 15.0);
         let col_widths: Vec<f32> = sheet
             .columns
             .iter()
@@ -19988,11 +20972,20 @@ impl JinraiApp {
                         max_ch = max_ch.max(cell.display().chars().count());
                     }
                 }
-                ((max_ch.min(34) as f32) * (cell_px * 0.62) + 22.0).clamp(84.0, 260.0)
+                ((max_ch.min(28) as f32) * (cell_px * 0.60) + 16.0).clamp(72.0, 224.0)
             })
             .collect();
 
-        // 3. Sticky Column Header Row
+        // 3. Sticky Column Header Row (tight, copy-only preview + click-to-focus when Table Editor is open)
+        let editor_on_this_sheet = self.active_table_editor.as_ref().is_some_and(|te| {
+            te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet
+        });
+        let editor_active_coord = self
+            .active_table_editor
+            .as_ref()
+            .filter(|te| te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet)
+            .map(|te| (te.active_row, te.active_col));
+
         let mut header_row = div()
             .flex()
             .flex_row()
@@ -20002,10 +20995,10 @@ impl JinraiApp {
             .border_color(border)
             .child(
                 div()
-                    .w(px(48.))
+                    .w(px(42.))
                     .flex_shrink_0()
-                    .px_1p5()
-                    .py_1()
+                    .px_1()
+                    .py_0p5()
                     .border_r_1()
                     .border_color(border)
                     .flex()
@@ -20021,6 +21014,7 @@ impl JinraiApp {
             let ci = col.index;
             let w = col_widths[ci];
             let is_sel = selected_col_idx == Some(ci);
+            let is_hdr_active = editor_active_coord == Some((None, ci));
             let type_glyph = match col.col_type {
                 ColumnType::Currency => "$",
                 ColumnType::Percent => "%",
@@ -20037,12 +21031,14 @@ impl JinraiApp {
                     .test_support()
                     .w(px(w))
                     .flex_shrink_0()
-                    .px_2()
-                    .py_1()
+                    .px_1p5()
+                    .py_0p5()
                     .border_r_1()
-                    .border_color(border)
-                    .bg(if is_sel {
-                        primary.opacity(0.18)
+                    .border_color(if is_hdr_active { primary } else { border })
+                    .bg(if is_hdr_active {
+                        primary.opacity(0.24)
+                    } else if is_sel {
+                        primary.opacity(0.16)
                     } else {
                         secondary
                     })
@@ -20050,20 +21046,26 @@ impl JinraiApp {
                     .cursor_pointer()
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
+                    .gap(px(0.5))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.active_table_selected_col = Some(ci);
                             this.active_table_selected_row = None;
-                            cx.notify();
+                            this.active_table_selected_cell = None;
+                            if editor_on_this_sheet {
+                                this.table_editor_select_cell(None, ci, false, Some(window), cx);
+                            } else {
+                                cx.notify();
+                            }
                         }),
                     )
                     .child(
                         div()
                             .text_size(px(cell_px))
                             .font_semibold()
-                            .text_color(if is_sel { primary } else { fg })
+                            .whitespace_nowrap()
+                            .text_color(if is_sel || is_hdr_active { primary } else { fg })
                             .truncate()
                             .child(col.header.clone()),
                     )
@@ -20071,6 +21073,7 @@ impl JinraiApp {
                         div()
                             .text_xs()
                             .font_family(mono_font.clone())
+                            .whitespace_nowrap()
                             .text_color(muted_fg)
                             .truncate()
                             .child(sub_key),
@@ -20100,12 +21103,13 @@ impl JinraiApp {
             );
         } else {
             let selected_row_idx = self.active_table_selected_row;
+            let selected_cell = self.active_table_selected_cell;
             for (offset, row) in visible_rows.iter().enumerate() {
                 let data_row_idx = start_row + offset;
                 let r_num = data_row_idx + 1;
                 let is_row_sel = selected_row_idx == Some(data_row_idx);
                 let row_bg = if is_row_sel {
-                    primary.opacity(0.14)
+                    primary.opacity(0.12)
                 } else if offset % 2 == 1 {
                     secondary.opacity(0.32)
                 } else {
@@ -20123,10 +21127,10 @@ impl JinraiApp {
                         div()
                             .id(SharedString::from(format!("table-row-num-{data_row_idx}")))
                             .test_support()
-                            .w(px(48.))
+                            .w(px(42.))
                             .flex_shrink_0()
-                            .px_1p5()
-                            .py_1()
+                            .px_1()
+                            .py_0p5()
                             .border_r_1()
                             .border_color(border.opacity(0.65))
                             .bg(if is_row_sel {
@@ -20144,13 +21148,31 @@ impl JinraiApp {
                             .text_color(if is_row_sel { primary } else { muted_fg })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if this.active_table_selected_row == Some(data_row_idx) {
-                                        this.active_table_selected_row = None;
+                                cx.listener(move |this, _, window, cx| {
+                                    if editor_on_this_sheet {
+                                        let cur_c = this
+                                            .active_table_editor
+                                            .as_ref()
+                                            .map(|te| te.active_col)
+                                            .unwrap_or(0);
+                                        this.table_editor_select_cell(
+                                            Some(data_row_idx),
+                                            cur_c,
+                                            false,
+                                            Some(window),
+                                            cx,
+                                        );
                                     } else {
-                                        this.active_table_selected_row = Some(data_row_idx);
+                                        if this.active_table_selected_row == Some(data_row_idx)
+                                            && this.active_table_selected_cell.is_none()
+                                        {
+                                            this.active_table_selected_row = None;
+                                        } else {
+                                            this.active_table_selected_row = Some(data_row_idx);
+                                            this.active_table_selected_cell = None;
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
                                 }),
                             )
                             .child(r_num.to_string()),
@@ -20160,43 +21182,102 @@ impl JinraiApp {
                     let ci = col.index;
                     let w = col_widths[ci];
                     let is_sel = selected_col_idx == Some(ci);
+                    let is_cell_sel = selected_cell == Some((data_row_idx, ci))
+                        || editor_active_coord == Some((Some(data_row_idx), ci));
                     let cell = row.get(ci).unwrap_or(&CellValue::Empty);
                     let is_num = col.col_type.is_numeric() || cell.is_numeric_like();
                     let is_formula = matches!(cell, CellValue::Formula { .. });
                     let disp = cell.display();
 
                     let mut cell_div = div()
+                        .id(SharedString::from(format!("doc-tbl-c-{data_row_idx}-{ci}")))
                         .w(px(w))
                         .flex_shrink_0()
-                        .px_2()
-                        .py_1()
+                        .px_1p5()
+                        .py_0p5()
                         .border_r_1()
-                        .border_color(border.opacity(0.45))
+                        .border_color(if is_cell_sel {
+                            primary
+                        } else {
+                            border.opacity(0.45)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(primary.opacity(0.10)))
                         .flex()
                         .items_center()
                         .gap_1()
                         .text_size(px(cell_px))
-                        .text_color(if is_formula { warning } else { fg });
-                    if is_sel {
-                        cell_div = cell_div.bg(primary.opacity(0.08));
+                        .text_color(if is_formula { warning } else { fg })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.active_table_selected_row = Some(data_row_idx);
+                                this.active_table_selected_col = Some(ci);
+                                this.active_table_selected_cell = Some((data_row_idx, ci));
+                                if editor_on_this_sheet {
+                                    this.table_editor_select_cell(
+                                        Some(data_row_idx),
+                                        ci,
+                                        false,
+                                        Some(window),
+                                        cx,
+                                    );
+                                } else {
+                                    cx.notify();
+                                }
+                            }),
+                        );
+                    if is_cell_sel {
+                        cell_div = cell_div.bg(primary.opacity(0.20));
+                    } else if is_sel {
+                        cell_div = cell_div.bg(primary.opacity(0.07));
                     }
                     if is_num {
                         cell_div = cell_div
                             .justify_end()
                             .font_family(mono_font.clone());
                     }
-                    cell_div = cell_div.child(div().min_w_0().truncate().child(disp));
+                    cell_div = cell_div.child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(disp),
+                    );
                     row_el = row_el.child(cell_div);
                 }
                 rows_col = rows_col.child(row_el);
             }
         }
 
-        // 5. Instant Column Summary Bar + Pluck Snippet + Pagination Controls
-        let summary_text = selected_col_idx
-            .and_then(|ci| sheet.columns.get(ci))
-            .map(|c| c.format_summary())
-            .unwrap_or_else(|| "Click any column header or row # to inspect & pluck".to_string());
+        // 5. Instant Column Summary Bar + Copy-Only Action + Pluck Snippet + Pagination Controls
+        let summary_text = if let Some((r, c)) = self.active_table_selected_cell
+            && let Some(col) = sheet.columns.get(c)
+        {
+            let coord = format!(
+                "{}{}",
+                col.excel_col,
+                if sheet.has_header { r + 2 } else { r + 1 }
+            );
+            let raw_val = sheet.raw_cell_text(Some(r), c);
+            format!("{coord} = {raw_val}  |  {}", col.format_summary())
+        } else {
+            selected_col_idx
+                .and_then(|ci| sheet.columns.get(ci))
+                .map(|c| c.format_summary())
+                .unwrap_or_else(|| "Click any cell, column header, or row # to inspect & copy".to_string())
+        };
+        let copy_label = if let Some((r, c)) = self.active_table_selected_cell {
+            format!(
+                "Copy {}{}",
+                excel_col_letter(c),
+                if sheet.has_header { r + 2 } else { r + 1 }
+            )
+        } else if let Some(r) = self.active_table_selected_row {
+            format!("Copy row {}", r + 1)
+        } else {
+            "Copy TSV".to_string()
+        };
         let table_pluck_label = if let Some(r) = self.active_table_selected_row {
             format!("Pluck row {}", r + 1)
         } else if let Some(ci) = selected_col_idx
@@ -20212,12 +21293,12 @@ impl JinraiApp {
             .id("jinrai-table-summary-bar")
             .test_support()
             .w_full()
-            .px_2p5()
-            .py_1p5()
+            .px_2()
+            .py_1()
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_1p5()
             .bg(secondary.opacity(0.75))
             .border_t_1()
             .border_color(border)
@@ -20230,6 +21311,17 @@ impl JinraiApp {
                     .text_color(fg)
                     .truncate()
                     .child(summary_text),
+            )
+            .child(
+                Button::new("table-copy-btn")
+                    .xsmall()
+                    .outline()
+                    .icon(Icon::new(IconName::Copy))
+                    .label(copy_label)
+                    .tooltip("Copy selected cell, row, or full sheet as TSV (Document Panel is Copy-Only)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_doc_table_selection(false, cx);
+                    })),
             )
             .when(table_writable, |bar| {
                 let pluck_btn = Button::new("table-pluck-btn")
@@ -20333,6 +21425,563 @@ impl JinraiApp {
                     ),
             )
             .child(summary_bar)
+            .into_any_element()
+    }
+
+    fn render_prompt_table_editor(&self, editor_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let title_bar = theme.title_bar;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let warning = theme.warning;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(te) = self.active_table_editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(sheet) = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(te.sheet_idx))
+        else {
+            return div()
+                .id("jinrai-prompt-table-editor")
+                .test_support()
+                .h(px(editor_h))
+                .p_2()
+                .text_xs()
+                .text_color(muted_fg)
+                .child("Table sheet unavailable.")
+                .into_any_element();
+        };
+
+        let coord_lbl = te.coord_label(sheet);
+        let undo_count = te.undo_stack.len();
+        let active_row = te.active_row;
+        let active_col = te.active_col;
+        let allow_truncate = self.markdown_formatted;
+        let cell_px = (self.config.ui.font_size - 2.0).clamp(11.0, 14.0);
+
+        // Window around active row (up to 60 rows around cursor for instant 120 fps editing)
+        let total_rows = sheet.rows.len();
+        let focus_r = active_row.unwrap_or(0).min(total_rows.saturating_sub(1));
+        let win_start = focus_r.saturating_sub(20);
+        let win_end = (win_start + 60).min(total_rows);
+        let visible_rows = &sheet.rows[win_start..win_end];
+
+        let col_widths: Vec<f32> = sheet
+            .columns
+            .iter()
+            .map(|col| {
+                let mut max_ch = col.header.chars().count().max(6);
+                for row in visible_rows.iter().take(40) {
+                    if let Some(cell) = row.get(col.index) {
+                        max_ch = max_ch.max(cell.display().chars().count());
+                    }
+                }
+                if allow_truncate {
+                    ((max_ch.min(22) as f32) * (cell_px * 0.60) + 14.0).clamp(64.0, 180.0)
+                } else {
+                    ((max_ch as f32) * (cell_px * 0.62) + 18.0).clamp(72.0, 640.0)
+                }
+            })
+            .collect();
+
+        // 1. Compact Header & Action Bar (with Ctrl+I AI/Cmd button!)
+        let header_bar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .bg(title_bar)
+            .border_b_1()
+            .border_color(primary.opacity(0.6))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(primary.opacity(0.18))
+                            .border_1()
+                            .border_color(primary.opacity(0.5))
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .font_semibold()
+                            .text_color(primary)
+                            .child(coord_lbl),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .truncate()
+                            .child(format!(
+                                "{} ({}×{})",
+                                te.rel_path,
+                                sheet.rows.len(),
+                                sheet.columns.len()
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        Button::new("tbl-ed-add-row")
+                            .xsmall()
+                            .outline()
+                            .label("+Row")
+                            .tooltip("Insert blank row below active row")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_add_row(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-del-row")
+                            .xsmall()
+                            .outline()
+                            .disabled(active_row.is_none())
+                            .label("−Row")
+                            .tooltip("Delete active row")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_delete_row(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-add-col")
+                            .xsmall()
+                            .outline()
+                            .label("+Col")
+                            .tooltip("Append new column")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_add_col(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-paste")
+                            .xsmall()
+                            .outline()
+                            .label("Paste")
+                            .tooltip("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_paste_delimited(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-copy")
+                            .xsmall()
+                            .outline()
+                            .icon(Icon::new(IconName::Copy))
+                            .tooltip("Copy active cell (Ctrl+C)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.table_editor_copy_selection(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-undo")
+                            .xsmall()
+                            .outline()
+                            .disabled(undo_count == 0)
+                            .label(if undo_count > 0 {
+                                format!("Undo ({undo_count})")
+                            } else {
+                                "Undo".to_string()
+                            })
+                            .tooltip("Undo last grid edit (Ctrl+Z)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_undo(Some(window), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-ai-popup")
+                            .xsmall()
+                            .outline()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .label("AI (Ctrl+I)")
+                            .tooltip("Open Command & AI Popup while keeping your table grid open (Ctrl+I)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_ai_drawer(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-save")
+                            .xsmall()
+                            .primary()
+                            .icon(Icon::new(IconName::Save))
+                            .label("Save")
+                            .tooltip("Commit table edits to disk & return to chat (Ctrl+Enter • Ctrl+S saves in place)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_table_editor_to_disk(true, Some(window), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-cancel")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Discard unsaved table edits & exit (Ctrl+L)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_table_editor(Some(window), cx);
+                            })),
+                    ),
+            );
+
+        // 2. Full-Width Untruncated Active Cell / Formula Bar
+        let formula_bar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+                    this.table_editor_move(
+                        0,
+                        if ks.modifiers.shift { -1 } else { 1 },
+                        true,
+                        true,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                } else if ks.key == "escape" {
+                    this.table_editor_commit_cell_input(cx);
+                    if let Some(te) = this.active_table_editor.as_mut() {
+                        te.editing_cell = false;
+                    }
+                    window.focus(&this.table_editor_focus, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("fx"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(te) = this.active_table_editor.as_mut() {
+                                te.editing_cell = true;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        Input::new(&self.table_editor_cell_input)
+                            .id("tbl-ed-cell-input")
+                            .aria_label("Active table cell value")
+                            .xsmall(),
+                    ),
+            );
+
+        // 3. Compact Scrollable Interactive Grid (single-line nowrap, full keyboard nav)
+        let mut grid_hdr = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .w(px(36.))
+                    .flex_shrink_0()
+                    .px_1()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("#"),
+            );
+        for col in &sheet.columns {
+            let ci = col.index;
+            let w = col_widths[ci];
+            let is_active = active_row.is_none() && active_col == ci;
+            let mut label_el = div()
+                .min_w_0()
+                .text_xs()
+                .font_semibold()
+                .whitespace_nowrap()
+                .text_color(if is_active { primary } else { fg });
+            if allow_truncate {
+                label_el = label_el.truncate();
+            }
+            grid_hdr = grid_hdr.child(
+                div()
+                    .id(SharedString::from(format!("tbl-ed-hdr-{ci}")))
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(if is_active { primary } else { border })
+                    .bg(if is_active {
+                        primary.opacity(0.24)
+                    } else {
+                        secondary
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.table_editor_select_cell(
+                                None,
+                                ci,
+                                ev.click_count >= 2,
+                                Some(window),
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(label_el.child(format!("{}: {}", col.excel_col, col.header))),
+            );
+        }
+
+        let mut grid_rows = div()
+            .id("tbl-ed-rows")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.table_editor_scroll);
+
+        for (off, row) in visible_rows.iter().enumerate() {
+            let r_idx = win_start + off;
+            let is_r_active = active_row == Some(r_idx);
+            let r_bg = if is_r_active {
+                primary.opacity(0.10)
+            } else if off % 2 == 1 {
+                secondary.opacity(0.28)
+            } else {
+                bg
+            };
+            let mut r_el = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .bg(r_bg)
+                .border_b_1()
+                .border_color(border.opacity(0.4))
+                .child(
+                    div()
+                        .w(px(36.))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .border_r_1()
+                        .border_color(border.opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(if is_r_active { primary } else { muted_fg })
+                        .child((r_idx + 1).to_string()),
+                );
+            for col in &sheet.columns {
+                let ci = col.index;
+                let w = col_widths[ci];
+                let is_active = active_row == Some(r_idx) && active_col == ci;
+                let cell = row.get(ci).unwrap_or(&CellValue::Empty);
+                let is_num = col.col_type.is_numeric() || cell.is_numeric_like();
+                let is_formula = matches!(cell, CellValue::Formula { .. });
+                let disp = cell.display();
+                let mut val_div = div().min_w_0().whitespace_nowrap();
+                if allow_truncate {
+                    val_div = val_div.truncate();
+                }
+                let mut c_el = div()
+                    .id(SharedString::from(format!("tbl-ed-c-{r_idx}-{ci}")))
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(if is_active {
+                        primary
+                    } else {
+                        border.opacity(0.4)
+                    })
+                    .bg(if is_active {
+                        primary.opacity(0.24)
+                    } else {
+                        r_bg
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .text_size(px(cell_px))
+                    .text_color(if is_formula { warning } else { fg })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.table_editor_select_cell(
+                                Some(r_idx),
+                                ci,
+                                ev.click_count >= 2,
+                                Some(window),
+                                cx,
+                            );
+                        }),
+                    );
+                if is_num {
+                    c_el = c_el.justify_end().font_family(mono_font.clone());
+                }
+                r_el = r_el.child(c_el.child(val_div.child(disp)));
+            }
+            grid_rows = grid_rows.child(r_el);
+        }
+
+        let total_w: f32 = 36.0 + col_widths.iter().sum::<f32>();
+
+        div()
+            .id("jinrai-prompt-table-editor")
+            .test_support()
+            .track_focus(&self.table_editor_focus)
+            .w_full()
+            .h(px(editor_h.max(170.0)))
+            .rounded_md()
+            .overflow_hidden()
+            .bg(bg)
+            .border_1()
+            .border_color(primary.opacity(0.7))
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                // Only handle grid navigation keys when focus is on the grid (not inside the cell text input)
+                if this.active_table_editor.as_ref().is_some_and(|te| te.editing_cell) {
+                    return;
+                }
+                let ctrl = ks.modifiers.control || ks.modifiers.platform;
+                let alt = ks.modifiers.alt;
+                if ctrl && !alt {
+                    match ks.key.as_str() {
+                        "v" => {
+                            this.table_editor_paste_delimited(window, cx);
+                            cx.stop_propagation();
+                        }
+                        "c" => {
+                            this.table_editor_copy_selection(ks.modifiers.shift, cx);
+                            cx.stop_propagation();
+                        }
+                        "z" => {
+                            this.table_editor_undo(Some(window), cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if !ctrl && !alt {
+                    match ks.key.as_str() {
+                        "up" | "k" => {
+                            this.table_editor_move(-1, 0, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "down" | "j" => {
+                            this.table_editor_move(1, 0, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "left" | "h" => {
+                            this.table_editor_move(0, -1, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "right" | "l" => {
+                            this.table_editor_move(0, 1, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "tab" => {
+                            this.table_editor_move(
+                                0,
+                                if ks.modifiers.shift { -1 } else { 1 },
+                                true,
+                                false,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }
+                        "enter" | "i" | "f2" => {
+                            if let Some(te) = this.active_table_editor.as_mut() {
+                                te.editing_cell = true;
+                            }
+                            this.table_editor_cell_input
+                                .update(cx, |inp, cx| inp.focus(window, cx));
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "u" => {
+                            this.table_editor_undo(Some(window), cx);
+                            cx.stop_propagation();
+                        }
+                        "backspace" | "delete" => {
+                            this.table_editor_cell_input
+                                .update(cx, |inp, cx| inp.set_value("", window, cx));
+                            this.table_editor_commit_cell_input(cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                }
+            }))
+            .child(header_bar)
+            .child(formula_bar)
+            .child(
+                div()
+                    .id("tbl-ed-x-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_x_scroll()
+                    .child(
+                        div()
+                            .min_w(px(total_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(grid_hdr)
+                            .child(grid_rows),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -21098,7 +22747,11 @@ impl JinraiApp {
         } else {
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            let mut tv = TextView::new(&self.doc_md_state)
+            let tv = TextView::new(&self.doc_md_state)
+                .style(compact_markdown_table_style(
+                    doc_px,
+                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
@@ -21114,11 +22767,6 @@ impl JinraiApp {
                 .selectable(true)
                 .scrollable(true)
                 .size_full();
-            if (doc_scale - 1.0).abs() > 0.01 {
-                let mut tv_style = TextViewStyle::default();
-                tv_style.heading_base_font_size = px(doc_px);
-                tv = tv.style(tv_style);
-            }
             tv.into_any_element()
         };
 
@@ -21415,7 +23063,9 @@ impl JinraiApp {
                                         this.start_edit_ws_file_in_prompt(None, window, cx);
                                     }));
                                 el.when(!is_readonly, |row| {
-                                    row.child(if self.editing_ws_file.is_some() {
+                                    row.child(if self.editing_ws_file.is_some()
+                                        || self.active_table_editor.is_some()
+                                    {
                                         edit_btn.primary()
                                     } else {
                                         edit_btn.outline()
@@ -22115,7 +23765,11 @@ impl JinraiApp {
             let thumb_px = self.config.comfyui.thumb_px;
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            let mut tv = TextView::new(&self.doc_md_state)
+            let tv = TextView::new(&self.doc_md_state)
+                .style(compact_markdown_table_style(
+                    doc_px,
+                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
@@ -22131,11 +23785,6 @@ impl JinraiApp {
                 .selectable(true)
                 .scrollable(true)
                 .size_full();
-            if (doc_scale - 1.0).abs() > 0.01 {
-                let mut tv_style = TextViewStyle::default();
-                tv_style.heading_base_font_size = px(doc_px);
-                tv = tv.style(tv_style);
-            }
             let mut preview_wrap = div()
                 .id("jinrai-zen-preview")
                 .test_support()
@@ -22462,10 +24111,19 @@ impl JinraiApp {
         let theme = cx.theme();
         let has_reply = !self.ai_drawer_reply_raw.trim().is_empty();
         let active_doc = self
-            .editing_ws_file
-            .clone()
+            .active_table_editor
+            .as_ref()
+            .map(|te| te.rel_path.clone())
+            .or_else(|| self.editing_ws_file.clone())
             .or_else(|| self.workspace_active_doc.clone());
-        let ctx_tag = if let Some(ref rel) = active_doc {
+        let ctx_tag = if let Some(te) = self.active_table_editor.as_ref()
+            && let Some(sh) = self
+                .active_table
+                .as_ref()
+                .and_then(|wb| wb.sheets.get(te.sheet_idx))
+        {
+            format!("Live Grid • {} ({})", te.rel_path, te.coord_label(sh))
+        } else if let Some(ref rel) = active_doc {
             if self
                 .manuscript_stats
                 .as_ref()
@@ -22479,6 +24137,12 @@ impl JinraiApp {
         } else {
             "Active Draft".to_string()
         };
+        let is_session_mode = self.ai_drawer_mode == AiDrawerMode::Session;
+        let live_drawer_val = self.ai_drawer_input.read(cx).value().to_string();
+        let slash_matches = filter_slash_commands(&live_drawer_val);
+        let slash_idx = self
+            .ai_drawer_slash_idx
+            .min(slash_matches.len().saturating_sub(1));
 
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
@@ -22496,7 +24160,8 @@ impl JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.ai_drawer_open = false;
-                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    this.ai_drawer_slash_matches.clear();
+                    this.focus_after_overlay(window, cx);
                     cx.notify();
                 }),
             )
@@ -22504,8 +24169,8 @@ impl JinraiApp {
                 div()
                     .id("jinrai-ai-drawer-panel")
                     .test_support()
-                    .w(px(700.))
-                    .max_w(px(780.))
+                    .w(px(720.))
+                    .max_w(px(800.))
                     .p_3()
                     .gap_2()
                     .flex()
@@ -22518,6 +24183,38 @@ impl JinraiApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let live_val = this.ai_drawer_input.read(cx).value().to_string();
+                        let matches = filter_slash_commands(&live_val);
+                        if matches.is_empty() {
+                            return;
+                        }
+                        let ks = &ev.keystroke;
+                        let n = matches.len();
+                        if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
+                            this.ai_drawer_slash_idx = (this.ai_drawer_slash_idx + 1) % n;
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
+                            this.ai_drawer_slash_idx = (this.ai_drawer_slash_idx + n - 1) % n;
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if ks.key == "tab" {
+                            let idx = this.ai_drawer_slash_idx.min(n - 1);
+                            if let Some(spec) = matches.get(idx).copied() {
+                                let fill = if spec.needs_arg {
+                                    format!("{} ", spec.cmd)
+                                } else {
+                                    spec.cmd.to_string()
+                                };
+                                this.ai_drawer_input
+                                    .update(cx, |inp, cx| inp.set_value(fill, window, cx));
+                                this.ai_drawer_slash_matches.clear();
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }
+                    }))
                     .child(
                         div()
                             .flex()
@@ -22529,6 +24226,7 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    .min_w_0()
                                     .child(
                                         Icon::new(IconName::Sparkles)
                                             .small()
@@ -22539,7 +24237,7 @@ impl JinraiApp {
                                             .text_base()
                                             .font_semibold()
                                             .text_color(theme.foreground)
-                                            .child("AI Command Drawer"),
+                                            .child("Command & AI Popup"),
                                     )
                                     .child(
                                         div()
@@ -22549,6 +24247,7 @@ impl JinraiApp {
                                             .bg(theme.secondary)
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
+                                            .truncate()
                                             .child(ctx_tag),
                                     ),
                             )
@@ -22557,13 +24256,45 @@ impl JinraiApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .flex_shrink_0()
+                                    .child({
+                                        let btn = Button::new("ai-drawer-mode-session")
+                                            .xsmall()
+                                            .label("Session")
+                                            .tooltip("Send prompt/command into main Session chat (Results) while keeping Table/Doc Editor open")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ai_drawer_mode = AiDrawerMode::Session;
+                                                cx.notify();
+                                            }));
+                                        if is_session_mode {
+                                            btn.primary()
+                                        } else {
+                                            btn.outline()
+                                        }
+                                    })
+                                    .child({
+                                        let btn = Button::new("ai-drawer-mode-scratchpad")
+                                            .xsmall()
+                                            .label("Scratchpad")
+                                            .tooltip("Stream ephemeral sidecar reply inside this popup without adding to Session history")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ai_drawer_mode = AiDrawerMode::Scratchpad;
+                                                cx.notify();
+                                            }));
+                                        if !is_session_mode {
+                                            btn.primary()
+                                        } else {
+                                            btn.outline()
+                                        }
+                                    })
                                     .child(
                                         Button::new("ai-drawer-radar-btn")
                                             .outline()
                                             .xsmall()
-                                            .label("Prose Radar")
+                                            .label("Radar")
                                             .tooltip("Instant zero-token prose check (/radar)")
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                this.ai_drawer_mode = AiDrawerMode::Scratchpad;
                                                 this.run_ai_drawer_command(
                                                     "/radar".to_string(),
                                                     window,
@@ -22571,32 +24302,16 @@ impl JinraiApp {
                                                 );
                                             })),
                                     )
-                                    .when(self.workspace_dir.is_some(), |el| {
-                                        el.child(
-                                            Button::new("ai-drawer-summarize-btn")
-                                                .outline()
-                                                .xsmall()
-                                                .label("Summarize")
-                                                .tooltip("Update outline/summaries.md (/summarize)")
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.run_ai_drawer_command(
-                                                        "/summarize".to_string(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                    })
                                     .child(
                                         Button::new("ai-drawer-close")
                                             .ghost()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
-                                            .tooltip("Close (Esc)")
+                                            .tooltip("Close & return focus (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.ai_drawer_open = false;
-                                                this.prompt_input
-                                                    .update(cx, |ed, cx| ed.focus(window, cx));
+                                                this.ai_drawer_slash_matches.clear();
+                                                this.focus_after_overlay(window, cx);
                                                 cx.notify();
                                             })),
                                     ),
@@ -22629,12 +24344,82 @@ impl JinraiApp {
                                     .primary()
                                     .small()
                                     .icon(Icon::new(IconName::Send))
-                                    .label("Run")
+                                    .label(if is_session_mode { "Send" } else { "Run" })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_ai_drawer(window, cx);
                                     }))
                             }),
                     )
+                    .when(!slash_matches.is_empty(), |el| {
+                        let mut list = div()
+                            .id("ai-drawer-slash-menu")
+                            .test_support()
+                            .w_full()
+                            .max_h(px(180.))
+                            .overflow_y_scroll()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.));
+                        for (i, spec) in slash_matches.iter().take(8).enumerate() {
+                            let is_sel = i == slash_idx;
+                            let cmd_fill = if spec.needs_arg {
+                                format!("{} ", spec.cmd)
+                            } else {
+                                spec.cmd.to_string()
+                            };
+                            list = list.child(
+                                div()
+                                    .id(SharedString::from(format!("ai-slash-item-{i}")))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(if is_sel {
+                                        theme.primary.opacity(0.18)
+                                    } else {
+                                        theme.secondary
+                                    })
+                                    .hover(|s| s.bg(theme.primary.opacity(0.12)))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.ai_drawer_input.update(cx, |inp, cx| {
+                                                inp.set_value(cmd_fill.clone(), window, cx);
+                                                inp.focus(window, cx);
+                                            });
+                                            this.ai_drawer_slash_matches.clear();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child(spec.cmd),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(spec.description),
+                                    ),
+                            );
+                        }
+                        el.child(list)
+                    })
                     .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
                         let total = self.pending_ws_approvals.len();
                         let pos = self.pending_ws_idx + 1;
@@ -22739,6 +24524,10 @@ impl JinraiApp {
                                         .pr_4()
                                         .child(
                                             TextView::new(&self.ai_drawer_md_state)
+                                                .style(compact_markdown_table_style(
+                                                    self.config.ui.font_size,
+                                                    None,
+                                                ))
                                                 .image_source(move |uri| {
                                                     resolve_markdown_image_source(
                                                         uri,
@@ -29883,6 +31672,224 @@ Launch Q3.
             // Exported PDF automatically opens in Jinrai's PDF viewer with 2+ pages
             let pdf = app_entity.read(cx).active_pdf.as_ref().unwrap().clone();
             assert!(pdf.page_count() >= 2);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gpui-phase14-table-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("budget.csv"),
+            "Month,Revenue,COGS\n2026-01,42000,14700\n2026-02,46500,16275\n",
+        )
+        .unwrap();
+
+        let db_path = tmp_dir.join("jinrai-test.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("TableEdit", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open budget.csv -> Document Column preview is Copy-Only
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("budget.csv", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-table-viewer").visible());
+            assert!(window.find("table-copy-btn").visible());
+            let initial_prompt_h = app_entity.read(cx).prompt_height;
+
+            // 2. Press Alt+E -> Prompt swaps into interactive Table Editor while Document Column stays preview!
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-prompt-table-editor").visible());
+            assert!(window.find("jinrai-table-viewer").visible());
+            assert!(app_entity.read(cx).prompt_height >= 280.0);
+
+            // 3. Click cell (row 1, col 1 = 46500) in Document Column Preview -> syncs active cell in Prompt Table Editor!
+            app_entity.update(cx, |app, cx| {
+                app.table_editor_select_cell(Some(1), 1, true, Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).table_editor_cell_input.read(cx).value().as_ref(),
+                "46500"
+            );
+            // Update cell value to 50000 and commit cell
+            app_entity.update(cx, |app, cx| {
+                app.table_editor_cell_input
+                    .update(cx, |inp, cx| inp.set_value("50000", window, cx));
+                app.table_editor_commit_cell_input(cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .sheets[0]
+                    .rows[1][1]
+                    .as_number(),
+                Some(50000.0)
+            );
+
+            // 4. Universal delimited paste (Excel TSV + +Col) & Undo!
+            app_entity.update(cx, |app, cx| {
+                app.table_editor_select_cell(Some(2), 0, false, Some(window), cx);
+                app.table_editor_add_row(window, cx);
+                app.table_editor_paste_text("2026-03\t54000\t18100\n2026-04\t58000\t19000", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_table.as_ref().unwrap().sheets[0].rows.len(),
+                4
+            );
+            // Undo reverts the paste cleanly
+            app_entity.update(cx, |app, cx| {
+                app.table_editor_undo(Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).active_table.as_ref().unwrap().sheets[0].rows.len(),
+                3
+            );
+            // Re-paste Markdown pipe table into row 2!
+            app_entity.update(cx, |app, cx| {
+                app.table_editor_paste_text(
+                    "| 2026-03 | 54000 | 18100 |\n| --- | --- | --- |",
+                    Some(window),
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .active_table
+                    .as_ref()
+                    .unwrap()
+                    .sheets[0]
+                    .rows[2][1]
+                    .as_number(),
+                Some(54000.0)
+            );
+
+            // 5. Upgraded Ctrl+I Command & AI Popup while Table Editor stays open!
+            window.press("ctrl-i", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).ai_drawer_open);
+            assert_eq!(app_entity.read(cx).ai_drawer_mode, AiDrawerMode::Session);
+            assert!(window.find("jinrai-ai-drawer-panel").visible());
+
+            // Live `/` slash menu inside Ctrl+I + execute `/table` into Session Results WITHOUT closing Table Editor!
+            app_entity.update(cx, |app, cx| {
+                app.ai_drawer_input
+                    .update(cx, |inp, cx| inp.set_value("/tab", window, cx));
+            });
+            window.render_frame(cx);
+            assert!(window.find("ai-drawer-slash-menu").visible());
+
+            app_entity.update(cx, |app, cx| {
+                app.run_ai_drawer_command("/table".to_string(), window, cx);
+            });
+            window.render_frame(cx);
+            // Ctrl+I closed cleanly, Table Editor stayed open, AND `/table` output landed in Session Results!
+            assert!(!app_entity.read(cx).ai_drawer_open);
+            assert!(app_entity.read(cx).active_table_editor.is_some());
+            assert!(app_entity.read(cx).cached_transcript_raw.contains("budget.csv"));
+
+            // 6. Ctrl+Enter commits live grid to disk with backup and restores prompt height!
+            window.press("ctrl-enter", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).active_table_editor.is_none());
+            assert!((app_entity.read(cx).prompt_height - initial_prompt_h).abs() < 1.0);
+            let disk_csv = std::fs::read_to_string(ws_dir.join("budget.csv")).unwrap();
+            assert!(disk_csv.contains("50000"));
+            assert!(disk_csv.contains("2026-03,54000,18100"));
+
+            // 7. Results turn with LLM Markdown table exposes Copy CSV & Save .csv links!
+            let asst_id = app_entity.update(cx, |app, cx| {
+                let sid = app.active_session_id.clone();
+                app.store
+                    .append_turn(&sid, "user", "Compare tiers", "", "")
+                    .unwrap();
+                let a = app
+                    .store
+                    .append_turn(
+                        &sid,
+                        "assistant",
+                        "| Tier | Price |\n| --- | ---: |\n| Starter | $19 |\n| Pro | $49 |",
+                        "",
+                        "gemma4:latest",
+                    )
+                    .unwrap();
+                app.turns = app.store.list_turns(&sid).unwrap();
+                app.sync_results_views(Some(window), cx);
+                a.id
+            });
+            window.render_frame(cx);
+            let transcript = app_entity.read(cx).cached_transcript_raw.clone();
+            assert!(transcript.contains(&format!("jinrai://copy-csv/{asst_id}")));
+            assert!(transcript.contains(&format!("jinrai://save-csv/{asst_id}")));
+
+            // Clicking Save .csv creates a real CSV file in the Workspace and opens it!
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(&format!("jinrai://save-csv/{asst_id}"), window, cx);
+            });
+            window.render_frame(cx);
+            let saved_rel = app_entity
+                .read(cx)
+                .workspace_active_doc
+                .clone()
+                .unwrap();
+            assert!(saved_rel.starts_with("table-") && saved_rel.ends_with(".csv"));
+            let saved_disk = std::fs::read_to_string(ws_dir.join(&saved_rel)).unwrap();
+            assert!(saved_disk.contains("Tier,Price"));
+            assert!(saved_disk.contains("Pro,$49"));
         })
         .unwrap();
 

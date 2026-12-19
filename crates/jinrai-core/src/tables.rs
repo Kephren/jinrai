@@ -2574,6 +2574,380 @@ pub fn format_number_commas(v: f64) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 14: Interactive Grid Mutations, Universal Delimited Paste & MD Tables
+// ---------------------------------------------------------------------------
+
+impl TableSheet {
+    /// Returns the raw editable string for a header (`row_idx == None`) or data cell (`Some(r)`).
+    pub fn raw_cell_text(&self, row_idx: Option<usize>, col_idx: usize) -> String {
+        match row_idx {
+            None => self
+                .columns
+                .get(col_idx)
+                .map(|c| c.header.clone())
+                .unwrap_or_default(),
+            Some(r) => self
+                .rows
+                .get(r)
+                .and_then(|row| row.get(col_idx))
+                .map(CellValue::raw_for_delimited)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Sets a single header (`row_idx == None` when `has_header`) or data cell (`Some(r)`),
+    /// expanding rows/columns safely and re-profiling column statistics.
+    pub fn set_cell_raw(&mut self, row_idx: Option<usize>, col_idx: usize, raw: &str) {
+        let mut headers: Vec<String> = self.columns.iter().map(|c| c.header.clone()).collect();
+        let min_cols = headers.len().max(col_idx + 1);
+        while headers.len() < min_cols {
+            headers.push(format!("col_{}", headers.len() + 1));
+        }
+        match row_idx {
+            None if self.has_header => {
+                let trimmed = raw.trim();
+                headers[col_idx] = if trimmed.is_empty() {
+                    format!("col_{}", col_idx + 1)
+                } else {
+                    trimmed.to_string()
+                };
+                self.recompute_profiles(Some(headers), min_cols);
+            }
+            None => {
+                // Headerless sheet: treat None as row 0
+                if self.rows.is_empty() {
+                    self.rows.push(vec![CellValue::Empty; min_cols]);
+                }
+                if self.rows[0].len() < min_cols {
+                    self.rows[0].resize(min_cols, CellValue::Empty);
+                }
+                self.rows[0][col_idx] = CellValue::parse_raw(raw);
+                self.recompute_profiles(None, min_cols);
+            }
+            Some(r) => {
+                while self.rows.len() <= r {
+                    self.rows.push(vec![CellValue::Empty; min_cols]);
+                }
+                if self.rows[r].len() < min_cols {
+                    self.rows[r].resize(min_cols, CellValue::Empty);
+                }
+                self.rows[r][col_idx] = CellValue::parse_raw(raw);
+                self.recompute_profiles(Some(headers), min_cols);
+            }
+        }
+    }
+
+    /// Inserts a blank data row at `at_idx` (clamped to `0..=self.rows.len()`).
+    pub fn insert_blank_row(&mut self, at_idx: usize) {
+        let cols = self.columns.len().max(1);
+        let pos = at_idx.min(self.rows.len());
+        self.rows.insert(pos, vec![CellValue::Empty; cols]);
+        let headers: Vec<String> = self.columns.iter().map(|c| c.header.clone()).collect();
+        self.recompute_profiles(self.has_header.then_some(headers), cols);
+    }
+
+    /// Deletes data row `row_idx`, returning `true` if removed.
+    pub fn delete_row(&mut self, row_idx: usize) -> bool {
+        if row_idx >= self.rows.len() {
+            return false;
+        }
+        self.rows.remove(row_idx);
+        let cols = self.columns.len();
+        let headers: Vec<String> = self.columns.iter().map(|c| c.header.clone()).collect();
+        self.recompute_profiles(self.has_header.then_some(headers), cols);
+        true
+    }
+
+    /// Appends a new column with optional header name and returns its 0-based column index.
+    pub fn add_column(&mut self, header_name: Option<&str>) -> usize {
+        let new_idx = self.columns.len();
+        let mut headers: Vec<String> = self.columns.iter().map(|c| c.header.clone()).collect();
+        let label = header_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("col_{}", new_idx + 1));
+        headers.push(label);
+        for row in &mut self.rows {
+            row.push(CellValue::Empty);
+        }
+        self.recompute_profiles(self.has_header.then_some(headers), new_idx + 1);
+        new_idx
+    }
+
+    /// Pastes a 2D rectangular/ragged string grid starting at `(start_row, start_col)`.
+    /// Auto-expands rows and columns as needed and re-profiles once.
+    /// Returns `(pasted_rows, pasted_cols)`.
+    pub fn paste_grid_at(
+        &mut self,
+        start_row: Option<usize>,
+        start_col: usize,
+        grid: &[Vec<String>],
+    ) -> (usize, usize) {
+        if grid.is_empty() {
+            return (0, 0);
+        }
+        let max_paste_cols = grid.iter().map(Vec::len).max().unwrap_or(0);
+        if max_paste_cols == 0 {
+            return (0, 0);
+        }
+        let needed_cols = self.columns.len().max(start_col + max_paste_cols);
+        let mut headers: Vec<String> = self.columns.iter().map(|c| c.header.clone()).collect();
+        while headers.len() < needed_cols {
+            headers.push(format!("col_{}", headers.len() + 1));
+        }
+
+        let mut data_offset = 0usize;
+        let base_row = match start_row {
+            None if self.has_header => {
+                for (c_off, val) in grid[0].iter().enumerate() {
+                    let trimmed = val.trim();
+                    headers[start_col + c_off] = if trimmed.is_empty() {
+                        format!("col_{}", start_col + c_off + 1)
+                    } else {
+                        trimmed.to_string()
+                    };
+                }
+                data_offset = 1;
+                0
+            }
+            None => 0,
+            Some(r) => r,
+        };
+
+        for (i, src_row) in grid.iter().skip(data_offset).enumerate() {
+            let r = base_row + i;
+            while self.rows.len() <= r {
+                self.rows.push(vec![CellValue::Empty; needed_cols]);
+            }
+            if self.rows[r].len() < needed_cols {
+                self.rows[r].resize(needed_cols, CellValue::Empty);
+            }
+            for (c_off, val) in src_row.iter().enumerate() {
+                self.rows[r][start_col + c_off] = CellValue::parse_raw(val);
+            }
+        }
+
+        self.recompute_profiles(self.has_header.then_some(headers), needed_cols);
+        (grid.len(), max_paste_cols)
+    }
+
+    /// Formats a single row (or header when `row_idx == None`) using the given delimiter config.
+    pub fn format_row_delimited(&self, row_idx: Option<usize>, cfg: DelimitedConfig) -> String {
+        let cells: Vec<String> = match row_idx {
+            None => self.columns.iter().map(|c| c.header.clone()).collect(),
+            Some(r) => self
+                .rows
+                .get(r)
+                .map(|row| row.iter().map(CellValue::raw_for_delimited).collect())
+                .unwrap_or_default(),
+        };
+        format_rows_delimited(&[cells], cfg)
+    }
+}
+
+/// Formats a 2D slice of string rows into clean delimited text (CSV, TSV, pipe, etc.).
+pub fn format_rows_delimited(rows: &[Vec<String>], cfg: DelimitedConfig) -> String {
+    let mut wtr = csv::WriterBuilder::new()
+        .delimiter(cfg.delimiter)
+        .double_quote(cfg.double_quoted)
+        .quote_style(cfg.quote_on_write.to_csv_quote_style())
+        .from_writer(Vec::new());
+    for row in rows {
+        let _ = wtr.write_record(row);
+    }
+    let bytes = wtr.into_inner().unwrap_or_default();
+    String::from_utf8(bytes)
+        .unwrap_or_default()
+        .trim_end_matches(&['\r', '\n'][..])
+        .to_string()
+}
+
+fn is_markdown_table_separator(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('-') {
+        return false;
+    }
+    let inner = trimmed.trim_matches('|');
+    let parts: Vec<&str> = inner.split('|').collect();
+    if parts.is_empty() {
+        return false;
+    }
+    parts.iter().all(|cell| {
+        let c = cell.trim();
+        !c.is_empty()
+            && c.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
+            && c.contains('-')
+    })
+}
+
+fn parse_markdown_pipe_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let stripped = trimmed
+        .strip_prefix('|')
+        .unwrap_or(trimmed)
+        .strip_suffix('|')
+        .unwrap_or(trimmed.strip_prefix('|').unwrap_or(trimmed));
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut chars = stripped.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' && chars.peek() == Some(&'|') {
+            chars.next();
+            cur.push('|');
+        } else if ch == '|' {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+/// Parses clipboard text in **any** supported delimited format into a 2D cell grid:
+/// - Markdown pipe tables (`| A | B |\n| --- | --- |\n| 1 | 2 |`)
+/// - Excel / LibreOffice Calc TSV (`\t`)
+/// - Quoted CSV (`,`), pipe (`|`), semicolon (`;`), colon (`:`)
+/// - Safely preserves single-cell formatted numbers like `$1,250.00` without splitting.
+pub fn parse_pasted_delimited_grid(raw: &str) -> Vec<Vec<String>> {
+    let trimmed_all = raw.trim_matches(&['\r', '\n'][..]);
+    if trimmed_all.is_empty() {
+        return Vec::new();
+    }
+
+    let lines: Vec<&str> = trimmed_all
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Markdown pipe table detection (has outer `|` or a `| --- |` separator line)
+    let looks_like_md_table = lines.len() >= 2
+        && lines.iter().any(|l| is_markdown_table_separator(l))
+        && lines.iter().all(|l| l.contains('|'));
+    if looks_like_md_table {
+        let mut out = Vec::new();
+        for line in &lines {
+            if is_markdown_table_separator(line) {
+                continue;
+            }
+            out.push(parse_markdown_pipe_row(line));
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 2. Single-line safety guard: don't split a single currency/thousands value like `$1,250.00`
+    if lines.len() == 1 && !lines[0].contains('\t') && !lines[0].contains('|') && !lines[0].contains(';') {
+        let single = lines[0].trim();
+        if !single.starts_with('"') && parse_formatted_number(single).is_some() {
+            return vec![vec![single.to_string()]];
+        }
+    }
+
+    // 3. Choose delimiter: prioritize TSV if tabs are present (Excel / Calc / Sheets clipboard)
+    let delimiter = if trimmed_all.contains('\t') {
+        b'\t'
+    } else if lines.len() == 1 {
+        let l = lines[0];
+        if l.contains('|') {
+            b'|'
+        } else if l.contains(';') {
+            b';'
+        } else if l.contains(',') {
+            b','
+        } else {
+            return vec![vec![l.trim().to_string()]];
+        }
+    } else {
+        let detected = detect_delimited_config(trimmed_all, false);
+        let has_delim = lines
+            .iter()
+            .any(|l| l.as_bytes().contains(&detected.delimiter));
+        if !has_delim {
+            return lines.iter().map(|l| vec![l.trim().to_string()]).collect();
+        }
+        detected.delimiter
+    };
+
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .has_headers(false)
+        .flexible(true)
+        .quoting(delimiter != b'\t' || trimmed_all.contains('"'))
+        .double_quote(true)
+        .from_reader(trimmed_all.as_bytes());
+
+    let mut out = Vec::new();
+    for rec in rdr.records().flatten() {
+        let row: Vec<String> = rec.iter().map(|s| s.trim().to_string()).collect();
+        if row.iter().any(|c| !c.is_empty()) || !out.is_empty() {
+            out.push(row);
+        }
+    }
+    if out.is_empty() {
+        lines.iter().map(|l| vec![l.trim().to_string()]).collect()
+    } else {
+        out
+    }
+}
+
+/// Extracts all Markdown pipe tables outside fenced code blocks and converts each to standard CSV.
+pub fn extract_markdown_tables_as_csv(md: &str) -> Vec<String> {
+    let mut tables = Vec::new();
+    let lines: Vec<&str> = md.lines().collect();
+    let mut in_fence = false;
+    let mut fence_ch = '`';
+    let mut fence_len = 0usize;
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let ch = trimmed.chars().next().unwrap();
+            let run = trimmed.chars().take_while(|&c| c == ch).count();
+            if !in_fence {
+                in_fence = true;
+                fence_ch = ch;
+                fence_len = run;
+            } else if ch == fence_ch && run >= fence_len && trimmed[run..].trim().is_empty() {
+                in_fence = false;
+            }
+            i += 1;
+            continue;
+        }
+        if !in_fence
+            && i + 1 < lines.len()
+            && line.contains('|')
+            && is_markdown_table_separator(lines[i + 1])
+        {
+            let mut rows = vec![parse_markdown_pipe_row(line)];
+            i += 2;
+            while i < lines.len() {
+                let r = lines[i];
+                if r.trim().is_empty() || !r.contains('|') {
+                    break;
+                }
+                rows.push(parse_markdown_pipe_row(r));
+                i += 1;
+            }
+            if rows.len() >= 2 {
+                tables.push(format_rows_delimited(&rows, DelimitedConfig::default()));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    tables
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2750,5 +3124,72 @@ mod tests {
             reloaded.sheets[0].rows[0][3],
             CellValue::Formula { ref expr, .. } if expr == "=B2-C2-500"
         ));
+    }
+
+    #[test]
+    fn parses_universal_delimited_paste_and_mutates_sheet_grid() {
+        // 1. Excel/Calc TSV paste
+        let tsv = "2026-03\t51000\t17500\t=B4-C4\n2026-04\t54000\t18200\t=B5-C5";
+        let g_tsv = parse_pasted_delimited_grid(tsv);
+        assert_eq!(g_tsv.len(), 2);
+        assert_eq!(g_tsv[0], vec!["2026-03", "51000", "17500", "=B4-C4"]);
+
+        // 2. Quoted CSV paste
+        let csv_txt = "\"Roaster, Pro\",64000,Active\n\"Grinder, Commercial\",4200,Pending";
+        let g_csv = parse_pasted_delimited_grid(csv_txt);
+        assert_eq!(g_csv.len(), 2);
+        assert_eq!(g_csv[0][0], "Roaster, Pro");
+        assert_eq!(g_csv[1][2], "Pending");
+
+        // 3. Pipe-delimited & Markdown pipe table paste
+        let md_tbl = "| Item | Qty | Price |\n| --- | ---: | ---: |\n| Beans | 12 | $18.50 |\n| Filters | 40 | $4.25 |";
+        let g_md = parse_pasted_delimited_grid(md_tbl);
+        assert_eq!(g_md.len(), 3);
+        assert_eq!(g_md[0], vec!["Item", "Qty", "Price"]);
+        assert_eq!(g_md[1], vec!["Beans", "12", "$18.50"]);
+
+        // 4. Semicolon-delimited paste
+        let semi = "SKU;Price;Stock\nA-1;19.50;120\nB-2;24.00;45";
+        let g_semi = parse_pasted_delimited_grid(semi);
+        assert_eq!(g_semi.len(), 3);
+        assert_eq!(g_semi[2], vec!["B-2", "24.00", "45"]);
+
+        // 5. Single currency value with thousands comma must NOT split into two cells!
+        let single = "$1,250.00";
+        assert_eq!(parse_pasted_delimited_grid(single), vec![vec!["$1,250.00"]]);
+
+        // 6. TableSheet live grid mutations: set_cell_raw, insert/delete row, add_column, paste_grid_at
+        let mut sheet = TableSheet::from_raw_rows(
+            "Budget".to_string(),
+            vec![
+                vec![CellValue::Text("Month".into()), CellValue::Text("Revenue".into())],
+                vec![CellValue::Text("2026-01".into()), CellValue::Number(42000.0)],
+            ],
+            true,
+        );
+        sheet.set_cell_raw(Some(0), 1, "45000");
+        assert_eq!(sheet.rows[0][1].as_number(), Some(45000.0));
+        sheet.insert_blank_row(1);
+        assert_eq!(sheet.rows.len(), 2);
+        let new_col = sheet.add_column(Some("Notes"));
+        assert_eq!(new_col, 2);
+        assert_eq!(sheet.columns[2].header, "Notes");
+        let (pr, pc) = sheet.paste_grid_at(Some(1), 0, &g_tsv);
+        assert_eq!((pr, pc), (2, 4));
+        assert_eq!(sheet.rows.len(), 3);
+        assert_eq!(sheet.columns.len(), 4);
+        assert!(matches!(
+            sheet.rows[1][3],
+            CellValue::Formula { ref expr, .. } if expr == "=B4-C4"
+        ));
+        assert!(sheet.delete_row(2));
+        assert_eq!(sheet.rows.len(), 2);
+
+        // 7. Extract Markdown tables from LLM response into clean CSV
+        let reply = "Here is the comparison:\n\n| Plan | Price |\n| --- | ---: |\n| Starter | $19 |\n| Pro, Plus | $49 |\n\n```md\n| Ignored | Code |\n| --- | --- |\n| 1 | 2 |\n```";
+        let csvs = extract_markdown_tables_as_csv(reply);
+        assert_eq!(csvs.len(), 1);
+        assert!(csvs[0].contains("Plan,Price"));
+        assert!(csvs[0].contains("\"Pro, Plus\",$49"));
     }
 }

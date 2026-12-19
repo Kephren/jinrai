@@ -96,11 +96,12 @@ pub use tables::{
     ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TableSheet,
     TableSliceRequest, TableSnippetTarget, apply_table_patch, apply_table_snippet,
     build_table_context_for_llm, detect_delimited_config, excel_col_letter,
-    export_workbook_to_path, extract_table_patches, extract_table_snippet, format_number_commas,
-    format_number_compact, is_excel_path, is_table_path, load_delimited_str, load_workbook_file,
-    normalize_column_key, parse_a1_cell, parse_excel_col_letter, parse_table_slice_requests,
-    parse_table_snippet_target, serialize_sheet_delimited, write_workbook_file_with_backup,
-    write_workbook_xlsx_bytes,
+    export_workbook_to_path, extract_markdown_tables_as_csv, extract_table_patches,
+    extract_table_snippet, format_number_commas, format_number_compact, format_rows_delimited,
+    is_excel_path, is_table_path, load_delimited_str, load_workbook_file, normalize_column_key,
+    parse_a1_cell, parse_excel_col_letter, parse_pasted_delimited_grid,
+    parse_table_slice_requests, parse_table_snippet_target, serialize_sheet_delimited,
+    write_workbook_file_with_backup, write_workbook_xlsx_bytes,
 };
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
