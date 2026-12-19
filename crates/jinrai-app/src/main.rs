@@ -19524,6 +19524,21 @@ impl JinraiApp {
                                 },
                             )
                             .when(
+                                !busy && self.editing_ws_file.is_none() && self.online_enabled,
+                                |el| {
+                                    el.child(
+                                        Button::new("direct-search-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(IconName::Search))
+                                            .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_direct_search_from_prompt(window, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            .when(
                                 !busy
                                     && self.editing_ws_file.is_none()
                                     && self.active_table_editor.is_none(),
@@ -19542,7 +19557,7 @@ impl JinraiApp {
                                     let forced = self.prompt_intent_override != IntentOverride::Auto;
                                     let lbl = live_intent.pill_label(forced);
                                     let btn = Button::new("jinrai-intent-pill")
-                                        .xsmall()
+                                        .small()
                                         .label(lbl)
                                         .tooltip(
                                             "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
@@ -19564,20 +19579,12 @@ impl JinraiApp {
                                     } else {
                                         btn.outline()
                                     })
-                                },
-                            )
-                            .when(
-                                !busy && self.editing_ws_file.is_none() && self.online_enabled,
-                                |el| {
-                                    el.child(
-                                        Button::new("direct-search-btn")
-                                            .outline()
-                                            .small()
-                                            .icon(Icon::new(IconName::Search))
-                                            .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.send_direct_search_from_prompt(window, cx);
-                                            })),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground.opacity(0.65))
+                                            .px(px(1.0))
+                                            .child("|"),
                                     )
                                 },
                             )
