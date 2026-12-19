@@ -218,11 +218,11 @@ pub fn build_workspace_system_prompt(
     if write_armed {
         let target_hint = active_doc_rel.unwrap_or("notes.md");
         sys.push_str(&format!(
-            "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated file inside its own fenced block formatted EXACTLY like:\n```jinrai-file path=\"{target_hint}\"\n<full file content>\n```\nYou may output multiple ` ```jinrai-file path=\"...\" ` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), and only use relative paths inside the workspace.\n"
+            "\nThe user requested a file update or new file(s). Do NOT pretend to call a tool (there is no `edit_workspace_file` tool). Instead, reply briefly explaining the change, then output EACH created or updated file inside its own fenced block formatted EXACTLY like:\n````jinrai-file path=\"{target_hint}\"\n<full file content>\n````\nUse a 4-backtick outer fence (` ```` `) (or `~~~`) whenever the file itself contains triple-backtick (` ``` `) code blocks. You may output multiple `jinrai-file` blocks in one reply when creating or editing multiple files at once. Always include complete file contents (not partial diffs), and only use relative paths inside the workspace.\n"
         ));
     } else if let Some(target_hint) = active_doc_rel {
         sys.push_str(&format!(
-            "\nIf the user asks you to create or edit workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete file inside its own fenced block formatted ` ```jinrai-file path=\"<relative_path>\" ` so Jinrai can show the Approval/Diff queue and update the workspace.\n"
+            "\nIf the user asks you to create or edit workspace files (such as `{target_hint}`), never claim you edited them via a tool—output EACH complete file inside its own fenced block formatted ` ````jinrai-file path=\"<relative_path>\" ` (using 4 backticks if the file contains ` ``` ` code blocks) so Jinrai can show the Approval/Diff queue and update the workspace.\n"
         ));
     }
     sys

@@ -6,6 +6,7 @@ pub mod lexicon;
 pub mod manuscript;
 pub mod ollama;
 pub mod online;
+pub mod output_normalizer;
 pub mod prompt_engine;
 pub mod provider_adapters;
 pub mod providers;
@@ -71,6 +72,10 @@ pub use online::{
     parse_commons_imageinfo_json, parse_ddg_lite_html, parse_wikipedia_pageimages_json,
     validate_public_http_url, wikimedia_basename_key,
 };
+pub use output_normalizer::{
+    NormalizedAssistantOutput, build_validator_repair_prompt, clean_extracted_prompt_card,
+    extract_best_snippet, normalize_assistant_output,
+};
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,
     compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
@@ -117,13 +122,13 @@ pub use structured::{
 };
 pub use tables::{
     CellValue, ColumnProfile, ColumnType, DelimitedConfig, LoadedWorkbook, MAX_TABLE_FILE_BYTES,
-    ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TableSheet,
-    TableSliceRequest, TableSnippetTarget, apply_table_patch, apply_table_snippet,
+    ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TablePatchParseError,
+    TableSheet, TableSliceRequest, TableSnippetTarget, apply_table_patch, apply_table_snippet,
     build_table_context_for_llm, detect_delimited_config, excel_col_letter,
-    export_workbook_to_path, extract_markdown_tables_as_csv, extract_table_patches,
-    extract_table_snippet, format_number_commas, format_number_compact, format_rows_delimited,
-    is_excel_path, is_table_path, load_delimited_str, load_workbook_file, normalize_column_key,
-    parse_a1_cell, parse_excel_col_letter, parse_pasted_delimited_grid,
+    export_workbook_to_path, extract_markdown_tables_as_csv, extract_table_patch_errors,
+    extract_table_patches, extract_table_snippet, format_number_commas, format_number_compact,
+    format_rows_delimited, format_table_patch_json, is_excel_path, is_table_path, load_delimited_str, load_workbook_file,
+    normalize_column_key, parse_a1_cell, parse_excel_col_letter, parse_pasted_delimited_grid,
     parse_table_slice_requests, parse_table_snippet_target, serialize_sheet_delimited,
     write_workbook_file_with_backup, write_workbook_xlsx_bytes,
 };

@@ -1561,7 +1561,7 @@ fn render_slice_markdown(
 }
 
 /// Surgical table edit operations emitted by Ollama inside ```` ```jinrai-table ... ```` blocks.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TableEditOp {
     SetCell {
@@ -1627,7 +1627,7 @@ pub struct ProposedTablePatch {
     pub ops: Vec<TableEditOp>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct TablePatchPayload {
     #[serde(default)]
     sheet: Option<String>,
@@ -1683,6 +1683,87 @@ pub fn extract_table_patches(
         }
     }
     out
+}
+
+/// Formats a `ProposedTablePatch` back into clean pretty-printed JSON for 1-shot validator repair prompts.
+pub fn format_table_patch_json(patch: &ProposedTablePatch) -> String {
+    let payload = TablePatchPayload {
+        sheet: patch.sheet.clone(),
+        ops: patch.ops.clone(),
+    };
+    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Captures a `jinrai-table` fenced block whose JSON payload failed local parsing/validation,
+/// enabling Jinrai's 1-shot validator repair flow (auto on Local/LAN, manual on External).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TablePatchParseError {
+    pub rel_path: String,
+    pub sheet: Option<String>,
+    pub raw_block: String,
+    pub error_message: String,
+}
+
+/// Scans `jinrai-table` blocks in an assistant reply and returns any blocks that failed JSON/schema parsing.
+pub fn extract_table_patch_errors(
+    reply: &str,
+    default_rel: Option<&str>,
+) -> Vec<TablePatchParseError> {
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let path_re = PATH_RE
+        .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+    static SHEET_RE: OnceLock<Regex> = OnceLock::new();
+    let sheet_re = SHEET_RE
+        .get_or_init(|| Regex::new(r#"sheet\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+
+    let mut errors = Vec::new();
+    for (info, raw_body) in crate::workspace::scan_fenced_blocks(reply) {
+        let Some(meta) = info.trim().strip_prefix("jinrai-table") else {
+            continue;
+        };
+        let body = raw_body.trim();
+        let rel_path = path_re
+            .captures(meta)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string())
+            .or_else(|| default_rel.map(str::to_string));
+        let Some(rel_path) = rel_path else {
+            continue;
+        };
+        let meta_sheet = sheet_re
+            .captures(meta)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string());
+
+        if let Ok(payload) = serde_json::from_str::<TablePatchPayload>(body) {
+            if !payload.ops.is_empty() {
+                continue;
+            }
+            errors.push(TablePatchParseError {
+                rel_path,
+                sheet: meta_sheet.or(payload.sheet),
+                raw_block: body.to_string(),
+                error_message: "Table patch `ops` array is empty".to_string(),
+            });
+            continue;
+        }
+        if let Ok(ops) = serde_json::from_str::<Vec<TableEditOp>>(body)
+            && !ops.is_empty()
+        {
+            continue;
+        }
+        let err = serde_json::from_str::<TablePatchPayload>(body)
+            .err()
+            .map(|e| format!("L{}:{} {}", e.line(), e.column(), e))
+            .unwrap_or_else(|| "Invalid `jinrai-table` JSON payload".to_string());
+        errors.push(TablePatchParseError {
+            rel_path,
+            sheet: meta_sheet,
+            raw_block: body.to_string(),
+            error_message: err,
+        });
+    }
+    errors
 }
 
 fn json_to_cell(v: &serde_json::Value) -> CellValue {

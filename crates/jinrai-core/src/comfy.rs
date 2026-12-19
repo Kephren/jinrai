@@ -1017,7 +1017,10 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     static LABEL_RE: OnceLock<Regex> = OnceLock::new();
     let fence_re = FENCE_RE.get_or_init(|| {
-        Regex::new(r"(?i)^```(prompt|image|comfy|comfyui)[ \t]*$").unwrap()
+        Regex::new(
+            r"(?i)^(`{3,}|~{3,})[ \t]*(prompt|jinrai[-_]prompt|prompt[-_]card|image[-_]prompt|comfy[-_]prompt|image|comfy|comfyui)[ \t]*$",
+        )
+        .unwrap()
     });
     let label_re = LABEL_RE.get_or_init(|| {
         Regex::new(r"(?i)^(?:#{1,6}\s+|\*{1,2})?(?:final\s+|refined\s+|updated\s+|revised\s+|image\s+|comfy(?:ui)?\s+|moss\s+|qwen\s+)?prompt(?:\s+card)?\s*[:*]*\s*$").unwrap()
@@ -1028,19 +1031,29 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
     let mut cards = Vec::new();
     let mut i = 0usize;
 
+    let is_fence_close = |line: &str, ch: char, len: usize| -> bool {
+        let t = line.trim();
+        t.starts_with(ch)
+            && t.chars().take_while(|&c| c == ch).count() >= len
+            && t.trim_start_matches(ch).trim().is_empty()
+    };
+
     while i < n {
         let trimmed = lines[i].trim();
-        if fence_re.is_match(trimmed) {
+        if let Some(caps) = fence_re.captures(trimmed) {
+            let fence_tok = &caps[1];
+            let ch = fence_tok.chars().next().unwrap_or('`');
+            let len = fence_tok.len();
             i += 1;
             let mut body = Vec::new();
-            while i < n && !lines[i].trim().starts_with("```") {
+            while i < n && !is_fence_close(lines[i], ch, len) {
                 body.push(lines[i]);
                 i += 1;
             }
             if i < n {
                 i += 1;
             }
-            let text = body.join("\n").trim().to_string();
+            let text = crate::output_normalizer::clean_extracted_prompt_card(&body.join("\n"));
             if !text.is_empty() {
                 cards.push(text);
             }
@@ -1071,31 +1084,45 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
                             break;
                         }
                     }
-                    let text = bq.join("\n").trim().to_string();
-                    if !text.is_empty() && !text.starts_with("[!") {
-                        cards.push(text);
+                    let raw = bq.join("\n").trim().to_string();
+                    if !raw.is_empty() && !raw.starts_with("[!") {
+                        let text = crate::output_normalizer::clean_extracted_prompt_card(&raw);
+                        if !text.is_empty() {
+                            cards.push(text);
+                        }
                     }
                     i = j;
                     continue;
                 }
-                if nxt.starts_with("```") {
-                    let lang = nxt.trim_start_matches('`').trim().to_lowercase();
+                if nxt.starts_with("```") || nxt.starts_with("~~~") {
+                    let ch = nxt.chars().next().unwrap_or('`');
+                    let len = nxt.chars().take_while(|&c| c == ch).count();
+                    let lang = nxt[len..].trim().to_lowercase();
                     if lang.is_empty()
                         || matches!(
                             lang.as_str(),
-                            "prompt" | "image" | "comfy" | "comfyui" | "text" | "txt" | "md"
+                            "prompt"
+                                | "jinrai-prompt"
+                                | "jinrai_prompt"
+                                | "image"
+                                | "comfy"
+                                | "comfyui"
+                                | "text"
+                                | "txt"
+                                | "md"
                         )
                     {
                         j += 1;
                         let mut body = Vec::new();
-                        while j < n && !lines[j].trim().starts_with("```") {
+                        while j < n && !is_fence_close(lines[j], ch, len) {
                             body.push(lines[j]);
                             j += 1;
                         }
                         if j < n {
                             j += 1;
                         }
-                        let text = body.join("\n").trim().to_string();
+                        let text =
+                            crate::output_normalizer::clean_extracted_prompt_card(&body.join("\n"));
                         if !text.is_empty() {
                             cards.push(text);
                         }
@@ -1125,15 +1152,22 @@ pub fn extract_latest_prompt_card(turns: &[TurnRecord]) -> Option<String> {
 }
 
 pub fn build_draw_system_prompt() -> &'static str {
-    "You are crafting a single ready-to-render image generation prompt for the user's private local ComfyUI server. \
-     Write a concise, vivid, natural-language image prompt inside a single fenced ```prompt code block. \
-     Do not include camera jargon spam or negative-prompt boilerplate unless explicitly asked. \
-     Jinrai will automatically render the ```prompt block in ComfyUI right after your reply."
+    "You are crafting a single ready-to-render image generation prompt for the user's ComfyUI server. \
+     Write a concise, vivid, single-paragraph natural-language caption inside a single fenced ```prompt code block—no bullet lists, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
+     Jinrai will automatically render the ```prompt block right after your reply.\n\n\
+     Example format:\n\
+     ```prompt\n\
+     A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
+     ```"
 }
 
 pub fn build_prompt_draft_system_prompt() -> &'static str {
     "Draft-only mode (ComfyUI rendering is locked OFF for this turn). \
-     Craft or refine the user's image generation prompt and present the final ready-to-render caption inside a single fenced ```prompt code block."
+     Craft or refine the user's image generation prompt and present the final ready-to-render single-paragraph caption inside a single fenced ```prompt code block (no bullet lists or field labels inside the block).\n\n\
+     Example format:\n\
+     ```prompt\n\
+     A sunlit brass astrolabe resting on a worn oak desk beside hand-drawn star charts, warm window light, shallow depth of field.\n\
+     ```"
 }
 
 /// Detects natural-language image generation requests when Diffusion is ON

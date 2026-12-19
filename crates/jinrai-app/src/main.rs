@@ -57,27 +57,29 @@ use jinrai_core::{
     build_compaction_messages, build_deck_context_for_llm, build_draw_system_prompt,
     build_effective_skill_system_message, build_html_context_for_llm, build_lexicon_nuance_prompt,
     build_manuscript_context_pack, build_pdf_context_for_llm, build_prompt_draft_system_prompt,
-    build_structured_context_for_llm, build_table_context_for_llm, build_workspace_system_prompt,
-    chat_once_provider, classify_prompt_intent, compute_ghost_suggestion,
-    create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
-    default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
-    discover_user_skills, enforce_global_online_gate, ensure_fresh_oauth_credential,
-    ensure_thumbnail, estimate_reading_minutes,
-    excel_col_letter, expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
-    export_workspace_document, extract_dataspace_addresses, extract_file_proposals,
-    extract_file_proposals_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
-    extract_markdown_tables_as_csv, extract_prompt_cards, extract_sentence_at_cursor,
-    extract_session_turn_images, extract_session_vocab, extract_structured_splices,
-    extract_table_patches, extract_table_snippet, filter_slash_commands, find_markdown_section,
+    build_structured_context_for_llm, build_table_context_for_llm, build_validator_repair_prompt,
+    build_workspace_system_prompt, chat_once_provider, classify_prompt_intent,
+    compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
+    default_lexicon_db_path, default_thumbs_cache_dir, detect_style_guide_register,
+    detect_workspace_write_intent, discover_user_skills, enforce_global_online_gate,
+    ensure_fresh_oauth_credential, ensure_thumbnail, estimate_reading_minutes, excel_col_letter,
+    expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
+    export_workspace_document, extract_best_snippet, extract_dataspace_addresses,
+    extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
+    extract_local_file_paths, extract_markdown_tables_as_csv, extract_prompt_cards,
+    extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
+    extract_structured_splices, extract_table_patch_errors, extract_table_patches,
+    extract_table_snippet, filter_slash_commands, find_markdown_section,
     find_mentioned_workspace_file, format_dataspace_ident, format_rendered_images_markdown,
-    format_structured_document, format_web_search_context_for_llm,
+    format_structured_document, format_table_patch_json, format_web_search_context_for_llm,
     format_wikimedia_photos_markdown, has_pdftoppm, index_markdown_sections, install_lexicon,
     is_deck_path, is_html_path, is_local_or_lan_url, is_manuscript_workspace, is_pdf_path,
     is_readonly_doc_path, is_structured_path, is_table_path, is_unusable_model_error,
     join_dataspace_segment,
     list_comfy_session_images, list_comfy_workflows, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
-    lookup_cached_thumbnail, match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
+    lookup_cached_thumbnail, match_word_case, normalize_assistant_output,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
     parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
     parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
@@ -1703,6 +1705,31 @@ fn build_curated_font_choices(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValidatorRepairKind {
+    StructuredSplice,
+    TablePatch,
+}
+
+impl ValidatorRepairKind {
+    fn block_tag(self) -> &'static str {
+        match self {
+            Self::StructuredSplice => "jinrai-splice",
+            Self::TablePatch => "jinrai-table",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingValidatorRepair {
+    turn_id: String,
+    rel_path: String,
+    target: Option<String>,
+    kind: ValidatorRepairKind,
+    error_msg: String,
+    failed_block: String,
+}
+
 pub struct JinraiApp {
     rt: Arc<tokio::runtime::Runtime>,
     config: JinraiConfig,
@@ -1762,6 +1789,7 @@ pub struct JinraiApp {
     edit_saved_draft: String,
     last_cleared_prompt: String,
     thinking_overrides: HashMap<String, bool>,
+    pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
 
     // In-Results Find bar (Ctrl+F)
     find_bar_open: bool,
@@ -2827,6 +2855,7 @@ impl JinraiApp {
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
             thinking_overrides: HashMap::new(),
+            pending_validator_repairs: HashMap::new(),
             find_bar_open: false,
             find_regex: false,
             find_case: false,
@@ -4311,7 +4340,11 @@ impl JinraiApp {
             .iter()
             .rev()
             .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
-            .map(|t| (t.content.trim().to_string(), false))
+            .and_then(|t| {
+                let best = extract_best_snippet(&t.content)?;
+                let is_snippet = best.trim() != t.content.trim();
+                Some((best, is_snippet))
+            })
     }
 
     fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
@@ -4548,12 +4581,13 @@ impl JinraiApp {
         false
     }
 
-    fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pulled, is_card)) = self.latest_result_text() else {
-            self.status_text = SharedString::from("No assistant reply to pull into Prompt");
-            cx.notify();
-            return;
-        };
+    fn pull_text_into_prompt(
+        &mut self,
+        pulled: String,
+        status: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (cur_text, sel_start, sel_end) = {
             let ed = self.prompt_input.read(cx);
             let r = ed.selected_range();
@@ -4576,12 +4610,22 @@ impl JinraiApp {
         self.set_prompt_text_at(next_text, next_cursor, true, window, cx);
         self.on_prompt_changed(cx);
         self.sync_vim_cursor(cx);
-        self.status_text = SharedString::from(if is_card {
+        self.status_text = status.into();
+        cx.notify();
+    }
+
+    fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pulled, is_card)) = self.latest_result_text() else {
+            self.status_text = SharedString::from("No assistant reply to pull into Prompt");
+            cx.notify();
+            return;
+        };
+        let status = if is_card {
             "Pulled latest snippet into Prompt"
         } else {
             "Pulled latest reply into Prompt"
-        });
-        cx.notify();
+        };
+        self.pull_text_into_prompt(pulled, status, window, cx);
     }
 
     fn clear_prompt_undoable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4643,6 +4687,60 @@ impl JinraiApp {
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
             self.request_delete_entry_by_id(turn_id, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                if self.busy {
+                    self.status_text = SharedString::from("Busy — stop current run before rendering");
+                    cx.notify();
+                } else {
+                    self.render_in_comfy(card, RenderOverrides::default(), None, cx);
+                }
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://pull-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                self.pull_text_into_prompt(card, "Pulled prompt card into Prompt", window, cx);
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://copy-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                cx.write_to_clipboard(ClipboardItem::new_string(card));
+                self.status_text = SharedString::from("Copied prompt card to clipboard");
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-repair/") {
+            if self.busy {
+                self.status_text = SharedString::from("Busy — wait or press Esc before retrying repair");
+                cx.notify();
+                return;
+            }
+            if let Some(repair) = self.pending_validator_repairs.get(turn_id).cloned() {
+                self.run_validator_repair_once(repair, false, cx);
+            } else {
+                self.status_text = SharedString::from("No pending validation error for that turn");
+                cx.notify();
+            }
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://copy-csv/") {
@@ -4783,6 +4881,7 @@ impl JinraiApp {
                                     app.turns =
                                         app.store.list_turns(&session_id).unwrap_or_default();
                                     app.thinking_overrides.clear();
+                                    app.pending_validator_repairs.clear();
                                     app.last_prompt_tokens = None;
                                     app.sync_results_views(None, cx);
                                 }
@@ -9194,16 +9293,17 @@ impl JinraiApp {
         &mut self,
         patches: Vec<ProposedTablePatch>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PendingValidatorRepair> {
         if patches.is_empty() {
-            return;
+            return None;
         }
         let Some(root) = self.workspace_dir.clone() else {
-            return;
+            return None;
         };
 
         let mut prepared: Vec<PendingWsApproval> = Vec::new();
         let mut last_err: Option<String> = None;
+        let mut first_repair: Option<PendingValidatorRepair> = None;
 
         for patch in patches {
             let (target, norm_rel) = match resolve_workspace_path(&root, &patch.rel_path, false) {
@@ -9264,7 +9364,18 @@ impl JinraiApp {
                     });
                 }
                 Err(err) => {
-                    last_err = Some(err.to_string());
+                    let err_str = err.to_string();
+                    if first_repair.is_none() {
+                        first_repair = Some(PendingValidatorRepair {
+                            turn_id: String::new(),
+                            rel_path: norm_rel,
+                            target: patch.sheet.clone(),
+                            kind: ValidatorRepairKind::TablePatch,
+                            error_msg: err_str.clone(),
+                            failed_block: format_table_patch_json(&patch),
+                        });
+                    }
+                    last_err = Some(err_str);
                 }
             }
         }
@@ -9274,7 +9385,7 @@ impl JinraiApp {
                 self.status_text = SharedString::from(format!("Table patch error: {err}"));
                 cx.notify();
             }
-            return;
+            return first_repair;
         }
 
         match self.workspace_mode {
@@ -9339,6 +9450,7 @@ impl JinraiApp {
             }
         }
         cx.notify();
+        first_repair
     }
 
     fn focus_structured_post_save(
@@ -9382,12 +9494,12 @@ impl JinraiApp {
         &mut self,
         splices: Vec<ProposedStructuredSplice>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<PendingValidatorRepair> {
         if splices.is_empty() {
-            return;
+            return None;
         }
         let Some(root) = self.workspace_dir.clone() else {
-            return;
+            return None;
         };
 
         // Chain multiple splices targeting the same file in order so every targeted edit survives,
@@ -9401,6 +9513,7 @@ impl JinraiApp {
         }
         let mut working_docs: Vec<WorkingSpliceDoc> = Vec::new();
         let mut last_err: Option<String> = None;
+        let mut first_repair: Option<PendingValidatorRepair> = None;
 
         for splice in splices {
             let (target, norm_rel) = match resolve_workspace_path(&root, &splice.rel_path, true) {
@@ -9460,7 +9573,18 @@ impl JinraiApp {
                     }
                 }
                 Err(err) => {
-                    last_err = Some(err.to_string());
+                    let err_str = err.to_string();
+                    if first_repair.is_none() {
+                        first_repair = Some(PendingValidatorRepair {
+                            turn_id: String::new(),
+                            rel_path: norm_rel,
+                            target: splice.target.clone(),
+                            kind: ValidatorRepairKind::StructuredSplice,
+                            error_msg: err_str.clone(),
+                            failed_block: splice.replacement.clone(),
+                        });
+                    }
+                    last_err = Some(err_str);
                 }
             }
         }
@@ -9470,7 +9594,7 @@ impl JinraiApp {
                 self.status_text = SharedString::from(format!("Structured splice rejected: {err}"));
                 cx.notify();
             }
-            return;
+            return first_repair;
         }
 
         // Guard against no-op splices (e.g. repeated request when value is already on disk):
@@ -9510,10 +9634,258 @@ impl JinraiApp {
                 ));
                 cx.notify();
             }
-            return;
+            return first_repair;
         }
 
         self.propose_or_apply_ws_writes_with_focus(changed, cx);
+        first_repair
+    }
+
+    /// Handles a local-validator failure on an assistant turn:
+    /// - Local/LAN providers: silently runs a single 1-shot repair (capped at 1, cancellable via Esc/Ctrl+.).
+    /// - External (paid) providers: never auto-spends tokens — stores the exact error and surfaces
+    ///   a 1-click `[↻ Retry Repair]` action in Results so the user controls any retry.
+    fn handle_turn_validator_repair(
+        &mut self,
+        mut repair: PendingValidatorRepair,
+        turn_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let tid = turn_id
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .rev()
+                    .find(|t| t.role == "assistant")
+                    .map(|t| t.id.clone())
+            })
+            .unwrap_or_default();
+        repair.turn_id = tid.clone();
+
+        let prov = self.active_llm_provider();
+        if prov.is_local() && !cfg!(test) {
+            self.run_validator_repair_once(repair, true, cx);
+        } else {
+            let rel = repair.rel_path.clone();
+            let err = repair.error_msg.clone();
+            if !tid.is_empty() {
+                self.pending_validator_repairs.insert(tid, repair);
+            }
+            self.status_text = SharedString::from(format!(
+                "Validation error ({rel}): {err} — click [↻ Retry Repair] in Results"
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+        }
+    }
+
+    /// Executes a single, strictly bounded (1/1) local-validator repair request against the active
+    /// LLM provider, sending ONLY the exact `L{line}:{col}` error + offending block.
+    fn run_validator_repair_once(
+        &mut self,
+        repair: PendingValidatorRepair,
+        is_auto: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let prov = self.active_llm_provider();
+        if let Err(err) = enforce_global_online_gate(
+            &prov.base_url,
+            self.config.providers.global_online,
+            &prov.name,
+        ) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model before retrying repair");
+            cx.notify();
+            return;
+        }
+
+        let repair_prompt = build_validator_repair_prompt(
+            &repair.rel_path,
+            repair.target.as_deref(),
+            repair.kind.block_tag(),
+            &repair.error_msg,
+            &repair.failed_block,
+        );
+        let messages = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: "You are repairing a single syntax or schema error in a Jinrai structured edit block. Return ONLY the single corrected fenced block with no extra commentary.".to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: repair_prompt,
+            },
+        ];
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.busy = true;
+        self.cancel_flag = Some(cancel.clone());
+        self.status_text = SharedString::from(if is_auto {
+            format!("Repairing syntax error (1/1) for {}…", repair.rel_path)
+        } else {
+            format!("Retrying repair (1/1) for {}…", repair.rel_path)
+        });
+        cx.notify();
+
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: self.temp_override,
+            repeat_penalty: self.repeat_penalty,
+        };
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
+        let global_online = self.config.providers.global_online;
+        let rt = self.rt.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let model_for_net = model.clone();
+
+        rt.spawn(async move {
+            let api_key = ensure_fresh_oauth_credential(
+                &prov,
+                secrets_path.as_deref(),
+                &secrets_snap,
+                global_online,
+            )
+            .await;
+            if cancel.load(Ordering::SeqCst) {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model_for_net,
+                messages,
+                Some(false),
+                chat_opts,
+                cancel,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut cancelled = false;
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(c) => acc.push_str(&c),
+                    StreamDelta::Thinking(_) => {}
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.cancel_flag = None;
+                if let Some(err) = err_msg {
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), repair.clone());
+                    }
+                    app.status_text = SharedString::from(format!("Repair failed: {err}"));
+                    app.sync_results_views(None, cx);
+                    cx.notify();
+                    return;
+                }
+                if cancelled {
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), repair.clone());
+                    }
+                    app.status_text = SharedString::from("Repair cancelled");
+                    app.sync_results_views(None, cx);
+                    cx.notify();
+                    return;
+                }
+
+                let norm = normalize_assistant_output(&acc, "");
+                let fallback_rel = Some(repair.rel_path.as_str());
+                let (repaired_ok, next_failure) = match repair.kind {
+                    ValidatorRepairKind::StructuredSplice => {
+                        let splices = extract_structured_splices(&norm.content, fallback_rel);
+                        if splices.is_empty() {
+                            (
+                                false,
+                                Some(PendingValidatorRepair {
+                                    error_msg: "Repair reply did not contain a `jinrai-splice` block"
+                                        .to_string(),
+                                    failed_block: norm.content.clone(),
+                                    ..repair.clone()
+                                }),
+                            )
+                        } else {
+                            let fail = app.propose_or_apply_structured_splices(splices, cx);
+                            (fail.is_none(), fail)
+                        }
+                    }
+                    ValidatorRepairKind::TablePatch => {
+                        let patches = extract_table_patches(&norm.content, fallback_rel);
+                        if patches.is_empty() {
+                            let parse_err = extract_table_patch_errors(&norm.content, fallback_rel)
+                                .into_iter()
+                                .next();
+                            let err_text = parse_err
+                                .as_ref()
+                                .map(|e| e.error_message.clone())
+                                .unwrap_or_else(|| {
+                                    "Repair reply did not contain a valid `jinrai-table` block"
+                                        .to_string()
+                                });
+                            let failed_blk = parse_err
+                                .map(|e| e.raw_block)
+                                .unwrap_or_else(|| norm.content.clone());
+                            (
+                                false,
+                                Some(PendingValidatorRepair {
+                                    error_msg: err_text,
+                                    failed_block: failed_blk,
+                                    ..repair.clone()
+                                }),
+                            )
+                        } else {
+                            let fail = app.propose_or_apply_table_patches(patches, cx);
+                            (fail.is_none(), fail)
+                        }
+                    }
+                };
+
+                if repaired_ok {
+                    app.pending_validator_repairs.remove(&repair.turn_id);
+                    app.status_text = SharedString::from(format!(
+                        "Repaired syntax error (1/1) for {} — review diff (Alt+Y Approve • Alt+N Reject)",
+                        repair.rel_path
+                    ));
+                } else if let Some(mut next_fail) = next_failure {
+                    next_fail.turn_id = repair.turn_id.clone();
+                    let err_txt = next_fail.error_msg.clone();
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), next_fail);
+                    }
+                    app.status_text = SharedString::from(format!(
+                        "Repair (1/1) still invalid: {err_txt}"
+                    ));
+                }
+                app.sync_results_views(None, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn propose_or_apply_ws_write(
@@ -14148,14 +14520,16 @@ impl JinraiApp {
                     app.set_ai_drawer_reply(format!("**Error:** {err}"), cx);
                     app.status_text = SharedString::from(format!("AI Drawer error: {err}"));
                 } else if cancelled {
-                    if acc.trim().is_empty() {
+                    let norm = normalize_assistant_output(&acc, "");
+                    if norm.content.trim().is_empty() {
                         app.set_ai_drawer_reply("*Cancelled.*".to_string(), cx);
                     } else {
-                        app.set_ai_drawer_reply(acc, cx);
+                        app.set_ai_drawer_reply(norm.content, cx);
                     }
                     app.status_text = SharedString::from("AI Drawer cancelled");
                 } else {
-                    let final_text = acc.trim().to_string();
+                    let norm = normalize_assistant_output(&acc, "");
+                    let final_text = norm.content;
                     let fallback_doc = active_rel.as_deref();
                     let table_patches = extract_table_patches(&final_text, fallback_doc);
                     let structured_splices = extract_structured_splices(&final_text, fallback_doc);
@@ -14168,10 +14542,10 @@ impl JinraiApp {
                         table_patches.len() + structured_splices.len() + proposals.len();
                     if total_edits > 0 {
                         if !table_patches.is_empty() {
-                            app.propose_or_apply_table_patches(table_patches, cx);
+                            let _ = app.propose_or_apply_table_patches(table_patches, cx);
                         }
                         if !structured_splices.is_empty() {
-                            app.propose_or_apply_structured_splices(structured_splices, cx);
+                            let _ = app.propose_or_apply_structured_splices(structured_splices, cx);
                         }
                         if !proposals.is_empty() {
                             app.propose_or_apply_ws_writes(proposals, cx);
@@ -14446,6 +14820,7 @@ impl JinraiApp {
             }
             self.editing_turn = None;
             self.thinking_overrides.clear();
+            self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
             self.streaming_thinking.clear();
@@ -14508,6 +14883,7 @@ impl JinraiApp {
             self.clear_doc_panel(true, Some(window), cx);
             self.editing_turn = None;
             self.thinking_overrides.clear();
+            self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
             self.reload_session_prompt_intelligence();
@@ -16851,9 +17227,13 @@ impl JinraiApp {
                             eval_count,
                             tok_per_sec,
                         } => {
-                            let content = std::mem::take(&mut app.streaming_content);
-                            let thinking = std::mem::take(&mut app.streaming_thinking);
+                            let raw_content = std::mem::take(&mut app.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let norm = normalize_assistant_output(&raw_content, &raw_thinking);
+                            let content = norm.content;
+                            let thinking = norm.thinking;
                             let splice_tid = app.in_place_streaming_turn_id.take();
+                            let mut saved_turn_id: Option<String> = None;
                             if !content.is_empty() || !thinking.is_empty() {
                                 if let Some(ref uid) = splice_tid {
                                     let _ = app.store.replace_assistant_reply_for_user_turn(
@@ -16867,6 +17247,13 @@ impl JinraiApp {
                                         .store
                                         .list_turns(&session_id)
                                         .unwrap_or_default();
+                                    if let Some(u_idx) =
+                                        app.turns.iter().position(|t| t.id == *uid)
+                                        && let Some(asst) = app.turns.get(u_idx + 1)
+                                        && asst.role == "assistant"
+                                    {
+                                        saved_turn_id = Some(asst.id.clone());
+                                    }
                                 } else if let Ok(turn) = app.store.append_turn(
                                     &session_id,
                                     "assistant",
@@ -16874,6 +17261,7 @@ impl JinraiApp {
                                     &thinking,
                                     &model,
                                 ) {
+                                    saved_turn_id = Some(turn.id.clone());
                                     app.turns.push(turn);
                                 }
                             }
@@ -16891,11 +17279,14 @@ impl JinraiApp {
                                 (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
+                            let mut validator_repair: Option<PendingValidatorRepair> = None;
                             if app.workspace_dir.is_some() {
                                 let fallback_doc = target_ws_doc
                                     .as_deref()
                                     .or(app.workspace_active_doc.as_deref());
                                 let table_patches = extract_table_patches(&content, fallback_doc);
+                                let table_parse_errors =
+                                    extract_table_patch_errors(&content, fallback_doc);
                                 let structured_splices =
                                     extract_structured_splices(&content, fallback_doc);
                                 let proposals = if ws_write_armed {
@@ -16904,14 +17295,34 @@ impl JinraiApp {
                                     extract_file_proposals(&content, fallback_doc)
                                 };
                                 if !table_patches.is_empty() {
-                                    app.propose_or_apply_table_patches(table_patches, cx);
+                                    let fail = app.propose_or_apply_table_patches(table_patches, cx);
+                                    if validator_repair.is_none() {
+                                        validator_repair = fail;
+                                    }
+                                } else if let Some(parse_err) = table_parse_errors.into_iter().next()
+                                {
+                                    validator_repair = Some(PendingValidatorRepair {
+                                        turn_id: String::new(),
+                                        rel_path: parse_err.rel_path,
+                                        target: parse_err.sheet,
+                                        kind: ValidatorRepairKind::TablePatch,
+                                        error_msg: parse_err.error_message,
+                                        failed_block: parse_err.raw_block,
+                                    });
                                 }
                                 if !structured_splices.is_empty() {
-                                    app.propose_or_apply_structured_splices(structured_splices, cx);
+                                    let fail = app
+                                        .propose_or_apply_structured_splices(structured_splices, cx);
+                                    if validator_repair.is_none() {
+                                        validator_repair = fail;
+                                    }
                                 }
                                 if !proposals.is_empty() {
                                     app.propose_or_apply_ws_writes(proposals, cx);
                                 }
+                            }
+                            if let Some(repair) = validator_repair {
+                                app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
                             if auto_render_after_draw && app.diffusion_enabled {
                                 let render_prompt = extract_prompt_cards(&content)
@@ -16958,11 +17369,18 @@ impl JinraiApp {
                             }
                         }
                         StreamDelta::Cancelled => {
-                            let content = std::mem::take(&mut app.streaming_content);
-                            let thinking = std::mem::take(&mut app.streaming_thinking);
+                            let raw_content = std::mem::take(&mut app.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let norm = normalize_assistant_output(&raw_content, &raw_thinking);
+                            let content = norm.content;
+                            let thinking = norm.thinking;
                             let splice_tid = app.in_place_streaming_turn_id.take();
-                            if !content.is_empty() {
-                                let stopped_md = format!("{content}\n\n*(stopped)*");
+                            if !content.is_empty() || !thinking.is_empty() {
+                                let stopped_md = if content.is_empty() {
+                                    "*(stopped)*".to_string()
+                                } else {
+                                    format!("{content}\n\n*(stopped)*")
+                                };
                                 if let Some(ref uid) = splice_tid {
                                     let _ = app.store.replace_assistant_reply_for_user_turn(
                                         &session_id,
@@ -17136,20 +17554,27 @@ impl JinraiApp {
                 };
                 let has_md_table = t.content.contains('|')
                     && !extract_markdown_tables_as_csv(&t.content).is_empty();
+                let has_prompt_card = !extract_prompt_cards(&t.content).is_empty();
+                let pending_repair = self.pending_validator_repairs.get(&t.id);
+                let mut actions: Vec<String> = Vec::new();
                 if has_md_table {
+                    actions.push(format!("[⧉ Copy CSV](jinrai://copy-csv/{})", t.id));
                     if self.workspace_dir.is_some() {
-                        md.push_str(&format!(
-                            "`[{mlabel}]` · [⧉ Copy CSV](jinrai://copy-csv/{}) · [↓ Save .csv](jinrai://save-csv/{})\n\n",
-                            t.id, t.id
-                        ));
-                    } else {
-                        md.push_str(&format!(
-                            "`[{mlabel}]` · [⧉ Copy CSV](jinrai://copy-csv/{})\n\n",
-                            t.id
-                        ));
+                        actions.push(format!("[↓ Save .csv](jinrai://save-csv/{})", t.id));
                     }
-                } else {
+                }
+                if has_prompt_card {
+                    actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
+                    actions.push(format!("[↑ Pull](jinrai://pull-card/{})", t.id));
+                    actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
+                }
+                if pending_repair.is_some() {
+                    actions.push(format!("[↻ Retry Repair](jinrai://retry-repair/{})", t.id));
+                }
+                if actions.is_empty() {
                     md.push_str(&format!("`[{mlabel}]`\n\n"));
+                } else {
+                    md.push_str(&format!("`[{mlabel}]` · {}\n\n", actions.join(" · ")));
                 }
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
@@ -17174,6 +17599,15 @@ impl JinraiApp {
                     }
                 }
                 md.push_str(&normalize_image_caption_breaks(&t.content));
+                if let Some(rep) = pending_repair {
+                    md.push_str(&format!(
+                        "\n\n> **Validation error (`{}` → `{}`):** {} · [↻ Retry Repair](jinrai://retry-repair/{})",
+                        rep.kind.block_tag(),
+                        rep.rel_path,
+                        rep.error_msg,
+                        t.id
+                    ));
+                }
                 md.push_str("\n\n---\n\n");
             }
             idx += 1;
@@ -36487,6 +36921,151 @@ Launch Q3.
             assert!(!app_entity.read(cx).config.providers.global_online);
             assert!(app_entity.read(cx).online_enabled);
             assert!(window.find("provider-locked-badge").visible());
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gpui-phase16b-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg_path = tmp_dir.join("config.toml");
+        let db_path = tmp_dir.join("jinrai.db");
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("config.json"),
+            "{\n  \"server\": {\n    \"timeout\": 15\n  }\n}\n",
+        )
+        .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        cfg.providers.global_online = true;
+        cfg.save(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let _s1 = store
+            .create_session("Phase16B", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.workspace_dir = Some(ws_dir.clone());
+                app.refresh_workspace_files();
+                app.open_workspace_doc("config.json", Some(window), cx);
+            });
+            window.render_frame(cx);
+
+            // 1. Pre-SQLite normalization + Prompt Card inline action links + Pull/Copy dispatch
+            let messy_reply = "<think>Check lighting</think>\nHere is the refined image prompt:\n````jinrai-prompt\n**Prompt:**\n- **Subject:** \"A lone lantern-lit tea house on a misty cliff\"\n- **Lighting:** warm golden glow at twilight\n````";
+            let norm = normalize_assistant_output(messy_reply, "");
+            assert_eq!(norm.thinking, "Check lighting");
+            assert!(norm.content.contains("````prompt\n"));
+
+            let card_turn_id = app_entity.update(cx, |app, cx| {
+                let sid = app.active_session_id.clone();
+                let turn = app
+                    .store
+                    .append_turn(
+                        &sid,
+                        "assistant",
+                        &norm.content,
+                        &norm.thinking,
+                        "gemini-2.5-flash",
+                    )
+                    .unwrap();
+                let tid = turn.id.clone();
+                app.turns.push(turn);
+                app.sync_results_views(Some(window), cx);
+                tid
+            });
+
+            let md = app_entity.read(cx).build_transcript_markdown();
+            assert!(md.contains(&format!("jinrai://render-card/{card_turn_id}")));
+            assert!(md.contains(&format!("jinrai://pull-card/{card_turn_id}")));
+            assert!(md.contains(&format!("jinrai://copy-card/{card_turn_id}")));
+
+            // Clicking Pull Card puts the cleaned single-paragraph caption into Prompt
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(
+                    &format!("jinrai://pull-card/{card_turn_id}"),
+                    window,
+                    cx,
+                );
+            });
+            let pulled = app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .to_string();
+            assert!(pulled.contains("A lone lantern-lit tea house on a misty cliff"));
+            assert!(pulled.contains("warm golden glow at twilight"));
+            assert!(!pulled.contains("**Subject:**"));
+
+            // 2. Local validator failure on an External provider surfaces [↻ Retry Repair] without auto-spending
+            let bad_turn_id = app_entity.update(cx, |app, cx| {
+                app.switch_active_session_provider("openai", cx);
+                let sid = app.active_session_id.clone();
+                let bad_reply = "```jinrai-splice path=\"config.json\" target=\"server.timeout\"\n{invalid json\n```";
+                let turn = app
+                    .store
+                    .append_turn(&sid, "assistant", bad_reply, "", "gpt-4.1")
+                    .unwrap();
+                let tid = turn.id.clone();
+                app.turns.push(turn);
+
+                let splices = extract_structured_splices(bad_reply, Some("config.json"));
+                let repair = app
+                    .propose_or_apply_structured_splices(splices, cx)
+                    .expect("invalid JSON splice should produce a PendingValidatorRepair");
+                assert_eq!(repair.rel_path, "config.json");
+                assert_eq!(repair.target.as_deref(), Some("server.timeout"));
+                assert_eq!(repair.kind, ValidatorRepairKind::StructuredSplice);
+
+                app.handle_turn_validator_repair(repair, Some(tid.clone()), cx);
+                assert!(!app.busy, "External provider must never auto-retry");
+                assert!(app.pending_validator_repairs.contains_key(&tid));
+                tid
+            });
+
+            let md_after = app_entity.read(cx).build_transcript_markdown();
+            assert!(md_after.contains(&format!("jinrai://retry-repair/{bad_turn_id}")));
+            assert!(md_after.contains("Validation error (`jinrai-splice` → `config.json`)"));
         })
         .unwrap();
 
