@@ -269,6 +269,18 @@ impl LoadedStructuredDoc {
         }) {
             return Some(n);
         }
+        // Normalize single quotes to double quotes in XPath predicates (e.g. `[@id='CUST-88']`)
+        if cleaned.contains('\'') {
+            let norm_q = cleaned.replace('\'', "\"");
+            if let Some(n) = self.nodes.iter().find(|n| {
+                n.path.eq_ignore_ascii_case(&norm_q)
+                    || n.alt_path
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&norm_q))
+            }) {
+                return Some(n);
+            }
+        }
 
         // 2. Suffix path match (e.g. "tiers[1].annual" matches "pricing.tiers[1].annual", "item/price" matches "/catalog/item/price")
         if let Some(n) = self.nodes.iter().find(|n| {
@@ -278,11 +290,12 @@ impl LoadedStructuredDoc {
             return Some(n);
         }
 
-        // 3. Exact leaf key / XML tag match (prefer shallowest non-scalar container if multiple)
+        // 3. Exact leaf key / XML tag match (also stripping inline XML attributes like `customer id="CUST-88"`)
+        let tag_key = cleaned.split_whitespace().next().unwrap_or(cleaned);
         let mut key_hits: Vec<&StructuralNode> = self
             .nodes
             .iter()
-            .filter(|n| n.key.eq_ignore_ascii_case(cleaned))
+            .filter(|n| n.key.eq_ignore_ascii_case(tag_key))
             .collect();
         key_hits.sort_by_key(|n| (matches!(n.kind, NodeKind::Scalar), n.depth, n.line_start));
         key_hits.into_iter().next()
@@ -1589,6 +1602,11 @@ pub fn build_structured_context_for_llm(
 (Or use `lines=\"start-end\"` when editing by line range. Do NOT rewrite the whole file.)\n",
             doc.rel_path, example_target
         ));
+    } else {
+        ctx.push_str(&format!(
+            "\nIf the user asks to edit `{}`, never claim you edited it without emitting a surgical ` ```jinrai-splice path=\"{}\" target=\"<exact.path.or.tag>\" ` block (with NO line-number prefixes) so Jinrai can show the Approval/Diff queue.\n",
+            doc.rel_path, doc.rel_path
+        ));
     }
     ctx
 }
@@ -1624,33 +1642,34 @@ pub fn extract_structured_splices(
     reply: &str,
     default_rel: Option<&str>,
 ) -> Vec<ProposedStructuredSplice> {
-    static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     static TARGET_RE: OnceLock<Regex> = OnceLock::new();
     static LINES_RE: OnceLock<Regex> = OnceLock::new();
 
-    let block_re = BLOCK_RE.get_or_init(|| {
-        Regex::new(r#"(?m)^```jinrai-splice([^\n`]*)\r?\n([\s\S]*?)^```\s*$"#).unwrap()
-    });
-    let path_re =
-        PATH_RE.get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*["']([^"']+)["']"#).unwrap());
-    let target_re =
-        TARGET_RE.get_or_init(|| Regex::new(r#"(?:target|key|node)\s*=\s*["']([^"']+)["']"#).unwrap());
+    let path_re = PATH_RE
+        .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+    let target_re = TARGET_RE
+        .get_or_init(|| Regex::new(r#"(?:target|key|node)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
     let lines_re = LINES_RE
         .get_or_init(|| Regex::new(r#"lines?\s*=\s*["']?(\d+)(?:\s*(?:-|\.\.)\s*(\d+))?["']?"#).unwrap());
 
     let mut out = Vec::new();
-    for cap in block_re.captures_iter(reply) {
-        let meta = &cap[1];
-        let body = cap[2].trim_end_matches('\r').to_string();
+    for (info, body) in crate::workspace::scan_fenced_blocks(reply) {
+        let Some(meta) = info.trim().strip_prefix("jinrai-splice") else {
+            continue;
+        };
         let rel_path = path_re
             .captures(meta)
-            .map(|c| c[1].trim().to_string())
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string())
             .or_else(|| default_rel.map(str::to_string));
         let Some(rel_path) = rel_path else {
             continue;
         };
-        let target = target_re.captures(meta).map(|c| c[1].trim().to_string());
+        let target = target_re
+            .captures(meta)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string());
         let line_range = lines_re.captures(meta).and_then(|c| {
             let a: usize = c[1].parse().ok()?;
             let b: usize = c.get(2).and_then(|m| m.as_str().parse().ok()).unwrap_or(a);
@@ -1837,7 +1856,12 @@ fn reindent_block_if_unindented(text: &str, base_indent: &str) -> String {
         .lines()
         .next()
         .is_some_and(|l| l.starts_with(base_indent));
-    if first_has_indent {
+    let tail_already_indented = text
+        .lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .any(|l| l.starts_with(base_indent));
+    if first_has_indent || tail_already_indented {
         return text.to_string();
     }
     reindent_multiline_after_first(text, base_indent)

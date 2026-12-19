@@ -2845,7 +2845,8 @@ impl JinraiApp {
     }
 
     fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let md_content = if self.active_table.is_none()
+        let md_content = if self.pending_ws_approvals.is_empty()
+            && self.active_table.is_none()
             && self.active_structured.is_none()
             && self.active_pdf.is_none()
             && self.active_html.is_none()
@@ -6011,6 +6012,9 @@ impl JinraiApp {
                             return;
                         }
                     };
+                    let saved_line_start = base_doc
+                        .find_node_by_target(&target_path)
+                        .map(|n| n.line_start);
                     let splice = ProposedStructuredSplice {
                         rel_path: base_doc.rel_path.clone(),
                         target: Some(target_path.clone()),
@@ -6033,7 +6037,27 @@ impl JinraiApp {
                             self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
                             self.doc_content = SharedString::from(spliced_full);
                             self.sync_doc_views(Some(window), cx);
-                            self.focus_structured_post_save(Some(&target_path), None, cx);
+                            // If an XML attribute/key was renamed (e.g. id="CUST-88" -> id="CUST-80"),
+                            // resolve the updated path at the same line so focus & repeat `:w` saves keep working!
+                            let next_target_path = self
+                                .active_structured
+                                .as_ref()
+                                .and_then(|d| {
+                                    if d.find_node_by_target(&target_path).is_some() {
+                                        Some(target_path.clone())
+                                    } else {
+                                        saved_line_start
+                                            .and_then(|ln| d.innermost_node_at_line(ln))
+                                            .and_then(|idx| d.nodes.get(idx))
+                                            .map(|n| n.path.clone())
+                                    }
+                                })
+                                .unwrap_or_else(|| target_path.clone());
+                            self.focus_structured_post_save(
+                                Some(&next_target_path),
+                                saved_line_start,
+                                cx,
+                            );
                             self.refresh_workspace_files();
                             self.refresh_predictive_sources();
                             if close_after {
@@ -6041,7 +6065,7 @@ impl JinraiApp {
                                 self.editing_ws_snippet = None;
                                 self.ws_edit_original_content.clear();
                                 let next_prompt = if discuss {
-                                    format!("Let's discuss {target_path} in {norm_rel}: ")
+                                    format!("Let's discuss {next_target_path} in {norm_rel}: ")
                                 } else {
                                     std::mem::take(&mut self.ws_edit_saved_draft)
                                 };
@@ -6050,13 +6074,15 @@ impl JinraiApp {
                                     ed.set_value(next_prompt, window, cx);
                                 });
                                 self.status_text = SharedString::from(format!(
-                                    "Spliced {norm_rel} :: {target_path} (+{} / -{})",
+                                    "Spliced {norm_rel} :: {next_target_path} (+{} / -{})",
                                     diff.added, diff.removed
                                 ));
                             } else {
+                                self.editing_ws_snippet =
+                                    Some(ActiveSnippetEdit::Structured(next_target_path.clone()));
                                 self.ws_edit_original_content = new_content;
                                 self.status_text = SharedString::from(format!(
-                                    "Saved snippet {norm_rel} :: {target_path} (+{} / -{}) — still editing",
+                                    "Saved snippet {norm_rel} :: {next_target_path} (+{} / -{}) — still editing",
                                     diff.added, diff.removed
                                 ));
                             }
@@ -6098,14 +6124,21 @@ impl JinraiApp {
                     };
                     match write_workspace_file(&root, &norm_rel, &spliced_full, true) {
                         Ok((written_rel, diff)) => {
+                            let sec_line_start = sec.line_start;
                             self.doc_title = SharedString::from(written_rel.clone());
                             self.doc_content = SharedString::from(spliced_full.clone());
                             self.refresh_active_md_sections(&written_rel, &spliced_full);
-                            if let Some(updated_sec) =
-                                find_markdown_section(&self.active_md_sections, &slug)
-                            {
-                                self.active_md_section = Some(updated_sec.index);
-                            }
+                            let next_slug = find_markdown_section(&self.active_md_sections, &slug)
+                                .or_else(|| {
+                                    self.active_md_sections
+                                        .iter()
+                                        .find(|s| s.line_start == sec_line_start)
+                                })
+                                .map(|s| {
+                                    self.active_md_section = Some(s.index);
+                                    s.slug.clone()
+                                })
+                                .unwrap_or_else(|| slug.clone());
                             self.sync_doc_views(Some(window), cx);
                             self.refresh_workspace_files();
                             self.refresh_predictive_sources();
@@ -6114,7 +6147,7 @@ impl JinraiApp {
                                 self.editing_ws_snippet = None;
                                 self.ws_edit_original_content.clear();
                                 let next_prompt = if discuss {
-                                    format!("Let's discuss {slug} in {written_rel}: ")
+                                    format!("Let's discuss {next_slug} in {written_rel}: ")
                                 } else {
                                     std::mem::take(&mut self.ws_edit_saved_draft)
                                 };
@@ -6123,13 +6156,15 @@ impl JinraiApp {
                                     ed.set_value(next_prompt, window, cx);
                                 });
                                 self.status_text = SharedString::from(format!(
-                                    "Spliced {written_rel} :: {slug} (+{} / -{})",
+                                    "Spliced {written_rel} :: {next_slug} (+{} / -{})",
                                     diff.added, diff.removed
                                 ));
                             } else {
+                                self.editing_ws_snippet =
+                                    Some(ActiveSnippetEdit::MarkdownSection(next_slug.clone()));
                                 self.ws_edit_original_content = new_content;
                                 self.status_text = SharedString::from(format!(
-                                    "Saved section {written_rel} :: {slug} (+{} / -{}) — still editing",
+                                    "Saved section {written_rel} :: {next_slug} (+{} / -{}) — still editing",
                                     diff.added, diff.removed
                                 ));
                             }
@@ -6787,6 +6822,7 @@ impl JinraiApp {
                     self.doc_col_open = true;
                     self.doc_title = SharedString::from(first_rel.clone());
                     self.refresh_active_structured_from_doc(first_rel, first_content);
+                    self.refresh_active_md_sections(first_rel, first_content);
                     self.doc_content = SharedString::from(first_content.clone());
                     self.sync_doc_views(None, cx);
                     self.refresh_workspace_files();
@@ -6938,6 +6974,7 @@ impl JinraiApp {
                 } else {
                     self.doc_title = SharedString::from(norm_rel.clone());
                     self.refresh_active_structured_from_doc(&norm_rel, &req.new_content);
+                    self.refresh_active_md_sections(&norm_rel, &req.new_content);
                     self.doc_content = SharedString::from(req.new_content);
                     self.sync_doc_views(window, cx);
                     if req.focus_target.is_some() || req.focus_line.is_some() {
@@ -7013,6 +7050,7 @@ impl JinraiApp {
                 self.workspace_active_doc = Some(last_rel.clone());
                 self.doc_title = SharedString::from(last_rel.clone());
                 self.refresh_active_structured_from_doc(last_rel, last_content);
+                self.refresh_active_md_sections(last_rel, last_content);
                 self.doc_content = SharedString::from(last_content.clone());
                 self.sync_doc_views(window, cx);
                 if focus_tgt.is_some() || focus_ln.is_some() {
@@ -10268,7 +10306,8 @@ impl JinraiApp {
         } else {
             let low = raw.to_ascii_lowercase();
             let wants_edit = active_rel.is_some()
-                && (low.starts_with("edit ")
+                && (detect_workspace_write_intent(&raw, true, active_rel.as_deref())
+                    || low.starts_with("edit ")
                     || low.starts_with("rewrite ")
                     || low.starts_with("revise ")
                     || low.starts_with("tighten ")
@@ -10278,6 +10317,7 @@ impl JinraiApp {
                     || low.starts_with("update ")
                     || low.starts_with("add ")
                     || low.starts_with("change ")
+                    || low.starts_with("set ")
                     || low.contains("this chapter")
                     || low.contains("this scene")
                     || low.contains("the document"));
@@ -10285,10 +10325,19 @@ impl JinraiApp {
         };
 
         let mut msgs = Vec::new();
-        let active_doc_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
+        let active_doc_text = if self.editing_ws_file.is_some() && self.editing_ws_snippet.is_none()
+        {
             Some(live_prose.clone())
+        } else if let (Some(root), Some(rel)) = (&self.workspace_dir, active_rel.as_deref())
+            && !is_table_path(std::path::Path::new(rel))
+            && !is_pdf_path(std::path::Path::new(rel))
+            && let Ok((_, disk_txt)) = read_workspace_file(root, rel)
+        {
+            Some(disk_txt)
         } else if !self.doc_content.trim().is_empty() {
             Some(self.doc_content.to_string())
+        } else if !live_prose.trim().is_empty() {
+            Some(live_prose.clone())
         } else {
             None
         };
@@ -10423,7 +10472,7 @@ impl JinraiApp {
         });
         if is_write_cmd && !active_is_specialized && let Some(ref rel) = active_rel {
             sys_parts.push(format!(
-                "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside:\n<<<JINRAI_WRITE_FILE path=\"{rel}\">>>\n...full updated file content...\n<<<END_JINRAI_WRITE_FILE>>>\nKeep commentary concise."
+                "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside a fenced block formatted EXACTLY like:\n```jinrai-file path=\"{rel}\"\n<full updated file content>\n```\nKeep commentary concise."
             ));
         } else if !is_write_cmd {
             sys_parts.push(
@@ -22158,6 +22207,13 @@ impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_bar_selects(window, cx);
         self.sync_results_scroll_state();
+        if !self.markdown_formatted && self.doc_raw_dirty {
+            let raw_content = self.active_doc_raw_text();
+            self.doc_raw_state.update(cx, |st, cx| {
+                st.set_value(raw_content, window, cx);
+            });
+            self.doc_raw_dirty = false;
+        }
         let bg = cx.theme().background;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
@@ -28868,6 +28924,143 @@ Launch Q3.
                 assert!(pdf.pages[0].text.contains("Harbor Mist"));
                 assert!(pdf.pages[1].text.contains("Crossing"));
             }
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppContext) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-commit-regressions-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let xml_src = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<order id=\"ORD-402\">\n  <customer id=\"CUST-88\">\n    <name>Ada Lovelace</name>\n  </customer>\n</order>\n";
+        std::fs::write(ws_dir.join("order.xml"), xml_src).unwrap();
+
+        let md_src = "# Spec\n\nIntro.\n\n## Details\n\nOriginal details.\n";
+        std::fs::write(ws_dir.join("spec.md"), md_src).unwrap();
+
+        let db_path = tmp_dir.join("jinrai.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Regress", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. XML snippet pluck -> Save-in-place renaming attribute CUST-88 -> CUST-80 -> second Commit updates name cleanly!
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("order.xml", Some(window), cx);
+                app.start_edit_ws_snippet_in_prompt(Some("<customer>"), window, cx);
+            });
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                let v1 = app
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .replace("CUST-88", "CUST-80");
+                app.set_prompt_text_at(v1.clone(), v1.len(), true, window, cx);
+                app.save_ws_file_from_prompt(false, false, window, cx);
+            });
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                let v2 = app
+                    .prompt_input
+                    .read(cx)
+                    .value()
+                    .to_string()
+                    .replace("Ada Lovelace", "Grace Hopper");
+                app.set_prompt_text_at(v2.clone(), v2.len(), true, window, cx);
+                app.save_ws_file_from_prompt(true, false, window, cx);
+            });
+            window.render_frame(cx);
+            let disk_xml = std::fs::read_to_string(ws_dir.join("order.xml")).unwrap();
+            assert!(disk_xml.contains("<customer id=\"CUST-80\">"));
+            assert!(disk_xml.contains("    <name>Grace Hopper</name>"));
+            assert!(!disk_xml.contains("      <name>"), "XML re-indent must not double-indent");
+
+            // 2. Focused Markdown section + LLM Approval diff (never sliced/corrupted!) + Raw view flush!
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("spec.md", Some(window), cx);
+                app.jump_to_structured_target("#details", cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+            // Flip to Raw view (`Ctrl+Shift+M`) then queue an LLM proposal (simulating stream completion with window = None)
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "spec.md".into(),
+                        new_content: "# Spec\n\nIntro.\n\n## Details\n\nUpdated details via LLM.\n"
+                            .into(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            // Approval Queue MUST be visible AND Raw view MUST flush the diff immediately on render!
+            assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_raw_state
+                    .read(cx)
+                    .value()
+                    .contains("Updated details via LLM")
+            );
+            // Approve via Alt+Y -> disk updates, Raw view flushes, and Markdown section view refreshes cleanly!
+            window.press("alt-y", cx);
+            window.render_frame(cx);
+            let disk_md = std::fs::read_to_string(ws_dir.join("spec.md")).unwrap();
+            assert!(disk_md.contains("Updated details via LLM."));
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_raw_state
+                    .read(cx)
+                    .value()
+                    .contains("Updated details via LLM.")
+            );
         })
         .unwrap();
 

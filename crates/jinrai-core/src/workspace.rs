@@ -144,7 +144,7 @@ pub fn detect_workspace_write_intent(
     if doc_col_open && active_doc.is_some() {
         let implicit_re = IMPLICIT_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|remove|delete|insert)\s+[^.!?\n]{0,80}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|row|rows|column|columns|cell|cells|formula|sheet|spreadsheet|item|wording|typo|typos|doc|document|file)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|entry)\b|(?:update|change|replace|rename|rewrite|reword)\s+[^\n]{1,100}?\s+(?:to|with|into)\s+\S)"
+                r"(?i)(?:^|\b)(?:(?:update|edit|change|rename|replace|rewrite|reword|revise|modify|fix|correct|remove|delete|insert|set|increase|decrease|adjust|bump|append|prepend|clear|sort)\s+[^.!?\n]{0,100}\b(?:note|notes|plan|roadmap|spec|outline|title|heading|header|section|summary|intro|paragraph|line|lines|bullet|bullets|table|row|rows|column|columns|cell|cells|formula|sheet|spreadsheet|item|wording|typo|typos|doc|document|file|key|keys|value|values|field|fields|tag|tags|attribute|id|name|email|price|cost|rate|margin|revenue|budget|tier|status|chapter|scene|prose|text|content)\b|add\s+(?:a\s+|an\s+|the\s+|this\s+|\d+\s+to\s+)?(?:section|heading|title|bullet|bullets|item|line|paragraph|note|table|row|column|entry|field|key|value|tag)\b|(?:update|change|replace|rename|rewrite|reword|set|adjust|bump|fix|edit)\s+[^\n]{1,100}?\s+(?:to|with|into|by|=)\s+\S|(?:update|change|set|edit|fix|remove|delete)\s+(?:<[A-Za-z0-9_:-]+>|[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z0-9_.\[\]-]+|[A-Z]{1,3}\d{1,5})\b)"
             ).unwrap()
         });
         return implicit_re.is_match(prompt);
@@ -289,18 +289,82 @@ pub fn extract_file_proposal_with_fallback(
         .next()
 }
 
+/// CommonMark-aware fenced code block scanner used across Workspace, Structured, and Table extractors.
+/// Supports 3+ backticks or `~~~`, up to 3 leading spaces, and nested inner fenced blocks inside `jinrai-file`.
+pub(crate) fn scan_fenced_blocks(reply: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut lines = reply.lines().peekable();
+    while let Some(line) = lines.next() {
+        let lead_spaces = line.bytes().take_while(|&b| b == b' ').count();
+        if lead_spaces > 3 {
+            continue;
+        }
+        let rest = &line[lead_spaces..];
+        let Some(first) = rest.chars().next() else {
+            continue;
+        };
+        if first != '`' && first != '~' {
+            continue;
+        }
+        let fence_len = rest.chars().take_while(|&c| c == first).count();
+        if fence_len < 3 {
+            continue;
+        }
+        let info = rest[fence_len..].trim().to_string();
+        let track_nested = fence_len == 3
+            && (info.starts_with("jinrai-file")
+                || info.contains("path=")
+                || info.contains("file="));
+        let mut inner_depth = 0usize;
+        let mut body = String::new();
+        let mut closed = false;
+
+        for inner in lines.by_ref() {
+            let i_lead = inner.bytes().take_while(|&b| b == b' ').count();
+            let i_rest = if i_lead <= 3 { &inner[i_lead..] } else { "" };
+            let i_run = if i_rest.starts_with(first) {
+                i_rest.chars().take_while(|&c| c == first).count()
+            } else {
+                0
+            };
+            let i_after = if i_run > 0 { i_rest[i_run..].trim() } else { "" };
+
+            if i_run >= fence_len && i_after.is_empty() {
+                if inner_depth > 0 {
+                    inner_depth -= 1;
+                    body.push_str(inner.trim_end_matches('\r'));
+                    body.push('\n');
+                    continue;
+                }
+                closed = true;
+                break;
+            }
+            if track_nested && i_run >= 3 && !i_after.is_empty() {
+                inner_depth += 1;
+            }
+            body.push_str(inner.trim_end_matches('\r'));
+            body.push('\n');
+        }
+        if closed {
+            blocks.push((info, body));
+        }
+    }
+    blocks
+}
+
 fn extract_file_proposals_inner(
     reply: &str,
     fallback_active_doc: Option<&str>,
     allow_lang_fallback: bool,
 ) -> Vec<ProposedFileWrite> {
-    static FENCE_RE: OnceLock<Regex> = OnceLock::new();
-    let re = FENCE_RE.get_or_init(|| {
-        Regex::new(r#"(?m)^```([^\n`]*)\r?\n([\s\S]*?)^```\s*$"#).unwrap()
-    });
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
     let path_re = PATH_RE
         .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+    static MARKER_RE: OnceLock<Regex> = OnceLock::new();
+    let marker_re = MARKER_RE.get_or_init(|| {
+        Regex::new(r#"(?s)<<<JINRAI_WRITE_FILE\s+([^\n>]+)>>>\r?\n([\s\S]*?)<<<END_JINRAI_WRITE_FILE>>>"#)
+            .unwrap()
+    });
 
     let mut out: Vec<ProposedFileWrite> = Vec::new();
     let mut fallback_cand: Option<ProposedFileWrite> = None;
@@ -316,12 +380,11 @@ fn extract_file_proposals_inner(
         }
     };
 
-    for cap in re.captures_iter(reply) {
-        let info = cap.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+    for (info, body) in scan_fenced_blocks(reply) {
+        let info = info.trim();
         if info.starts_with("jinrai-table") || info.starts_with("jinrai-splice") {
             continue;
         }
-        let body = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         if let Some(pm) = path_re.captures(info) {
             let rel = pm
                 .get(1)
@@ -330,7 +393,7 @@ fn extract_file_proposals_inner(
                 .map(|m| m.as_str().trim())
                 .unwrap_or("");
             if !rel.is_empty() {
-                push_or_replace(&mut out, rel.to_string(), body.to_string());
+                push_or_replace(&mut out, rel.to_string(), body);
             }
         } else if let Some(rest) = info.strip_prefix("jinrai-file") {
             let rest_trimmed = rest
@@ -345,7 +408,7 @@ fn extract_file_proposals_inner(
                 fallback_active_doc
             };
             if let Some(rel) = rel {
-                push_or_replace(&mut out, rel.to_string(), body.to_string());
+                push_or_replace(&mut out, rel.to_string(), body);
             }
         } else if allow_lang_fallback
             && out.is_empty()
@@ -376,11 +439,28 @@ fn extract_file_proposals_inner(
             if matches_ext {
                 fallback_cand = Some(ProposedFileWrite {
                     rel_path: active_rel.to_string(),
-                    new_content: body.to_string(),
+                    new_content: body,
                 });
             }
         }
     }
+
+    // Also accept legacy <<<JINRAI_WRITE_FILE path="...">>> ... <<<END_JINRAI_WRITE_FILE>>> markers
+    for cap in marker_re.captures_iter(reply) {
+        let meta = cap[1].trim();
+        let body = cap[2].replace('\r', "");
+        let rel = path_re
+            .captures(meta)
+            .and_then(|pm| pm.get(1).or_else(|| pm.get(2)).or_else(|| pm.get(3)))
+            .map(|m| m.as_str().trim())
+            .or(fallback_active_doc);
+        if let Some(rel) = rel
+            && !rel.is_empty()
+        {
+            push_or_replace(&mut out, rel.to_string(), body);
+        }
+    }
+
     if !out.is_empty() {
         out
     } else {
@@ -708,5 +788,44 @@ mod tests {
         assert_eq!(batch, vec!["pitch.md", "pricing.csv", "risks.yaml"]);
         assert!(dir.path().join("pricing.csv").is_file());
         assert!(dir.path().join("risks.yaml").is_file());
+
+        // Write-intent covers structured/table/natural phrasing (`set`, `increase`, `<tag>`, `A1`, `field`)
+        assert!(detect_workspace_write_intent(
+            "Set customer id to CUST-99",
+            true,
+            Some("fulfillment_order.xml")
+        ));
+        assert!(detect_workspace_write_intent(
+            "Increase revenue by 10%",
+            true,
+            Some("revenue.csv")
+        ));
+        assert!(detect_workspace_write_intent(
+            "Fix the email address",
+            true,
+            Some("fulfillment_order.xml")
+        ));
+        assert!(detect_workspace_write_intent(
+            "Change <shipping> cost to 19.99",
+            true,
+            Some("fulfillment_order.xml")
+        ));
+
+        // Nested Markdown code fences inside `jinrai-file`, 4-backtick outer fences, and legacy markers
+        let nested_md = "Updated doc:\n\n```jinrai-file path=\"guide.md\"\n# Guide\n\n```bash\necho hi\n```\n\nDone!\n```\n";
+        let nested_prop = extract_file_proposal(nested_md, None).unwrap();
+        assert_eq!(nested_prop.rel_path, "guide.md");
+        assert!(nested_prop.new_content.contains("echo hi"));
+        assert!(nested_prop.new_content.contains("Done!"));
+
+        let four_tick = "````jinrai-file path=\"guide2.md\"\n# Guide 2\n```rust\nfn main() {}\n```\n````\n";
+        let four_prop = extract_file_proposal(four_tick, None).unwrap();
+        assert_eq!(four_prop.rel_path, "guide2.md");
+        assert!(four_prop.new_content.contains("fn main()"));
+
+        let legacy_marker = "<<<JINRAI_WRITE_FILE path=\"legacy.md\">>>\n# Legacy\nBody\n<<<END_JINRAI_WRITE_FILE>>>\n";
+        let leg_prop = extract_file_proposal(legacy_marker, None).unwrap();
+        assert_eq!(leg_prop.rel_path, "legacy.md");
+        assert_eq!(leg_prop.new_content, "# Legacy\nBody\n");
     }
 }

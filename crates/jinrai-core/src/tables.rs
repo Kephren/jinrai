@@ -1399,6 +1399,15 @@ Supported ops: `set_cell`, `set_formula`, `add_row`, `update_row`, `delete_row`,
                 wb.rel_path, wb.rel_path
             ));
         }
+    } else if wb.kind.is_writable() {
+        ctx.push_str(&format!(
+            "\nIf the user asks to edit `{}`, never claim you edited it without emitting a ` ```jinrai-table path=\"{}\" sheet=\"{}\" ` JSON block (`ops`: `set_cell`, `set_formula`, `add_row`, `update_row`, `delete_row`, `add_column`, `rename_column`, `add_sheet`, `replace_sheet`) so Jinrai can show the Approval/Diff queue.\n",
+            wb.rel_path,
+            wb.rel_path,
+            wb.active_sheet(active_sheet_idx)
+                .map(|s| s.name.as_str())
+                .unwrap_or("Sheet1")
+        ));
     }
     ctx
 }
@@ -1527,27 +1536,31 @@ pub fn extract_table_patches(
     reply: &str,
     default_rel: Option<&str>,
 ) -> Vec<ProposedTablePatch> {
-    static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
-    let re = BLOCK_RE.get_or_init(|| {
-        Regex::new(r#"(?s)```jinrai-table([^\n]*)\n(.*?)```"#).unwrap()
-    });
     static PATH_RE: OnceLock<Regex> = OnceLock::new();
-    let path_re = PATH_RE.get_or_init(|| Regex::new(r#"path\s*=\s*["']([^"']+)["']"#).unwrap());
+    let path_re = PATH_RE
+        .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
     static SHEET_RE: OnceLock<Regex> = OnceLock::new();
-    let sheet_re = SHEET_RE.get_or_init(|| Regex::new(r#"sheet\s*=\s*["']([^"']+)["']"#).unwrap());
+    let sheet_re = SHEET_RE
+        .get_or_init(|| Regex::new(r#"sheet\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
 
     let mut out = Vec::new();
-    for cap in re.captures_iter(reply) {
-        let meta = &cap[1];
-        let body = cap[2].trim();
+    for (info, raw_body) in crate::workspace::scan_fenced_blocks(reply) {
+        let Some(meta) = info.trim().strip_prefix("jinrai-table") else {
+            continue;
+        };
+        let body = raw_body.trim();
         let rel_path = path_re
             .captures(meta)
-            .map(|c| c[1].trim().to_string())
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string())
             .or_else(|| default_rel.map(str::to_string));
         let Some(rel_path) = rel_path else {
             continue;
         };
-        let meta_sheet = sheet_re.captures(meta).map(|c| c[1].trim().to_string());
+        let meta_sheet = sheet_re
+            .captures(meta)
+            .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+            .map(|m| m.as_str().trim().to_string());
         if let Ok(payload) = serde_json::from_str::<TablePatchPayload>(body) {
             if !payload.ops.is_empty() {
                 out.push(ProposedTablePatch {
