@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
 use chrono::Local;
+use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -7,8 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        Message,
+        client::IntoClientRequest,
+        http::header::{HeaderName, HeaderValue},
+    },
+};
 use uuid::Uuid;
 
 use crate::config::JinraiConfig;
@@ -1528,11 +1536,37 @@ fn parse_comfy_ws_event(raw_json: &str, prompt_id: &str) -> Option<ComfyWsEvent>
     }
 }
 
-/// Minimal zero-dependency RFC 6455 client for ComfyUI's LAN `ws://.../ws?clientId=...` stream.
+/// Computes the ComfyUI WebSocket URL (`ws://` or `wss://`) from an HTTP(S) base URL.
+pub fn comfy_ws_url(base_url: &str, client_id: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(base_url).ok()?;
+    let ws_scheme = match parsed.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        _ => return None,
+    };
+    let host = parsed.host_str()?;
+    let host_fmt = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port_part = match parsed.port() {
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+    let mut base_path = parsed.path().trim_end_matches('/');
+    // Comfy Cloud serves REST under `/api` and WebSockets at `/ws`
+    if host.eq_ignore_ascii_case("cloud.comfy.org") && base_path.ends_with("/api") {
+        base_path = base_path.strip_suffix("/api").unwrap_or("");
+    }
+    Some(format!(
+        "{ws_scheme}://{host_fmt}{port_part}{base_path}/ws?clientId={client_id}"
+    ))
+}
+
+/// Standards-compliant `ws://` and `wss://` (TLS via rustls) client for ComfyUI's live progress stream.
 struct ComfyWsStream {
-    stream: TcpStream,
-    buf: Vec<u8>,
-    pos: usize,
+    inner: WebSocketStream<MaybeTlsStream<TcpStream>>,
 }
 
 impl ComfyWsStream {
@@ -1540,203 +1574,39 @@ impl ComfyWsStream {
         base_url: &str,
         client_id: &str,
         auth_header: Option<&(String, String)>,
+        is_remote: bool,
     ) -> Option<Self> {
-        let parsed = reqwest::Url::parse(base_url).ok()?;
-        if parsed.scheme() != "http" {
-            return None;
+        let ws_url = comfy_ws_url(base_url, client_id)?;
+        let mut req = ws_url.into_client_request().ok()?;
+        if let Some((hdr_k, hdr_v)) = auth_header
+            && let (Ok(name), Ok(val)) = (
+                HeaderName::from_bytes(hdr_k.as_bytes()),
+                HeaderValue::from_str(hdr_v),
+            )
+        {
+            req.headers_mut().insert(name, val);
         }
-        let host = parsed.host_str()?;
-        let port = parsed.port_or_known_default().unwrap_or(8188);
-        let addr = format!("{host}:{port}");
-        let mut stream = tokio::time::timeout(Duration::from_millis(1500), TcpStream::connect(&addr))
+        let timeout = Duration::from_secs(if is_remote { 25 } else { 2 });
+        let (inner, _) = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(req))
             .await
             .ok()?
             .ok()?;
-
-        let base_path = parsed.path().trim_end_matches('/');
-        let req_path = format!("{base_path}/ws?clientId={client_id}");
-        let host_hdr = if port == 80 {
-            host.to_string()
-        } else {
-            format!("{host}:{port}")
-        };
-        let mut auth_line = String::new();
-        if let Some((hdr_k, hdr_v)) = auth_header {
-            auth_line = format!("{hdr_k}: {hdr_v}\r\n");
-        }
-        let req = format!(
-            "GET {req_path} HTTP/1.1\r\n\
-             Host: {host_hdr}\r\n\
-             {auth_line}\
-             Upgrade: websocket\r\n\
-             Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Version: 13\r\n\r\n"
-        );
-        tokio::time::timeout(Duration::from_millis(1500), stream.write_all(req.as_bytes()))
-            .await
-            .ok()?
-            .ok()?;
-
-        let mut hdr_buf = Vec::with_capacity(512);
-        let mut tmp = [0u8; 512];
-        let header_end = loop {
-            if hdr_buf.len() > 8192 {
-                return None;
-            }
-            let n = tokio::time::timeout(Duration::from_millis(1500), stream.read(&mut tmp))
-                .await
-                .ok()?
-                .ok()?;
-            if n == 0 {
-                return None;
-            }
-            hdr_buf.extend_from_slice(&tmp[..n]);
-            if let Some(idx) = hdr_buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                break idx + 4;
-            }
-        };
-
-        let status_line = std::str::from_utf8(&hdr_buf[..header_end])
-            .ok()?
-            .lines()
-            .next()?;
-        if !status_line.contains(" 101") {
-            return None;
-        }
-
-        let leftover = hdr_buf[header_end..].to_vec();
-        Some(Self {
-            stream,
-            buf: leftover,
-            pos: 0,
-        })
-    }
-
-    async fn read_exact_bytes(&mut self, out: &mut [u8]) -> Result<()> {
-        let mut filled = 0usize;
-        while filled < out.len() {
-            let avail = self.buf.len().saturating_sub(self.pos);
-            if avail > 0 {
-                let take = avail.min(out.len() - filled);
-                out[filled..filled + take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
-                self.pos += take;
-                filled += take;
-                if self.pos == self.buf.len() {
-                    self.buf.clear();
-                    self.pos = 0;
-                }
-            } else {
-                let n = self.stream.read(&mut out[filled..]).await?;
-                if n == 0 {
-                    return Err(anyhow!("ws eof"));
-                }
-                filled += n;
-            }
-        }
-        Ok(())
-    }
-
-    async fn discard_bytes(&mut self, mut remaining: usize) -> Result<()> {
-        let mut scratch = [0u8; 4096];
-        while remaining > 0 {
-            let chunk = remaining.min(scratch.len());
-            self.read_exact_bytes(&mut scratch[..chunk]).await?;
-            remaining -= chunk;
-        }
-        Ok(())
-    }
-
-    async fn send_pong(&mut self, payload: &[u8]) {
-        let len = payload.len().min(125);
-        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
-        let mut frame = Vec::with_capacity(6 + len);
-        frame.push(0x8a); // FIN + Pong
-        frame.push(0x80 | (len as u8)); // Masked
-        frame.extend_from_slice(&mask);
-        for (i, &b) in payload[..len].iter().enumerate() {
-            frame.push(b ^ mask[i % 4]);
-        }
-        let _ = self.stream.write_all(&frame).await;
+        Some(Self { inner })
     }
 
     async fn next_text_message(&mut self) -> Option<String> {
-        let mut assembled: Vec<u8> = Vec::new();
-        let mut in_text_msg = false;
-        loop {
-            let mut hdr = [0u8; 2];
-            if self.read_exact_bytes(&mut hdr).await.is_err() {
-                return None;
-            }
-            let fin = (hdr[0] & 0x80) != 0;
-            let opcode = hdr[0] & 0x0f;
-            let masked = (hdr[1] & 0x80) != 0;
-            let mut len = (hdr[1] & 0x7f) as u64;
-            if len == 126 {
-                let mut ext = [0u8; 2];
-                if self.read_exact_bytes(&mut ext).await.is_err() {
-                    return None;
+        while let Some(frame) = self.inner.next().await {
+            match frame {
+                Ok(Message::Text(txt)) => return Some(txt.to_string()),
+                Ok(Message::Binary(_)) => continue, // Skip binary latent preview frames cleanly
+                Ok(Message::Ping(payload)) => {
+                    let _ = self.inner.send(Message::Pong(payload)).await;
                 }
-                len = u16::from_be_bytes(ext) as u64;
-            } else if len == 127 {
-                let mut ext = [0u8; 8];
-                if self.read_exact_bytes(&mut ext).await.is_err() {
-                    return None;
-                }
-                len = u64::from_be_bytes(ext);
-            }
-            let mask_key = if masked {
-                let mut mk = [0u8; 4];
-                if self.read_exact_bytes(&mut mk).await.is_err() {
-                    return None;
-                }
-                Some(mk)
-            } else {
-                None
-            };
-
-            let payload_len = len as usize;
-            // Skip oversized frames or binary latent previews safely without buffering
-            if opcode == 0x2 || payload_len > 2 * 1024 * 1024 {
-                if self.discard_bytes(payload_len).await.is_err() {
-                    return None;
-                }
-                continue;
-            }
-
-            let mut payload = vec![0u8; payload_len];
-            if payload_len > 0 && self.read_exact_bytes(&mut payload).await.is_err() {
-                return None;
-            }
-            if let Some(mk) = mask_key {
-                for (i, b) in payload.iter_mut().enumerate() {
-                    *b ^= mk[i % 4];
-                }
-            }
-
-            match opcode {
-                0x8 => return None, // Close
-                0x9 => {
-                    self.send_pong(&payload).await;
-                }
-                0xA => {} // Pong
-                0x1 => {
-                    assembled.clear();
-                    assembled.extend_from_slice(&payload);
-                    if fin {
-                        return String::from_utf8(assembled).ok();
-                    }
-                    in_text_msg = true;
-                }
-                0x0 if in_text_msg => {
-                    assembled.extend_from_slice(&payload);
-                    if fin {
-                        return String::from_utf8(assembled).ok();
-                    }
-                }
-                _ => {}
+                Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => continue,
+                Ok(Message::Close(_)) | Err(_) => return None,
             }
         }
+        None
     }
 }
 
@@ -2016,9 +1886,6 @@ impl ComfyClient {
     {
         let client_id = format!("jinrai-{}-{}", std::process::id(), Uuid::new_v4().simple());
 
-        // Connect to ComfyUI's live WebSocket BEFORE POST /prompt so we never miss early node/step events.
-        let mut ws = ComfyWsStream::connect(&self.base_url, &client_id, self.auth_header.as_ref()).await;
-
         if self.is_remote {
             on_progress(ComfyProgress {
                 workflow: workflow_label.to_string(),
@@ -2030,6 +1897,16 @@ impl ComfyClient {
                 elapsed_secs: 0,
             });
         }
+
+        // Connect to ComfyUI's live WebSocket (ws:// or wss://) BEFORE POST /prompt so we never
+        // miss early node/step events and need only 3 HTTP calls total per image.
+        let mut ws = ComfyWsStream::connect(
+            &self.base_url,
+            &client_id,
+            self.auth_header.as_ref(),
+            self.is_remote,
+        )
+        .await;
 
         let payload = serde_json::json!({
             "prompt": patched_workflow,
@@ -2101,8 +1978,22 @@ impl ComfyClient {
 
         on_progress(make_progress(&current_stage, None, None));
 
-        let mut poll_tick = tokio::time::interval(Duration::from_millis(500));
-        poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Efficient zero-chatter loop:
+        // - Local UI clock ticks every 1s with ZERO network calls.
+        // - When WS (ws:// or wss://) is connected: NEVER poll /history during streaming — only
+        //   fetch /history once on ExecutionDone (with a 15s safety watchdog if WS goes silent).
+        // - When WS is unavailable (strict HTTP-only proxy): poll /history every 2.5s (remote)
+        //   or 1.0s (local), with ZERO redundant /queue calls.
+        let http_poll_interval = if self.is_remote {
+            Duration::from_millis(2500)
+        } else {
+            Duration::from_millis(1000)
+        };
+        let ws_watchdog_interval = Duration::from_secs(15);
+        let mut last_ws_activity = Instant::now();
+        let mut last_history_poll = Instant::now();
+        let mut ui_tick = tokio::time::interval(Duration::from_secs(1));
+        ui_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         while Instant::now() < deadline {
             if cancel.load(Ordering::SeqCst) {
@@ -2117,6 +2008,7 @@ impl ComfyClient {
                     maybe_msg = ws_stream.next_text_message() => {
                         match maybe_msg {
                             Some(raw) => {
+                                last_ws_activity = Instant::now();
                                 if let Some(ev) = parse_comfy_ws_event(&raw, &prompt_id) {
                                     seen_ws_activity = true;
                                     match ev {
@@ -2151,24 +2043,42 @@ impl ComfyClient {
                                 }
                             }
                             None => {
-                                // WS closed; seamlessly continue with HTTP polling
+                                // WS closed; seamlessly fall back to smart HTTP polling
                                 ws = None;
                                 check_history_now = true;
                             }
                         }
                     }
-                    _ = poll_tick.tick() => {
-                        check_history_now = true;
+                    _ = ui_tick.tick() => {
+                        if last_emit.elapsed() >= Duration::from_secs(1) {
+                            last_emit = Instant::now();
+                            on_progress(make_progress(&current_stage, current_step, current_max));
+                        }
+                        if last_ws_activity.elapsed() >= ws_watchdog_interval
+                            && last_history_poll.elapsed() >= ws_watchdog_interval
+                        {
+                            check_history_now = true;
+                        }
                     }
                 }
             } else {
-                poll_tick.tick().await;
-                check_history_now = true;
+                ui_tick.tick().await;
+                if !seen_ws_activity && current_stage == "queued" {
+                    current_stage = "rendering".to_string();
+                }
+                if last_emit.elapsed() >= Duration::from_secs(1) {
+                    last_emit = Instant::now();
+                    on_progress(make_progress(&current_stage, current_step, current_max));
+                }
+                if last_history_poll.elapsed() >= http_poll_interval {
+                    check_history_now = true;
+                }
             }
 
             if !check_history_now {
                 continue;
             }
+            last_history_poll = Instant::now();
 
             if cancel.load(Ordering::SeqCst) {
                 self.interrupt().await;
@@ -2212,34 +2122,6 @@ impl ComfyClient {
                     history_entry = Some(entry.clone());
                     break;
                 }
-            }
-
-            if last_emit.elapsed() >= Duration::from_secs(1) {
-                last_emit = Instant::now();
-                if !seen_ws_activity {
-                    let mut state_txt = "rendering";
-                    if let Ok(q_resp) = self
-                        .http
-                        .get(format!("{}/queue", self.base_url))
-                        .timeout(self.request_timeout(4, 10))
-                        .send()
-                        .await
-                        && let Ok(q_json) = q_resp.json::<Value>().await
-                        && let Some(pending) = q_json.get("queue_pending").and_then(Value::as_array)
-                    {
-                        let is_pending = pending.iter().any(|item| {
-                            item.as_array()
-                                .and_then(|a| a.get(1))
-                                .and_then(Value::as_str)
-                                == Some(prompt_id.as_str())
-                        });
-                        if is_pending {
-                            state_txt = "queued";
-                        }
-                    }
-                    current_stage = state_txt.to_string();
-                }
-                on_progress(make_progress(&current_stage, current_step, current_max));
             }
         }
 
@@ -2832,29 +2714,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn comfy_ws_url_maps_lan_modal_comfy_cloud_and_subpaths() {
+        assert_eq!(
+            comfy_ws_url("http://192.168.80.170:8188", "cid1").as_deref(),
+            Some("ws://192.168.80.170:8188/ws?clientId=cid1")
+        );
+        assert_eq!(
+            comfy_ws_url(
+                "https://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run",
+                "cid2"
+            )
+            .as_deref(),
+            Some("wss://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run/ws?clientId=cid2")
+        );
+        assert_eq!(
+            comfy_ws_url("https://cloud.comfy.org/api", "cid3").as_deref(),
+            Some("wss://cloud.comfy.org/ws?clientId=cid3")
+        );
+        assert_eq!(
+            comfy_ws_url("https://gpu.example.com/comfy/", "cid4").as_deref(),
+            Some("wss://gpu.example.com/comfy/ws?clientId=cid4")
+        );
+    }
+
     #[tokio::test]
     async fn comfy_ws_stream_decodes_text_and_skips_binary_frames() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut req = [0u8; 512];
-            let _ = sock.read(&mut req).await.unwrap();
-            let msg1 = br#"{"type":"progress","data":{"value":4,"max":8,"prompt_id":"p1"}}"#;
-            let mut resp = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec();
-            // Binary preview frame (opcode 0x2, len 4) sent in same TCP packet as handshake
-            resp.push(0x82);
-            resp.push(4);
-            resp.extend_from_slice(&[1, 2, 3, 4]);
-            // Text frame (opcode 0x1)
-            resp.push(0x81);
-            resp.push(msg1.len() as u8);
-            resp.extend_from_slice(msg1);
-            sock.write_all(&resp).await.unwrap();
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws_srv = tokio_tungstenite::accept_async(sock).await.unwrap();
+            // Send binary latent preview frame followed by a JSON progress frame
+            ws_srv
+                .send(Message::Binary(vec![1u8, 2, 3, 4].into()))
+                .await
+                .unwrap();
+            ws_srv
+                .send(Message::Text(
+                    r#"{"type":"progress","data":{"value":4,"max":8,"prompt_id":"p1"}}"#.into(),
+                ))
+                .await
+                .unwrap();
         });
 
-        let mut ws = ComfyWsStream::connect(&format!("http://{addr}"), "test-client", None)
+        let mut ws = ComfyWsStream::connect(&format!("http://{addr}"), "test-client", None, false)
             .await
             .expect("ws connect");
         let txt = ws.next_text_message().await.expect("text frame");
