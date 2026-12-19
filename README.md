@@ -693,16 +693,18 @@ jinrai lexicon install --full
 - **Arch Linux / Omarchy:** `packaging/arch/PKGBUILD`
 - **macOS `.app` / `.dmg` / `.tar.gz`:** `./packaging/macos/bundle-macos.sh` (`packaging/macos/Info.plist`)
 - **Windows `.msi` (WiX):** `packaging/windows/jinrai.wxs`
-- **Bump version & cut a dated GitHub Release (`jinrai-v0.<phase>.<build>-<YYYY-MM-DD>`):**
+- **One-command local + GitHub Release (`jinrai-v0.<phase>.<build>-<YYYY-MM-DD>`):**
   ```sh
-  # Auto-increment build number (0.15.0 -> 0.15.1), stamp today's date, commit & tag:
-  ./packaging/release.sh build --commit --tag
-  # Or bump phase for a new Phase milestone (0.15.4 -> 0.16.0):
-  ./packaging/release.sh phase --commit --tag
-  # Push main + tag to build & publish all installers to GitHub Releases:
-  git push kephren main --follow-tags
+  # Auto-assigns <phase> (from PLAN.md), <build> (+1 or 0 on new phase), and today's date;
+  # builds & installs locally, packages Linux/macOS installers, commits, tags, and pushes
+  # to GitHub so Actions builds & publishes Linux, macOS (arm64 + x86_64), and Windows (.msi + .zip):
+  ./packaging/release.sh
+  # Optional: stream GitHub Actions live until the release is published:
+  ./packaging/release.sh --watch
+  # Optional: local-only build & tag without pushing:
+  ./packaging/release.sh --no-push
   ```
-  You can also click **Run workflow** on the **CI & Cross-Platform Release** workflow in GitHub Actions—`bump: build` (default) auto-increments the build number + UTC date, commits the bump back to `main`, tags it, builds all Linux/macOS/Windows installers, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
+  You can also click **Run workflow** on the **CI & Cross-Platform Release** workflow in GitHub Actions (`bump: build` or `phase`).
 
 ### Running Tests
 ```sh

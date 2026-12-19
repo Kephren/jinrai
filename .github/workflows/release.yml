@@ -73,7 +73,7 @@ jobs:
             fi
             DATE_STR="$(date -u +%Y-%m-%d)"
             chmod +x packaging/release.sh
-            ./packaging/release.sh "$MODE" --date "$DATE_STR"
+            ./packaging/release.sh "$MODE" --date "$DATE_STR" --no-build --no-commit --no-tag --no-push
             SEMVER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
             TAG="jinrai-v${SEMVER}-${DATE_STR}"
 
