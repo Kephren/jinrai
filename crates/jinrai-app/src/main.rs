@@ -13,7 +13,7 @@ use gpui_kit::{
     FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent,
     MouseButton,
     MouseDownEvent, MouseMoveEvent, Overflow, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, SharedString, SharedUri, StyleRefinement, StyledText, Subscription, Task,
+    ScrollHandle, SharedString, SharedUri, StyleRefinement, StyledText, Subscription,
     TestSupportExt as _, WeakEntity, WhiteSpace, Window, WindowBounds, WindowOptions, anchored, img,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
@@ -21,10 +21,10 @@ use gpui_kit::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, Theme, ThemeMode,
         button::{Button, ButtonVariants as _},
         input::{
-            Backspace as InputBackspace, CompletionProvider, Copy as InputCopy, Cut as InputCut,
+            Backspace as InputBackspace, Copy as InputCopy, Cut as InputCut,
             Delete as InputDelete, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
             GutterStyle, IndentInline, Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp,
-            Paste as InputPaste, Rope, SelectAll as InputSelectAll, SpellChecker, Textarea,
+            Paste as InputPaste, SelectAll as InputSelectAll, SpellChecker, Textarea,
             TextareaState, spelling_context_menu,
         },
         scroll::Scrollbar,
@@ -733,19 +733,6 @@ struct PendingWsApproval {
     focus_line: Option<usize>,
 }
 
-#[derive(Default)]
-struct PredictiveSnapshot {
-    history: Vec<String>,
-    session_vocab: Vec<String>,
-    editing_ws_file: bool,
-    doc_col_open: bool,
-    workspace_docs: Vec<String>,
-    doc_structures: Vec<String>,
-    file_structures: HashMap<String, Vec<String>>,
-    diffusion_enabled: bool,
-    comfy_images: Vec<String>,
-}
-
 struct GpuSpellChecker {
     inner: Arc<Mutex<JinraiSpellChecker>>,
 }
@@ -774,121 +761,6 @@ impl SpellChecker for GpuSpellChecker {
         if let Ok(mut c) = self.inner.lock() {
             let _ = c.learn(word);
         }
-    }
-}
-
-struct JinraiCompletionProvider {
-    snapshot: Arc<Mutex<PredictiveSnapshot>>,
-    spell_checker: Arc<Mutex<JinraiSpellChecker>>,
-}
-
-impl CompletionProvider for JinraiCompletionProvider {
-    fn completions(
-        &self,
-        _text: &Rope,
-        _offset: usize,
-        _trigger: lsp_types::CompletionContext,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Task<anyhow::Result<lsp_types::CompletionResponse>> {
-        // Jinrai renders its own wide, interactive floating Predictive popup (Ctrl+Space)
-        // so long history/doc/image entries never truncate and arrow/click always work.
-        Task::ready(Ok(lsp_types::CompletionResponse::Array(Vec::new())))
-    }
-
-    fn inline_completion(
-        &self,
-        rope: &Rope,
-        offset: usize,
-        _trigger: lsp_types::InlineCompletionContext,
-        _window: &mut Window,
-        _cx: &mut App,
-    ) -> Task<anyhow::Result<lsp_types::InlineCompletionResponse>> {
-        // Show true Fish-style dimmed inline ghost text right at the cursor when at the end of prompt
-        if offset != rope.len() || offset == 0 {
-            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
-        }
-        let prompt = rope.to_string();
-        let Ok(snap) = self.snapshot.lock() else {
-            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
-        };
-        if snap.editing_ws_file {
-            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
-        }
-        let (ws, _, raw_tok) = token_at_cursor(&prompt, offset);
-        let typed_at_cur = &prompt[ws..offset];
-        let dict_suggs = {
-            let core = typed_at_cur.trim_start_matches(|c: char| !c.is_alphabetic());
-            if !raw_tok.starts_with('/')
-                && !raw_tok.starts_with('@')
-                && !raw_tok.contains('/')
-                && !raw_tok.contains('_')
-                && !raw_tok.contains('.')
-                && !raw_tok.contains(':')
-                && !raw_tok.contains('<')
-                && !raw_tok.contains('[')
-                && !raw_tok.contains('!')
-                && core.chars().count() >= 3
-                && core.chars().all(|c| c.is_alphabetic() || c == '\'' || c == '’')
-            {
-                self.spell_checker
-                    .lock()
-                    .map(|c| c.complete_prefix(core, 6))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            }
-        };
-        let cross_file_structs: Option<&[String]> = typed_at_cur
-            .split_once("::")
-            .map(|(f, _)| f.trim().to_ascii_lowercase())
-            .and_then(|key| snap.file_structures.get(&key).map(Vec::as_slice));
-        let active_doc_structs: &[String] = if let Some(cf) = cross_file_structs {
-            cf
-        } else if snap.doc_col_open {
-            &snap.doc_structures
-        } else {
-            &[]
-        };
-        let pctx = PredictiveContext {
-            prompt: &prompt,
-            cursor: Some(offset),
-            history: &snap.history,
-            session_vocab: &snap.session_vocab,
-            workspace_docs: if snap.doc_col_open {
-                &snap.workspace_docs
-            } else {
-                &[]
-            },
-            doc_structures: active_doc_structs,
-            comfy_images: if snap.diffusion_enabled {
-                &snap.comfy_images
-            } else {
-                &[]
-            },
-            spell_suggestions: &[],
-            dict_completions: &dict_suggs,
-        };
-        let items = compute_ghost_suggestion(&pctx)
-            .map(|g| {
-                vec![lsp_types::InlineCompletionItem {
-                    insert_text: g.ghost_suffix,
-                    filter_text: None,
-                    range: None,
-                    command: None,
-                    insert_text_format: None,
-                }]
-            })
-            .unwrap_or_default();
-        Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(items)))
-    }
-
-    fn inline_completion_debounce(&self) -> Duration {
-        Duration::from_millis(60)
-    }
-
-    fn is_completion_trigger(&self, _offset: usize, _new_text: &str, _cx: &mut App) -> bool {
-        false
     }
 }
 
@@ -1970,7 +1842,6 @@ pub struct JinraiApp {
     find_input: Entity<InputState>,
     global_search_input: Entity<InputState>,
     prompt_input: Entity<EditorState>,
-    predictive_snapshot: Arc<Mutex<PredictiveSnapshot>>,
 
     // Active drag state for pixel-accurate resize handles (Sidebar, Doc, Prompt)
     active_resize: Option<(ResizeKind, Point<Pixels>, f32)>,
@@ -2497,13 +2368,10 @@ impl JinraiApp {
             .unwrap_or_default();
         let prompt_history = merge_session_prompt_history(&turns, &db_prompt_history);
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
-        let predictive_snapshot = Arc::new(Mutex::new(PredictiveSnapshot::default()));
-        let provider_snap = predictive_snapshot.clone();
         let spell_enabled = config.editor.spellcheck;
         let vim_enabled = config.editor.vim_mode;
         let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
         let spell_for_ed = spell_checker.clone();
-        let spell_for_comp = spell_checker.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
@@ -2513,10 +2381,6 @@ impl JinraiApp {
                 .auto_close(false)
                 .smart_indent(false)
                 .indent_with_tab(false);
-            ed.lsp_mut().completion_provider = Some(Rc::new(JinraiCompletionProvider {
-                snapshot: provider_snap,
-                spell_checker: spell_for_comp,
-            }));
             if spell_enabled {
                 ed = ed.spell_checker(GpuSpellChecker {
                     inner: spell_for_ed,
@@ -3033,7 +2897,6 @@ impl JinraiApp {
             find_input,
             global_search_input,
             prompt_input,
-            predictive_snapshot,
             active_resize: None,
             results_scroll: ScrollHandle::new(),
             results_autoscroll: true,
@@ -10390,7 +10253,6 @@ impl JinraiApp {
             self.cached_file_structures
                 .insert(query_key, out.clone());
         }
-        self.sync_predictive_snapshot();
         out
     }
 
@@ -10478,33 +10340,6 @@ impl JinraiApp {
                 );
             }
         }
-        self.sync_predictive_snapshot();
-    }
-
-    fn sync_predictive_snapshot(&self) {
-        if let Ok(mut snap) = self.predictive_snapshot.lock() {
-            snap.history = self.prompt_history.clone();
-            snap.session_vocab = self.session_vocab.clone();
-            snap.editing_ws_file = self.editing_ws_file.is_some();
-            snap.doc_col_open = self.doc_col_open;
-            snap.workspace_docs = if self.doc_col_open {
-                self.cached_workspace_docs.clone()
-            } else {
-                Vec::new()
-            };
-            snap.doc_structures = if self.doc_col_open {
-                self.cached_doc_structures.clone()
-            } else {
-                Vec::new()
-            };
-            snap.file_structures = self.cached_file_structures.clone();
-            snap.diffusion_enabled = self.diffusion_enabled;
-            snap.comfy_images = if self.diffusion_enabled {
-                self.cached_comfy_images.clone()
-            } else {
-                Vec::new()
-            };
-        }
     }
 
     fn record_prompt_history_entry(&mut self, entry: &str) {
@@ -10517,7 +10352,6 @@ impl JinraiApp {
         if self.prompt_history.last().map(String::as_str) != Some(trimmed) {
             self.prompt_history.push(trimmed.to_string());
         }
-        self.sync_predictive_snapshot();
     }
 
     fn reload_session_prompt_intelligence(&mut self) {
@@ -10695,7 +10529,6 @@ impl JinraiApp {
         if self.editing_ws_file.is_some() {
             self.slash_matches.clear();
             self.ghost_suggestion = None;
-            self.sync_predictive_snapshot();
             if self.editing_ws_snippet.is_none() {
                 self.doc_content = SharedString::from(prompt);
                 self.sync_doc_views(None, cx);
@@ -10703,7 +10536,6 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        self.sync_predictive_snapshot();
         self.slash_matches = filter_slash_commands(&prompt);
         self.slash_selected_idx = 0;
 
@@ -15527,7 +15359,6 @@ impl JinraiApp {
                 self.editing_ws_snippet = None;
                 self.ws_edit_original_content.clear();
                 self.ws_edit_saved_draft.clear();
-                self.sync_predictive_snapshot();
                 if let Some(rel) = prev_doc {
                     self.open_workspace_doc(&rel, Some(window), cx);
                 }
@@ -16522,7 +16353,6 @@ impl JinraiApp {
         let session_id = self.active_session_id.clone();
         self.record_prompt_history_entry(&prompt);
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
-        self.sync_predictive_snapshot();
         let edit_splice_target = self.editing_turn.take();
         let in_place_turn_id: Option<String> = if let Some((edit_tid, _edit_seq, _entry_num)) =
             edit_splice_target
@@ -20907,6 +20737,102 @@ impl JinraiApp {
                                     })
                                     .h(px(editor_h))
                             })
+                            .when_some(
+                                (!show_vim_block
+                                    && self.editing_ws_file.is_none()
+                                    && self.slash_matches.is_empty()
+                                    && !self.predictive_popup_open
+                                    && !self.history_popup_open
+                                    && self.prompt_at_end_unselected(cx))
+                                    .then(|| {
+                                        self.ghost_suggestion
+                                            .as_ref()
+                                            .map(|g| {
+                                                g.ghost_suffix
+                                                    .lines()
+                                                    .next()
+                                                    .unwrap_or("")
+                                                    .to_string()
+                                            })
+                                            .filter(|s| !s.is_empty())
+                                    })
+                                    .flatten(),
+                                |el, ghost_txt| {
+                                    let prompt_for_ghost = self.prompt_input.clone();
+                                    let ghost_color = muted_fg.opacity(0.55);
+                                    let mono_family = cx.theme().mono_font_family.clone();
+                                    let mono_size = cx.theme().mono_font_size;
+                                    el.child(
+                                        div()
+                                            .id("jinrai-ghost-overlay")
+                                            .absolute()
+                                            .inset_0()
+                                            .child(
+                                                gpui_kit::canvas(
+                                                    |_, _, _| (),
+                                                    move |bounds, _, window, cx| {
+                                                        let ed = prompt_for_ghost.read(cx);
+                                                        if !ed.focus_handle(cx).is_focused(window) {
+                                                            return;
+                                                        }
+                                                        let geom = ed.cursor_layout().or_else(|| {
+                                                            ed.prepaint_caret_geometry().map(|g| {
+                                                                (g.cursor_bounds(), g.line_height())
+                                                            })
+                                                        });
+                                                        if let Some((cb, line_h)) = geom {
+                                                            // Paint directly on `cb.origin.y` (the exact wrapped
+                                                            // visual sub-line!) — fixes upstream gpui-base painting
+                                                            // inline completions at logical `cursor_row_y` above wraps.
+                                                            let text = SharedString::from(ghost_txt.clone());
+                                                            let run = gpui_kit::TextRun {
+                                                                len: text.len(),
+                                                                font: gpui_kit::font(mono_family.clone()),
+                                                                color: ghost_color,
+                                                                background_color: None,
+                                                                underline: None,
+                                                                strikethrough: None,
+                                                            };
+                                                            let shaped = window.text_system().shape_line(
+                                                                text,
+                                                                mono_size,
+                                                                &[run],
+                                                                None,
+                                                            );
+                                                            let origin = point(
+                                                                cb.origin.x + cb.size.width,
+                                                                cb.origin.y,
+                                                            );
+                                                            let mask_w =
+                                                                (bounds.size.width - px(8.)).max(px(0.));
+                                                            let mask_bounds = gpui_kit::Bounds::new(
+                                                                bounds.origin,
+                                                                size(mask_w, bounds.size.height),
+                                                            );
+                                                            window.with_content_mask(
+                                                                Some(gpui_kit::ContentMask {
+                                                                    bounds: mask_bounds,
+                                                                }),
+                                                                |window| {
+                                                                    let _ = shaped.paint(
+                                                                        origin,
+                                                                        line_h,
+                                                                        gpui_kit::TextAlign::Left,
+                                                                        None,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                )
+                                                .size_full(),
+                                            )
+                                            .test_support(),
+                                    )
+                                },
+                            )
                             .when(show_vim_block, |el| {
                                 el.child(
                                     div()
@@ -30024,6 +29950,7 @@ mod tests {
                 wrap_h_after > wrap_h_before + 80.0,
                 "prompt editor height did not grow with resize: before={wrap_h_before}, after={wrap_h_after}"
             );
+            // Verify custom Jinrai ghost overlay (wrapped-line accurate) renders instead of buggy LSP inline completion
             assert!(
                 app_entity
                     .read(cx)
@@ -30031,7 +29958,7 @@ mod tests {
                     .read(cx)
                     .lsp()
                     .completion_provider
-                    .is_some()
+                    .is_none()
             );
 
             // 6. Phase 3B: Spellcheck toggle, Modal Vim bar, 2dd + undo, and Vim Help doc
