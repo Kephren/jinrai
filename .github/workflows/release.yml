@@ -138,7 +138,7 @@ jobs:
         if: matrix.kind == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev
 
       - name: Build & Package Linux (.run, .deb, .tar.gz)
         if: matrix.kind == 'linux'
@@ -165,9 +165,11 @@ jobs:
 
           # 1. Self-contained WiX v5 .msi installer (jinrai.exe + skills + shortcuts + uninstaller)
           dotnet tool install --global wix --version 5.0.2
+          $repoAbs = (Get-Location).Path
           $binAbs = (Resolve-Path "target\$target\release\jinrai.exe").Path
           wix build packaging\windows\jinrai.wxs `
             -d Version=$ver `
+            -d RepoRoot="$repoAbs" `
             -d BinPath="$binAbs" `
             -o "target\release\bundle\${tag}-windows-x86_64.msi"
 

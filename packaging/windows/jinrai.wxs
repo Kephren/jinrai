@@ -1,8 +1,11 @@
 <?ifndef Version?>
   <?define Version = "0.15.0"?>
 <?endif?>
+<?ifndef RepoRoot?>
+  <?define RepoRoot = "."?>
+<?endif?>
 <?ifndef BinPath?>
-  <?define BinPath = "..\..\target\release\jinrai.exe"?>
+  <?define BinPath = "$(var.RepoRoot)\target\release\jinrai.exe"?>
 <?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Jinr.ai" Manufacturer="Jinrai" Version="$(var.Version)" UpgradeCode="6F4C9D2A-3B9C-4E31-B7A6-5E4A9D1E8C01">
@@ -15,7 +18,7 @@
           <File Id="JinraiExe" Source="$(var.BinPath)" KeyPath="yes" />
         </Component>
         <Component Id="LicenseFile" Guid="*">
-          <File Id="LicenseTxt" Source="..\..\LICENSE" KeyPath="yes" />
+          <File Id="LicenseTxt" Source="$(var.RepoRoot)\LICENSE" KeyPath="yes" />
         </Component>
         <Directory Id="SKILLSDIR" Name="skills" />
       </Directory>
@@ -48,7 +51,7 @@
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="DesktopShortcut" />
-      <Files Directory="SKILLSDIR" Include="..\..\skills\**" />
+      <Files Directory="SKILLSDIR" Include="$(var.RepoRoot)\skills\**" />
     </Feature>
   </Package>
 </Wix>
