@@ -737,6 +737,7 @@ struct PendingWsApproval {
 struct PredictiveSnapshot {
     history: Vec<String>,
     session_vocab: Vec<String>,
+    editing_ws_file: bool,
     doc_col_open: bool,
     workspace_docs: Vec<String>,
     doc_structures: Vec<String>,
@@ -811,6 +812,9 @@ impl CompletionProvider for JinraiCompletionProvider {
         let Ok(snap) = self.snapshot.lock() else {
             return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
         };
+        if snap.editing_ws_file {
+            return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
+        }
         let (ws, _, raw_tok) = token_at_cursor(&prompt, offset);
         let typed_at_cur = &prompt[ws..offset];
         let dict_suggs = {
@@ -10481,6 +10485,7 @@ impl JinraiApp {
         if let Ok(mut snap) = self.predictive_snapshot.lock() {
             snap.history = self.prompt_history.clone();
             snap.session_vocab = self.session_vocab.clone();
+            snap.editing_ws_file = self.editing_ws_file.is_some();
             snap.doc_col_open = self.doc_col_open;
             snap.workspace_docs = if self.doc_col_open {
                 self.cached_workspace_docs.clone()
@@ -10690,6 +10695,7 @@ impl JinraiApp {
         if self.editing_ws_file.is_some() {
             self.slash_matches.clear();
             self.ghost_suggestion = None;
+            self.sync_predictive_snapshot();
             if self.editing_ws_snippet.is_none() {
                 self.doc_content = SharedString::from(prompt);
                 self.sync_doc_views(None, cx);
@@ -10697,6 +10703,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
+        self.sync_predictive_snapshot();
         self.slash_matches = filter_slash_commands(&prompt);
         self.slash_selected_idx = 0;
 
@@ -15510,6 +15517,23 @@ impl JinraiApp {
             return;
         }
         if self.editing_ws_file.is_some() {
+            // Safety guard: never overwrite an XML/JSON/YAML/MD file with a single-line Jinrai
+            // slash command (e.g. `/yank ...` or `/go ...`) typed while still in snippet/file edit mode!
+            let raw_buf = self.prompt_input.read(cx).value().to_string();
+            let trimmed_buf = raw_buf.trim();
+            if !trimmed_buf.contains('\n') && parse_slash_command(trimmed_buf).is_some() {
+                let cmd_text = trimmed_buf.to_string();
+                let prev_doc = self.editing_ws_file.take();
+                self.editing_ws_snippet = None;
+                self.ws_edit_original_content.clear();
+                self.ws_edit_saved_draft.clear();
+                self.sync_predictive_snapshot();
+                if let Some(rel) = prev_doc {
+                    self.open_workspace_doc(&rel, Some(window), cx);
+                }
+                self.send_prompt_from_text(cmd_text, true, window, cx);
+                return;
+            }
             self.save_ws_file_from_prompt(true, false, window, cx);
             return;
         }

@@ -735,6 +735,8 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
     }
 
     // 3. Fish-style whole-prompt history prefix match (only when caret is at end & >= 2 chars typed)
+    // Skip stale unqualified `/yank <node>`, `/go <node>`, `/edit <node>` history from a different file
+    // when the active document has live structural symbols and that node doesn't exist in the active file!
     if at_end && prompt.len() >= 2 {
         let mut hist_added = 0usize;
         for h in ctx.history.iter().rev() {
@@ -743,6 +745,29 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
                 && trimmed.to_lowercase().starts_with(&prompt_low)
                 && seen_full.insert(trimmed.to_string())
             {
+                if !ctx.doc_structures.is_empty()
+                    && let Some((spec, arg)) = parse_slash_command(trimmed)
+                    && matches!(spec.cmd, "/go" | "/yank" | "/edit")
+                {
+                    let arg_trim = arg.trim();
+                    if !arg_trim.is_empty() && !arg_trim.contains("::") {
+                        let arg_low = arg_trim.to_ascii_lowercase();
+                        let matches_active_node = ctx.doc_structures.iter().any(|s| {
+                            let sl = s.to_ascii_lowercase();
+                            sl == arg_low
+                                || sl.starts_with(&arg_low)
+                                || sl.strip_prefix('<').and_then(|x| x.strip_suffix('>'))
+                                    == Some(arg_low.as_str())
+                        });
+                        let matches_doc_name = ctx
+                            .workspace_docs
+                            .iter()
+                            .any(|d| d.eq_ignore_ascii_case(arg_trim));
+                        if !matches_active_node && !matches_doc_name {
+                            continue;
+                        }
+                    }
+                }
                 let suffix = trimmed[prompt.len()..].to_string();
                 let cur_after = trimmed.len();
                 results.push(CompletionItem {
@@ -1426,5 +1451,40 @@ mod tests {
         let go_items = suggest_completions(&after_go_space, 10);
         assert!(go_items.iter().any(|i| i.source == SuggestionSource::DocStructure));
         assert!(go_items.iter().any(|i| i.source == SuggestionSource::WorkspaceDoc));
+    }
+
+    #[test]
+    fn stale_yank_history_from_previous_file_never_ghosts_over_active_xml_file() {
+        let history = vec!["/yank channels[0]".to_string()];
+        let xml_structs = vec![
+            "order".to_string(),
+            "order.customer".to_string(),
+            "order.items".to_string(),
+            "order.items.item[0]".to_string(),
+        ];
+        let ws_docs = vec![
+            "fulfillment_order.xml".to_string(),
+            "assumptions.yaml".to_string(),
+        ];
+        let ctx = PredictiveContext {
+            prompt: "/yank ",
+            cursor: Some(6),
+            history: &history,
+            session_vocab: &[],
+            workspace_docs: &ws_docs,
+            doc_structures: &xml_structs,
+            comfy_images: &[],
+            spell_suggestions: &[],
+            dict_completions: &[],
+        };
+        let suggestions = suggest_completions(&ctx, 10);
+        assert!(
+            !suggestions.iter().any(|s| s.full_text.contains("channels[0]")),
+            "stale /yank channels[0] history must NEVER appear when fulfillment_order.xml is focused: {suggestions:?}"
+        );
+        assert!(
+            suggestions.iter().any(|s| s.label == "order"),
+            "active XML nodes should appear instead"
+        );
     }
 }
