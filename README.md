@@ -5,7 +5,7 @@
 # Jinrai (`jinr.ai`)
 
 > **迅雷 (*Jinrai*)** — *Thunderclap speed. Local-first, private, and built to fly.*  
-> A native GPU-accelerated local AI workstation for **Ollama**, **Planning Workspaces**, and **LAN ComfyUI Diffusion**, written in **Rust + GPUI**.
+> A native GPU-accelerated local-first AI workstation for **Ollama**, **External LLM Providers** *(opt-in via Global Online)*, **Planning Workspaces**, and **LAN/Remote ComfyUI Diffusion**, written in **Rust + GPUI**.
 
 ---
 
@@ -14,7 +14,7 @@
 Jinrai is designed for fast, keyboard-first daily work with local models—zero Electron bloat, instant session switching, sub-millisecond full-text search across every conversation, and seamless integration between local LLMs, Markdown workspaces, and LAN image generation.
 
 - **Native Speed & Zero-Hitch UI:** Built with Rust + GPUI (`gpui-kit`) for smooth 60–120fps rendering, lazy Markdown/Raw/Image view caching, and off-thread PNG thumbnail generation so large sessions never stall the UI.
-- **Local-First & Private by Default:** Everything lives on your machine—SQLite WAL + FTS5 for sessions, human-readable TOML for configuration, and plain local files for your workspace documents and rendered PNGs. Online web/photo lookups are strictly opt-in per session and SSRF-guarded.
+- **Local-First & Private by Default (Global `Online` Mode):** Everything lives on your machine—SQLite WAL + FTS5 for sessions, human-readable TOML for configuration, a separate `0600` `secrets.toml` for API keys, and plain local files for your workspace documents and rendered PNGs. The top-left **Global `Online`** toggle defaults to **Local Only** (strictly allowing loopback, RFC1918 LAN, `*.local` mDNS, and Tailscale `100.64.0.0/10` / `*.ts.net`, and blocking all external provider hosts until you explicitly confirm the Privacy Warning). Per-session **`Search`** (`Ctrl+Shift+W`) for web/photo lookups stays independently toggleable and SSRF-guarded.
 - **Keyboard-Driven Power Editing:** Fish-style inline ghost predictions, cursor-anchored `Ctrl+Space` completions (session vocabulary, workspace files, rendered images, and Hunspell typo suggestions), reverse prompt history (`Ctrl+R`), live `/` slash commands, and a full modal **Vim** engine with line numbers and `:` Ex commands.
 - **Planning Workspaces with Safe Inline Diffs:** Attach a local folder per session, preview documents in a dedicated full-height Document Column, edit files directly in the Prompt with live preview, or ask Ollama to propose edits reviewed via Tree-sitter unified diffs (`Alt+Y` approve / `Alt+N` reject) with automatic rolling backups.
 - **First-Class LAN ComfyUI Diffusion:** Drop your ComfyUI API-format workflow JSONs into `~/.config/jinrai/comfy-workflows/`, switch workflows per session, craft or render snippets with one keystroke, run sequential VRAM-friendly batches (`×1..×4`), and watch live WebSocket node/step progress directly in the status bar.
@@ -69,9 +69,11 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 
 ## Core Capabilities
 
-### 1. Sessions, Telemetry & Instant Search
-- **Multi-Session Sidebar (`Ctrl+B`):** Sort sessions ascending/descending by **Name** or **Last Accessed**, launch automatically into your most recently accessed session, rename inline (`F2`), duplicate (`Ctrl+Shift+D`), reorder (`Alt+↑` / `Alt+↓`), and persist panel widths & visibility independently per session.
-- **Model Bar & Live GPU Telemetry:** Switch Ollama models (`Alt+M`), cycle or reset **Context (`Ctx`)**, **Temperature (`Temp`)**, and **Repeat Penalty (`Rep`)** (`Alt+C` / `Alt+T` / `Alt+R`, add `Shift` to reset to Auto), preload models directly into VRAM (`Alt+P`), and monitor live `/api/ps` GPU VRAM % + context meter + `tok/s`.
+### 1. Sessions, Providers, Telemetry & Instant Search
+- **Multi-Session Sidebar (`Ctrl+B`):** Sort sessions ascending/descending by **Name** or **Last Accessed**, launch automatically into your most recently accessed session, rename inline (`F2`), duplicate (`Ctrl+Shift+D`), reorder (`Alt+Shift+↑` / `Alt+Shift+↓`), and persist panel widths & visibility independently per session.
+- **Top-Left Global `Online` Mode (Inverse of Steam's Offline Mode):** Defaults to **`Local Only`** (allowing loopback, RFC1918 LAN, `*.local`, and Tailscale `100.64.0.0/10` / `*.ts.net` while hard-blocking external LLM & ComfyUI hosts at the HTTP client layer). Clicking it to go **`ONLINE`** displays an explicit Privacy Warning modal before unlocking external providers and turns the top-left badge prominent **amber (`ONLINE`)**; clicking it again locks back to Local-Only immediately. Persists across restarts (`config.toml`).
+- **Unified `Providers` Modal (`Alt+A` / `Alt+G`) & `0600` Secrets:** Configure multiple **LLM Providers** (**Ollama**, **OpenAI-Compatible** [OpenAI, OpenRouter, Groq, Mistral, DeepSeek, LM Studio, vLLM, llama.cpp], **Anthropic**, and **Google Gemini**) and **ComfyUI** (URL + optional Bearer / Basic / Custom Header auth + workflow settings) in one 2-tab modal. Non-secret provider profiles live in `config.toml`, while API keys and ComfyUI tokens are saved to a separate `0600` `secrets.toml` (supporting `env:VAR_NAME` indirection and standard env-var fallbacks like `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`).
+- **Provider + Model Bar & Live GPU Telemetry:** Pick the active session's **Provider** and **Model** (`Alt+M`), cycle or reset **Context (`Ctx`)**, **Temperature (`Temp`)**, and **Repeat Penalty (`Rep`)** (`Alt+C` / `Alt+T` / `Alt+R`, add `Shift` to reset to Auto), preload Ollama models directly into VRAM (`Alt+P`), and monitor live `/api/ps` GPU VRAM % + context meter + `tok/s`. If a session points at an external provider while Global `Online` is OFF, a clear `Locked (Online OFF)` badge appears in the Model Bar until you unlock Global `Online` or pick a local provider.
 - **In-Session Find & Global FTS5 Search:** Search the active session (`Ctrl+F`) with optional regex (`.*`) and case matching (`Aa`), or search across **every session** instantaneously (`Ctrl+Shift+F`) using SQLite FTS5 with highlighted match snippets and optional metadata matching (`All`).
 - **In-Place Edit, Re-Run & Compaction:** Edit any previous user prompt (`Ctrl+Shift+E` or per-entry **Edit**) and re-execute in place—re-streaming Ollama turns or re-rendering ComfyUI entries directly where they live. Compact older context into a clean summary anytime (`Ctrl+Shift+K` or `/compact`).
 - **Smart Results Autoscroll:** Follows streaming output and newly loaded images automatically; pauses when you scroll up manually and shows a floating jump-to-bottom button to resume.
@@ -109,8 +111,8 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Live WebSocket Progress:** Connects to ComfyUI's `/ws?clientId=...` stream to display an inline progress bar, active node name (e.g., `KSampler`, `VAEDecode`), step count (`step 12/20 • 60%`), and whole-second timer right in the status bar, with instant `Ctrl+.` / `Esc` GPU interrupt (`POST /interrupt`).
 - **Clean Inline Results & Asset Awareness:** Rendered PNGs are saved under `~/Pictures/jinrai/<session>/`, displayed as fast disk-cached thumbnails with workflow/dimensions/seed/time cleanly below the image(s), and automatically indexed for predictive completions.
 
-### 5. Private Online Search & Extensible Skills
-- **Opt-In Online Mode (`Ctrl+Shift+W`):** Runs SSRF-guarded live DuckDuckGo Lite web search (`/web` or `Ctrl+Shift+Enter`) and Wikipedia/Wikimedia Commons free-license photo lookup (`/pic`) only when enabled.
+### 5. Private Web Search & Extensible Skills
+- **Independent Per-Session `Search` Toggle (`Ctrl+Shift+W`):** Runs SSRF-guarded live DuckDuckGo Lite web search (`/web` or `Ctrl+Shift+Enter`) and Wikipedia/Wikimedia Commons free-license photo lookup (`/pic`) per session—**completely independent** of the top-left Global `Online` toggle so you can search the web while keeping all LLM & ComfyUI traffic strictly local.
 - **Skills Manager (`Alt+K`):** Automatically loads bundled skills (`web-search`, `image-search`, `comfyui`, `workspace`) plus any custom `SKILL.md` skills you add under `~/.config/jinrai/skills/`, with per-session enable/disable overrides.
 
 ### 6. Native Themes, Typography & Omarchy Sync
@@ -511,7 +513,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
-| `Ctrl+Shift+Enter` | Direct web search + AI summary (when Online is ON) |
+| `Ctrl+Shift+Enter` | Direct web search + AI summary (when session `Search` is ON) |
 | `Alt+Enter` | Direct ComfyUI render (skips Ollama LLM) |
 | `Alt+Shift+Enter` | Render latest snippet in ComfyUI (`/render`) |
 | `Ctrl+.` | Stop streaming generation or interrupt ComfyUI |
@@ -558,7 +560,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
 | `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
-| `Ctrl+Shift+W` | Toggle Online web & Wikimedia photos |
+| `Ctrl+Shift+W` | Toggle per-session `Search` (web & Wikimedia photos; independent of Global Online) |
 | `Ctrl+Shift+L` | Toggle Dark / Light theme |
 | `Ctrl+Shift+E` | Edit immediate last user entry in place |
 | `Ctrl+Shift+C` | Copy selected text (or latest snippet / reply if none) |
@@ -574,7 +576,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 ### Model Bar, Modals & Workspace (`Alt`)
 | Shortcut | Action |
 | --- | --- |
-| `Alt+A` | Focus API URL input |
+| `Alt+A` | Open Unified Providers modal (LLM Providers tab) |
 | `Alt+M` | Focus Model dropdown |
 | `Alt+S` | Open Session picker dropdown |
 | `Alt+P` | Preload active model into VRAM |
@@ -586,7 +588,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Alt+R` | Cycle Repeat penalty (`Rep`) |
 | `Alt+Shift+R` | Reset Repeat penalty to Auto |
 | `Alt+K` | Open Skills Manager modal |
-| `Alt+G` | Open ComfyUI Settings modal |
+| `Alt+G` | Open Unified Providers modal (ComfyUI / Diffusion tab) |
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
 | `Alt+E` | Edit active Workspace file in Prompt |
@@ -609,7 +611,8 @@ Jinrai separates human-readable configuration from fast indexed session history 
 
 | Linux Path | macOS Path | Purpose |
 | --- | --- | --- |
-| `~/.config/jinrai/config.toml` | `~/Library/Application Support/ai.jinr.jinrai/config.toml` | Settings for Ollama, ComfyUI, theme, fonts, Vim & spellcheck |
+| `~/.config/jinrai/config.toml` | `~/Library/Application Support/ai.jinr.jinrai/config.toml` | Settings for Global Online, non-secret LLM/ComfyUI profiles, theme, fonts, Vim & spellcheck |
+| `~/.config/jinrai/secrets.toml` | `~/Library/Application Support/ai.jinr.jinrai/secrets.toml` | Mode `0600` credential store for LLM API keys & ComfyUI tokens (supports `env:VAR_NAME`) |
 | `~/.config/jinrai/comfy-workflows/*.json` | `~/Library/Application Support/ai.jinr.jinrai/comfy-workflows/*.json` | API-format ComfyUI workflow presets |
 | `~/.config/jinrai/skills/<name>/SKILL.md` | `~/Library/Application Support/ai.jinr.jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
 | `~/.config/jinrai/dictionary.txt` | `~/Library/Application Support/ai.jinr.jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |

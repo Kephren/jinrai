@@ -38,67 +38,51 @@ use gpui_kit::{
 };
 use jinrai_core::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
-    ChatMessage, ChatOptions, ColumnType, ComfyClient, ComfyPatchOptions, ComfyProgress,
-    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DataspaceAddress,
-    DelimitedConfig, DiffSummary,
-    ExportFormat, IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
-    LexiconPack,
-    LexiconProgress,
-    LexiconRegister, LexiconStore, LexiconSynonym, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc,
-    LoadedStructuredDoc, LoadedWorkbook,
-    ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
-    PredictiveContext, ProjectScaffoldKind, PromptIntent, ProposedFileWrite,
-    ProposedStructuredSplice,
-    ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SessionRecord, SkillEntry,
-    SlashCommandSpec, StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation,
-    SuggestionSource, TableFileKind, TableSheet, TableSnippetTarget, TurnRecord, VimEffect,
-    VimEngine,
-    VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
-    analyze_structured_doc, apply_structured_splice, apply_table_patch, apply_table_snippet,
-    auto_feature_skills,
-    build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
-    build_deck_context_for_llm,
-    build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
-    build_lexicon_nuance_prompt, build_manuscript_context_pack, build_pdf_context_for_llm,
-    build_prompt_draft_system_prompt, build_structured_context_for_llm,
-    build_table_context_for_llm, build_workspace_system_prompt, classify_prompt_intent,
-    compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
-    default_lexicon_db_path, default_thumbs_cache_dir,
-    detect_style_guide_register, detect_workspace_write_intent, discover_user_skills,
-    ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
-    export_manuscript_markdown,
-    export_workbook_to_path, export_workspace_document, extract_dataspace_addresses,
-    extract_file_proposals,
-    extract_file_proposals_with_fallback,
-    extract_latest_prompt_card, extract_local_file_paths, extract_markdown_tables_as_csv,
-    extract_prompt_cards,
-    extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
-    extract_structured_splices, extract_table_patches, extract_table_snippet,
-    filter_slash_commands, find_markdown_section,
+    ChatMessage, ChatOptions, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions,
+    ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, CompletionItem,
+    DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ExportFormat,
+    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
+    LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
+    LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
+    LoadedWorkbook, ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo,
+    OmarchyPalette, OnlineClient, PredictiveContext, ProjectScaffoldKind, PromptIntent,
+    ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
+    RenderOverrides, SearchHit, SecretsStore, SessionRecord, SkillEntry, SlashCommandSpec,
+    StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation, SuggestionSource,
+    TableFileKind, TableSheet, TableSnippetTarget, TurnRecord, VimEffect, VimEngine, VimExAction,
+    VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript,
+    analyze_prose, analyze_structured_doc, apply_structured_splice, apply_table_patch,
+    apply_table_snippet, auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
+    build_compaction_messages, build_deck_context_for_llm, build_draw_system_prompt,
+    build_effective_skill_system_message, build_html_context_for_llm, build_lexicon_nuance_prompt,
+    build_manuscript_context_pack, build_pdf_context_for_llm, build_prompt_draft_system_prompt,
+    build_structured_context_for_llm, build_table_context_for_llm, build_workspace_system_prompt,
+    chat_once_provider, classify_prompt_intent, compute_ghost_suggestion,
+    create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
+    default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
+    discover_user_skills, enforce_global_online_gate, ensure_thumbnail, estimate_reading_minutes,
+    excel_col_letter, expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
+    export_workspace_document, extract_dataspace_addresses, extract_file_proposals,
+    extract_file_proposals_with_fallback, extract_latest_prompt_card, extract_local_file_paths,
+    extract_markdown_tables_as_csv, extract_prompt_cards, extract_sentence_at_cursor,
+    extract_session_turn_images, extract_session_vocab, extract_structured_splices,
+    extract_table_patches, extract_table_snippet, filter_slash_commands, find_markdown_section,
     find_mentioned_workspace_file, format_dataspace_ident, format_rendered_images_markdown,
-    format_structured_document,
-    format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
-    index_markdown_sections,
-    install_lexicon, is_deck_path, is_html_path, is_manuscript_workspace,
-    is_pdf_path,
+    format_structured_document, format_web_search_context_for_llm,
+    format_wikimedia_photos_markdown, has_pdftoppm, index_markdown_sections, install_lexicon,
+    is_deck_path, is_html_path, is_local_or_lan_url, is_manuscript_workspace, is_pdf_path,
     is_readonly_doc_path, is_structured_path, is_table_path, join_dataspace_segment,
-    list_comfy_session_images,
-    list_comfy_workflows, list_workspace_files, load_deck_file, load_html_file,
-    load_omarchy_palette,
-    load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
-    parse_html_document,
-    parse_image_prompt_update, parse_pasted_delimited_grid, parse_render_overrides,
-    parse_search_snippet, parse_slash_command,
+    list_comfy_session_images, list_comfy_workflows, list_provider_models, list_workspace_files,
+    load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
+    lookup_cached_thumbnail, match_word_case, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
+    parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
+    parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
-    read_style_guide,
-    read_workspace_file, relative_luminance, render_pdf_page_image, resolve_comfy_workflow,
-    resolve_structured_targets, resolve_workspace_path,
+    read_style_guide, read_workspace_file, relative_luminance, render_pdf_page_image,
+    resolve_comfy_workflow, resolve_structured_targets, resolve_workspace_path,
     scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
-    search_prompt_history, serialize_sheet_delimited, splice_markdown_section, strip_file_anchor,
-    suggest_completions, token_at_cursor,
-    unified_diff,
+    search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
+    stream_provider_chat, strip_file_anchor, suggest_completions, token_at_cursor, unified_diff,
     upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
     write_workspace_file,
 };
@@ -387,8 +371,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
 | `Ctrl+Shift+G` | Toggle Diffusion / ComfyUI |
-| `Ctrl+Shift+W` | Toggle Online web & Wikimedia photos |
-| `Alt+A` | Focus API URL input |
+| `Ctrl+Shift+W` | Toggle per-session Search (`/web` & `/pic` — independent of Global Online) |
+| `Alt+A` | Open Unified Providers modal (LLM Providers tab) |
 | `Alt+M` | Focus Model dropdown |
 | `Alt+P` | Preload active model into VRAM |
 | `F5` | Refresh models & GPU VRAM |
@@ -399,7 +383,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+R` | Cycle Repeat penalty (`Rep`) |
 | `Alt+Shift+R` | Reset Repeat penalty to Auto |
 | `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
-| `Alt+G` | Open ComfyUI Settings modal (URL, Workflow, Batch, Thumb px, Max MP) |
+| `Alt+G` | Open Unified Providers modal (ComfyUI / Diffusion tab) |
 | `Alt+D` | Toggle Document column |
 | `Alt+W` | Open Workspace Manager modal |
 | `Ctrl+P` | Open Workspace file switcher |
@@ -1408,9 +1392,16 @@ enum StashedDraft {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProvidersModalTab {
+    Llm,
+    ComfyUi,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PickerKind {
     Session,
+    Provider,
     Model,
     WorkspaceDoc,
     ComfyWorkflow,
@@ -1454,7 +1445,8 @@ impl PickerKind {
     fn search_placeholder(self) -> &'static str {
         match self {
             Self::Session => "Filter sessions…",
-            Self::Model => "Filter Ollama models…",
+            Self::Provider => "Filter LLM providers…",
+            Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
             Self::ComfyWorkflow => "Filter ComfyUI workflows…",
             Self::ComfyAspect => "Filter aspect ratios…",
@@ -1478,7 +1470,8 @@ impl PickerKind {
     fn title(self) -> &'static str {
         match self {
             Self::Session => "Sessions",
-            Self::Model => "Ollama Models",
+            Self::Provider => "LLM Provider",
+            Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
             Self::ComfyWorkflow => "ComfyUI Workflow",
             Self::ComfyAspect => "Aspect Ratio",
@@ -1502,6 +1495,7 @@ impl PickerKind {
     fn min_popup_width(self) -> f32 {
         match self {
             Self::Session => 260.0,
+            Self::Provider => 260.0,
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
             Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
@@ -2028,7 +2022,23 @@ pub struct JinraiApp {
     active_deck_loading: bool,
     active_deck_load_seq: u64,
 
-    // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
+    // Phase 16: Global Online Mode, Unified Providers Config & 0600 Secrets
+    secrets_path: Option<PathBuf>,
+    secrets: SecretsStore,
+    active_provider_id: String,
+    global_online_confirm_open: bool,
+    providers_modal_tab: ProvidersModalTab,
+    provider_edit_id: String,
+    provider_name_input: Entity<InputState>,
+    provider_url_input: Entity<InputState>,
+    provider_key_input: Entity<InputState>,
+    provider_key_revealed: bool,
+    provider_test_status: SharedString,
+    comfy_auth_user_input: Entity<InputState>,
+    comfy_auth_token_input: Entity<InputState>,
+    comfy_auth_revealed: bool,
+
+    // Phase 5: Private LAN ComfyUI Diffusion & Per-Session Web/Photo Search
     comfy_modal_open: bool,
     comfy_workflows_dir: Option<PathBuf>,
     comfy_workflows: Vec<ComfyWorkflowSummary>,
@@ -2172,6 +2182,7 @@ impl JinraiApp {
         let mut picker_trigger_bounds = HashMap::new();
         for kind in [
             PickerKind::Session,
+            PickerKind::Provider,
             PickerKind::Model,
             PickerKind::WorkspaceDoc,
             PickerKind::ComfyWorkflow,
@@ -2193,6 +2204,67 @@ impl JinraiApp {
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
+        let secrets_path = config_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.join("secrets.toml")))
+            .or_else(|| SecretsStore::default_path().ok());
+        let secrets = secrets_path
+            .as_deref()
+            .map(SecretsStore::load_or_default)
+            .unwrap_or_default();
+        let mut config = config;
+        config.providers.normalize(&config.ollama.default_url);
+        let initial_provider_id = if !active.provider_id.is_empty()
+            && config.providers.find_by_id(&active.provider_id).is_some()
+        {
+            active.provider_id.clone()
+        } else if let Some(found) = config.providers.llm.iter().find(|p| {
+            p.base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(active.api_base.trim_end_matches('/'))
+        }) {
+            found.id.clone()
+        } else {
+            config.providers.default_llm_id.clone()
+        };
+        let initial_edit_prov = config
+            .providers
+            .find_by_id(&initial_provider_id)
+            .cloned()
+            .unwrap_or_default();
+        let initial_edit_key = secrets.raw_llm_key(&initial_edit_prov.id);
+        let provider_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Provider display name (e.g. Ollama LAN, OpenAI)…")
+                .default_value(initial_edit_prov.name.clone())
+        });
+        let provider_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Base URL (e.g. http://localhost:11434 or https://api.openai.com/v1)…")
+                .default_value(initial_edit_prov.base_url.clone())
+        });
+        let provider_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("API key or env:OPENAI_API_KEY (saved in 0600 secrets.toml)…")
+                .default_value(initial_edit_key)
+                .masked(true)
+        });
+        let comfy_auth_user_val = match config.comfyui.auth_mode {
+            ComfyAuthMode::Header => config.comfyui.auth_header_name.clone(),
+            _ => config.comfyui.auth_username.clone(),
+        };
+        let comfy_auth_user_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Username (Basic) or Header Name (e.g. X-API-Key)…")
+                .default_value(comfy_auth_user_val)
+        });
+        let comfy_auth_token_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Bearer token / password / header secret (saved in 0600 secrets.toml)…")
+                .default_value(secrets.comfyui_token.clone())
+                .masked(true)
+        });
+
         let comfy_workflows_dir = default_comfy_workflows_dir().ok();
         let comfy_workflows = comfy_workflows_dir
             .as_deref()
@@ -2946,6 +3018,20 @@ impl JinraiApp {
             active_deck_show_notes: true,
             active_deck_loading: false,
             active_deck_load_seq: 0,
+            secrets_path,
+            secrets,
+            active_provider_id: initial_provider_id,
+            global_online_confirm_open: false,
+            providers_modal_tab: ProvidersModalTab::Llm,
+            provider_edit_id: initial_edit_prov.id,
+            provider_name_input,
+            provider_url_input,
+            provider_key_input,
+            provider_key_revealed: false,
+            provider_test_status: SharedString::default(),
+            comfy_auth_user_input,
+            comfy_auth_token_input,
+            comfy_auth_revealed: false,
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -3380,15 +3466,319 @@ impl JinraiApp {
         cx.notify();
     }
 
-    fn refresh_gpu_telemetry(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) {
+    fn persist_secrets(&self) {
+        if let Some(path) = &self.secrets_path {
+            let _ = self.secrets.save_to(path);
+        }
+    }
+
+    fn active_llm_provider(&self) -> LlmProviderConfig {
+        self.config
+            .providers
+            .find_by_id(&self.active_provider_id)
+            .cloned()
+            .or_else(|| self.config.providers.llm.first().cloned())
+            .unwrap_or_else(|| LlmProviderConfig::preset_ollama(&self.api_base))
+    }
+
+    fn active_llm_api_key(&self, prov: &LlmProviderConfig) -> Option<String> {
+        self.secrets.resolve_llm_api_key(prov)
+    }
+
+    fn active_comfy_auth_header(&self) -> Option<(String, String)> {
+        self.config
+            .comfyui
+            .build_auth_header(self.secrets.resolve_comfy_token().as_deref())
+    }
+
+    fn request_toggle_global_online(&mut self, cx: &mut Context<Self>) {
+        if self.config.providers.global_online {
+            self.config.providers.global_online = false;
+            self.global_online_confirm_open = false;
+            self.persist_config();
+            let prov = self.active_llm_provider();
+            self.status_text = SharedString::from(if !prov.is_local() {
+                format!(
+                    "Global Online OFF (Local-Only) — '{}' is locked until Online is re-enabled",
+                    prov.name
+                )
+            } else {
+                "Global Online OFF — Local / LAN / Tailscale providers only".to_string()
+            });
+            cx.notify();
+        } else {
+            self.global_online_confirm_open = true;
+            self.active_picker = None;
+            cx.notify();
+        }
+    }
+
+    fn confirm_global_online(&mut self, cx: &mut Context<Self>) {
+        self.global_online_confirm_open = false;
+        self.config.providers.global_online = true;
+        self.persist_config();
+        self.status_text = SharedString::from(
+            "Global Online ON — external LLM & ComfyUI providers unlocked",
+        );
+        self.refresh_models(cx);
+        cx.notify();
+    }
+
+    fn open_providers_modal(
+        &mut self,
+        tab: ProvidersModalTab,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.providers_modal_tab = tab;
+        self.comfy_modal_open = true;
+        self.ws_panel_open = false;
+        self.skills_modal_open = false;
+        self.font_modal_open = false;
+        self.global_online_confirm_open = false;
+        self.reload_comfy_workflows(cx);
+        let edit_id = if self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .is_some()
+        {
+            self.provider_edit_id.clone()
+        } else {
+            self.active_provider_id.clone()
+        };
+        if let Some(win) = window {
+            self.load_provider_into_editor(&edit_id, win, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_provider_into_editor(
+        &mut self,
+        provider_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
+            return;
+        };
+        self.provider_edit_id = prov.id.clone();
+        self.provider_test_status = SharedString::default();
+        self.provider_key_revealed = false;
+        let raw_key = self.secrets.raw_llm_key(&prov.id);
+        self.provider_name_input.update(cx, |inp, cx| {
+            inp.set_value(prov.name.clone(), window, cx);
+        });
+        self.provider_url_input.update(cx, |inp, cx| {
+            inp.set_value(prov.base_url.clone(), window, cx);
+        });
+        self.provider_key_input.update(cx, |inp, cx| {
+            inp.set_masked(true, window, cx);
+            inp.set_value(raw_key, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn save_current_provider_edit(&mut self, cx: &mut Context<Self>) {
+        let name = self.provider_name_input.read(cx).value().trim().to_string();
+        let url = self
+            .provider_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let key = self.provider_key_input.read(cx).value().trim().to_string();
+        let edit_id = self.provider_edit_id.clone();
+        if let Some(prov) = self.config.providers.find_by_id_mut(&edit_id) {
+            if !name.is_empty() {
+                prov.name = name;
+            }
+            if !url.is_empty() {
+                prov.base_url = url.clone();
+                if edit_id == DEFAULT_LOCAL_PROVIDER_ID && prov.protocol == LlmProtocol::Ollama {
+                    self.config.ollama.default_url = url.clone();
+                }
+            }
+        }
+        self.secrets.set_llm_key(&edit_id, &key);
+        self.persist_config();
+        self.persist_secrets();
+        if edit_id == self.active_provider_id {
+            let prov = self.active_llm_provider();
+            self.api_base = prov.base_url.clone();
+            let _ = self.store.update_session_provider(
+                &self.active_session_id,
+                &prov.id,
+                &prov.base_url,
+            );
+            if let Some(s) = self
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == self.active_session_id)
+            {
+                s.provider_id = prov.id.clone();
+                s.api_base = prov.base_url.clone();
+            }
+        }
+        self.status_text = SharedString::from("Saved provider settings & 0600 secrets.toml");
+        cx.notify();
+    }
+
+    fn add_provider_preset(
+        &mut self,
+        mut preset: LlmProviderConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_current_provider_edit(cx);
+        let base_id = preset.id.clone();
+        let mut idx = 2usize;
+        while self.config.providers.find_by_id(&preset.id).is_some() {
+            preset.id = format!("{base_id}-{idx}");
+            preset.name = format!("{} #{idx}", preset.name.split(" #").next().unwrap_or(&preset.name));
+            idx += 1;
+        }
+        let new_id = preset.id.clone();
+        self.config.providers.llm.push(preset);
+        self.persist_config();
+        self.load_provider_into_editor(&new_id, window, cx);
+        self.status_text = SharedString::from(format!("Added provider '{new_id}'"));
+        cx.notify();
+    }
+
+    fn delete_edited_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.providers.llm.len() <= 1 {
+            self.status_text = SharedString::from("Keep at least one LLM provider configured");
+            cx.notify();
             return;
         }
-        let api_base = self.api_base.clone();
+        let del_id = self.provider_edit_id.clone();
+        self.config.providers.llm.retain(|p| p.id != del_id);
+        self.secrets.llm.remove(&del_id);
+        self.config
+            .providers
+            .normalize(&self.config.ollama.default_url);
+        let next_id = self.config.providers.default_llm_id.clone();
+        if self.active_provider_id == del_id {
+            self.switch_active_session_provider(&next_id, cx);
+        }
+        self.persist_config();
+        self.persist_secrets();
+        self.load_provider_into_editor(&next_id, window, cx);
+        self.status_text = SharedString::from(format!("Removed provider '{del_id}'"));
+        cx.notify();
+    }
+
+    fn test_edited_provider_connection(&mut self, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        self.provider_test_status = SharedString::from(format!("Testing {}…", prov.name));
+        cx.notify();
+
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
+                    list_provider_models(&prov, api_key.as_deref(), global_online).await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(models)) => {
+                        app.provider_test_status = SharedString::from(format!(
+                            "Connected • {} {}",
+                            models.len(),
+                            if models.len() == 1 { "model" } else { "models" }
+                        ));
+                    }
+                    Ok(Err(err)) => {
+                        app.provider_test_status = SharedString::from(format!("Failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.provider_test_status = SharedString::from(format!("Error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn switch_active_session_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
+            return;
+        };
+        if !prov.is_local() && !self.config.providers.global_online {
+            self.status_text = SharedString::from(format!(
+                "Global Online is OFF — toggle Online ON (top-left) to use external provider '{}'",
+                prov.name
+            ));
+            cx.notify();
+            return;
+        }
+        self.active_provider_id = prov.id.clone();
+        self.api_base = prov.base_url.clone();
+        self.models.clear();
+        self.selected_model.clear();
+        let _ = self.store.update_session_provider(
+            &self.active_session_id,
+            &prov.id,
+            &prov.base_url,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.provider_id = prov.id.clone();
+            s.api_base = prov.base_url.clone();
+        }
+        self.refresh_models(cx);
+        self.status_text = SharedString::from(format!(
+            "Provider: {} ({})",
+            prov.name,
+            prov.scope_badge()
+        ));
+        cx.notify();
+    }
+
+    fn refresh_gpu_telemetry(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let prov = self.active_llm_provider();
+        if prov.protocol != LlmProtocol::Ollama {
+            self.gpu_pct = None;
+            if self.running_model_ctx.is_some() {
+                self.running_model_ctx = None;
+                self.param_selects_dirty = true;
+            }
+            self.gpu_badge = SharedString::from(prov.scope_badge());
+            self.gpu_tooltip = SharedString::from(format!(
+                "{} ({}) — GPU VRAM telemetry applies to Ollama servers",
+                prov.name,
+                prov.protocol.label()
+            ));
+            cx.notify();
+            return;
+        }
+        let api_base = prov.base_url.clone();
+        let global_online = self.config.providers.global_online;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    enforce_global_online_gate(&api_base, global_online, "Ollama")?;
                     let client = OllamaClient::new(api_base)?;
                     client.list_running_models().await
                 })
@@ -4048,7 +4438,14 @@ impl JinraiApp {
         let older_turns = self.turns[..split_at].to_vec();
         let msgs = build_compaction_messages(&older_turns);
         let session_id = self.active_session_id.clone();
-        let api_base = self.api_base.clone();
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
         let chat_opts = ChatOptions {
             num_ctx: self.ctx_override,
             temperature: Some(0.2),
@@ -4068,10 +4465,16 @@ impl JinraiApp {
             let model_for_net = model.clone();
             let res = rt
                 .spawn(async move {
-                    let client = OllamaClient::new(api_base)?;
-                    client
-                        .chat_once(&model_for_net, &msgs, Some(false), Some(&chat_opts))
-                        .await
+                    chat_once_provider(
+                        &prov,
+                        api_key.as_deref(),
+                        global_online,
+                        model_for_net,
+                        msgs,
+                        Some(false),
+                        chat_opts,
+                    )
+                    .await
                 })
                 .await;
 
@@ -4159,7 +4562,22 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let api_base = self.api_base.clone();
+        let prov = self.active_llm_provider();
+        if prov.protocol != LlmProtocol::Ollama {
+            self.status_text = SharedString::from(format!(
+                "Preload into VRAM applies to Ollama providers (active: {})",
+                prov.name
+            ));
+            cx.notify();
+            return;
+        }
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let api_base = prov.base_url.clone();
         let model = self.selected_model.clone();
         let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
@@ -4280,9 +4698,9 @@ impl JinraiApp {
         self.online_enabled = !self.online_enabled;
         self.persist_session_toggles();
         self.status_text = SharedString::from(if self.online_enabled {
-            "Online mode ON — saved"
+            "Search ON — /web & /pic enabled for this session (independent of Global Online)"
         } else {
-            "Online OFF (100% local & private) — saved"
+            "Search OFF — web & photo search disabled for this session"
         });
         cx.notify();
     }
@@ -4412,21 +4830,35 @@ impl JinraiApp {
         self.status_text = SharedString::from(format!("Summarizing '{rel}' into outline/summaries.md…"));
         cx.notify();
 
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let _ = api_base;
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let cancel_bg = cancel.clone();
         rt.spawn(async move {
-            let Ok(client) = OllamaClient::new(api_base) else {
-                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
-                return;
-            };
             let opts = ChatOptions {
                 num_ctx: ctx_override,
                 temperature: Some(0.3),
                 repeat_penalty: Some(1.05),
             };
-            let _ = client
-                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
-                .await;
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -7483,6 +7915,8 @@ impl JinraiApp {
     fn current_overlay_state(&self) -> OverlayState {
         if self.pending_delete_session.is_some() || self.pending_delete_turn.is_some() {
             OverlayState::ConfirmDelete
+        } else if self.global_online_confirm_open {
+            OverlayState::SettingsModal
         } else if let Some(pk) = self.active_picker {
             OverlayState::Picker(pk)
         } else if self.ai_drawer_open {
@@ -10503,6 +10937,14 @@ impl JinraiApp {
     fn picker_display_label(&self, kind: PickerKind) -> SharedString {
         match kind {
             PickerKind::Session => SharedString::from(self.active_session_name()),
+            PickerKind::Provider => {
+                let p = self.active_llm_provider();
+                if !p.is_local() && !self.config.providers.global_online {
+                    SharedString::from(format!("{} (Locked)", p.name))
+                } else {
+                    SharedString::from(p.name)
+                }
+            }
             PickerKind::Model => SharedString::from(self.selected_model.clone()),
             PickerKind::WorkspaceDoc => {
                 SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
@@ -10690,6 +11132,32 @@ impl JinraiApp {
                     .sessions
                     .iter()
                     .position(|s| s.id == self.active_session_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::Provider => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| {
+                        if !p.is_local() && !global_on {
+                            SharedString::from(format!("{} [External — Online OFF]", p.name))
+                        } else {
+                            SharedString::from(format!("{} [{}]", p.name, p.scope_badge()))
+                        }
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .position(|p| p.id == self.active_provider_id)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -11240,6 +11708,24 @@ impl JinraiApp {
                     .map(|s| s.id.clone())
                 {
                     self.select_session(sid, window, cx);
+                }
+            }
+            PickerKind::Provider => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(pid) = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.switch_active_session_provider(&pid, cx);
                 }
             }
             PickerKind::Model => {
@@ -11936,8 +12422,15 @@ impl JinraiApp {
             return;
         }
 
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
         let msgs = build_ai_fit_prompt(&word, &self.lexicon_sentence, &allowed, self.lexicon_register);
-        let api_base = self.api_base.clone();
         let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
         self.lexicon_ai_busy = true;
@@ -11948,18 +12441,23 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = cancel.clone();
         rt.spawn(async move {
-            let Ok(client) = OllamaClient::new(api_base) else {
-                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
-                return;
-            };
             let opts = ChatOptions {
                 num_ctx: ctx_override,
                 temperature: Some(0.25),
                 repeat_penalty: Some(1.05),
             };
-            let _ = client
-                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
-                .await;
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -12017,9 +12515,16 @@ impl JinraiApp {
             return;
         }
 
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
         let word = entry.word.clone();
         let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon_register);
-        let api_base = self.api_base.clone();
         let ctx_override = self.ctx_override;
         let rt = self.rt.clone();
         self.lexicon_ai_busy = true;
@@ -12031,18 +12536,23 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = cancel.clone();
         rt.spawn(async move {
-            let Ok(client) = OllamaClient::new(api_base) else {
-                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
-                return;
-            };
             let opts = ChatOptions {
                 num_ctx: ctx_override,
                 temperature: Some(0.35),
                 repeat_penalty: Some(1.05),
             };
-            let _ = client
-                .chat_stream(&model, &msgs, Some(false), Some(&opts), cancel_bg, tx)
-                .await;
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -12159,6 +12669,11 @@ impl JinraiApp {
         if self.active_picker.is_some() {
             self.close_picker(window, cx);
             return;
+        } else if self.global_online_confirm_open {
+            self.global_online_confirm_open = false;
+            self.status_text = SharedString::from("Stayed Local-Only (Global Online remains OFF)");
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
         } else if self.pending_delete_session.take().is_some() {
             changed = true;
         } else if self.pending_delete_turn.take().is_some() {
@@ -13009,6 +13524,16 @@ impl JinraiApp {
         let ctx_override = self.ctx_override;
         let temp_override = self.temp_override;
         let repeat_penalty = self.repeat_penalty;
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.set_ai_drawer_reply(format!("*Blocked:* {err}"), cx);
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let _ = api_base;
         let thinking = self.thinking_enabled;
         let rt = self.rt.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -13020,18 +13545,23 @@ impl JinraiApp {
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let cancel_bg = cancel.clone();
         rt.spawn(async move {
-            let Ok(client) = OllamaClient::new(api_base) else {
-                let _ = tx.send(StreamDelta::Error("invalid Ollama URL".to_string()));
-                return;
-            };
             let opts = ChatOptions {
                 num_ctx: ctx_override,
                 temperature: temp_override,
                 repeat_penalty,
             };
-            let _ = client
-                .chat_stream(&model, &msgs, Some(thinking), Some(&opts), cancel_bg, tx)
-                .await;
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(thinking),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -13147,7 +13677,7 @@ impl JinraiApp {
         }
         if !self.online_enabled {
             self.status_text = SharedString::from(
-                "Enable Online (Ctrl+Shift+W) first for direct web search (Ctrl+Shift+Enter)",
+                "Enable Search (Ctrl+Shift+W) first for direct web search (Ctrl+Shift+Enter)",
             );
             cx.notify();
             return;
@@ -13174,16 +13704,27 @@ impl JinraiApp {
     }
 
     fn refresh_models(&mut self, cx: &mut Context<Self>) {
-        let api_base = self.api_base.clone();
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.models.clear();
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        if cfg!(test) {
+            return;
+        }
+        let prov_name = prov.name.clone();
         let rt = self.rt.clone();
-        self.status_text = SharedString::from(format!("Connecting to {api_base}…"));
+        self.status_text = SharedString::from(format!("Connecting to {prov_name}…"));
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let result = rt
                 .spawn(async move {
-                    let client = OllamaClient::new(api_base)?;
-                    client.list_models().await
+                    list_provider_models(&prov, api_key.as_deref(), global_online).await
                 })
                 .await;
 
@@ -13202,12 +13743,12 @@ impl JinraiApp {
                         app.models = models;
                         app.refresh_gpu_telemetry(cx);
                         app.status_text = SharedString::from(format!(
-                            "Ollama ready • {count} {}",
+                            "{prov_name} ready • {count} {}",
                             if count == 1 { "model" } else { "models" }
                         ));
                     }
                     Ok(Err(err)) => {
-                        app.status_text = SharedString::from(format!("Ollama offline: {err}"));
+                        app.status_text = SharedString::from(format!("{prov_name} offline: {err}"));
                     }
                     Err(join_err) => {
                         app.status_text = SharedString::from(format!("Task error: {join_err}"));
@@ -13275,6 +13816,19 @@ impl JinraiApp {
                 );
             }
             self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
+            if !sess.provider_id.is_empty()
+                && self.config.providers.find_by_id(&sess.provider_id).is_some()
+            {
+                self.active_provider_id = sess.provider_id.clone();
+            } else if let Some(found) = self.config.providers.llm.iter().find(|p| {
+                p.base_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(sess.api_base.trim_end_matches('/'))
+            }) {
+                self.active_provider_id = found.id.clone();
+            } else {
+                self.active_provider_id = self.config.providers.default_llm_id.clone();
+            }
             if !sess.model.is_empty() {
                 self.selected_model = sess.model.clone();
             }
@@ -13579,16 +14133,6 @@ impl JinraiApp {
         }
     }
 
-    fn toggle_comfy_modal(&mut self, cx: &mut Context<Self>) {
-        self.comfy_modal_open = !self.comfy_modal_open;
-        if self.comfy_modal_open {
-            self.ws_panel_open = false;
-            self.reload_comfy_workflows(cx);
-        } else {
-            cx.notify();
-        }
-    }
-
     fn reload_comfy_workflows(&mut self, cx: &mut Context<Self>) {
         if let Some(dir) = self.comfy_workflows_dir.as_deref() {
             self.comfy_workflows = list_comfy_workflows(dir);
@@ -13687,13 +14231,33 @@ impl JinraiApp {
                 s.parse::<f32>().ok()
             };
         }
+        let auth_user_or_hdr = self.comfy_auth_user_input.read(cx).value().trim().to_string();
+        match self.config.comfyui.auth_mode {
+            ComfyAuthMode::Basic => self.config.comfyui.auth_username = auth_user_or_hdr,
+            ComfyAuthMode::Header => {
+                if !auth_user_or_hdr.is_empty() {
+                    self.config.comfyui.auth_header_name = auth_user_or_hdr;
+                }
+            }
+            _ => {}
+        }
+        self.secrets.comfyui_token = self
+            .comfy_auth_token_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if self.providers_modal_tab == ProvidersModalTab::Llm {
+            self.save_current_provider_edit(cx);
+        }
         self.persist_config();
+        self.persist_secrets();
         self.refresh_predictive_sources();
         if close_modal {
             self.comfy_modal_open = false;
         }
         self.status_text = SharedString::from(format!(
-            "Saved ComfyUI settings ({})",
+            "Saved Providers & ComfyUI settings ({})",
             self.config.comfyui.url
         ));
         cx.notify();
@@ -13806,11 +14370,13 @@ impl JinraiApp {
         self.comfy_conn_status = SharedString::from("Testing connection…");
         cx.notify();
 
+        let auth_hdr = self.active_comfy_auth_header();
+        let global_online = self.config.providers.global_online;
         let rt = self.rt.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = rt
                 .spawn(async move {
-                    let client = ComfyClient::new(target)?;
+                    let client = ComfyClient::with_auth(target, auth_hdr, global_online)?;
                     client.fetch_server_info().await
                 })
                 .await;
@@ -13929,8 +14495,10 @@ impl JinraiApp {
         let wf_stem = wf.stem.clone();
         let rt = self.rt.clone();
 
+        let auth_hdr = self.active_comfy_auth_header();
+        let global_online = self.config.providers.global_online;
         let handle = rt.spawn(async move {
-            let client = ComfyClient::new(comfy_url)?;
+            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
             client
                 .run_batch(
                     &wf_path,
@@ -14147,7 +14715,7 @@ impl JinraiApp {
         }
         if !self.online_enabled {
             self.status_text =
-                SharedString::from("Enable Online (Ctrl+Shift+W) first to use /pic");
+                SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
             cx.notify();
             return;
         }
@@ -14359,7 +14927,7 @@ impl JinraiApp {
                 "/pic" => {
                     if !self.online_enabled {
                         self.status_text =
-                            SharedString::from("Enable Online (Ctrl+Shift+W) first to use /pic");
+                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
                         cx.notify();
                         return;
                     }
@@ -14411,7 +14979,7 @@ impl JinraiApp {
                 "/web" => {
                     if !self.online_enabled {
                         self.status_text =
-                            SharedString::from("Enable Online (Ctrl+Shift+W) first to use /web");
+                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /web");
                         cx.notify();
                         return;
                     }
@@ -15110,7 +15678,7 @@ impl JinraiApp {
         } else if self.editing_turn.is_some() && was_wikimedia {
             if !self.online_enabled {
                 self.status_text = SharedString::from(
-                    "Enable Online (Ctrl+Shift+W) first to re-run photo lookup",
+                    "Enable Search (Ctrl+Shift+W) first to re-run photo lookup",
                 );
                 cx.notify();
                 return;
@@ -15197,10 +15765,22 @@ impl JinraiApp {
                 return;
             }
         }
+        let active_prov = self.active_llm_provider();
+        if let Err(err) = enforce_global_online_gate(
+            &active_prov.base_url,
+            self.config.providers.global_online,
+            &active_prov.name,
+        ) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
         let model = self.selected_model.clone();
         if model.is_empty() {
-            self.status_text =
-                SharedString::from("No Ollama model selected — start Ollama and click Refresh");
+            self.status_text = SharedString::from(format!(
+                "No model selected for {} — check Providers (Alt+A) and click Refresh",
+                active_prov.name
+            ));
             cx.notify();
             return;
         }
@@ -15607,8 +16187,10 @@ impl JinraiApp {
             .detach();
         }
 
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
-        let api_base = self.api_base.clone();
         let model_for_net = model.clone();
         let rt = self.rt.clone();
 
@@ -15662,23 +16244,18 @@ impl JinraiApp {
                 let _ = tx.send(StreamDelta::Cancelled);
                 return;
             }
-            match OllamaClient::new(api_base) {
-                Ok(client) => {
-                    let _ = client
-                        .chat_stream(
-                            &model_for_net,
-                            &final_messages,
-                            Some(think_flag),
-                            Some(&chat_opts),
-                            cancel,
-                            tx,
-                        )
-                        .await;
-                }
-                Err(err) => {
-                    let _ = tx.send(StreamDelta::Error(err.to_string()));
-                }
-            }
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model_for_net,
+                final_messages,
+                Some(think_flag),
+                chat_opts,
+                cancel,
+                tx,
+            )
+            .await;
         });
 
         cx.spawn(async move |this, cx| {
@@ -16229,9 +16806,11 @@ impl JinraiApp {
             .child(div().text_sm().text_color(text_color).child(label))
     }
 
-    /// Top bar: [Sidebar] API: [entry] [ComfyUI] [Skills] ... [Font] [Theme] ⚡ jinr.ai
+    /// Top bar: [Sidebar] [Local Only / ONLINE] [Providers] [Skills] ... [Font] [Theme] ⚡ jinr.ai
     fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let global_on = self.config.providers.global_online;
+        let online_amber: Hsla = rgb(0xf59e0b).into();
 
         div()
             .w_full()
@@ -16260,26 +16839,79 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child("API:"),
-                    )
-                    .child(
-                        Input::new(&self.api_input)
-                            .id("api-url-input")
-                            .aria_label("Ollama API URL (auto-saves on Enter or focus out)")
-                            .small()
-                            .w(px(220.)),
+                            .id("global-online-btn")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .border_1()
+                            .when(global_on, |el| {
+                                el.bg(online_amber.opacity(0.20))
+                                    .border_color(online_amber)
+                            })
+                            .when(!global_on, |el| {
+                                el.bg(theme.secondary)
+                                    .border_color(theme.border)
+                            })
+                            .tooltip(move |window, cx| {
+                                let tip = if global_on {
+                                    "Global Online is ON — external LLM & ComfyUI providers unlocked (click to lock back to Local-Only; independent of session Search)"
+                                } else {
+                                    "Global Online is OFF — Local / LAN / Tailscale only (click to unlock external LLM & ComfyUI providers; independent of session Search)"
+                                };
+                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.request_toggle_global_online(cx);
+                                }),
+                            )
+                            .child(
+                                Icon::new(if global_on {
+                                    IconName::Globe
+                                } else {
+                                    IconName::Shield
+                                })
+                                .xsmall()
+                                .text_color(if global_on {
+                                    online_amber
+                                } else {
+                                    theme.muted_foreground
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(if global_on {
+                                        online_amber
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(if global_on { "ONLINE" } else { "Local Only" }),
+                            ),
                     )
                     .child({
-                        let btn = Button::new("comfy-btn")
+                        let btn = Button::new("providers-btn")
                             .small()
-                            .icon(Icon::new(IconName::Paintbrush))
-                            .label("ComfyUI")
-                            .tooltip("Open ComfyUI Diffusion settings & workflows (Alt+G)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_comfy_modal(cx);
+                            .icon(Icon::new(IconName::Server))
+                            .label("Providers")
+                            .tooltip("Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.comfy_modal_open {
+                                    this.save_comfy_settings(true, cx);
+                                } else {
+                                    this.open_providers_modal(
+                                        ProvidersModalTab::Llm,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
                             }));
                         if self.comfy_modal_open {
                             btn.primary()
@@ -16725,15 +17357,45 @@ impl JinraiApp {
                             })),
                     )
                     .child(
-                        div().flex_1().min_w(px(140.)).max_w(px(360.)).child(
+                        div().w(px(164.)).flex_shrink_0().child(
                             self.render_picker_trigger(
-                                PickerKind::Model,
-                                "model-select",
-                                "Select Ollama model…",
+                                PickerKind::Provider,
+                                "provider-select",
+                                "Provider…",
                                 false,
                                 cx,
                             ),
                         ),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(130.)).max_w(px(320.)).child(
+                            self.render_picker_trigger(
+                                PickerKind::Model,
+                                "model-select",
+                                "Select model…",
+                                false,
+                                cx,
+                            ),
+                        ),
+                    )
+                    .when(
+                        !self.active_llm_provider().is_local() && !self.config.providers.global_online,
+                        |el| {
+                            el.child(
+                                div()
+                                    .id("provider-locked-badge")
+                                    .test_support()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(0xf59e0b).opacity(0.16))
+                                    .border_1()
+                                    .border_color(rgb(0xf59e0b).opacity(0.6))
+                                    .text_xs()
+                                    .text_color(rgb(0xf59e0b))
+                                    .child("Online OFF"),
+                            )
+                        },
                     ),
             )
             .child(
@@ -19249,11 +19911,11 @@ impl JinraiApp {
                             ))
                             .child(self.render_toggle_switch(
                                 "toggle-online",
-                                IconName::Globe,
-                                "Online",
+                                IconName::Search,
+                                "Search",
                                 self.online_enabled,
                                 false,
-                                "Enable Online web/image search (Ctrl+Shift+W)",
+                                "Per-session web & photo search (/web, /pic) — independent of Global Online (Ctrl+Shift+W)",
                                 |this, _, _, cx| this.toggle_online(cx),
                                 cx,
                             )),
@@ -20354,8 +21016,129 @@ impl JinraiApp {
             )
     }
 
-    /// Clean floating ComfyUI Settings Modal (Alt+G / top-bar ComfyUI button).
-    /// Matches ollama-gui 1:1 with clean dropdowns instead of button walls.
+    /// Phase 16: Global Online Mode Privacy Confirmation Modal (inverse of Steam Offline Mode).
+    fn render_global_online_confirm_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+        let mut ext_list = self.config.providers.external_provider_names();
+        if !is_local_or_lan_url(&self.config.comfyui.url) {
+            ext_list.push(format!("ComfyUI ({})", self.config.comfyui.url));
+        }
+        let configured_summary = if ext_list.is_empty() {
+            "No external providers configured yet — you can add OpenAI, OpenRouter, Anthropic, Gemini, or remote ComfyUI in Providers (Alt+A).".to_string()
+        } else {
+            format!("Configured external endpoints: {}", ext_list.join(" • "))
+        };
+
+        div()
+            .id("jinrai-global-online-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.global_online_confirm_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-global-online-modal")
+                    .test_support()
+                    .w(px(480.))
+                    .p_4()
+                    .gap_3()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(online_amber.opacity(0.8))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::Globe).small().text_color(online_amber))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child("Enable Global Online Mode?"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.foreground.opacity(0.9))
+                            .child(
+                                "Jinr.ai defaults to Local-Network Only (loopback, LAN, and Tailscale). Going Online unlocks external cloud LLM and remote ComfyUI providers.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .bg(online_amber.opacity(0.12))
+                            .border_1()
+                            .border_color(online_amber.opacity(0.45))
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(
+                                "Privacy notice: When you select an external provider, your prompts, conversation history, and active workspace document excerpts will be sent to that provider outside your local network. (Per-session Search /web & /pic remains independent.)",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(configured_summary),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                Button::new("global-online-cancel")
+                                    .outline()
+                                    .small()
+                                    .label("Stay Local (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.global_online_confirm_open = false;
+                                        this.status_text = SharedString::from(
+                                            "Stayed Local-Only (Global Online remains OFF)",
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("global-online-confirm")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(IconName::Globe))
+                                    .label("Go Online")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_global_online(cx);
+                                    })),
+                            ),
+                    )
+                    .test_support(),
+            )
+    }
+
+    /// Unified Providers & Credentials Modal (Alt+A = LLM Providers tab, Alt+G = ComfyUI / Diffusion tab).
     fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let comfy_wf_trigger = self.render_picker_trigger(
             PickerKind::ComfyWorkflow,
@@ -20386,6 +21169,10 @@ impl JinraiApp {
             cx,
         );
         let theme = cx.theme();
+        let global_on = self.config.providers.global_online;
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+        let is_llm_tab = self.providers_modal_tab == ProvidersModalTab::Llm;
+
         let wf_summary = self
             .active_comfy_workflow_summary()
             .map(|w| format!("Defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
@@ -20397,6 +21184,93 @@ impl JinraiApp {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
+
+        let edited_prov = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+            .unwrap_or_default();
+        let edited_is_local = is_local_or_lan_url(self.provider_url_input.read(cx).value().trim());
+        let comfy_url_is_local = is_local_or_lan_url(self.comfy_url_input.read(cx).value().trim());
+        let secrets_hint = self
+            .secrets_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "~/.config/jinrai/secrets.toml".to_string());
+
+        let mut prov_list_row = div().flex().flex_wrap().items_center().gap_1p5();
+        for p in &self.config.providers.llm {
+            let pid = p.id.clone();
+            let is_sel = pid == self.provider_edit_id;
+            let is_def = pid == self.config.providers.default_llm_id;
+            let locked = !p.is_local() && !global_on;
+            let mut lbl = format!("{} ({})", p.name, p.scope_badge());
+            if is_def {
+                lbl.push_str(" ★");
+            }
+            if locked {
+                lbl.push_str(" 🔒");
+            }
+            let b = Button::new(SharedString::from(format!("prov-item-{pid}")))
+                .xsmall()
+                .label(lbl)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.save_current_provider_edit(cx);
+                    this.load_provider_into_editor(&pid, window, cx);
+                }));
+            prov_list_row = prov_list_row.child(if is_sel { b.primary() } else { b.outline() });
+        }
+
+        let mut proto_row = div().flex().items_center().gap_1p5();
+        for proto in LlmProtocol::ALL {
+            let active = edited_prov.protocol == proto;
+            let b = Button::new(SharedString::from(format!("prov-proto-{}", proto.label())))
+                .xsmall()
+                .label(proto.label())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let eid = this.provider_edit_id.clone();
+                    if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
+                        p.protocol = proto;
+                        let cur_u = this.provider_url_input.read(cx).value().trim().to_string();
+                        if cur_u.is_empty()
+                            || LlmProtocol::ALL
+                                .iter()
+                                .any(|pr| pr.default_base_url().eq_ignore_ascii_case(&cur_u))
+                        {
+                            let def_u = proto.default_base_url().to_string();
+                            p.base_url = def_u.clone();
+                            this.provider_url_input.update(cx, |inp, cx| {
+                                inp.set_value(def_u, window, cx);
+                            });
+                        }
+                    }
+                    this.persist_config();
+                    cx.notify();
+                }));
+            proto_row = proto_row.child(if active { b.primary() } else { b.outline() });
+        }
+
+        let mut comfy_auth_row = div().flex().items_center().gap_1p5();
+        for mode in ComfyAuthMode::ALL {
+            let active = self.config.comfyui.auth_mode == mode;
+            let b = Button::new(SharedString::from(format!("comfy-auth-{}", mode.label())))
+                .xsmall()
+                .label(mode.label())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.config.comfyui.auth_mode = mode;
+                    let field_val = match mode {
+                        ComfyAuthMode::Header => this.config.comfyui.auth_header_name.clone(),
+                        _ => this.config.comfyui.auth_username.clone(),
+                    };
+                    this.comfy_auth_user_input.update(cx, |inp, cx| {
+                        inp.set_value(field_val, window, cx);
+                    });
+                    this.persist_config();
+                    cx.notify();
+                }));
+            comfy_auth_row = comfy_auth_row.child(if active { b.primary() } else { b.outline() });
+        }
 
         div()
             .id("jinrai-comfy-backdrop")
@@ -20415,8 +21289,8 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-comfy-panel")
-                    .w(px(580.))
-                    .max_w(px(640.))
+                    .w(px(620.))
+                    .max_w(px(680.))
                     .p_4()
                     .gap_2p5()
                     .flex()
@@ -20440,7 +21314,7 @@ impl JinraiApp {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        Icon::new(IconName::Paintbrush)
+                                        Icon::new(IconName::Server)
                                             .small()
                                             .text_color(theme.primary),
                                     )
@@ -20449,10 +21323,31 @@ impl JinraiApp {
                                             .text_base()
                                             .font_semibold()
                                             .text_color(theme.foreground)
-                                            .child(format!(
-                                                "ComfyUI Settings — {}",
-                                                self.active_session_name()
-                                            )),
+                                            .child("Providers & Credentials"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .border_1()
+                                            .when(global_on, |el| {
+                                                el.bg(online_amber.opacity(0.18))
+                                                    .border_color(online_amber)
+                                                    .text_color(online_amber)
+                                            })
+                                            .when(!global_on, |el| {
+                                                el.bg(theme.secondary)
+                                                    .border_color(theme.border)
+                                                    .text_color(theme.muted_foreground)
+                                            })
+                                            .child(if global_on {
+                                                "Global: ONLINE"
+                                            } else {
+                                                "Global: Local Only"
+                                            }),
                                     ),
                             )
                             .child(
@@ -20468,279 +21363,716 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Workflows: {wf_dir_label}")),
-                    )
-                    .child(
-                        div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .pb_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child({
+                                let b = Button::new("providers-tab-llm")
+                                    .small()
+                                    .icon(Icon::new(IconName::Server))
+                                    .label("LLM Providers")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.providers_modal_tab = ProvidersModalTab::Llm;
+                                        let eid = this.provider_edit_id.clone();
+                                        this.load_provider_into_editor(&eid, window, cx);
+                                    }));
+                                if is_llm_tab { b.primary() } else { b.outline() }
+                            })
+                            .child({
+                                let b = Button::new("providers-tab-comfy")
+                                    .small()
+                                    .icon(Icon::new(IconName::Paintbrush))
+                                    .label("ComfyUI / Diffusion")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_current_provider_edit(cx);
+                                        this.providers_modal_tab = ProvidersModalTab::ComfyUi;
+                                        this.reload_comfy_workflows(cx);
+                                    }));
+                                if !is_llm_tab { b.primary() } else { b.outline() }
+                            }),
+                    )
+                    .when(is_llm_tab, |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!(
+                                    "Profiles in config.toml • API keys isolated in 0600 {secrets_hint} (supports env:VAR_NAME)"
+                                )),
+                        )
+                        .child(prov_list_row)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .mr_1()
+                                        .child("Add preset:"),
+                                )
+                                .child(
+                                    Button::new("prov-add-ollama")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("+ Ollama")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_provider_preset(
+                                                LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("prov-add-openai")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("+ OpenAI")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_provider_preset(
+                                                LlmProviderConfig::preset_openai(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("prov-add-openrouter")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("+ OpenRouter")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_provider_preset(
+                                                LlmProviderConfig::preset_openrouter(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("prov-add-anthropic")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("+ Anthropic")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_provider_preset(
+                                                LlmProviderConfig::preset_anthropic(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("prov-add-gemini")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("+ Gemini")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.add_provider_preset(
+                                                LlmProviderConfig::preset_gemini(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Name"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.provider_name_input)
+                                            .id("provider-name-input")
+                                            .aria_label("Provider display name")
+                                            .small(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Protocol"),
+                                )
+                                .child(proto_row),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Base URL"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.provider_url_input)
+                                            .id("provider-url-input")
+                                            .aria_label("Provider Base URL")
+                                            .small(),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .text_xs()
+                                        .bg(theme.secondary)
+                                        .text_color(if edited_is_local {
+                                            theme.primary
+                                        } else {
+                                            online_amber
+                                        })
+                                        .child(if edited_is_local {
+                                            "Local/LAN"
+                                        } else {
+                                            "External"
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(90.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("API Key"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.provider_key_input)
+                                            .id("provider-key-input")
+                                            .aria_label("Provider API Key or env:VAR_NAME")
+                                            .small(),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("provider-key-reveal")
+                                        .outline()
+                                        .small()
+                                        .label(if self.provider_key_revealed {
+                                            "Hide"
+                                        } else {
+                                            "Show"
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.provider_key_revealed =
+                                                !this.provider_key_revealed;
+                                            let masked = !this.provider_key_revealed;
+                                            this.provider_key_input.update(cx, |inp, cx| {
+                                                inp.set_masked(masked, window, cx);
+                                            });
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .when(!self.provider_test_status.is_empty(), |el2| {
+                            el2.child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
+                                    .text_sm()
+                                    .text_color(theme.foreground)
+                                    .child(self.provider_test_status.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pt_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Button::new("provider-test-btn")
+                                                .outline()
+                                                .small()
+                                                .icon(Icon::new(IconName::RefreshCw))
+                                                .label("Test")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.test_edited_provider_connection(cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("provider-use-btn")
+                                                .outline()
+                                                .small()
+                                                .label("Use in Session")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_current_provider_edit(cx);
+                                                    let eid = this.provider_edit_id.clone();
+                                                    this.switch_active_session_provider(&eid, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("provider-default-btn")
+                                                .outline()
+                                                .small()
+                                                .label("Set Default")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_current_provider_edit(cx);
+                                                    this.config.providers.default_llm_id =
+                                                        this.provider_edit_id.clone();
+                                                    this.persist_config();
+                                                    this.status_text = SharedString::from(format!(
+                                                        "Default LLM provider: {}",
+                                                        this.provider_edit_id
+                                                    ));
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("provider-delete-btn")
+                                                .ghost()
+                                                .small()
+                                                .icon(Icon::new(IconName::Trash))
+                                                .tooltip("Delete this provider profile")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.delete_edited_provider(window, cx);
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("provider-save-close")
+                                        .primary()
+                                        .small()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Save")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_comfy_settings(true, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(!is_llm_tab, |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("Workflows: {wf_dir_label}")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Server URL"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.comfy_url_input)
+                                            .id("comfy-url-input")
+                                            .aria_label("ComfyUI Server URL")
+                                            .small(),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .text_xs()
+                                        .bg(theme.secondary)
+                                        .text_color(if comfy_url_is_local {
+                                            theme.primary
+                                        } else {
+                                            online_amber
+                                        })
+                                        .child(if comfy_url_is_local {
+                                            "Local/LAN"
+                                        } else {
+                                            "External"
+                                        }),
+                                )
+                                .child(
+                                    Button::new("comfy-test-btn")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .label("Test")
+                                        .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_comfy_settings(false, cx);
+                                            this.test_comfy_connection(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Auth"),
+                                )
+                                .child(comfy_auth_row),
+                        )
+                        .when(self.config.comfyui.auth_mode != ComfyAuthMode::None, |el2| {
+                            el2.when(
+                                matches!(
+                                    self.config.comfyui.auth_mode,
+                                    ComfyAuthMode::Basic | ComfyAuthMode::Header
+                                ),
+                                |el3| {
+                                    el3.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .w(px(100.))
+                                                    .text_sm()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(
+                                                        if self.config.comfyui.auth_mode
+                                                            == ComfyAuthMode::Header
+                                                        {
+                                                            "Header Name"
+                                                        } else {
+                                                            "Username"
+                                                        },
+                                                    ),
+                                            )
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    Input::new(&self.comfy_auth_user_input)
+                                                        .id("comfy-auth-user-input")
+                                                        .aria_label("ComfyUI auth username or header name")
+                                                        .small(),
+                                                ),
+                                            ),
+                                    )
+                                },
+                            )
                             .child(
                                 div()
-                                    .w(px(100.))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(100.))
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Secret Token"),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.comfy_auth_token_input)
+                                                .id("comfy-auth-token-input")
+                                                .aria_label("ComfyUI auth secret token")
+                                                .small(),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("comfy-auth-reveal")
+                                            .outline()
+                                            .small()
+                                            .label(if self.comfy_auth_revealed {
+                                                "Hide"
+                                            } else {
+                                                "Show"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.comfy_auth_revealed =
+                                                    !this.comfy_auth_revealed;
+                                                let masked = !this.comfy_auth_revealed;
+                                                this.comfy_auth_token_input.update(
+                                                    cx,
+                                                    |inp, cx| {
+                                                        inp.set_masked(masked, window, cx);
+                                                    },
+                                                );
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(!self.comfy_conn_status.is_empty(), |el2| {
+                            el2.child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(theme.secondary)
                                     .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Server URL"),
+                                    .text_color(theme.foreground)
+                                    .child(self.comfy_conn_status.clone()),
                             )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.comfy_url_input)
-                                        .id("comfy-url-input")
-                                        .aria_label("ComfyUI Server URL")
-                                        .small(),
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Workflow"),
+                                )
+                                .child(div().flex_1().min_w_0().child(comfy_wf_trigger))
+                                .child(
+                                    Button::new("comfy-wf-reload")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_comfy_workflows(cx);
+                                        })),
                                 ),
-                            )
-                            .child(
-                                Button::new("comfy-test-btn")
-                                    .outline()
-                                    .small()
-                                    .icon(Icon::new(IconName::RefreshCw))
-                                    .label("Test")
-                                    .tooltip("Save URL, ping /system_stats & inspect GPU VRAM")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.test_comfy_connection(window, cx);
-                                    })),
-                            ),
-                    )
-                    .when(!self.comfy_conn_status.is_empty(), |el| {
-                        el.child(
+                        )
+                        .child(
                             div()
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
                                 .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.border)
                                 .text_sm()
-                                .text_color(theme.foreground)
-                                .child(self.comfy_conn_status.clone()),
+                                .text_color(theme.foreground.opacity(0.84))
+                                .child(wf_summary),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Megapixels"),
+                                )
+                                .child(
+                                    div().w(px(140.)).child(
+                                        Select::new(&self.comfy_mp_select)
+                                            .small()
+                                            .w_full()
+                                            .placeholder(AUTO_SYMBOL),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .ml_3()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Max MP cap"),
+                                )
+                                .child(
+                                    div().w(px(86.)).child(
+                                        Input::new(&self.comfy_max_mp_input)
+                                            .id("comfy-max-mp-input")
+                                            .aria_label("Max MP cap")
+                                            .small(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Aspect Ratio"),
+                                )
+                                .child(div().flex_1().min_w_0().child(comfy_ar_trigger)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Batch"),
+                                )
+                                .child(
+                                    div().w(px(140.)).child(
+                                        Select::new(&self.comfy_batch_select)
+                                            .small()
+                                            .w_full(),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .ml_3()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Thumb px"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Select::new(&self.comfy_thumb_select)
+                                            .small()
+                                            .w_full(),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Steps"),
+                                )
+                                .child(
+                                    div().w(px(140.)).child(
+                                        Select::new(&self.comfy_steps_select)
+                                            .small()
+                                            .w_full()
+                                            .placeholder(AUTO_SYMBOL),
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .ml_3()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("CFG"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Select::new(&self.comfy_cfg_select)
+                                            .small()
+                                            .w_full()
+                                            .placeholder(AUTO_SYMBOL),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Sampler"),
+                                )
+                                .child(div().flex_1().min_w_0().child(comfy_sampler_trigger))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Sched"),
+                                )
+                                .child(div().flex_1().min_w_0().child(comfy_sched_trigger)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Output Dir"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.comfy_out_input)
+                                            .id("comfy-out-input")
+                                            .aria_label("ComfyUI Output Folder")
+                                            .small(),
+                                    ),
+                                )
+                                .child(
+                                    Button::new("comfy-out-browse")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::FolderOpen))
+                                        .label("Browse…")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.browse_comfy_output_dir(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .pt_1()
+                                .child(
+                                    Button::new("comfy-save-close")
+                                        .primary()
+                                        .small()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Save")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_comfy_settings(true, cx);
+                                        })),
+                                ),
                         )
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Workflow"),
-                            )
-                            .child(div().flex_1().min_w_0().child(comfy_wf_trigger))
-                            .child(
-                                Button::new("comfy-wf-reload")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::RefreshCw))
-                                    .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.reload_comfy_workflows(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme.secondary)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_sm()
-                            .text_color(theme.foreground.opacity(0.84))
-                            .child(wf_summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Megapixels"),
-                            )
-                            .child(
-                                div().w(px(140.)).child(
-                                    Select::new(&self.comfy_mp_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .ml_3()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Max MP cap"),
-                            )
-                            .child(
-                                div().w(px(86.)).child(
-                                    Input::new(&self.comfy_max_mp_input)
-                                        .id("comfy-max-mp-input")
-                                        .aria_label("Max MP cap")
-                                        .small(),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Aspect Ratio"),
-                            )
-                            .child(div().flex_1().min_w_0().child(comfy_ar_trigger)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Batch"),
-                            )
-                            .child(
-                                div().w(px(140.)).child(
-                                    Select::new(&self.comfy_batch_select)
-                                        .small()
-                                        .w_full(),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .ml_3()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Thumb px"),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_thumb_select)
-                                        .small()
-                                        .w_full(),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Steps"),
-                            )
-                            .child(
-                                div().w(px(140.)).child(
-                                    Select::new(&self.comfy_steps_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .ml_3()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("CFG"),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Select::new(&self.comfy_cfg_select)
-                                        .small()
-                                        .w_full()
-                                        .placeholder(AUTO_SYMBOL),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Sampler"),
-                            )
-                            .child(div().flex_1().min_w_0().child(comfy_sampler_trigger))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Sched"),
-                            )
-                            .child(div().flex_1().min_w_0().child(comfy_sched_trigger)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(100.))
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Output Dir"),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.comfy_out_input)
-                                        .id("comfy-out-input")
-                                        .aria_label("ComfyUI Output Folder")
-                                        .small(),
-                                ),
-                            )
-                            .child(
-                                Button::new("comfy-out-browse")
-                                    .outline()
-                                    .small()
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label("Browse…")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.browse_comfy_output_dir(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .pt_1()
-                            .child(
-                                Button::new("comfy-save-close")
-                                    .primary()
-                                    .small()
-                                    .icon(Icon::new(IconName::Check))
-                                    .label("Save")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_comfy_settings(true, cx);
-                                    })),
-                            ),
-                    )
                     .test_support(),
             )
     }
@@ -26396,7 +27728,7 @@ impl Render for JinraiApp {
                 this.toggle_theme_mode(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusApiInput, window, cx| {
-                this.api_input.update(cx, |inp, cx| inp.focus(window, cx));
+                this.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
             }))
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
                 this.open_picker(PickerKind::Model, window, cx);
@@ -26513,8 +27845,12 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleOnline, _, cx| {
                 this.toggle_online(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleComfyModal, _, cx| {
-                this.toggle_comfy_modal(cx);
+            .on_action(cx.listener(|this, _: &ToggleComfyModal, window, cx| {
+                if this.comfy_modal_open && this.providers_modal_tab == ProvidersModalTab::ComfyUi {
+                    this.save_comfy_settings(true, cx);
+                } else {
+                    this.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
                 this.render_latest_prompt_card("", None, window, cx);
@@ -26655,6 +27991,9 @@ impl Render for JinraiApp {
             })
             .when(self.comfy_modal_open, |el| {
                 el.child(self.render_comfy_modal(cx))
+            })
+            .when(self.global_online_confirm_open, |el| {
+                el.child(self.render_global_online_confirm_modal(cx))
             })
             .when(self.skills_modal_open, |el| {
                 el.child(self.render_skills_modal(cx))
@@ -28006,8 +29345,9 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Open floating ComfyUI Settings modal via top-bar button: defaults show `<value> ✦` (not bare `✦`)
-            window.click("comfy-btn", cx);
+            // 1. Open floating Providers -> ComfyUI Settings tab via Alt+G: defaults show `<value> ✦` (not bare `✦`)
+            window.press("alt-g", cx);
+            window.render_frame(cx);
             assert!(window.find("jinrai-comfy-panel").visible());
             assert_eq!(
                 app_entity
@@ -28090,7 +29430,7 @@ mod tests {
                     .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
                 app.send_prompt(window, cx);
             });
-            assert!(app_entity.read(cx).status_text.contains("Enable Online"));
+            assert!(app_entity.read(cx).status_text.contains("Enable Search"));
             assert!(!app_entity.read(cx).busy);
 
             app_entity.update(cx, |app, cx| {
@@ -28098,7 +29438,7 @@ mod tests {
                     .update(cx, |ed, cx| ed.set_value("/pic snow leopard", window, cx));
                 app.send_prompt(window, cx);
             });
-            assert!(app_entity.read(cx).status_text.contains("Enable Online"));
+            assert!(app_entity.read(cx).status_text.contains("Enable Search"));
             assert!(!app_entity.read(cx).busy);
 
             app_entity.update(cx, |app, cx| {
@@ -34072,6 +35412,150 @@ Launch Q3.
                 }
             })
             .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase16_global_online_privacy_warning_providers_modal_and_search_independence(
+        cx: &mut TestAppContext,
+    ) {
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gpui-phase16-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let db_path = tmp_dir.join("jinrai-test.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let secrets_path = tmp_dir.join("secrets.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let _s1 = store
+            .create_session("Phase16", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Default: Global Online is OFF (Local-Only), and per-session Search is independent!
+            assert!(!app_entity.read(cx).config.providers.global_online);
+            assert!(window.find("global-online-btn").visible());
+            assert!(window.find("providers-btn").visible());
+
+            // Toggling per-session Search (Ctrl+Shift+W) works while Global Online remains OFF!
+            window.press("ctrl-shift-w", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).online_enabled);
+            assert!(!app_entity.read(cx).config.providers.global_online);
+            assert!(app_entity.read(cx).status_text.contains("Search ON"));
+
+            // 2. Open Unified Providers modal (Alt+A -> LLM tab), add OpenAI preset & save key to 0600 secrets.toml (NOT config.toml!)
+            window.press("alt-a", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-comfy-panel").visible());
+            assert_eq!(app_entity.read(cx).providers_modal_tab, ProvidersModalTab::Llm);
+            window.click("prov-add-openai", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.provider_key_input.update(cx, |inp, cx| {
+                    inp.set_value("sk-phase16-secret".to_string(), window, cx);
+                });
+                app.save_current_provider_edit(cx);
+            });
+            window.render_frame(cx);
+
+            // Verify API key is stored in secrets.toml (0600) and NEVER leaked into config.toml!
+            let cfg_raw = std::fs::read_to_string(&cfg_path).unwrap();
+            assert!(!cfg_raw.contains("sk-phase16-secret"));
+            let sec_raw = std::fs::read_to_string(&secrets_path).unwrap();
+            assert!(sec_raw.contains("sk-phase16-secret"));
+
+            // Switching to external OpenAI while Global Online is OFF is blocked!
+            app_entity.update(cx, |app, cx| {
+                app.switch_active_session_provider("openai", cx);
+            });
+            window.render_frame(cx);
+            assert_ne!(app_entity.read(cx).active_provider_id, "openai");
+            assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
+
+            // Switch to ComfyUI tab inside the same unified modal & configure Bearer auth
+            window.click("providers-tab-comfy", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).providers_modal_tab,
+                ProvidersModalTab::ComfyUi
+            );
+            window.click("comfy-auth-Bearer Token", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).config.comfyui.auth_mode,
+                ComfyAuthMode::Bearer
+            );
+            window.click("comfy-save-close", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).comfy_modal_open);
+
+            // 3. Clicking Global Online opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
+            window.click("global-online-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).global_online_confirm_open);
+            assert!(window.find("jinrai-global-online-modal").visible());
+
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).global_online_confirm_open);
+            assert!(!app_entity.read(cx).config.providers.global_online);
+
+            window.click("global-online-btn", cx);
+            window.render_frame(cx);
+            window.click("global-online-confirm", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).config.providers.global_online);
+            let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+            assert!(reloaded_cfg.providers.global_online);
+
+            // Now switching to external OpenAI succeeds!
+            app_entity.update(cx, |app, cx| {
+                app.switch_active_session_provider("openai", cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_provider_id, "openai");
+
+            // Turning Global Online OFF locks immediately without modal friction & keeps session Search independent!
+            window.click("global-online-btn", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).config.providers.global_online);
+            assert!(app_entity.read(cx).online_enabled);
+            assert!(window.find("provider-locked-badge").visible());
+        })
+        .unwrap();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

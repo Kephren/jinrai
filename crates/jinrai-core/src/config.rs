@@ -4,11 +4,13 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::ollama::DEFAULT_OLLAMA_URL;
+use crate::providers::{ComfyAuthMode, ProvidersConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct JinraiConfig {
     pub ollama: OllamaConfig,
+    pub providers: ProvidersConfig,
     pub ui: UiConfig,
     pub editor: EditorConfig,
     pub comfyui: ComfyUiConfig,
@@ -19,6 +21,7 @@ impl Default for JinraiConfig {
     fn default() -> Self {
         Self {
             ollama: OllamaConfig::default(),
+            providers: ProvidersConfig::default(),
             ui: UiConfig::default(),
             editor: EditorConfig::default(),
             comfyui: ComfyUiConfig::default(),
@@ -128,6 +131,9 @@ impl Default for EditorConfig {
 pub struct ComfyUiConfig {
     pub default_enabled: bool,
     pub url: String,
+    pub auth_mode: ComfyAuthMode,
+    pub auth_username: String,
+    pub auth_header_name: String,
     pub output_dir: String,
     pub thumb_px: u32,
     pub batch_count: u8,
@@ -145,6 +151,9 @@ impl Default for ComfyUiConfig {
         Self {
             default_enabled: false,
             url: "http://127.0.0.1:8188".to_string(),
+            auth_mode: ComfyAuthMode::None,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
             output_dir: "~/Pictures/jinrai".to_string(),
             thumb_px: 320,
             batch_count: 1,
@@ -155,6 +164,30 @@ impl Default for ComfyUiConfig {
             cfg: None,
             sampler_name: None,
             scheduler: None,
+        }
+    }
+}
+
+impl ComfyUiConfig {
+    /// Builds the optional HTTP auth header `(name, value)` using a secret token from `secrets.toml`.
+    pub fn build_auth_header(&self, token: Option<&str>) -> Option<(String, String)> {
+        let tok = token.map(str::trim).filter(|s| !s.is_empty())?;
+        match self.auth_mode {
+            ComfyAuthMode::None => None,
+            ComfyAuthMode::Bearer => Some(("Authorization".to_string(), format!("Bearer {tok}"))),
+            ComfyAuthMode::Basic => {
+                let creds = format!("{}:{tok}", self.auth_username.trim());
+                let encoded = crate::export::base64_encode(creds.as_bytes());
+                Some(("Authorization".to_string(), format!("Basic {encoded}")))
+            }
+            ComfyAuthMode::Header => {
+                let hdr = if self.auth_header_name.trim().is_empty() {
+                    "X-API-Key"
+                } else {
+                    self.auth_header_name.trim()
+                };
+                Some((hdr.to_string(), tok.to_string()))
+            }
         }
     }
 }
@@ -215,11 +248,13 @@ impl JinraiConfig {
         if path.is_file() {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
-            let cfg: JinraiConfig = toml::from_str(&raw)
+            let mut cfg: JinraiConfig = toml::from_str(&raw)
                 .with_context(|| format!("failed to parse TOML in {}", path.display()))?;
+            cfg.providers.normalize(&cfg.ollama.default_url);
             return Ok(cfg);
         }
-        let cfg = Self::default();
+        let mut cfg = Self::default();
+        cfg.providers.normalize(&cfg.ollama.default_url);
         cfg.save(path)?;
         Ok(cfg)
     }

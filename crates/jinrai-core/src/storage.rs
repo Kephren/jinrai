@@ -13,6 +13,7 @@ pub struct SessionRecord {
     pub id: String,
     pub name: String,
     pub sort_order: i64,
+    pub provider_id: String,
     pub api_base: String,
     pub model: String,
     pub thinking: bool,
@@ -265,6 +266,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN doc_width REAL",
             "ALTER TABLE sessions ADD COLUMN prompt_height REAL",
             "ALTER TABLE sessions ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -283,7 +285,8 @@ impl JinraiStore {
             "SELECT id, name, sort_order, api_base, model, thinking, online, images, comfy_enabled,
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
-                    sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at
+                    sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
+                    provider_id
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -297,6 +300,7 @@ impl JinraiStore {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 sort_order: row.get(2)?,
+                provider_id: row.get::<_, Option<String>>(24)?.unwrap_or_default(),
                 api_base: row.get(3)?,
                 model: row.get(4)?,
                 thinking: row.get::<_, i64>(5)? != 0,
@@ -347,6 +351,7 @@ impl JinraiStore {
             id: Uuid::new_v4().to_string(),
             name: clean_name.to_string(),
             sort_order: next_order,
+            provider_id: String::new(),
             api_base: api_base.to_string(),
             model: model.to_string(),
             thinking: true,
@@ -453,6 +458,20 @@ impl JinraiStore {
         Ok(())
     }
 
+    pub fn update_session_provider(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        api_base: &str,
+    ) -> Result<()> {
+        let clean = api_base.trim().trim_end_matches('/');
+        self.conn.execute(
+            "UPDATE sessions SET provider_id = ?1, api_base = ?2, updated_at = ?3 WHERE id = ?4",
+            params![provider_id.trim(), clean, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn duplicate_session(&self, session_id: &str) -> Result<SessionRecord> {
         let sessions = self.list_sessions()?;
         let src = sessions
@@ -469,6 +488,9 @@ impl JinraiStore {
             suffix += 1;
         };
         let dup = self.create_session(&new_name, &src.api_base, &src.model)?;
+        if !src.provider_id.is_empty() {
+            let _ = self.update_session_provider(&dup.id, &src.provider_id, &src.api_base);
+        }
         self.update_session_toggles(
             &dup.id,
             src.thinking,

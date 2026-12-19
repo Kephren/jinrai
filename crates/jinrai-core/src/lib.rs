@@ -7,6 +7,7 @@ pub mod manuscript;
 pub mod ollama;
 pub mod online;
 pub mod prompt_engine;
+pub mod providers;
 pub mod reader;
 pub mod skills;
 pub mod spell;
@@ -74,6 +75,11 @@ pub use prompt_engine::{
     compute_ghost_suggestion, extract_session_turn_images, extract_session_vocab,
     filter_slash_commands, list_comfy_session_images, parse_slash_command, sanitize_session_folder,
     search_prompt_history, suggest_completions, token_at_cursor,
+};
+pub use providers::{
+    ComfyAuthMode, DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig, ProvidersConfig,
+    SecretsStore, chat_once_provider, enforce_global_online_gate, is_local_or_lan_url,
+    list_provider_models, resolve_secret_value, stream_provider_chat,
 };
 pub use reader::{
     DeckBullet, DeckKind, DeckSlide, DeckTable, HtmlSection, LoadedDeckDoc, LoadedHtmlDoc,

@@ -1536,7 +1536,11 @@ struct ComfyWsStream {
 }
 
 impl ComfyWsStream {
-    async fn connect(base_url: &str, client_id: &str) -> Option<Self> {
+    async fn connect(
+        base_url: &str,
+        client_id: &str,
+        auth_header: Option<&(String, String)>,
+    ) -> Option<Self> {
         let parsed = reqwest::Url::parse(base_url).ok()?;
         if parsed.scheme() != "http" {
             return None;
@@ -1556,9 +1560,14 @@ impl ComfyWsStream {
         } else {
             format!("{host}:{port}")
         };
+        let mut auth_line = String::new();
+        if let Some((hdr_k, hdr_v)) = auth_header {
+            auth_line = format!("{hdr_k}: {hdr_v}\r\n");
+        }
         let req = format!(
             "GET {req_path} HTTP/1.1\r\n\
              Host: {host_hdr}\r\n\
+             {auth_line}\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
              Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -1735,10 +1744,21 @@ impl ComfyWsStream {
 pub struct ComfyClient {
     base_url: String,
     http: reqwest::Client,
+    auth_header: Option<(String, String)>,
 }
 
 impl ComfyClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self> {
+        Self::with_auth(base_url, None, true)
+    }
+
+    /// Constructs a `ComfyClient` enforcing the Phase 16 Global Online gate (blocking external
+    /// ComfyUI URLs when `global_online == false`) and attaching optional Bearer/Basic/Header auth.
+    pub fn with_auth(
+        base_url: impl Into<String>,
+        auth_header: Option<(String, String)>,
+        global_online: bool,
+    ) -> Result<Self> {
         let raw = base_url.into();
         let trimmed = raw.trim().trim_end_matches('/');
         let base = if trimmed.is_empty() {
@@ -1751,14 +1771,27 @@ impl ComfyClient {
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(anyhow!("ComfyUI URL must start with http:// or https://"));
         }
-        let http = reqwest::Client::builder()
+        crate::providers::enforce_global_online_gate(&base, global_online, "ComfyUI")?;
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(30));
+        if let Some((ref k, ref v)) = auth_header {
+            let mut hdrs = reqwest::header::HeaderMap::new();
+            if let (Ok(name), Ok(val)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(v),
+            ) {
+                hdrs.insert(name, val);
+                builder = builder.default_headers(hdrs);
+            }
+        }
+        let http = builder
             .build()
             .context("failed to build ComfyUI HTTP client")?;
         Ok(Self {
             base_url: base,
             http,
+            auth_header,
         })
     }
 
@@ -1885,7 +1918,7 @@ impl ComfyClient {
         let client_id = format!("jinrai-{}-{}", std::process::id(), Uuid::new_v4().simple());
 
         // Connect to ComfyUI's live WebSocket BEFORE POST /prompt so we never miss early node/step events.
-        let mut ws = ComfyWsStream::connect(&self.base_url, &client_id).await;
+        let mut ws = ComfyWsStream::connect(&self.base_url, &client_id, self.auth_header.as_ref()).await;
 
         let payload = serde_json::json!({
             "prompt": patched_workflow,
@@ -2710,7 +2743,7 @@ mod tests {
             sock.write_all(&resp).await.unwrap();
         });
 
-        let mut ws = ComfyWsStream::connect(&format!("http://{addr}"), "test-client")
+        let mut ws = ComfyWsStream::connect(&format!("http://{addr}"), "test-client", None)
             .await
             .expect("ws connect");
         let txt = ws.next_text_message().await.expect("text frame");
