@@ -9455,6 +9455,19 @@ impl JinraiApp {
         }
     }
 
+    fn record_prompt_history_entry(&mut self, entry: &str) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        let _ = self.store.push_prompt_history(&sid, trimmed);
+        if self.prompt_history.last().map(String::as_str) != Some(trimmed) {
+            self.prompt_history.push(trimmed.to_string());
+        }
+        self.sync_predictive_snapshot();
+    }
+
     fn reload_session_prompt_intelligence(&mut self) {
         let db_hist = self
             .store
@@ -12378,6 +12391,7 @@ impl JinraiApp {
 
         // Instant zero-token local slash commands inside the AI Drawer
         if let Some((cmd, arg)) = parse_slash_command(&raw) {
+            self.record_prompt_history_entry(&raw);
             match cmd.cmd {
                 "/radar" => {
                     let target_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
@@ -14091,6 +14105,7 @@ impl JinraiApp {
         let was_wikimedia = existing_edit_reply_model.as_deref() == Some("Wikimedia");
 
         if let Some((spec, arg)) = parse_slash_command(&prompt) {
+            self.record_prompt_history_entry(&prompt);
             let is_editing = self.editing_turn.is_some();
             match spec.cmd {
                 "/comfy" => {
@@ -14113,8 +14128,7 @@ impl JinraiApp {
                     }
                     let session_id = self.active_session_id.clone();
                     let stored_user = format!("/comfy {arg}");
-                    let _ = self.store.push_prompt_history(&session_id, &stored_user);
-                    self.prompt_history.push(stored_user.clone());
+                    self.record_prompt_history_entry(&stored_user);
                     let in_place_uid = if let Some((edit_tid, _, _)) = self.editing_turn.take() {
                         self.edit_saved_draft.clear();
                         let _ = self.store.update_turn_content(&edit_tid, &stored_user);
@@ -15004,8 +15018,7 @@ impl JinraiApp {
         }
 
         let session_id = self.active_session_id.clone();
-        let _ = self.store.push_prompt_history(&session_id, &prompt);
-        self.prompt_history.push(prompt.clone());
+        self.record_prompt_history_entry(&prompt);
         self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
         self.sync_predictive_snapshot();
         let edit_splice_target = self.editing_turn.take();
@@ -33333,6 +33346,24 @@ Launch Q3.
                 Some("budget.csv")
             );
             assert_eq!(app_entity.read(cx).active_table_selected_row, Some(1));
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt_history
+                    .iter()
+                    .any(|h| h == "/go budget.csv::row[2]"),
+                "Slash commands like /go must be recorded in prompt history"
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .store
+                    .list_prompt_history(&app_entity.read(cx).active_session_id, 20)
+                    .unwrap()
+                    .iter()
+                    .any(|h| h == "/go budget.csv::row[2]"),
+                "Slash commands must persist in SQLite prompt_history"
+            );
 
             app_entity.update(cx, |app, cx| {
                 let c = "/yank notes.md::section[risks]".to_string();
