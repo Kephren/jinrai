@@ -19,6 +19,7 @@ use crate::config::JinraiConfig;
 use crate::ollama::{ChatMessage, ChatOptions, DEFAULT_OLLAMA_URL, OllamaClient, OllamaModelInfo, StreamDelta};
 
 pub const DEFAULT_LOCAL_PROVIDER_ID: &str = "ollama-local";
+pub const DEFAULT_LOCAL_COMFY_ID: &str = "comfy-local";
 
 /// Supported LLM provider protocols.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -297,6 +298,149 @@ impl LlmProviderConfig {
     }
 }
 
+/// Non-secret ComfyUI server profile stored in `config.toml` under `[[providers.comfy]]`.
+/// Any auth token/password lives strictly inside `0600` `secrets.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ComfyProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub auth_mode: ComfyAuthMode,
+    pub auth_username: String,
+    pub auth_header_name: String,
+    pub enabled: bool,
+}
+
+impl Default for ComfyProviderConfig {
+    fn default() -> Self {
+        Self::preset_local("http://127.0.0.1:8188")
+    }
+}
+
+impl ComfyProviderConfig {
+    pub fn is_local(&self) -> bool {
+        is_local_or_lan_url(&self.url)
+    }
+
+    pub fn scope_badge(&self) -> &'static str {
+        if self.is_local() {
+            "Local/LAN"
+        } else {
+            "External"
+        }
+    }
+
+    pub fn build_auth_header(&self, token: Option<&str>) -> Option<(String, String)> {
+        let tok = token.map(str::trim).filter(|s| !s.is_empty())?;
+        match self.auth_mode {
+            ComfyAuthMode::None => None,
+            ComfyAuthMode::Bearer => Some(("Authorization".to_string(), format!("Bearer {tok}"))),
+            ComfyAuthMode::Basic => {
+                let creds = format!("{}:{tok}", self.auth_username.trim());
+                let encoded = crate::export::base64_encode(creds.as_bytes());
+                Some(("Authorization".to_string(), format!("Basic {encoded}")))
+            }
+            ComfyAuthMode::Header => {
+                let hdr = if self.auth_header_name.trim().is_empty() {
+                    "X-API-Key"
+                } else {
+                    self.auth_header_name.trim()
+                };
+                Some((hdr.to_string(), tok.to_string()))
+            }
+        }
+    }
+
+    pub fn preset_local(url: &str) -> Self {
+        Self {
+            id: DEFAULT_LOCAL_COMFY_ID.to_string(),
+            name: "ComfyUI (Local)".to_string(),
+            url: if url.trim().is_empty() {
+                "http://127.0.0.1:8188".to_string()
+            } else {
+                url.trim().to_string()
+            },
+            auth_mode: ComfyAuthMode::None,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_lan() -> Self {
+        Self {
+            id: "comfy-lan".to_string(),
+            name: "ComfyUI (LAN GPU)".to_string(),
+            url: "http://192.168.1.100:8188".to_string(),
+            auth_mode: ComfyAuthMode::None,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_tailscale() -> Self {
+        Self {
+            id: "comfy-tailscale".to_string(),
+            name: "ComfyUI (Tailscale)".to_string(),
+            url: "http://gpu-box.ts.net:8188".to_string(),
+            auth_mode: ComfyAuthMode::None,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_remote_bearer() -> Self {
+        Self {
+            id: "comfy-remote".to_string(),
+            name: "ComfyUI (Remote Bearer)".to_string(),
+            url: "https://comfy.example.com".to_string(),
+            auth_mode: ComfyAuthMode::Bearer,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_remote_basic() -> Self {
+        Self {
+            id: "comfy-basic".to_string(),
+            name: "ComfyUI (Remote Basic Auth)".to_string(),
+            url: "https://comfy.example.com".to_string(),
+            auth_mode: ComfyAuthMode::Basic,
+            auth_username: "admin".to_string(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_remote_header() -> Self {
+        Self {
+            id: "comfy-header".to_string(),
+            name: "ComfyUI (Remote API Header)".to_string(),
+            url: "https://comfy.example.com".to_string(),
+            auth_mode: ComfyAuthMode::Header,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
+    /// Extensible searchable preset catalog for the ComfyUI tab's `+ Add Preset…` dropdown.
+    pub fn preset_catalog(default_url: &str) -> Vec<(&'static str, Self)> {
+        vec![
+            ("ComfyUI (Local — 127.0.0.1)", Self::preset_local(default_url)),
+            ("ComfyUI (LAN GPU Box)", Self::preset_lan()),
+            ("ComfyUI (Tailscale Node)", Self::preset_tailscale()),
+            ("ComfyUI (Remote HTTPS + Bearer)", Self::preset_remote_bearer()),
+            ("ComfyUI (Remote HTTPS + Basic Auth)", Self::preset_remote_basic()),
+            ("ComfyUI (Remote HTTPS + Custom Header)", Self::preset_remote_header()),
+        ]
+    }
+}
+
 /// Top-level providers & global online configuration stored under `[providers]` in `config.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -309,6 +453,10 @@ pub struct ProvidersConfig {
     pub default_llm_id: String,
     /// Configured LLM providers (local Ollama/LAN servers + optional external cloud providers).
     pub llm: Vec<LlmProviderConfig>,
+    /// Active default ComfyUI server profile ID.
+    pub default_comfy_id: String,
+    /// Configured ComfyUI server profiles (local/LAN/Tailscale/remote).
+    pub comfy: Vec<ComfyProviderConfig>,
 }
 
 impl Default for ProvidersConfig {
@@ -317,12 +465,14 @@ impl Default for ProvidersConfig {
             global_online: false,
             default_llm_id: DEFAULT_LOCAL_PROVIDER_ID.to_string(),
             llm: vec![LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL)],
+            default_comfy_id: DEFAULT_LOCAL_COMFY_ID.to_string(),
+            comfy: vec![ComfyProviderConfig::preset_local("http://127.0.0.1:8188")],
         }
     }
 }
 
 impl ProvidersConfig {
-    /// Ensures at least one provider exists and migrates legacy `ollama.default_url` cleanly.
+    /// Ensures at least one LLM provider exists and migrates legacy `ollama.default_url` cleanly.
     pub fn normalize(&mut self, legacy_ollama_url: &str) {
         if self.llm.is_empty() {
             self.llm
@@ -341,12 +491,53 @@ impl ProvidersConfig {
         }
     }
 
+    /// Ensures at least one ComfyUI server profile exists, migrating legacy `[comfyui]` settings
+    /// so existing local/LAN setups are never lost when adding remote ComfyUI presets.
+    pub fn normalize_comfy(&mut self, legacy: &crate::config::ComfyUiConfig) {
+        if self.comfy.is_empty() {
+            let mut base = ComfyProviderConfig::preset_local(&legacy.url);
+            base.auth_mode = legacy.auth_mode;
+            base.auth_username = legacy.auth_username.clone();
+            if !legacy.auth_header_name.trim().is_empty() {
+                base.auth_header_name = legacy.auth_header_name.clone();
+            }
+            self.comfy.push(base);
+        }
+        if self.default_comfy_id.trim().is_empty()
+            || !self.comfy.iter().any(|p| p.id == self.default_comfy_id)
+        {
+            self.default_comfy_id = self
+                .comfy
+                .iter()
+                .find(|p| p.enabled && p.is_local())
+                .or_else(|| self.comfy.first())
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| DEFAULT_LOCAL_COMFY_ID.to_string());
+        }
+    }
+
     pub fn find_by_id(&self, id: &str) -> Option<&LlmProviderConfig> {
         self.llm.iter().find(|p| p.id == id)
     }
 
     pub fn find_by_id_mut(&mut self, id: &str) -> Option<&mut LlmProviderConfig> {
         self.llm.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn find_comfy_by_id(&self, id: &str) -> Option<&ComfyProviderConfig> {
+        self.comfy.iter().find(|p| p.id == id)
+    }
+
+    pub fn find_comfy_by_id_mut(&mut self, id: &str) -> Option<&mut ComfyProviderConfig> {
+        self.comfy.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn active_comfy(&self, id: &str) -> ComfyProviderConfig {
+        self.find_comfy_by_id(id)
+            .or_else(|| self.find_comfy_by_id(&self.default_comfy_id))
+            .or_else(|| self.comfy.first())
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn external_provider_names(&self) -> Vec<String> {
@@ -477,7 +668,9 @@ pub struct SecretsStore {
     pub llm: BTreeMap<String, String>,
     /// Map of LLM provider ID -> OAuth 2.0 tokens & optional client secret.
     pub oauth: BTreeMap<String, OAuthTokenRecord>,
-    /// Optional ComfyUI token/password (or `env:VAR_NAME`).
+    /// Map of ComfyUI server profile ID -> token/password or `env:VAR_NAME`.
+    pub comfy: BTreeMap<String, String>,
+    /// Legacy single ComfyUI token/password fallback (migrated smoothly to `comfy["comfy-local"]`).
     pub comfyui_token: String,
 }
 
@@ -617,6 +810,38 @@ impl SecretsStore {
 
     pub fn resolve_comfy_token(&self) -> Option<String> {
         resolve_secret_value(&self.comfyui_token)
+    }
+
+    pub fn raw_comfy_token(&self, comfy_id: &str) -> String {
+        if let Some(tok) = self.comfy.get(comfy_id) {
+            return tok.clone();
+        }
+        if comfy_id == DEFAULT_LOCAL_COMFY_ID {
+            return self.comfyui_token.clone();
+        }
+        String::new()
+    }
+
+    pub fn set_comfy_token(&mut self, comfy_id: &str, token: &str) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            self.comfy.remove(comfy_id);
+        } else {
+            self.comfy.insert(comfy_id.to_string(), trimmed.to_string());
+        }
+        if comfy_id == DEFAULT_LOCAL_COMFY_ID {
+            self.comfyui_token = trimmed.to_string();
+        }
+    }
+
+    pub fn resolve_comfy_profile_token(&self, comfy_id: &str) -> Option<String> {
+        if let Some(raw) = self.comfy.get(comfy_id) {
+            return resolve_secret_value(raw);
+        }
+        if comfy_id == DEFAULT_LOCAL_COMFY_ID {
+            return self.resolve_comfy_token();
+        }
+        None
     }
 }
 
@@ -2267,5 +2492,40 @@ mod tests {
 
         let captured = server_task.await.unwrap().unwrap();
         assert_eq!(captured, "AUTH_CODE_99");
+    }
+
+    #[test]
+    fn comfy_presets_and_per_profile_0600_tokens_preserve_local_setup() {
+        let legacy = crate::config::ComfyUiConfig {
+            url: "http://192.168.1.42:8188".to_string(),
+            ..Default::default()
+        };
+        let mut providers = ProvidersConfig::default();
+        providers.comfy.clear();
+        providers.normalize_comfy(&legacy);
+        assert_eq!(providers.comfy.len(), 1);
+        assert_eq!(providers.comfy[0].id, DEFAULT_LOCAL_COMFY_ID);
+        assert_eq!(providers.comfy[0].url, "http://192.168.1.42:8188");
+        assert!(providers.comfy[0].is_local());
+
+        let remote = ComfyProviderConfig::preset_remote_bearer();
+        providers.comfy.push(remote.clone());
+        assert!(!providers.find_comfy_by_id("comfy-remote").unwrap().is_local());
+        assert_eq!(
+            providers.find_comfy_by_id(DEFAULT_LOCAL_COMFY_ID).unwrap().url,
+            "http://192.168.1.42:8188"
+        );
+
+        let mut secrets = SecretsStore::default();
+        secrets.set_comfy_token("comfy-remote", "remote-bearer-tok");
+        assert_eq!(
+            secrets.resolve_comfy_profile_token("comfy-remote").as_deref(),
+            Some("remote-bearer-tok")
+        );
+        assert_eq!(secrets.resolve_comfy_profile_token(DEFAULT_LOCAL_COMFY_ID), None);
+        assert_eq!(
+            remote.build_auth_header(secrets.resolve_comfy_profile_token("comfy-remote").as_deref()),
+            Some(("Authorization".to_string(), "Bearer remote-bearer-tok".to_string()))
+        );
     }
 }

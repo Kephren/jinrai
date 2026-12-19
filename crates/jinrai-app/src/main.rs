@@ -38,8 +38,9 @@ use gpui_kit::{
 };
 use jinrai_core::{
     BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS,
-    COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions,
-    ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, CompletionItem,
+    COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
+    ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig, ComfyServerInfo,
+    ComfyWorkflowSummary, CompletionItem,
     DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ExportFormat,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
@@ -1407,6 +1408,8 @@ enum PickerKind {
     ProviderEditProfile,
     ProviderAddPreset,
     ProviderProtocol,
+    ComfyEditProfile,
+    ComfyAddPreset,
     ComfyAuthMode,
     WorkspaceDoc,
     ComfyWorkflow,
@@ -1434,6 +1437,8 @@ impl PickerKind {
             Self::ProviderEditProfile
                 | Self::ProviderAddPreset
                 | Self::ProviderProtocol
+                | Self::ComfyEditProfile
+                | Self::ComfyAddPreset
                 | Self::ComfyAuthMode
                 | Self::ComfyWorkflow
                 | Self::ComfyAspect
@@ -1461,6 +1466,8 @@ impl PickerKind {
             Self::ProviderEditProfile => "Filter configured providers…",
             Self::ProviderAddPreset => "Search provider presets (OpenAI, Claude, Gemini, Groq…)",
             Self::ProviderProtocol => "Filter API protocol…",
+            Self::ComfyEditProfile => "Filter ComfyUI servers…",
+            Self::ComfyAddPreset => "Search ComfyUI presets (Local, LAN, Tailscale, Remote…)",
             Self::ComfyAuthMode => "Filter ComfyUI auth method…",
             Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
@@ -1490,6 +1497,8 @@ impl PickerKind {
             Self::ProviderEditProfile => "Configured Providers",
             Self::ProviderAddPreset => "Add Provider Preset",
             Self::ProviderProtocol => "API Protocol",
+            Self::ComfyEditProfile => "ComfyUI Servers",
+            Self::ComfyAddPreset => "Add ComfyUI Preset",
             Self::ComfyAuthMode => "ComfyUI Authentication",
             Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
@@ -1519,6 +1528,8 @@ impl PickerKind {
             Self::ProviderEditProfile => 320.0,
             Self::ProviderAddPreset => 320.0,
             Self::ProviderProtocol => 260.0,
+            Self::ComfyEditProfile => 320.0,
+            Self::ComfyAddPreset => 320.0,
             Self::ComfyAuthMode => 240.0,
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
@@ -2062,6 +2073,8 @@ pub struct JinraiApp {
     provider_oauth_cancel: Option<Arc<AtomicBool>>,
     provider_oauth_in_flight: bool,
     provider_test_status: SharedString,
+    comfy_edit_id: String,
+    comfy_name_input: Entity<InputState>,
     comfy_auth_user_input: Entity<InputState>,
     comfy_auth_token_input: Entity<InputState>,
     comfy_auth_revealed: bool,
@@ -2214,6 +2227,8 @@ impl JinraiApp {
             PickerKind::ProviderEditProfile,
             PickerKind::ProviderAddPreset,
             PickerKind::ProviderProtocol,
+            PickerKind::ComfyEditProfile,
+            PickerKind::ComfyAddPreset,
             PickerKind::ComfyAuthMode,
             PickerKind::Model,
             PickerKind::WorkspaceDoc,
@@ -2246,6 +2261,7 @@ impl JinraiApp {
             .unwrap_or_default();
         let mut config = config;
         config.providers.normalize(&config.ollama.default_url);
+        config.providers.normalize_comfy(&config.comfyui);
         let initial_provider_id = if !active.provider_id.is_empty()
             && config.providers.find_by_id(&active.provider_id).is_some()
         {
@@ -2300,19 +2316,29 @@ impl JinraiApp {
                 .default_value(initial_oauth_csec)
                 .masked(true)
         });
-        let comfy_auth_user_val = match config.comfyui.auth_mode {
-            ComfyAuthMode::Header => config.comfyui.auth_header_name.clone(),
-            _ => config.comfyui.auth_username.clone(),
+        let initial_comfy_prov = config
+            .providers
+            .active_comfy(&config.providers.default_comfy_id);
+        let comfy_edit_id = initial_comfy_prov.id.clone();
+        let comfy_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ComfyUI server name (e.g. Local GPU, LAN Box, RunPod)…")
+                .default_value(initial_comfy_prov.name.clone())
+        });
+        let comfy_auth_user_val = match initial_comfy_prov.auth_mode {
+            ComfyAuthMode::Header => initial_comfy_prov.auth_header_name.clone(),
+            _ => initial_comfy_prov.auth_username.clone(),
         };
         let comfy_auth_user_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Username (Basic) or Header Name (e.g. X-API-Key)…")
                 .default_value(comfy_auth_user_val)
         });
+        let initial_comfy_tok = secrets.raw_comfy_token(&comfy_edit_id);
         let comfy_auth_token_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Bearer token / password / header secret (saved in 0600 secrets.toml)…")
-                .default_value(secrets.comfyui_token.clone())
+                .default_value(initial_comfy_tok)
                 .masked(true)
         });
 
@@ -3084,6 +3110,8 @@ impl JinraiApp {
             provider_oauth_cancel: None,
             provider_oauth_in_flight: false,
             provider_test_status: SharedString::default(),
+            comfy_edit_id,
+            comfy_name_input,
             comfy_auth_user_input,
             comfy_auth_token_input,
             comfy_auth_revealed: false,
@@ -3541,9 +3569,129 @@ impl JinraiApp {
     }
 
     fn active_comfy_auth_header(&self) -> Option<(String, String)> {
-        self.config
-            .comfyui
-            .build_auth_header(self.secrets.resolve_comfy_token().as_deref())
+        let prof = self.config.providers.active_comfy(&self.comfy_edit_id);
+        let tok = self.secrets.resolve_comfy_profile_token(&prof.id);
+        prof.build_auth_header(tok.as_deref())
+    }
+
+    fn sync_active_comfy_into_legacy(&mut self) {
+        let prof = self.config.providers.active_comfy(&self.comfy_edit_id);
+        self.config.comfyui.url = prof.url;
+        self.config.comfyui.auth_mode = prof.auth_mode;
+        self.config.comfyui.auth_username = prof.auth_username;
+        self.config.comfyui.auth_header_name = prof.auth_header_name;
+    }
+
+    fn load_comfy_profile_into_editor(
+        &mut self,
+        comfy_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prof) = self.config.providers.find_comfy_by_id(comfy_id).cloned() else {
+            return;
+        };
+        self.comfy_edit_id = prof.id.clone();
+        self.config.providers.default_comfy_id = prof.id.clone();
+        self.sync_active_comfy_into_legacy();
+        self.comfy_conn_status = SharedString::default();
+        self.comfy_auth_revealed = false;
+        let raw_tok = self.secrets.raw_comfy_token(&prof.id);
+        let user_or_hdr = match prof.auth_mode {
+            ComfyAuthMode::Header => prof.auth_header_name.clone(),
+            _ => prof.auth_username.clone(),
+        };
+        self.comfy_name_input.update(cx, |inp, cx| {
+            inp.set_value(prof.name.clone(), window, cx);
+        });
+        self.comfy_url_input.update(cx, |inp, cx| {
+            inp.set_value(prof.url.clone(), window, cx);
+        });
+        self.comfy_auth_user_input.update(cx, |inp, cx| {
+            inp.set_value(user_or_hdr, window, cx);
+        });
+        self.comfy_auth_token_input.update(cx, |inp, cx| {
+            inp.set_masked(true, window, cx);
+            inp.set_value(raw_tok, window, cx);
+        });
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn save_current_comfy_profile_edit(&mut self, cx: &mut Context<Self>) {
+        let name = self.comfy_name_input.read(cx).value().trim().to_string();
+        let url = self
+            .comfy_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let auth_user_or_hdr = self.comfy_auth_user_input.read(cx).value().trim().to_string();
+        let token = self.comfy_auth_token_input.read(cx).value().trim().to_string();
+        let edit_id = self.comfy_edit_id.clone();
+        if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&edit_id) {
+            if !name.is_empty() {
+                prof.name = name;
+            }
+            if !url.is_empty() {
+                prof.url = url;
+            }
+            match prof.auth_mode {
+                ComfyAuthMode::Basic => prof.auth_username = auth_user_or_hdr,
+                ComfyAuthMode::Header => {
+                    if !auth_user_or_hdr.is_empty() {
+                        prof.auth_header_name = auth_user_or_hdr;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.secrets.set_comfy_token(&edit_id, &token);
+        self.sync_active_comfy_into_legacy();
+    }
+
+    fn add_comfy_preset(
+        &mut self,
+        mut preset: ComfyProviderConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_current_comfy_profile_edit(cx);
+        let base_id = preset.id.clone();
+        let mut idx = 2usize;
+        while self.config.providers.find_comfy_by_id(&preset.id).is_some() {
+            preset.id = format!("{base_id}-{idx}");
+            preset.name = format!(
+                "{} #{idx}",
+                preset.name.split(" #").next().unwrap_or(&preset.name)
+            );
+            idx += 1;
+        }
+        let new_id = preset.id.clone();
+        self.config.providers.comfy.push(preset);
+        self.persist_config();
+        self.load_comfy_profile_into_editor(&new_id, window, cx);
+        self.status_text = SharedString::from(format!("Added ComfyUI server '{new_id}'"));
+        cx.notify();
+    }
+
+    fn delete_edited_comfy_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.providers.comfy.len() <= 1 {
+            self.status_text = SharedString::from("Keep at least one ComfyUI server configured");
+            cx.notify();
+            return;
+        }
+        let del_id = self.comfy_edit_id.clone();
+        self.config.providers.comfy.retain(|p| p.id != del_id);
+        self.secrets.comfy.remove(&del_id);
+        self.config.providers.normalize_comfy(&self.config.comfyui);
+        let next_id = self.config.providers.default_comfy_id.clone();
+        self.persist_config();
+        self.persist_secrets();
+        self.load_comfy_profile_into_editor(&next_id, window, cx);
+        self.status_text = SharedString::from(format!("Removed ComfyUI server '{del_id}'"));
+        cx.notify();
     }
 
     fn request_toggle_global_online(&mut self, cx: &mut Context<Self>) {
@@ -11241,7 +11389,20 @@ impl JinraiApp {
                     .unwrap_or_default();
                 SharedString::from(p.protocol.label())
             }
-            PickerKind::ComfyAuthMode => SharedString::from(self.config.comfyui.auth_mode.label()),
+            PickerKind::ComfyEditProfile => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                let locked = !p.is_local() && !self.config.providers.global_online;
+                let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                if locked {
+                    lbl.push_str(" 🔒");
+                }
+                SharedString::from(lbl)
+            }
+            PickerKind::ComfyAddPreset => SharedString::from("+ Add Preset…"),
+            PickerKind::ComfyAuthMode => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                SharedString::from(p.auth_mode.label())
+            }
             PickerKind::Model => SharedString::from(self.selected_model.clone()),
             PickerKind::WorkspaceDoc => {
                 SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
@@ -11512,8 +11673,45 @@ impl JinraiApp {
                     .unwrap_or(0);
                 (items, idx)
             }
+            PickerKind::ComfyEditProfile => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .map(|p| {
+                        let locked = !p.is_local() && !global_on;
+                        let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                        if locked {
+                            lbl.push_str(" 🔒");
+                        }
+                        SharedString::from(lbl)
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .position(|p| p.id == self.comfy_edit_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyAddPreset => {
+                let items: Vec<SharedString> =
+                    ComfyProviderConfig::preset_catalog(&self.config.comfyui.url)
+                        .into_iter()
+                        .map(|(label, _)| SharedString::from(label))
+                        .collect();
+                (items, 0)
+            }
             PickerKind::ComfyAuthMode => {
-                let cur = self.config.comfyui.auth_mode;
+                let cur = self
+                    .config
+                    .providers
+                    .active_comfy(&self.comfy_edit_id)
+                    .auth_mode;
                 let items: Vec<SharedString> = ComfyAuthMode::ALL
                     .iter()
                     .map(|m| SharedString::from(m.label()))
@@ -12143,15 +12341,48 @@ impl JinraiApp {
                     self.persist_config();
                 }
             }
+            PickerKind::ComfyEditProfile => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(cid) = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.save_current_comfy_profile_edit(cx);
+                    self.load_comfy_profile_into_editor(&cid, window, cx);
+                }
+            }
+            PickerKind::ComfyAddPreset => {
+                if let Some((_, preset)) =
+                    ComfyProviderConfig::preset_catalog(&self.config.comfyui.url)
+                        .into_iter()
+                        .find(|(label, _)| *label == chosen.as_ref())
+                {
+                    self.add_comfy_preset(preset, window, cx);
+                }
+            }
             PickerKind::ComfyAuthMode => {
                 if let Some(&mode) = ComfyAuthMode::ALL
                     .iter()
                     .find(|m| m.label() == chosen.as_ref())
                 {
-                    self.config.comfyui.auth_mode = mode;
+                    let eid = self.comfy_edit_id.clone();
+                    if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&eid) {
+                        prof.auth_mode = mode;
+                    }
+                    self.sync_active_comfy_into_legacy();
+                    let prof = self.config.providers.active_comfy(&eid);
                     let field_val = match mode {
-                        ComfyAuthMode::Header => self.config.comfyui.auth_header_name.clone(),
-                        _ => self.config.comfyui.auth_username.clone(),
+                        ComfyAuthMode::Header => prof.auth_header_name,
+                        _ => prof.auth_username,
                     };
                     self.comfy_auth_user_input.update(cx, |inp, cx| {
                         inp.set_value(field_val, window, cx);
@@ -14670,22 +14901,7 @@ impl JinraiApp {
                 s.parse::<f32>().ok()
             };
         }
-        let auth_user_or_hdr = self.comfy_auth_user_input.read(cx).value().trim().to_string();
-        match self.config.comfyui.auth_mode {
-            ComfyAuthMode::Basic => self.config.comfyui.auth_username = auth_user_or_hdr,
-            ComfyAuthMode::Header => {
-                if !auth_user_or_hdr.is_empty() {
-                    self.config.comfyui.auth_header_name = auth_user_or_hdr;
-                }
-            }
-            _ => {}
-        }
-        self.secrets.comfyui_token = self
-            .comfy_auth_token_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
+        self.save_current_comfy_profile_edit(cx);
         if self.providers_modal_tab == ProvidersModalTab::Llm {
             self.save_current_provider_edit(cx);
         }
@@ -21607,6 +21823,20 @@ impl JinraiApp {
             true,
             cx,
         );
+        let comfy_profile_trigger = self.render_picker_trigger(
+            PickerKind::ComfyEditProfile,
+            "comfy-profile-select",
+            "Select ComfyUI server…",
+            true,
+            cx,
+        );
+        let comfy_add_preset_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAddPreset,
+            "comfy-add-preset-select",
+            "+ Add Preset…",
+            false,
+            cx,
+        );
         let comfy_auth_trigger = self.render_picker_trigger(
             PickerKind::ComfyAuthMode,
             "comfy-auth-select",
@@ -22173,9 +22403,55 @@ impl JinraiApp {
                     .when(!is_llm_tab, |el| {
                         el.child(
                             div()
-                                .text_sm()
+                                .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(format!("Workflows: {wf_dir_label}")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Server"),
+                                )
+                                .child(div().flex_1().min_w_0().child(comfy_profile_trigger))
+                                .child(div().w(px(160.)).child(comfy_add_preset_trigger))
+                                .child(
+                                    Button::new("comfy-delete-btn")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::Trash))
+                                        .tooltip("Delete this ComfyUI server preset")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.delete_edited_comfy_profile(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(px(100.))
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Name"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.comfy_name_input)
+                                            .id("comfy-name-input")
+                                            .aria_label("ComfyUI server display name")
+                                            .small(),
+                                    ),
+                                ),
                         )
                         .child(
                             div()
@@ -36025,27 +36301,49 @@ Launch Q3.
             assert_ne!(app_entity.read(cx).active_provider_id, "openai");
             assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
 
-            // Switch to ComfyUI tab inside the same unified modal & pick Bearer Token from searchable Auth dropdown
+            // Switch to ComfyUI tab inside the same unified modal -> add a Remote preset via dropdown WITHOUT losing local ComfyUI setup!
             window.click("providers-tab-comfy", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity.read(cx).providers_modal_tab,
                 ProvidersModalTab::ComfyUi
             );
-            window.click("comfy-auth-select", cx);
+            assert!(window.find("comfy-profile-select").visible());
+            assert!(window.find("comfy-add-preset-select").visible());
+            let orig_local_comfy_url = app_entity.read(cx).config.comfyui.url.clone();
+            window.click("comfy-add-preset-select", cx);
             window.render_frame(cx);
             app_entity.update(cx, |app, cx| {
                 app.picker_search_input.update(cx, |inp, cx| {
-                    inp.set_value("Bearer".to_string(), window, cx);
+                    inp.set_value("Remote HTTPS + Bearer".to_string(), window, cx);
                 });
                 app.recompute_picker_matches(cx);
             });
             window.render_frame(cx);
             window.press("enter", cx);
             window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-remote");
             assert_eq!(
                 app_entity.read(cx).config.comfyui.auth_mode,
                 ComfyAuthMode::Bearer
+            );
+            // Switch back to Local ComfyUI via Server dropdown -> local setup is 100% preserved!
+            window.click("comfy-profile-select", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input.update(cx, |inp, cx| {
+                    inp.set_value("ComfyUI (Local)".to_string(), window, cx);
+                });
+                app.recompute_picker_matches(cx);
+            });
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-local");
+            assert_eq!(app_entity.read(cx).config.comfyui.url, orig_local_comfy_url);
+            assert_eq!(
+                app_entity.read(cx).config.comfyui.auth_mode,
+                ComfyAuthMode::None
             );
             window.click("comfy-save-close", cx);
             window.render_frame(cx);

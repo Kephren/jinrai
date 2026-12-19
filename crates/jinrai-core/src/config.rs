@@ -251,10 +251,12 @@ impl JinraiConfig {
             let mut cfg: JinraiConfig = toml::from_str(&raw)
                 .with_context(|| format!("failed to parse TOML in {}", path.display()))?;
             cfg.providers.normalize(&cfg.ollama.default_url);
+            cfg.providers.normalize_comfy(&cfg.comfyui);
             return Ok(cfg);
         }
         let mut cfg = Self::default();
         cfg.providers.normalize(&cfg.ollama.default_url);
+        cfg.providers.normalize_comfy(&cfg.comfyui);
         cfg.save(path)?;
         Ok(cfg)
     }
