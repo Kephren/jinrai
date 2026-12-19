@@ -749,6 +749,7 @@ struct PredictiveSnapshot {
     doc_col_open: bool,
     workspace_docs: Vec<String>,
     doc_structures: Vec<String>,
+    file_structures: HashMap<String, Vec<String>>,
     diffusion_enabled: bool,
     comfy_images: Vec<String>,
 }
@@ -819,15 +820,16 @@ impl CompletionProvider for JinraiCompletionProvider {
         let Ok(snap) = self.snapshot.lock() else {
             return Task::ready(Ok(lsp_types::InlineCompletionResponse::Array(Vec::new())));
         };
+        let (ws, _, raw_tok) = token_at_cursor(&prompt, offset);
+        let typed_at_cur = &prompt[ws..offset];
         let dict_suggs = {
-            let (ws, _, raw_tok) = token_at_cursor(&prompt, offset);
-            let typed = &prompt[ws..offset];
-            let core = typed.trim_start_matches(|c: char| !c.is_alphabetic());
+            let core = typed_at_cur.trim_start_matches(|c: char| !c.is_alphabetic());
             if !raw_tok.starts_with('/')
                 && !raw_tok.starts_with('@')
                 && !raw_tok.contains('/')
                 && !raw_tok.contains('_')
                 && !raw_tok.contains('.')
+                && !raw_tok.contains(':')
                 && !raw_tok.contains('<')
                 && !raw_tok.contains('[')
                 && !raw_tok.contains('!')
@@ -842,6 +844,17 @@ impl CompletionProvider for JinraiCompletionProvider {
                 Vec::new()
             }
         };
+        let cross_file_structs: Option<&[String]> = typed_at_cur
+            .split_once("::")
+            .map(|(f, _)| f.trim().to_ascii_lowercase())
+            .and_then(|key| snap.file_structures.get(&key).map(Vec::as_slice));
+        let active_doc_structs: &[String] = if let Some(cf) = cross_file_structs {
+            cf
+        } else if snap.doc_col_open {
+            &snap.doc_structures
+        } else {
+            &[]
+        };
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(offset),
@@ -852,11 +865,7 @@ impl CompletionProvider for JinraiCompletionProvider {
             } else {
                 &[]
             },
-            doc_structures: if snap.doc_col_open {
-                &snap.doc_structures
-            } else {
-                &[]
-            },
+            doc_structures: active_doc_structs,
             comfy_images: if snap.diffusion_enabled {
                 &snap.comfy_images
             } else {
@@ -1871,6 +1880,7 @@ pub struct JinraiApp {
     session_vocab: Vec<String>,
     cached_workspace_docs: Vec<String>,
     cached_doc_structures: Vec<String>,
+    cached_file_structures: HashMap<String, Vec<String>>,
     cached_comfy_images: Vec<String>,
     spell_enabled: bool,
     spell_checker: Arc<Mutex<JinraiSpellChecker>>,
@@ -2815,6 +2825,7 @@ impl JinraiApp {
             session_vocab,
             cached_workspace_docs: Vec::new(),
             cached_doc_structures: Vec::new(),
+            cached_file_structures: HashMap::new(),
             cached_comfy_images: Vec::new(),
             spell_enabled,
             spell_checker,
@@ -7721,19 +7732,22 @@ impl JinraiApp {
         let parsed = DataspaceAddress::parse(q);
         // 1. If a `file::` anchor is present, switch Document Column (auto-stashing if yanking!)
         if let Some(ref addr) = parsed
-            && let Some(ref target_file) = addr.file
+            && let Some(ref raw_target_file) = addr.file
         {
-            if self.workspace_active_doc.as_deref() != Some(target_file.as_str()) {
+            let resolved_file = self
+                .resolve_workspace_rel_by_name(raw_target_file)
+                .unwrap_or_else(|| raw_target_file.clone());
+            if self.workspace_active_doc.as_deref() != Some(resolved_file.as_str()) {
                 if pluck_into_editor {
                     let _ = self.stash_active_editor_if_dirty(cx);
                 }
-                self.open_workspace_doc(target_file, window.as_deref_mut(), cx);
+                self.open_workspace_doc(&resolved_file, window.as_deref_mut(), cx);
             }
             if addr.segments.is_empty() {
                 if pluck_into_editor
                     && let Some(win) = window
                 {
-                    self.start_edit_ws_file_in_prompt(Some(target_file.clone()), win, cx);
+                    self.start_edit_ws_file_in_prompt(Some(resolved_file), win, cx);
                 }
                 return true;
             }
@@ -9038,16 +9052,22 @@ impl JinraiApp {
 
         if let Some(wb) = self.active_table.as_ref() {
             let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
-            // Active sheet first: canonical Phase 15 dot / bracket-quoted paths (zero `/` inside structures!)
+            // Active sheet first: canonical Phase 15 dot / bracket-quoted paths + axes (zero `/` inside structures!)
             if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
                 let sh_ident = format_dataspace_ident(&sheet.name);
                 if include_sheet {
                     push(&sh_ident, MAX_DOC_STRUCTURES);
+                    push(&format!("{sh_ident}.row[1]"), MAX_DOC_STRUCTURES);
+                    push(&format!("{sh_ident}.cell[A1]"), MAX_DOC_STRUCTURES);
                     for col in &sheet.columns {
                         push(&join_dataspace_segment(&sh_ident, &col.key), MAX_DOC_STRUCTURES);
+                        push(&format!("{sh_ident}.col[{}]", col.key), MAX_DOC_STRUCTURES);
                     }
                 }
+                push("row[1]", MAX_DOC_STRUCTURES);
+                push("cell[A1]", MAX_DOC_STRUCTURES);
                 for col in &sheet.columns {
+                    push(&format!("col[{}]", col.key), MAX_DOC_STRUCTURES);
                     push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
@@ -9057,8 +9077,11 @@ impl JinraiApp {
                 }
                 let sh_ident = format_dataspace_ident(&sheet.name);
                 push(&sh_ident, MAX_DOC_STRUCTURES);
+                push(&format!("{sh_ident}.row[1]"), MAX_DOC_STRUCTURES);
+                push(&format!("{sh_ident}.cell[A1]"), MAX_DOC_STRUCTURES);
                 for col in &sheet.columns {
                     push(&join_dataspace_segment(&sh_ident, &col.key), MAX_DOC_STRUCTURES);
+                    push(&format!("{sh_ident}.col[{}]", col.key), MAX_DOC_STRUCTURES);
                     push(&col.key, MAX_DOC_STRUCTURES);
                 }
             }
@@ -9165,6 +9188,188 @@ impl JinraiApp {
         out
     }
 
+    fn resolve_workspace_rel_by_name(&self, query: &str) -> Option<String> {
+        let q = query.trim().trim_start_matches("./");
+        if q.is_empty() {
+            return None;
+        }
+        if let Some(e) = self
+            .workspace_files
+            .iter()
+            .find(|f| f.rel.eq_ignore_ascii_case(q))
+        {
+            return Some(e.rel.clone());
+        }
+        self.workspace_files
+            .iter()
+            .find(|f| {
+                std::path::Path::new(&f.rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(q))
+            })
+            .map(|f| f.rel.clone())
+    }
+
+    /// Lazily extracts canonical Phase 15 structural symbols for any workspace file (used for
+    /// cross-file `file::...` autopredict when the user addresses a file other than the active doc).
+    fn extract_structures_for_workspace_file(&mut self, file_query: &str) -> Vec<String> {
+        let Some(rel) = self.resolve_workspace_rel_by_name(file_query) else {
+            return Vec::new();
+        };
+        if self.workspace_active_doc.as_deref() == Some(rel.as_str()) {
+            return self.cached_doc_structures.clone();
+        }
+        let cache_key = rel.to_ascii_lowercase();
+        if let Some(cached) = self.cached_file_structures.get(&cache_key) {
+            return cached.clone();
+        }
+        let Some(root) = self.workspace_dir.as_ref() else {
+            return Vec::new();
+        };
+        const MAX_SYMBOLS: usize = 160;
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut push = |raw: &str| -> bool {
+            let s = raw.trim();
+            let quoted_ok = s.contains("[\"");
+            if s.len() < 2 || s.len() > 80 || (!quoted_ok && s.chars().any(char::is_whitespace)) {
+                return out.len() < MAX_SYMBOLS;
+            }
+            if out.len() < MAX_SYMBOLS && seen.insert(s.to_ascii_lowercase()) {
+                out.push(s.to_string());
+            }
+            out.len() < MAX_SYMBOLS
+        };
+
+        let p = std::path::Path::new(&rel);
+        if let Ok((abs, norm_rel)) = resolve_workspace_path(root, &rel, true) {
+            let file_bytes = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(u64::MAX);
+            if file_bytes <= 512 * 1024 {
+                if is_table_path(p) {
+                    let cfg = self.table_delim_configs.get(&norm_rel).copied();
+                    if let Ok(wb) = load_workbook_file(&abs, &norm_rel, cfg) {
+                        let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+                        for (idx, sheet) in wb.sheets.iter().enumerate() {
+                            let sh_ident = format_dataspace_ident(&sheet.name);
+                            if include_sheet {
+                                push(&sh_ident);
+                                push(&format!("{sh_ident}.row[1]"));
+                                push(&format!("{sh_ident}.cell[A1]"));
+                                for col in &sheet.columns {
+                                    push(&join_dataspace_segment(&sh_ident, &col.key));
+                                    push(&format!("{sh_ident}.col[{}]", col.key));
+                                }
+                            }
+                            if idx == 0 {
+                                push("row[1]");
+                                push("cell[A1]");
+                                for col in &sheet.columns {
+                                    push(&format!("col[{}]", col.key));
+                                    push(&col.key);
+                                }
+                            }
+                        }
+                    }
+                } else if is_pdf_path(p) {
+                    if let Ok(pdf) = load_pdf_file(&abs, &norm_rel) {
+                        for pg in pdf.pages.iter().take(60) {
+                            if !push(&format!("page[{}]", pg.page_num)) {
+                                break;
+                            }
+                        }
+                    }
+                } else if is_deck_path(p) {
+                    if let Ok(deck) = load_deck_file(&abs, &norm_rel) {
+                        for sl in deck.slides.iter().take(60) {
+                            if !push(&format!("slide[{}]", sl.slide_num)) {
+                                break;
+                            }
+                        }
+                    }
+                } else if let Ok((_, content)) = read_workspace_file(root, &norm_rel) {
+                    if is_html_path(p) {
+                        let html = parse_html_document(&norm_rel, &content);
+                        for sec in html.sections.iter().take(80) {
+                            if let Some(id) = sec.id.as_deref() {
+                                push(&format!("section[{id}]"));
+                            }
+                            if !push(&format!("section[{}]", sec.slug)) {
+                                break;
+                            }
+                        }
+                    } else if let Some(fmt) = StructuredFormat::from_path(p) {
+                        let doc = analyze_structured_doc(&norm_rel, &content, fmt);
+                        let fmt_node = |path: &str| -> String {
+                            if fmt == StructuredFormat::Xml {
+                                path.trim_start_matches('/')
+                                    .replace('/', ".")
+                                    .replace("[@", "[")
+                            } else {
+                                path.to_string()
+                            }
+                        };
+                        let mut order: Vec<usize> = (0..doc.nodes.len()).collect();
+                        order.sort_by_key(|&i| (doc.nodes[i].depth, doc.nodes[i].line_start));
+                        for i in order {
+                            let n = &doc.nodes[i];
+                            if !push(&fmt_node(&n.path)) {
+                                break;
+                            }
+                            if let Some(alt) = n.alt_path.as_deref() {
+                                push(&fmt_node(alt));
+                            }
+                        }
+                    } else {
+                        for sec in index_markdown_sections(&content).iter().take(80) {
+                            let bare = sec.slug.trim_start_matches('#');
+                            push(&format!("section[{bare}]"));
+                            if !push(&sec.slug) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.cached_file_structures
+            .insert(cache_key.clone(), out.clone());
+        let query_key = file_query.trim().to_ascii_lowercase();
+        if query_key != cache_key {
+            self.cached_file_structures
+                .insert(query_key, out.clone());
+        }
+        self.sync_predictive_snapshot();
+        out
+    }
+
+    /// Returns the appropriate structural symbol list for the current cursor token:
+    /// - If typing `<file>::<rest>`, returns `<file>`'s canonical structures (even cross-file!)
+    /// - Otherwise, returns the active Document Column file's structures when Column 2 is open.
+    fn doc_structures_for_prompt_cursor(&mut self, prompt: &str, cursor: usize) -> Vec<String> {
+        let (ws, _, _) = token_at_cursor(prompt, cursor);
+        let safe_cur = cursor.min(prompt.len());
+        let typed = if safe_cur >= ws && prompt.is_char_boundary(ws) && prompt.is_char_boundary(safe_cur) {
+            &prompt[ws..safe_cur]
+        } else {
+            ""
+        };
+        if let Some((file_part, _)) = typed.split_once("::") {
+            let trimmed_f = file_part.trim();
+            if !trimmed_f.is_empty() {
+                let syms = self.extract_structures_for_workspace_file(trimmed_f);
+                if !syms.is_empty() {
+                    return syms;
+                }
+            }
+        }
+        if self.doc_col_open {
+            self.cached_doc_structures.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Rebuilds the gated predictive sources for all assets in the active session:
     /// - Workspace docs & active document structural symbols ONLY when Document column is open
     /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
@@ -9203,6 +9408,25 @@ impl JinraiApp {
         } else {
             self.cached_comfy_images.clear();
         }
+        self.cached_file_structures.clear();
+        if let Some(active_rel) = self.workspace_active_doc.clone()
+            && self.doc_col_open
+            && !self.cached_doc_structures.is_empty()
+        {
+            self.cached_file_structures.insert(
+                active_rel.to_ascii_lowercase(),
+                self.cached_doc_structures.clone(),
+            );
+            if let Some(base) = std::path::Path::new(&active_rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+            {
+                self.cached_file_structures.insert(
+                    base.to_ascii_lowercase(),
+                    self.cached_doc_structures.clone(),
+                );
+            }
+        }
         self.sync_predictive_snapshot();
     }
 
@@ -9221,6 +9445,7 @@ impl JinraiApp {
             } else {
                 Vec::new()
             };
+            snap.file_structures = self.cached_file_structures.clone();
             snap.diffusion_enabled = self.diffusion_enabled;
             snap.comfy_images = if self.diffusion_enabled {
                 self.cached_comfy_images.clone()
@@ -9293,6 +9518,8 @@ impl JinraiApp {
             || raw_tok.starts_with('/')
             || raw_tok.starts_with('@')
             || raw_tok.contains("://")
+            || raw_tok.contains(':')
+            || raw_tok.contains('.')
             || raw_tok.contains('/')
             || raw_tok.contains('_')
             || raw_tok.contains('<')
@@ -9334,6 +9561,8 @@ impl JinraiApp {
             || raw_tok.starts_with('/')
             || raw_tok.starts_with('@')
             || raw_tok.contains("://")
+            || raw_tok.contains(':')
+            || raw_tok.contains('.')
             || raw_tok.contains('/')
             || raw_tok.contains('_')
             || raw_tok.contains('<')
@@ -9417,6 +9646,7 @@ impl JinraiApp {
             Vec::new()
         };
         let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
+        let active_doc_structs = self.doc_structures_for_prompt_cursor(&prompt, cursor);
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
@@ -9427,11 +9657,7 @@ impl JinraiApp {
             } else {
                 &[]
             },
-            doc_structures: if self.doc_col_open {
-                &self.cached_doc_structures
-            } else {
-                &[]
-            },
+            doc_structures: &active_doc_structs,
             comfy_images: if self.diffusion_enabled {
                 &self.cached_comfy_images
             } else {
@@ -9598,6 +9824,7 @@ impl JinraiApp {
         };
         let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor, true);
         let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
+        let active_doc_structs = self.doc_structures_for_prompt_cursor(&prompt, cursor);
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
@@ -9608,11 +9835,7 @@ impl JinraiApp {
             } else {
                 &[]
             },
-            doc_structures: if self.doc_col_open {
-                &self.cached_doc_structures
-            } else {
-                &[]
-            },
+            doc_structures: &active_doc_structs,
             comfy_images: if self.diffusion_enabled {
                 &self.cached_comfy_images
             } else {
@@ -14128,6 +14351,10 @@ impl JinraiApp {
                             return;
                         }
                         "/edit" => {
+                            if arg.contains("::") {
+                                self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                                return;
+                            }
                             let is_known_file = !arg.is_empty()
                                 && self
                                     .workspace_files
@@ -14817,7 +15044,8 @@ impl JinraiApp {
 
         let addr_file = extract_dataspace_addresses(&prompt)
             .into_iter()
-            .find_map(|a| a.file);
+            .find_map(|a| a.file)
+            .map(|f| self.resolve_workspace_rel_by_name(&f).unwrap_or(f));
         let target_ws_doc = addr_file
             .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace_files))
             .or_else(|| self.workspace_active_doc.clone());
@@ -33054,6 +33282,44 @@ Launch Q3.
                 app_entity.read(cx).workspace_active_doc.as_deref(),
                 Some("pricing.json")
             );
+
+            // 1.5. Cross-file `file::...` autopredict works even while a DIFFERENT doc (`pricing.json`) is open!
+            app_entity.update(cx, |app, cx| {
+                let c = "/go notes.md::".to_string();
+                app.set_prompt_text_at(c.clone(), c.len(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            {
+                let g = app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .expect("notes.md:: must produce a cross-file structural ghost");
+                assert!(
+                    g.label.starts_with("notes.md::"),
+                    "expected notes.md::... ghost, got {}",
+                    g.label
+                );
+            }
+            app_entity.update(cx, |app, cx| {
+                let c = "/go budget.csv::r".to_string();
+                app.set_prompt_text_at(c.clone(), c.len(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            {
+                let g = app_entity
+                    .read(cx)
+                    .ghost_suggestion
+                    .as_ref()
+                    .expect("budget.csv::r must ghost row[1] or revenue");
+                assert!(
+                    g.label.starts_with("budget.csv::r"),
+                    "expected budget.csv::r* ghost, got {}",
+                    g.label
+                );
+            }
 
             // 2. `/go budget.csv::row[2]` jumps across files, and `/yank notes.md::section[risks]` jumps + plucks in ONE command!
             app_entity.update(cx, |app, cx| {

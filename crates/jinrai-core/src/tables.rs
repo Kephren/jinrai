@@ -1180,6 +1180,68 @@ pub fn parse_table_slice_requests(prompt: &str, wb: &LoadedWorkbook) -> Vec<Tabl
 
     let mut out = Vec::new();
 
+    // 0. Canonical Phase 15 DataspaceAddress references (`budget.xlsx::Projections.row[2]`, `Projections.cell[B2]`, `Projections.col[revenue]`, `range[A1:D4]`)
+    for addr in crate::dataspace::extract_dataspace_addresses(prompt) {
+        let tq = addr.to_table_query();
+        if tq.is_empty() {
+            continue;
+        }
+        if let Some(target) = parse_table_snippet_target(wb, 0, &tq) {
+            let sname = wb.sheets.get(target.sheet_idx()).map(|s| s.name.clone());
+            match target {
+                TableSnippetTarget::Row { row_idx, .. } => {
+                    let r1 = row_idx + 1;
+                    out.push(TableSliceRequest {
+                        sheet: sname,
+                        row_range: Some((r1.saturating_sub(2).max(1), r1 + 2)),
+                        col_range: None,
+                        col_keys: Vec::new(),
+                    });
+                }
+                TableSnippetTarget::Column { sheet_idx, col_idx } => {
+                    if let Some(ck) = wb
+                        .sheets
+                        .get(sheet_idx)
+                        .and_then(|s| s.columns.get(col_idx))
+                        .map(|c| c.key.clone())
+                    {
+                        out.push(TableSliceRequest {
+                            sheet: sname,
+                            row_range: None,
+                            col_range: None,
+                            col_keys: vec![ck],
+                        });
+                    }
+                }
+                TableSnippetTarget::Cell {
+                    row_idx, col_idx, ..
+                } => {
+                    let r = row_idx.map(|i| i + 1).unwrap_or(1);
+                    out.push(TableSliceRequest {
+                        sheet: sname,
+                        row_range: Some((r.saturating_sub(2).max(1), r + 2)),
+                        col_range: Some((col_idx.saturating_sub(1), col_idx + 1)),
+                        col_keys: Vec::new(),
+                    });
+                }
+                TableSnippetTarget::Range {
+                    excel_r1,
+                    c1,
+                    excel_r2,
+                    c2,
+                    ..
+                } => {
+                    out.push(TableSliceRequest {
+                        sheet: sname,
+                        row_range: Some((excel_r1.max(1), excel_r2.max(1))),
+                        col_range: Some((c1, c2)),
+                        col_keys: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+
     for cap in a1_re.captures_iter(prompt) {
         let sheet = cap
             .get(1)
@@ -1963,7 +2025,16 @@ pub fn parse_table_snippet_target(
     if wb.sheets.is_empty() {
         return None;
     }
-    let trimmed = query.trim().trim_start_matches('/');
+    let stripped_file = crate::dataspace::strip_file_anchor(query);
+    let canonical_translated = if stripped_file.contains('[') {
+        crate::dataspace::DataspaceAddress::parse(stripped_file)
+            .filter(|a| !a.segments.is_empty())
+            .map(|a| a.to_table_query())
+    } else {
+        None
+    };
+    let effective = canonical_translated.as_deref().unwrap_or(stripped_file);
+    let trimmed = effective.trim().trim_start_matches('/');
     if trimmed.is_empty() {
         return None;
     }

@@ -1177,10 +1177,10 @@ pub fn resolve_pdf_prompt_pages(prompt: &str, total_pages: usize) -> Vec<usize> 
     static SINGLE_RE: OnceLock<Regex> = OnceLock::new();
 
     let range_re = RANGE_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:pages?|pp?\.?)\s*(\d{1,4})\s*(?:\.\.|-|–|to|through)\s*(?:p\.?\s*)?(\d{1,4})\b").unwrap()
+        Regex::new(r"(?i)\b(?:pages?|pp?\.?)\s*\[?\s*(\d{1,4})\s*(?:\.\.|-|–|to|through)\s*(?:p\.?\s*)?(\d{1,4})\s*\]?").unwrap()
     });
     let single_re = SINGLE_RE
-        .get_or_init(|| Regex::new(r"(?i)\b(?:page|p\.?)\s*(\d{1,4})\b").unwrap());
+        .get_or_init(|| Regex::new(r"(?i)\b(?:page(?:\s*\[|\s+)|p\.?\s*)(\d{1,4})").unwrap());
 
     let mut pages: Vec<usize> = Vec::new();
     let mut seen: HashSet<usize> = HashSet::new();
@@ -1357,8 +1357,18 @@ pub fn build_html_context_for_llm(
 
     // Budgeted section slicing for large HTML docs
     let mut chosen: Vec<usize> = Vec::new();
+    for addr in crate::dataspace::extract_dataspace_addresses(prompt) {
+        let sq = addr.to_section_query();
+        if !sq.is_empty()
+            && let Some(sec_idx) = doc.find_section_by_query(&sq)
+            && !chosen.contains(&sec_idx)
+        {
+            chosen.push(sec_idx);
+        }
+    }
     if let Some(sel) = active_section_idx
         && sel < doc.sections.len()
+        && !chosen.contains(&sel)
     {
         chosen.push(sel);
     }
@@ -2596,9 +2606,9 @@ pub fn resolve_deck_prompt_slides(prompt: &str, total_slides: usize) -> Vec<usiz
     static RANGE_RE: OnceLock<Regex> = OnceLock::new();
     static SINGLE_RE: OnceLock<Regex> = OnceLock::new();
     let range_re = RANGE_RE
-        .get_or_init(|| Regex::new(r"(?i)\bslides?\s+(\d{1,3})\s*(?:-|\.\.|to)\s*(\d{1,3})\b").unwrap());
+        .get_or_init(|| Regex::new(r"(?i)\bslides?\s*\[?\s*(\d{1,3})\s*(?:-|\.\.|to)\s*(\d{1,3})\s*\]?").unwrap());
     let single_re = SINGLE_RE
-        .get_or_init(|| Regex::new(r"(?i)(?:\bslide[\s_.]*|\bs\.)(\d{1,3})\b").unwrap());
+        .get_or_init(|| Regex::new(r"(?i)(?:\bslide(?:\s*\[|[\s_.]*)|\bs\.)(\d{1,3})").unwrap());
 
     let mut out: Vec<usize> = Vec::new();
     for cap in range_re.captures_iter(prompt) {

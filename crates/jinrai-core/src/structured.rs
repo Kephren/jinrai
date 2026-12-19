@@ -237,9 +237,11 @@ impl LoadedStructuredDoc {
         best.map(|(i, _, _)| i)
     }
 
-    /// Resolves a path, XPath, XML tag (`<shipping>`), or bare key name to an indexed node.
+    /// Resolves a path, canonical Phase 15 address (`file::...`, XML dot/attr paths), XPath,
+    /// XML tag (`<shipping>`), or bare key name to an indexed node.
     pub fn find_node_by_target(&self, raw_target: &str) -> Option<&StructuralNode> {
-        let cleaned = raw_target
+        let stripped_anchor = crate::dataspace::strip_file_anchor(raw_target);
+        let cleaned = stripped_anchor
             .trim()
             .trim_matches('`')
             .trim_matches('"')
@@ -251,18 +253,34 @@ impl LoadedStructuredDoc {
         if cleaned.is_empty() {
             return None;
         }
-        let low = cleaned.to_ascii_lowercase();
+        // If this is XML and the caller passed a canonical Phase 15 dot/attr path
+        // (e.g. `order.customer[id="CUST-81"].name`), translate it to canonical XPath too.
+        let xml_translated = if self.format == StructuredFormat::Xml && !cleaned.starts_with('/') {
+            crate::dataspace::DataspaceAddress::parse(cleaned)
+                .filter(|a| !a.segments.is_empty())
+                .map(|a| a.to_structured_query(true))
+                .filter(|q| !q.is_empty() && q != cleaned)
+        } else {
+            None
+        };
+        let lookup_key = xml_translated.as_deref().unwrap_or(cleaned);
+        let low = lookup_key.to_ascii_lowercase();
 
         // 1. Exact path or alt_path match (case-sensitive, then case-insensitive)
-        if let Some(n) = self
-            .nodes
-            .iter()
-            .find(|n| n.path == cleaned || n.alt_path.as_deref() == Some(cleaned))
-        {
+        if let Some(n) = self.nodes.iter().find(|n| {
+            n.path == lookup_key
+                || n.alt_path.as_deref() == Some(lookup_key)
+                || n.path == cleaned
+                || n.alt_path.as_deref() == Some(cleaned)
+        }) {
             return Some(n);
         }
         if let Some(n) = self.nodes.iter().find(|n| {
-            n.path.eq_ignore_ascii_case(cleaned)
+            n.path.eq_ignore_ascii_case(lookup_key)
+                || n.alt_path
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(lookup_key))
+                || n.path.eq_ignore_ascii_case(cleaned)
                 || n.alt_path
                     .as_deref()
                     .is_some_and(|a| a.eq_ignore_ascii_case(cleaned))
@@ -1349,6 +1367,42 @@ pub fn resolve_structured_targets(
 
     let mut out: Vec<StructuredTargetSlice> = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
+
+    // 0. Canonical Phase 15 DataspaceAddress tokens (`file::pricing.tiers[1]`, `order.customer[id="CUST-81"].name`, `L10..L25`)
+    let doc_basename = std::path::Path::new(&doc.rel_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&doc.rel_path);
+    for addr in crate::dataspace::extract_dataspace_addresses(prompt) {
+        if let Some(ref f) = addr.file {
+            let f_base = std::path::Path::new(f)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(f);
+            if !f.eq_ignore_ascii_case(&doc.rel_path)
+                && !f_base.eq_ignore_ascii_case(doc_basename)
+            {
+                continue;
+            }
+        }
+        if addr.segments.len() == 1
+            && let crate::dataspace::DataspaceSegment::LineRange { start, end } = addr.segments[0]
+        {
+            out.push(StructuredTargetSlice::LineRange {
+                start_line: start,
+                end_line: end,
+            });
+            continue;
+        }
+        let q = addr.to_structured_query(doc.format == StructuredFormat::Xml);
+        if !q.is_empty()
+            && let Some(node) = doc.find_node_by_target(&q)
+            && !seen_paths.contains(&node.path)
+        {
+            seen_paths.push(node.path.clone());
+            out.push(StructuredTargetSlice::Node(node.clone()));
+        }
+    }
 
     // 1. Explicit line ranges (`lines 10..25`, `L10-L25`)
     for cap in line_range_re.captures_iter(prompt) {

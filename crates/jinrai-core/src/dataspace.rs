@@ -547,19 +547,34 @@ fn parse_bracket_segment(chars: &[char], open_idx: usize) -> Option<(DataspaceSe
     Some((DataspaceSegment::Ident(inner), next_i))
 }
 
-/// Extracts canonical `file::...` or axis-addressed tokens (`row[2]`, `slide[2]`, `tiers[1].price`)
+/// Strips any leading `<file>::` anchor (respecting quoted segments) and returns the structural tail.
+pub fn strip_file_anchor(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(pos) = find_unquoted_double_colon(trimmed) {
+        trimmed[pos + 2..].trim()
+    } else {
+        trimmed
+    }
+}
+
+/// Extracts canonical `file::...` or axis-addressed tokens (`row[2]`, `slide[2]`, `tiers[1].price`,
+/// `order.customer[id="CUST-81"].name`, `budget.xlsx::["Q1 / Q2 Budget"]["Revenue ($)"]`)
 /// from a natural-language prompt for deterministic targeting.
 pub fn extract_dataspace_addresses(prompt: &str) -> Vec<DataspaceAddress> {
     static ADDR_RE: OnceLock<Regex> = OnceLock::new();
     let re = ADDR_RE.get_or_init(|| {
         Regex::new(
-            r#"(?:[\w./-]+\.[A-Za-z0-9]{1,8}::[^\s,;]+|\b(?:sheet|row|col|cell|range|section|page|slide|line)\[[^\]]+\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*|\b[A-Za-z_][\w-]*\[\d+\](?:\.[\w-]+)*)"#,
+            r#"(?:[\w./-]+\.[A-Za-z0-9]{1,8}::(?:[^"\s,;]|"[^"]*")+|\b(?:sheet|row|col|cell|range|section|page|slide|line)\[(?:[^"\]]|"[^"]*")+\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*|\b[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*\[(?:\d+|@?[\w-]+="[^"]*")\](?:\.[\w-]+|\["[^"]+"\]|\[\d+\])*)"#,
         )
         .unwrap()
     });
     let mut out = Vec::new();
     for m in re.find_iter(prompt) {
-        if let Some(addr) = DataspaceAddress::parse(m.as_str()) {
+        let mut s = m.as_str();
+        while s.ends_with(['.', ',', ';', '?', '!', ')']) {
+            s = &s[..s.len() - 1];
+        }
+        if let Some(addr) = DataspaceAddress::parse(s) {
             out.push(addr);
         }
     }

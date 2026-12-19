@@ -449,7 +449,7 @@ pub fn token_at_cursor(prompt: &str, cursor: usize) -> (usize, usize, &str) {
 
 fn expects_workspace_doc_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
-    if matches!(trimmed, "/edit" | "/read" | "/open" | "/save") {
+    if matches!(trimmed, "/go" | "/yank" | "/edit" | "/read" | "/open" | "/save") {
         return true;
     }
     let words: Vec<String> = trimmed
@@ -536,17 +536,23 @@ fn expects_comfy_image_arg(before_tok: &str) -> bool {
 }
 
 fn has_structural_cue(tok: &str) -> bool {
-    tok.contains('.')
+    tok.contains("::")
+        || tok.contains('.')
         || tok.contains('_')
         || tok.contains('[')
         || tok.contains('<')
         || tok.contains('/')
         || tok.contains('!')
+        || tok.contains('#')
+        || tok.contains('"')
 }
 
 fn expects_doc_structure_arg(before_tok: &str) -> bool {
     let trimmed = before_tok.trim();
-    if trimmed == "/path" || trimmed == "/edit" || trimmed == "/page" || trimmed == "/table sheet" {
+    if matches!(
+        trimmed,
+        "/go" | "/yank" | "/edit" | "/path" | "/page" | "/table sheet"
+    ) {
         return true;
     }
     let last = trimmed
@@ -555,7 +561,21 @@ fn expects_doc_structure_arg(before_tok: &str) -> bool {
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase());
     matches!(
         last.as_deref(),
-        Some("path" | "node" | "key" | "field" | "tag" | "column" | "col" | "sheet" | "section")
+        Some(
+            "path"
+                | "node"
+                | "key"
+                | "field"
+                | "tag"
+                | "column"
+                | "col"
+                | "sheet"
+                | "section"
+                | "slide"
+                | "page"
+                | "row"
+                | "cell"
+        )
     )
 }
 
@@ -740,8 +760,9 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
-    // 4. Workspace document path matches (prefix-ranked; filtered by typed chars, or after explicit file cues like `in `, `file `, `@`, `/edit `)
+    // 4. Workspace document path matches (prefix-ranked; filtered by typed chars, or after explicit file cues like `in `, `file `, `@`, `/go `, `/yank `, `/edit `)
     let has_at_prefix = typed_tok.starts_with('@');
+    let has_double_colon = typed_tok.contains("::");
     let doc_needle = if has_at_prefix {
         &typed_tok[1..]
     } else {
@@ -750,7 +771,19 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
     let doc_needle_low = doc_needle.to_lowercase();
     let allow_empty_doc_list =
         has_at_prefix || (typed_tok.is_empty() && expects_workspace_doc_arg(before_tok));
-    if !ctx.workspace_docs.is_empty() && (!doc_needle_low.is_empty() || allow_empty_doc_list) {
+    let exact_workspace_doc_typed = !has_double_colon
+        && !doc_needle.is_empty()
+        && ctx.workspace_docs.iter().any(|d| {
+            d.eq_ignore_ascii_case(doc_needle)
+                || Path::new(d)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(doc_needle))
+        });
+    if !has_double_colon
+        && !ctx.workspace_docs.is_empty()
+        && (!doc_needle_low.is_empty() || allow_empty_doc_list)
+    {
         let mut ranked_docs: Vec<(u8, &String)> = Vec::new();
         for doc in ctx.workspace_docs {
             if doc == doc_needle {
@@ -778,7 +811,15 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
             }
         }
         ranked_docs.sort_by_key(|(r, _)| *r);
-        for (_, doc) in ranked_docs {
+        let max_docs = if doc_needle_low.is_empty()
+            && expects_doc_structure_arg(before_tok)
+            && !ctx.doc_structures.is_empty()
+        {
+            4
+        } else {
+            ranked_docs.len()
+        };
+        for (_, doc) in ranked_docs.into_iter().take(max_docs) {
             let doc_low = doc.to_lowercase();
             let inserted = if has_at_prefix {
                 format!("@{doc}")
@@ -850,62 +891,112 @@ pub fn suggest_completions(ctx: &PredictiveContext<'_>, limit: usize) -> Vec<Com
         }
     }
 
-    // 5.5. Focus-scoped active-document structural symbols (English-first progressive completion!):
-    // - Tier 1 (before English words): ONLY when user explicitly typed a structural separator (`_`, `.`, `[`, `<`, `/`, `!`),
-    //   OR already completed the stem right before a separator (e.g. `column` -> `column_1`, `pricing` -> `pricing.tiers`),
-    //   OR after `/path` / `sheet` / `column` cues with empty token.
+    // 5.5. Focus-scoped & cross-file (`file::...`) structural symbols (English-first progressive completion!):
+    // - Fish-style `file` -> `file::` -> `file::node` -> `file::node.child` progression!
+    // - Tier 1 (before English words): when typing `file::...`, OR an explicit structural cue (`_`, `.`, `[`, `<`, `/`, `!`, `#`, `"`),
+    //   OR already completed the stem right before a separator (`column` -> `column_1`, `pricing` -> `pricing.tiers`),
+    //   OR after `/go` / `/yank` / `/edit` / `sheet` / `column` cues with empty token.
     // - Tier 2 (AFTER English dictionary words): plain prefix matches (`colu` -> English `column` wins first, `column_1` follows).
+    let (file_anchor_prefix, struct_typed) = if let Some(dc_pos) = typed_tok.find("::") {
+        (Some(&typed_tok[..dc_pos]), &typed_tok[dc_pos + 2..])
+    } else {
+        (None, typed_tok)
+    };
+    let struct_typed_low = struct_typed.to_lowercase();
     let struct_cue = has_structural_cue(typed_tok);
-    let allow_empty_struct_list =
-        typed_tok.is_empty() && expects_doc_structure_arg(before_tok);
+    let allow_empty_struct_list = file_anchor_prefix.is_some()
+        || (typed_tok.is_empty() && expects_doc_structure_arg(before_tok));
+
+    // Fish-style `file.ext` -> `file.ext::` continuation right after a workspace filename is completed
+    if exact_workspace_doc_typed && !has_at_prefix {
+        let with_dc = format!("{typed_tok}::");
+        let full_text = format!("{before_tok}{with_dc}{after_tok}");
+        let cur_after = word_start + with_dc.len();
+        if seen_full.insert(full_text.clone()) {
+            results.push(CompletionItem {
+                label: with_dc,
+                full_text,
+                cursor_after: cur_after,
+                ghost_suffix: if at_end { "::".to_string() } else { String::new() },
+                source: SuggestionSource::DocStructure,
+            });
+        }
+    }
+
     let mut deferred_structures: Vec<(u8, usize, &String)> = Vec::new();
     if !ctx.doc_structures.is_empty()
         && !has_at_prefix
-        && (!typed_low.is_empty() || allow_empty_struct_list)
+        && (!struct_typed_low.is_empty() || allow_empty_struct_list)
     {
         let mut tier1: Vec<(u8, usize, &String)> = Vec::new();
         for sym in ctx.doc_structures {
-            if sym == typed_tok {
+            if sym == struct_typed {
                 continue;
             }
             let sym_low = sym.to_lowercase();
-            let is_prefix = !typed_low.is_empty() && sym_low.starts_with(&typed_low);
-            let is_sub = !is_prefix && typed_low.len() >= 2 && sym_low.contains(&typed_low);
+            let is_prefix = !struct_typed_low.is_empty() && sym_low.starts_with(&struct_typed_low);
+            let is_sub =
+                !is_prefix && struct_typed_low.len() >= 2 && sym_low.contains(&struct_typed_low);
             let depth = structural_segment_depth(sym);
 
-            if allow_empty_struct_list {
-                tier1.push((2, depth, sym));
+            if allow_empty_struct_list && struct_typed_low.is_empty() {
+                tier1.push((0, depth, sym));
             } else if is_prefix {
-                if struct_cue || is_delimiter_extension(sym, typed_tok) {
+                if file_anchor_prefix.is_some()
+                    || struct_cue
+                    || is_delimiter_extension(sym, struct_typed)
+                {
                     tier1.push((0, depth, sym));
                 } else {
                     deferred_structures.push((0, depth, sym));
                 }
-            } else if is_sub && struct_cue {
+            } else if is_sub && (file_anchor_prefix.is_some() || struct_cue) {
                 tier1.push((1, depth, sym));
             } else if is_sub {
                 deferred_structures.push((1, depth, sym));
             }
         }
-        tier1.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| a.2.cmp(b.2)));
+        tier1.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.len().cmp(&b.2.len()))
+                .then_with(|| a.2.cmp(b.2))
+        });
         for (rank, _, sym) in tier1 {
             let sym_low = sym.to_lowercase();
-            let full_text = format!("{before_tok}{sym}{after_tok}");
-            let cur_after = word_start + sym.len();
-            let ghost_suffix = if at_end
-                && rank == 0
-                && !typed_low.is_empty()
-                && (typed_tok.len() >= 2 || typed_tok.starts_with('<'))
-                && sym_low.starts_with(&typed_low)
-                && sym.is_char_boundary(typed_tok.len())
-            {
-                sym[typed_tok.len()..].to_string()
+            let rendered_sym = if let Some(fp) = file_anchor_prefix {
+                format!("{fp}::{sym}")
+            } else {
+                sym.clone()
+            };
+            let full_text = format!("{before_tok}{rendered_sym}{after_tok}");
+            let cur_after = word_start + rendered_sym.len();
+            let ghost_suffix = if at_end && rank == 0 {
+                if file_anchor_prefix.is_some() {
+                    if struct_typed_low.is_empty() {
+                        sym.clone()
+                    } else if sym_low.starts_with(&struct_typed_low)
+                        && sym.is_char_boundary(struct_typed.len())
+                    {
+                        sym[struct_typed.len()..].to_string()
+                    } else {
+                        String::new()
+                    }
+                } else if !struct_typed_low.is_empty()
+                    && (struct_typed.len() >= 2 || struct_cue)
+                    && sym_low.starts_with(&struct_typed_low)
+                    && sym.is_char_boundary(struct_typed.len())
+                {
+                    sym[struct_typed.len()..].to_string()
+                } else {
+                    String::new()
+                }
             } else {
                 String::new()
             };
             if seen_full.insert(full_text.clone()) {
                 results.push(CompletionItem {
-                    label: sym.clone(),
+                    label: rendered_sym,
                     full_text,
                     cursor_after: cur_after,
                     ghost_suffix,
@@ -1290,5 +1381,50 @@ mod tests {
             ..Default::default()
         };
         assert!(compute_ghost_suggestion(&unfocused).is_none());
+
+        // 6. Phase 15 Fish-style `file` -> `file::` -> `file::node` -> `file::node.child` progression + `/go ` / `/yank `
+        let ws_docs = vec![
+            "pricing_model.json".to_string(),
+            "notes.md".to_string(),
+        ];
+        let after_file = PredictiveContext {
+            prompt: "/go pricing_model.json",
+            workspace_docs: &ws_docs,
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let g_dc = compute_ghost_suggestion(&after_file).unwrap();
+        assert_eq!(g_dc.label, "pricing_model.json::");
+        assert_eq!(g_dc.ghost_suffix, "::");
+
+        let after_dc = PredictiveContext {
+            prompt: "/go pricing_model.json::",
+            workspace_docs: &ws_docs,
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let dc_items = suggest_completions(&after_dc, 10);
+        assert!(dc_items.iter().any(|i| i.label == "pricing_model.json::pricing.tiers"));
+        assert!(compute_ghost_suggestion(&after_dc).is_some());
+
+        let after_dc_prefix = PredictiveContext {
+            prompt: "/yank pricing_model.json::pricing.t",
+            workspace_docs: &ws_docs,
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let g_dcp = compute_ghost_suggestion(&after_dc_prefix).unwrap();
+        assert_eq!(g_dcp.label, "pricing_model.json::pricing.tiers");
+        assert_eq!(g_dcp.ghost_suffix, "iers");
+
+        let after_go_space = PredictiveContext {
+            prompt: "/go ",
+            workspace_docs: &ws_docs,
+            doc_structures: &structs,
+            ..Default::default()
+        };
+        let go_items = suggest_completions(&after_go_space, 10);
+        assert!(go_items.iter().any(|i| i.source == SuggestionSource::DocStructure));
+        assert!(go_items.iter().any(|i| i.source == SuggestionSource::WorkspaceDoc));
     }
 }
