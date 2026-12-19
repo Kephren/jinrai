@@ -3,8 +3,19 @@ name: CI & Cross-Platform Release
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags:
+      - "jinrai-v*"
+      - "v*"
   pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag (e.g. jinrai-v1.0.0-2026-12-19; leave blank to auto-generate from Cargo.toml + UTC date)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   test-core:
@@ -27,48 +38,175 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo check -p jinrai-app --bin jinrai --locked
 
+  resolve-release:
+    name: Resolve Release Metadata
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        shell: bash
+        run: |
+          SEMVER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.release_tag }}"
+            if [[ -z "$TAG" ]]; then
+              TAG="jinrai-v${SEMVER}-$(date -u +%Y-%m-%d)"
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "semver=${SEMVER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG} (SemVer: ${SEMVER})"
+
   build-release:
-    name: Release Build (${{ matrix.target }})
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Release Build (${{ matrix.label }})
+    needs: [resolve-release]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - label: linux-x86_64
+            os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: jinrai-linux-x86_64.tar.gz
-          - os: macos-latest
+            kind: linux
+          - label: macos-arm64
+            os: macos-latest
             target: aarch64-apple-darwin
-            artifact: jinrai-macos-arm64.tar.gz
-          - os: windows-latest
+            kind: macos
+          - label: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            kind: macos
+          - label: windows-x86_64
+            os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: jinrai-windows-x86_64.zip
+            kind: windows
     runs-on: ${{ matrix.os }}
+    env:
+      JINRAI_RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
       - name: Install Linux GUI build dependencies
-        if: runner.os == 'Linux'
+        if: matrix.kind == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libvulkan-dev libssl-dev
-      - run: cargo build --release --locked -p jinrai-app --bin jinrai
-      - name: Package Unix archive
-        if: runner.os != 'Windows'
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev
+
+      - name: Build & Package Linux (.run, .deb, .tar.gz)
+        if: matrix.kind == 'linux'
         run: |
-          mkdir -p dist/jinrai
-          cp target/release/jinrai dist/jinrai/
-          cp -r skills assets dist/jinrai/
-          tar -czf "${{ matrix.artifact }}" -C dist jinrai
-      - name: Package Windows archive
-        if: runner.os == 'Windows'
+          cargo build --release --locked --target "${{ matrix.target }}" -p jinrai-app --bin jinrai
+          chmod +x packaging/linux/package-linux.sh
+          ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "target/${{ matrix.target }}/release/jinrai" x86_64
+
+      - name: Build & Package macOS (.dmg, .tar.gz)
+        if: matrix.kind == 'macos'
+        run: |
+          chmod +x packaging/macos/bundle-macos.sh
+          ./packaging/macos/bundle-macos.sh --target "${{ matrix.target }}" --tag "${{ needs.resolve-release.outputs.release_tag }}"
+
+      - name: Build & Package Windows (.msi, .zip)
+        if: matrix.kind == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/jinrai | Out-Null
-          Copy-Item target/release/jinrai.exe dist/jinrai/
-          Copy-Item -Recurse skills, assets dist/jinrai/
-          Compress-Archive -Path dist/jinrai -DestinationPath "${{ matrix.artifact }}"
-      - uses: actions/upload-artifact@v4
+          $tag = "${{ needs.resolve-release.outputs.release_tag }}"
+          $ver = "${{ needs.resolve-release.outputs.semver }}"
+          $target = "${{ matrix.target }}"
+          cargo build --release --locked --target $target -p jinrai-app --bin jinrai
+          New-Item -ItemType Directory -Force -Path target\release\bundle | Out-Null
+
+          # 1. Self-contained WiX v5 .msi installer (jinrai.exe + skills + shortcuts + uninstaller)
+          dotnet tool install --global wix --version 5.0.2
+          $binAbs = (Resolve-Path "target\$target\release\jinrai.exe").Path
+          wix build packaging\windows\jinrai.wxs `
+            -d Version=$ver `
+            -d BinPath="$binAbs" `
+            -o "target\release\bundle\${tag}-windows-x86_64.msi"
+
+          # 2. Portable precompiled .zip archive
+          $stage = "target\release\bundle\stage\jinrai"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\$target\release\jinrai.exe" $stage\
+          Copy-Item -Recurse skills $stage\
+          Copy-Item LICENSE, README.md $stage\
+          Set-Content -Path "$stage\VERSION" -Value $tag
+          Compress-Archive -Path $stage -DestinationPath "target\release\bundle\${tag}-windows-x86_64.zip" -Force
+          Remove-Item -Recurse -Force "target\release\bundle\stage"
+
+      - name: Upload Platform Release Assets
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: release-${{ matrix.label }}
+          path: |
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.tar.gz
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.run
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.deb
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.dmg
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.msi
+            target/release/bundle/${{ needs.resolve-release.outputs.release_tag }}-*.zip
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [resolve-release, build-release]
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Generate SHA-256 Checksums
+        working-directory: release-assets
+        run: |
+          TAG="${{ needs.resolve-release.outputs.release_tag }}"
+          sha256sum * > "${TAG}-SHA256SUMS.txt"
+          cat "${TAG}-SHA256SUMS.txt"
+
+      - name: Create or Update GitHub Release
+        run: |
+          TAG="${{ needs.resolve-release.outputs.release_tag }}"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## Jinr.ai (${TAG})
+
+          Self-contained installers and precompiled binaries for **Linux (x86_64)**, **macOS (Apple Silicon & Intel)**, and **Windows (x86_64)**—each bundling built-in skills, icons, and desktop/app launchers.
+
+          ### Quick Install
+          - **Linux (1-file self-contained installer):**
+            \`\`\`sh
+            chmod +x ${TAG}-linux-x86_64.run && ./${TAG}-linux-x86_64.run
+            \`\`\`
+            *(Or Debian/Ubuntu: \`sudo apt install ./${TAG}-linux-x86_64.deb\`, or extract \`${TAG}-linux-x86_64.tar.gz\` and run \`./install.sh\`.)*
+          - **macOS (Apple Silicon \`arm64\` or Intel \`x86_64\`):**
+            Open \`${TAG}-macos-arm64.dmg\` (or \`x86_64.dmg\`) and drag **Jinr.ai.app** into **Applications**.
+            *(Unsigned local/CI build: run \`xattr -dr com.apple.quarantine /Applications/Jinr.ai.app\` on first launch if Gatekeeper prompts.)*
+          - **Windows (x86_64):**
+            Run \`${TAG}-windows-x86_64.msi\` for a full Start Menu / Desktop installation with uninstaller, or unzip \`${TAG}-windows-x86_64.zip\` to run portably.
+
+          Verify downloads anytime against \`${TAG}-SHA256SUMS.txt\`.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Jinr.ai ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes
+          fi

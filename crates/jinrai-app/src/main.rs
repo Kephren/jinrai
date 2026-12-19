@@ -26969,6 +26969,13 @@ fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
 }
 
 fn main() {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a == "--version" || a == "-V")
+    {
+        println!("{}", env!("JINRAI_BUILD_VERSION"));
+        return;
+    }
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()

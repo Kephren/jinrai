@@ -621,7 +621,24 @@ Jinrai separates human-readable configuration from fast indexed session history 
 
 ## Building & Installing
 
-### Prerequisites
+### Prebuilt Binaries & Self-Contained Installers (GitHub Releases)
+Download the latest release (`jinrai-v<X.Y.Z>-<YYYY-MM-DD>`, e.g. `jinrai-v1.0.0-2026-12-19`) from the [GitHub Releases](https://github.com/Kephren/jinrai/releases) page—every installer bundles built-in skills, icons, and desktop/app launchers with zero Rust toolchain required:
+
+- **Linux (`x86_64`):**
+  - **1-file self-contained installer (`.run`)** — installs binary, desktop entry, icons, and skills to `~/.local` (supports `--prefix DIR`, `--system`, and `--uninstall`):
+    ```sh
+    chmod +x jinrai-v1.0.0-2026-12-19-linux-x86_64.run && ./jinrai-v1.0.0-2026-12-19-linux-x86_64.run
+    ```
+  - **Debian / Ubuntu (`.deb`):** `sudo apt install ./jinrai-v1.0.0-2026-12-19-linux-x86_64.deb`
+  - **Portable tarball (`.tar.gz`):** extract and run `./jinrai/install.sh` (or run `./jinrai/jinrai` directly).
+- **macOS (Apple Silicon `arm64` & Intel `x86_64`, macOS 13+):**
+  - Open `jinrai-v1.0.0-2026-12-19-macos-arm64.dmg` (or `-macos-x86_64.dmg`) and drag **Jinr.ai.app** into **Applications**.
+  - *(Unsigned build: if macOS Gatekeeper prompts on first launch, run `xattr -dr com.apple.quarantine /Applications/Jinr.ai.app` or right-click → Open.)*
+- **Windows (`x86_64`):**
+  - Run `jinrai-v1.0.0-2026-12-19-windows-x86_64.msi` for a full Start Menu + Desktop install with uninstaller, or extract `jinrai-v1.0.0-2026-12-19-windows-x86_64.zip` to run portably.
+- Verify downloads against `jinrai-v1.0.0-2026-12-19-SHA256SUMS.txt`, and check your installed version anytime with `jinrai --version`.
+
+### Prerequisites (Building from Source)
 - Rust toolchain (`stable`, edition 2024)
 - A running [Ollama](https://ollama.com) instance (local or LAN)
 - *(Optional)* A local/LAN [ComfyUI](https://github.com/comfyanonymous/ComfyUI) instance for image generation
@@ -651,7 +668,7 @@ cargo build --release -p jinrai-app --bin jinrai && ./packaging/linux/install-lo
    ```sh
    ./packaging/macos/bundle-macos.sh
    ```
-3. **Install into `/Applications`** (or open `target/release/bundle/Jinrai-macos.dmg` and drag **Jinr.ai.app** to Applications):
+3. **Install into `/Applications`** (or open `target/release/bundle/jinrai-v1.0.0-2026-12-19-macos-arm64.dmg` and drag **Jinr.ai.app** to Applications):
    ```sh
    cp -R target/release/bundle/Jinr.ai.app /Applications/
    ```
@@ -671,10 +688,17 @@ jinrai lexicon install
 jinrai lexicon install --full
 ```
 
-### Packaging
+### Packaging & Cutting a GitHub Release
+- **Linux self-contained `.run` / `.deb` / `.tar.gz`:** `./packaging/linux/package-linux.sh`
 - **Arch Linux / Omarchy:** `packaging/arch/PKGBUILD`
-- **macOS `.app` / `.dmg`:** `./packaging/macos/bundle-macos.sh` (`packaging/macos/Info.plist`)
-- **Linux desktop entry:** `packaging/linux/jinrai.desktop`
+- **macOS `.app` / `.dmg` / `.tar.gz`:** `./packaging/macos/bundle-macos.sh` (`packaging/macos/Info.plist`)
+- **Windows `.msi` (WiX):** `packaging/windows/jinrai.wxs`
+- **Bump version & cut a dated GitHub Release (`jinrai-v<X.Y.Z>-<YYYY-MM-DD>`):**
+  ```sh
+  ./packaging/release.sh 1.0.0 --date 2026-12-19 --tag
+  git push kephren main jinrai-v1.0.0-2026-12-19
+  ```
+  Pushing a `jinrai-v*` tag (or running the **CI & Cross-Platform Release** workflow manually via GitHub Actions `workflow_dispatch`) builds all Linux, macOS (`arm64` + `x86_64`), and Windows installers, generates `SHA256SUMS.txt`, and publishes the GitHub Release automatically.
 
 ### Running Tests
 ```sh
