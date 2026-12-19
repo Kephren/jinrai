@@ -24,7 +24,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/draw",
-        description: "Ask Ollama to craft & render an image once in ComfyUI",
+        description: "Ask AI to craft & render an image once in ComfyUI",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -49,7 +49,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/write",
-        description: "Ask Ollama to edit/update the active Workspace doc once (/write <change>)",
+        description: "Ask AI to edit/update the active Workspace doc once (/write <change>)",
         needs_arg: true,
     },
     SlashCommandSpec {
@@ -59,7 +59,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/read",
-        description: "Discuss a Workspace document with Ollama (/read <file>)",
+        description: "Discuss a Workspace document with AI (/read <file>)",
         needs_arg: true,
     },
     SlashCommandSpec {

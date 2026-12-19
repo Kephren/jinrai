@@ -2222,7 +2222,7 @@ impl JinraiApp {
         });
         let ai_drawer_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Ask Ollama or run any /command (Enter to run • Tab completes /cmd)…")
+                .placeholder("Ask AI or run any /command (Enter to run • Tab completes /cmd)…")
         });
         let table_editor_cell_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -4858,7 +4858,7 @@ impl JinraiApp {
         }
         let model = self.selected_model.clone();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select an Ollama model before compacting");
+            self.status_text = SharedString::from("Select a model before compacting");
             cx.notify();
             return;
         }
@@ -5243,7 +5243,7 @@ impl JinraiApp {
         }
         let model = self.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select an Ollama model first to summarize");
+            self.status_text = SharedString::from("Select a model first to summarize");
             cx.notify();
             return;
         }
@@ -6150,7 +6150,7 @@ impl JinraiApp {
         }
         if is_readonly_doc_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(
-                "PDF, HTML & Slide Deck files are read-only — ask Ollama to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
+                "PDF, HTML & Slide Deck files are read-only — ask AI to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
             );
             cx.notify();
             return;
@@ -6382,7 +6382,7 @@ impl JinraiApp {
         // 3. Read-Only PDF, HTML & Slide Deck guard
         if self.active_pdf.is_some() || self.active_html.is_some() || self.active_deck.is_some() {
             self.status_text = SharedString::from(
-                "PDF, HTML & Slide Deck files are read-only — use `/go` to navigate, or ask Ollama to extract into a new .md/.csv",
+                "PDF, HTML & Slide Deck files are read-only — use `/go` to navigate, or ask AI to extract into a new .md/.csv",
             );
             cx.notify();
             return;
@@ -13133,7 +13133,7 @@ impl JinraiApp {
         }
         let model = self.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select an Ollama model first for AI Fit");
+            self.status_text = SharedString::from("Select a model first for AI Fit");
             cx.notify();
             return;
         }
@@ -13226,7 +13226,7 @@ impl JinraiApp {
         };
         let model = self.selected_model.trim().to_string();
         if model.is_empty() {
-            self.status_text = SharedString::from("Select an Ollama model first for Ask AI");
+            self.status_text = SharedString::from("Select a model first for Ask AI");
             cx.notify();
             return;
         }
@@ -14009,7 +14009,7 @@ impl JinraiApp {
         let model = self.selected_model.trim().to_string();
         if model.is_empty() {
             self.set_ai_drawer_reply(
-                "*Select an Ollama model (`Alt+M`) first to run AI commands.*".to_string(),
+                "*Select a model (`Alt+M`) first to run AI commands.*".to_string(),
                 cx,
             );
             return;
@@ -17234,11 +17234,13 @@ impl JinraiApp {
             && self.streaming_content.is_empty()
             && self.streaming_thinking.is_empty()
         {
+            let active_prov = self.active_llm_provider();
             return format!(
-                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Ollama API:** `{}`\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
-                self.api_base,
+                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`)\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
+                active_prov.name,
+                active_prov.base_url,
                 if self.selected_model.is_empty() {
-                    "(none detected)"
+                    "(none selected)"
                 } else {
                     &self.selected_model
                 }
@@ -19579,7 +19581,7 @@ impl JinraiApp {
             .outline()
             .disabled(self.lexicon_ai_busy || !has_store || !has_entry)
             .label("Ask AI")
-            .tooltip("Ask local Ollama for tone, connotation & example usage (press 'n')")
+            .tooltip("Ask AI for tone, connotation & example usage (press 'n')")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.run_lexicon_ask_ai(cx);
                 this.refocus_lexicon_popover(window, cx);
@@ -19594,7 +19596,7 @@ impl JinraiApp {
             } else {
                 "AI Fit"
             })
-            .tooltip("Rank verified local synonyms for your active sentence with Ollama (press 'a')")
+            .tooltip("Rank verified local synonyms for your active sentence with AI (press 'a')")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.run_lexicon_ai_fit(cx);
                 this.refocus_lexicon_popover(window, cx);
@@ -24736,7 +24738,7 @@ impl JinraiApp {
                     .py_4()
                     .text_sm()
                     .text_color(muted_fg)
-                    .child("No data rows in this sheet yet. Ask Ollama to populate it with `/write`."),
+                    .child("No data rows in this sheet yet. Ask AI to populate it with `/write`."),
             );
         } else {
             let selected_row_idx = self.active_table_selected_row;

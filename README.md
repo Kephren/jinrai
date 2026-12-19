@@ -467,17 +467,17 @@ Type `/` in the Prompt for live autocomplete:
 | Command | Description |
 | --- | --- |
 | `/render [opts]` | Render latest snippet in ComfyUI (optional: `2mp`, `16:9`, `x4`, `seed=...`, workflow) |
-| `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips Ollama LLM) |
-| `/draw <idea>` | Ask Ollama to craft a snippet and auto-render once in ComfyUI |
+| `/comfy <prompt>` | Send exact literal text directly to ComfyUI (skips AI model) |
+| `/draw <idea>` | Ask AI to craft a snippet and auto-render once in ComfyUI |
 | `/draft <idea>` | Draft or refine an image render snippet only (ComfyUI locked off) |
 | `/workflow <name>` | Switch active session's ComfyUI workflow preset |
 | `/web <query>` | Search the live web & read pages (never triggers diffusion) |
 | `/pic <query>` | Look up real photos on Wikipedia/Wikimedia Commons (never draws) |
 | `/ws` | Open/toggle session Workspace & Document column |
-| `/write <change>` | Ask Ollama to edit/update the active Workspace document |
+| `/write <change>` | Ask AI to edit/update the active Workspace document |
 | `/new <f1> [f2 ...]` | Create one or multiple empty Workspace files in one shot |
 | `/scaffold <kind>` | Scaffold a workspace: `story` (short story), `business` (business plan), or `novel` |
-| `/read <file>` | Discuss a Workspace document with Ollama |
+| `/read <file>` | Discuss a Workspace document with AI |
 | `/go <address>` | Unified Dataspace jump (`file::sheet.row[2]`, `pricing.tiers[1]`, `section[slug]`, `page[2]`, `slide[3]`, `L42`, `all`) |
 | `/yank <address>` | Jump to any Dataspace address AND pluck it into the Prompt editor in one command |
 | `/edit <file\|target>` | Edit a Workspace file, or pluck a Markdown section, Table cell/row/col/range, or structured node |
