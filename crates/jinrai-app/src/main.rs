@@ -1403,6 +1403,10 @@ enum PickerKind {
     Session,
     Provider,
     Model,
+    ProviderEditProfile,
+    ProviderAddPreset,
+    ProviderProtocol,
+    ComfyAuthMode,
     WorkspaceDoc,
     ComfyWorkflow,
     ComfyAspect,
@@ -1426,7 +1430,14 @@ impl PickerKind {
     fn is_comfy_modal(self) -> bool {
         matches!(
             self,
-            Self::ComfyWorkflow | Self::ComfyAspect | Self::ComfySampler | Self::ComfyScheduler
+            Self::ProviderEditProfile
+                | Self::ProviderAddPreset
+                | Self::ProviderProtocol
+                | Self::ComfyAuthMode
+                | Self::ComfyWorkflow
+                | Self::ComfyAspect
+                | Self::ComfySampler
+                | Self::ComfyScheduler
         )
     }
 
@@ -1446,6 +1457,10 @@ impl PickerKind {
         match self {
             Self::Session => "Filter sessions…",
             Self::Provider => "Filter LLM providers…",
+            Self::ProviderEditProfile => "Filter configured providers…",
+            Self::ProviderAddPreset => "Search provider presets (OpenAI, Claude, Gemini, Groq…)",
+            Self::ProviderProtocol => "Filter API protocol…",
+            Self::ComfyAuthMode => "Filter ComfyUI auth method…",
             Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
             Self::ComfyWorkflow => "Filter ComfyUI workflows…",
@@ -1471,6 +1486,10 @@ impl PickerKind {
         match self {
             Self::Session => "Sessions",
             Self::Provider => "LLM Provider",
+            Self::ProviderEditProfile => "Configured Providers",
+            Self::ProviderAddPreset => "Add Provider Preset",
+            Self::ProviderProtocol => "API Protocol",
+            Self::ComfyAuthMode => "ComfyUI Authentication",
             Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
             Self::ComfyWorkflow => "ComfyUI Workflow",
@@ -1496,6 +1515,10 @@ impl PickerKind {
         match self {
             Self::Session => 260.0,
             Self::Provider => 260.0,
+            Self::ProviderEditProfile => 320.0,
+            Self::ProviderAddPreset => 320.0,
+            Self::ProviderProtocol => 260.0,
+            Self::ComfyAuthMode => 240.0,
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
             Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
@@ -2183,6 +2206,10 @@ impl JinraiApp {
         for kind in [
             PickerKind::Session,
             PickerKind::Provider,
+            PickerKind::ProviderEditProfile,
+            PickerKind::ProviderAddPreset,
+            PickerKind::ProviderProtocol,
+            PickerKind::ComfyAuthMode,
             PickerKind::Model,
             PickerKind::WorkspaceDoc,
             PickerKind::ComfyWorkflow,
@@ -10945,6 +10972,35 @@ impl JinraiApp {
                     SharedString::from(p.name)
                 }
             }
+            PickerKind::ProviderEditProfile => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let is_def = p.id == self.config.providers.default_llm_id;
+                let locked = !p.is_local() && !self.config.providers.global_online;
+                let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                if is_def {
+                    lbl.push_str(" ★");
+                }
+                if locked {
+                    lbl.push_str(" 🔒");
+                }
+                SharedString::from(lbl)
+            }
+            PickerKind::ProviderAddPreset => SharedString::from("+ Add Preset…"),
+            PickerKind::ProviderProtocol => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                SharedString::from(p.protocol.label())
+            }
+            PickerKind::ComfyAuthMode => SharedString::from(self.config.comfyui.auth_mode.label()),
             PickerKind::Model => SharedString::from(self.selected_model.clone()),
             PickerKind::WorkspaceDoc => {
                 SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
@@ -11158,6 +11214,72 @@ impl JinraiApp {
                     .iter()
                     .filter(|p| p.enabled)
                     .position(|p| p.id == self.active_provider_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ProviderEditProfile => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .map(|p| {
+                        let is_def = p.id == self.config.providers.default_llm_id;
+                        let locked = !p.is_local() && !global_on;
+                        let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                        if is_def {
+                            lbl.push_str(" ★");
+                        }
+                        if locked {
+                            lbl.push_str(" 🔒");
+                        }
+                        SharedString::from(lbl)
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .position(|p| p.id == self.provider_edit_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ProviderAddPreset => {
+                let items: Vec<SharedString> =
+                    LlmProviderConfig::preset_catalog(&self.config.ollama.default_url)
+                        .into_iter()
+                        .map(|(label, _)| SharedString::from(label))
+                        .collect();
+                (items, 0)
+            }
+            PickerKind::ProviderProtocol => {
+                let cur = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .map(|p| p.protocol)
+                    .unwrap_or(LlmProtocol::Ollama);
+                let items: Vec<SharedString> = LlmProtocol::ALL
+                    .iter()
+                    .map(|pr| SharedString::from(pr.label()))
+                    .collect();
+                let idx = LlmProtocol::ALL
+                    .iter()
+                    .position(|pr| *pr == cur)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyAuthMode => {
+                let cur = self.config.comfyui.auth_mode;
+                let items: Vec<SharedString> = ComfyAuthMode::ALL
+                    .iter()
+                    .map(|m| SharedString::from(m.label()))
+                    .collect();
+                let idx = ComfyAuthMode::ALL
+                    .iter()
+                    .position(|m| *m == cur)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -11726,6 +11848,74 @@ impl JinraiApp {
                     .map(|p| p.id.clone())
                 {
                     self.switch_active_session_provider(&pid, cx);
+                }
+            }
+            PickerKind::ProviderEditProfile => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(pid) = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.save_current_provider_edit(cx);
+                    self.load_provider_into_editor(&pid, window, cx);
+                }
+            }
+            PickerKind::ProviderAddPreset => {
+                if let Some((_, preset)) =
+                    LlmProviderConfig::preset_catalog(&self.config.ollama.default_url)
+                        .into_iter()
+                        .find(|(label, _)| *label == chosen.as_ref())
+                {
+                    self.add_provider_preset(preset, window, cx);
+                }
+            }
+            PickerKind::ProviderProtocol => {
+                if let Some(&proto) = LlmProtocol::ALL
+                    .iter()
+                    .find(|pr| pr.label() == chosen.as_ref())
+                {
+                    let eid = self.provider_edit_id.clone();
+                    if let Some(p) = self.config.providers.find_by_id_mut(&eid) {
+                        p.protocol = proto;
+                        let cur_u = self.provider_url_input.read(cx).value().trim().to_string();
+                        if cur_u.is_empty()
+                            || LlmProtocol::ALL
+                                .iter()
+                                .any(|pr| pr.default_base_url().eq_ignore_ascii_case(&cur_u))
+                        {
+                            let def_u = proto.default_base_url().to_string();
+                            p.base_url = def_u.clone();
+                            self.provider_url_input.update(cx, |inp, cx| {
+                                inp.set_value(def_u, window, cx);
+                            });
+                        }
+                    }
+                    self.persist_config();
+                }
+            }
+            PickerKind::ComfyAuthMode => {
+                if let Some(&mode) = ComfyAuthMode::ALL
+                    .iter()
+                    .find(|m| m.label() == chosen.as_ref())
+                {
+                    self.config.comfyui.auth_mode = mode;
+                    let field_val = match mode {
+                        ComfyAuthMode::Header => self.config.comfyui.auth_header_name.clone(),
+                        _ => self.config.comfyui.auth_username.clone(),
+                    };
+                    self.comfy_auth_user_input.update(cx, |inp, cx| {
+                        inp.set_value(field_val, window, cx);
+                    });
+                    self.persist_config();
                 }
             }
             PickerKind::Model => {
@@ -16839,12 +17029,11 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .id("global-online-btn")
+                            .id("global-online-wrap")
                             .test_support()
                             .px_2()
-                            .py_1()
+                            .py_0p5()
                             .rounded_md()
-                            .cursor_pointer()
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -16854,22 +17043,21 @@ impl JinraiApp {
                                     .border_color(online_amber)
                             })
                             .when(!global_on, |el| {
-                                el.bg(theme.secondary)
-                                    .border_color(theme.border)
+                                el.border_color(gpui_kit::transparent_black())
                             })
-                            .tooltip(move |window, cx| {
-                                let tip = if global_on {
-                                    "Global Online is ON — external LLM & ComfyUI providers unlocked (click to lock back to Local-Only; independent of session Search)"
-                                } else {
-                                    "Global Online is OFF — Local / LAN / Tailscale only (click to unlock external LLM & ComfyUI providers; independent of session Search)"
-                                };
-                                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.request_toggle_global_online(cx);
-                                }),
+                            .child(
+                                Switch::new("global-online-switch")
+                                    .xsmall()
+                                    .checked(global_on)
+                                    .tooltip(if global_on {
+                                        "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
+                                    } else {
+                                        "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
+                                    })
+                                    .accessibility_label("Global Online mode")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_toggle_global_online(cx);
+                                    })),
                             )
                             .child(
                                 Icon::new(if global_on {
@@ -16893,7 +17081,7 @@ impl JinraiApp {
                                     } else {
                                         theme.muted_foreground
                                     })
-                                    .child(if global_on { "ONLINE" } else { "Local Only" }),
+                                    .child(if global_on { "ONLINE" } else { "Online" }),
                             ),
                     )
                     .child({
@@ -21140,6 +21328,34 @@ impl JinraiApp {
 
     /// Unified Providers & Credentials Modal (Alt+A = LLM Providers tab, Alt+G = ComfyUI / Diffusion tab).
     fn render_comfy_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let prov_profile_trigger = self.render_picker_trigger(
+            PickerKind::ProviderEditProfile,
+            "provider-profile-select",
+            "Select provider…",
+            true,
+            cx,
+        );
+        let prov_add_preset_trigger = self.render_picker_trigger(
+            PickerKind::ProviderAddPreset,
+            "provider-add-preset-select",
+            "+ Add Preset…",
+            false,
+            cx,
+        );
+        let prov_protocol_trigger = self.render_picker_trigger(
+            PickerKind::ProviderProtocol,
+            "provider-protocol-select",
+            "Select protocol…",
+            true,
+            cx,
+        );
+        let comfy_auth_trigger = self.render_picker_trigger(
+            PickerKind::ComfyAuthMode,
+            "comfy-auth-select",
+            "None",
+            true,
+            cx,
+        );
         let comfy_wf_trigger = self.render_picker_trigger(
             PickerKind::ComfyWorkflow,
             "comfy-wf-select",
@@ -21185,12 +21401,6 @@ impl JinraiApp {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
 
-        let edited_prov = self
-            .config
-            .providers
-            .find_by_id(&self.provider_edit_id)
-            .cloned()
-            .unwrap_or_default();
         let edited_is_local = is_local_or_lan_url(self.provider_url_input.read(cx).value().trim());
         let comfy_url_is_local = is_local_or_lan_url(self.comfy_url_input.read(cx).value().trim());
         let secrets_hint = self
@@ -21198,79 +21408,6 @@ impl JinraiApp {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/secrets.toml".to_string());
-
-        let mut prov_list_row = div().flex().flex_wrap().items_center().gap_1p5();
-        for p in &self.config.providers.llm {
-            let pid = p.id.clone();
-            let is_sel = pid == self.provider_edit_id;
-            let is_def = pid == self.config.providers.default_llm_id;
-            let locked = !p.is_local() && !global_on;
-            let mut lbl = format!("{} ({})", p.name, p.scope_badge());
-            if is_def {
-                lbl.push_str(" ★");
-            }
-            if locked {
-                lbl.push_str(" 🔒");
-            }
-            let b = Button::new(SharedString::from(format!("prov-item-{pid}")))
-                .xsmall()
-                .label(lbl)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.save_current_provider_edit(cx);
-                    this.load_provider_into_editor(&pid, window, cx);
-                }));
-            prov_list_row = prov_list_row.child(if is_sel { b.primary() } else { b.outline() });
-        }
-
-        let mut proto_row = div().flex().items_center().gap_1p5();
-        for proto in LlmProtocol::ALL {
-            let active = edited_prov.protocol == proto;
-            let b = Button::new(SharedString::from(format!("prov-proto-{}", proto.label())))
-                .xsmall()
-                .label(proto.label())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let eid = this.provider_edit_id.clone();
-                    if let Some(p) = this.config.providers.find_by_id_mut(&eid) {
-                        p.protocol = proto;
-                        let cur_u = this.provider_url_input.read(cx).value().trim().to_string();
-                        if cur_u.is_empty()
-                            || LlmProtocol::ALL
-                                .iter()
-                                .any(|pr| pr.default_base_url().eq_ignore_ascii_case(&cur_u))
-                        {
-                            let def_u = proto.default_base_url().to_string();
-                            p.base_url = def_u.clone();
-                            this.provider_url_input.update(cx, |inp, cx| {
-                                inp.set_value(def_u, window, cx);
-                            });
-                        }
-                    }
-                    this.persist_config();
-                    cx.notify();
-                }));
-            proto_row = proto_row.child(if active { b.primary() } else { b.outline() });
-        }
-
-        let mut comfy_auth_row = div().flex().items_center().gap_1p5();
-        for mode in ComfyAuthMode::ALL {
-            let active = self.config.comfyui.auth_mode == mode;
-            let b = Button::new(SharedString::from(format!("comfy-auth-{}", mode.label())))
-                .xsmall()
-                .label(mode.label())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.config.comfyui.auth_mode = mode;
-                    let field_val = match mode {
-                        ComfyAuthMode::Header => this.config.comfyui.auth_header_name.clone(),
-                        _ => this.config.comfyui.auth_username.clone(),
-                    };
-                    this.comfy_auth_user_input.update(cx, |inp, cx| {
-                        inp.set_value(field_val, window, cx);
-                    });
-                    this.persist_config();
-                    cx.notify();
-                }));
-            comfy_auth_row = comfy_auth_row.child(if active { b.primary() } else { b.outline() });
-        }
 
         div()
             .id("jinrai-comfy-backdrop")
@@ -21403,85 +21540,20 @@ impl JinraiApp {
                                     "Profiles in config.toml • API keys isolated in 0600 {secrets_hint} (supports env:VAR_NAME)"
                                 )),
                         )
-                        .child(prov_list_row)
                         .child(
                             div()
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .w(px(90.))
+                                        .text_sm()
                                         .text_color(theme.muted_foreground)
-                                        .mr_1()
-                                        .child("Add preset:"),
+                                        .child("Provider"),
                                 )
-                                .child(
-                                    Button::new("prov-add-ollama")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+ Ollama")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_provider_preset(
-                                                LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("prov-add-openai")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+ OpenAI")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_provider_preset(
-                                                LlmProviderConfig::preset_openai(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("prov-add-openrouter")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+ OpenRouter")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_provider_preset(
-                                                LlmProviderConfig::preset_openrouter(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("prov-add-anthropic")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+ Anthropic")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_provider_preset(
-                                                LlmProviderConfig::preset_anthropic(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new("prov-add-gemini")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("+ Gemini")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.add_provider_preset(
-                                                LlmProviderConfig::preset_gemini(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                ),
+                                .child(div().flex_1().min_w_0().child(prov_profile_trigger))
+                                .child(div().w(px(170.)).child(prov_add_preset_trigger)),
                         )
                         .child(
                             div()
@@ -21516,7 +21588,7 @@ impl JinraiApp {
                                         .text_color(theme.muted_foreground)
                                         .child("Protocol"),
                                 )
-                                .child(proto_row),
+                                .child(div().flex_1().min_w_0().child(prov_protocol_trigger)),
                         )
                         .child(
                             div()
@@ -21751,7 +21823,7 @@ impl JinraiApp {
                                         .text_color(theme.muted_foreground)
                                         .child("Auth"),
                                 )
-                                .child(comfy_auth_row),
+                                .child(div().flex_1().min_w_0().child(comfy_auth_trigger)),
                         )
                         .when(self.config.comfyui.auth_mode != ComfyAuthMode::None, |el2| {
                             el2.when(
@@ -35466,7 +35538,7 @@ Launch Q3.
 
             // 1. Default: Global Online is OFF (Local-Only), and per-session Search is independent!
             assert!(!app_entity.read(cx).config.providers.global_online);
-            assert!(window.find("global-online-btn").visible());
+            assert!(window.find("global-online-switch").visible());
             assert!(window.find("providers-btn").visible());
 
             // Toggling per-session Search (Ctrl+Shift+W) works while Global Online remains OFF!
@@ -35476,13 +35548,25 @@ Launch Q3.
             assert!(!app_entity.read(cx).config.providers.global_online);
             assert!(app_entity.read(cx).status_text.contains("Search ON"));
 
-            // 2. Open Unified Providers modal (Alt+A -> LLM tab), add OpenAI preset & save key to 0600 secrets.toml (NOT config.toml!)
+            // 2. Open Unified Providers modal (Alt+A -> LLM tab), pick OpenAI from searchable Preset dropdown & save key to 0600 secrets.toml!
             window.press("alt-a", cx);
             window.render_frame(cx);
             assert!(window.find("jinrai-comfy-panel").visible());
             assert_eq!(app_entity.read(cx).providers_modal_tab, ProvidersModalTab::Llm);
-            window.click("prov-add-openai", cx);
+            assert!(window.find("provider-profile-select").visible());
+            assert!(window.find("provider-protocol-select").visible());
+            window.click("provider-add-preset-select", cx);
             window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input.update(cx, |inp, cx| {
+                    inp.set_value("OpenAI (api".to_string(), window, cx);
+                });
+                app.recompute_picker_matches(cx);
+            });
+            window.render_frame(cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).provider_edit_id, "openai");
             app_entity.update(cx, |app, cx| {
                 app.provider_key_input.update(cx, |inp, cx| {
                     inp.set_value("sk-phase16-secret".to_string(), window, cx);
@@ -35505,14 +35589,23 @@ Launch Q3.
             assert_ne!(app_entity.read(cx).active_provider_id, "openai");
             assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
 
-            // Switch to ComfyUI tab inside the same unified modal & configure Bearer auth
+            // Switch to ComfyUI tab inside the same unified modal & pick Bearer Token from searchable Auth dropdown
             window.click("providers-tab-comfy", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity.read(cx).providers_modal_tab,
                 ProvidersModalTab::ComfyUi
             );
-            window.click("comfy-auth-Bearer Token", cx);
+            window.click("comfy-auth-select", cx);
+            window.render_frame(cx);
+            app_entity.update(cx, |app, cx| {
+                app.picker_search_input.update(cx, |inp, cx| {
+                    inp.set_value("Bearer".to_string(), window, cx);
+                });
+                app.recompute_picker_matches(cx);
+            });
+            window.render_frame(cx);
+            window.press("enter", cx);
             window.render_frame(cx);
             assert_eq!(
                 app_entity.read(cx).config.comfyui.auth_mode,
@@ -35522,8 +35615,8 @@ Launch Q3.
             window.render_frame(cx);
             assert!(!app_entity.read(cx).comfy_modal_open);
 
-            // 3. Clicking Global Online opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
-            window.click("global-online-btn", cx);
+            // 3. Toggling Global Online switch opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
+            window.click("global-online-switch", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).global_online_confirm_open);
             assert!(window.find("jinrai-global-online-modal").visible());
@@ -35533,7 +35626,7 @@ Launch Q3.
             assert!(!app_entity.read(cx).global_online_confirm_open);
             assert!(!app_entity.read(cx).config.providers.global_online);
 
-            window.click("global-online-btn", cx);
+            window.click("global-online-switch", cx);
             window.render_frame(cx);
             window.click("global-online-confirm", cx);
             window.render_frame(cx);
@@ -35548,8 +35641,8 @@ Launch Q3.
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_provider_id, "openai");
 
-            // Turning Global Online OFF locks immediately without modal friction & keeps session Search independent!
-            window.click("global-online-btn", cx);
+            // Toggling Global Online switch OFF locks immediately without modal friction & keeps session Search independent!
+            window.click("global-online-switch", cx);
             window.render_frame(cx);
             assert!(!app_entity.read(cx).config.providers.global_online);
             assert!(app_entity.read(cx).online_enabled);

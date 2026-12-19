@@ -204,6 +204,83 @@ impl LlmProviderConfig {
             enabled: true,
         }
     }
+
+    pub fn preset_groq() -> Self {
+        Self {
+            id: "groq".to_string(),
+            name: "Groq".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "https://api.groq.com/openai/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_mistral() -> Self {
+        Self {
+            id: "mistral".to_string(),
+            name: "Mistral".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "https://api.mistral.ai/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_deepseek() -> Self {
+        Self {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_lmstudio() -> Self {
+        Self {
+            id: "lmstudio".to_string(),
+            name: "LM Studio".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:1234/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_vllm() -> Self {
+        Self {
+            id: "vllm".to_string(),
+            name: "vLLM / llama.cpp".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8000/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    pub fn preset_custom() -> Self {
+        Self {
+            id: "custom".to_string(),
+            name: "Custom Provider".to_string(),
+            protocol: LlmProtocol::OpenAiCompatible,
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            enabled: true,
+        }
+    }
+
+    /// Extensible searchable preset catalog for the Providers modal dropdown.
+    pub fn preset_catalog(default_ollama_url: &str) -> Vec<(&'static str, Self)> {
+        vec![
+            ("Ollama (Local / LAN)", Self::preset_ollama(default_ollama_url)),
+            ("OpenAI (api.openai.com)", Self::preset_openai()),
+            ("OpenRouter (openrouter.ai)", Self::preset_openrouter()),
+            ("Anthropic (Claude)", Self::preset_anthropic()),
+            ("Google Gemini", Self::preset_gemini()),
+            ("Groq (OpenAI-Compat)", Self::preset_groq()),
+            ("Mistral (OpenAI-Compat)", Self::preset_mistral()),
+            ("DeepSeek (OpenAI-Compat)", Self::preset_deepseek()),
+            ("LM Studio (Local OpenAI-Compat)", Self::preset_lmstudio()),
+            ("vLLM / llama.cpp (Local OpenAI-Compat)", Self::preset_vllm()),
+            ("Custom Provider", Self::preset_custom()),
+        ]
+    }
 }
 
 /// Top-level providers & global online configuration stored under `[providers]` in `config.toml`.
