@@ -5,13 +5,13 @@ set -euo pipefail
 # jinrai.wxs, and PKGBUILD, stamping today's date (`jinrai-v<X.Y.Z>-<YYYY-MM-DD>`).
 #
 # Usage:
-#   ./packaging/release.sh [build|patch|minor|major|X.Y.Z] [--date YYYY-MM-DD] [--commit] [--tag]
+#   ./packaging/release.sh [build|patch|phase|minor|major|X.Y.Z] [--date YYYY-MM-DD] [--commit] [--tag]
 #
-# Examples:
-#   ./packaging/release.sh                          # Auto-increment build: 1.0.0 -> 1.0.1
+# Examples (jinrai-v0.<phase>.<build>-<YYYY-MM-DD>):
+#   ./packaging/release.sh                          # Auto-increment build: 0.15.0 -> 0.15.1
 #   ./packaging/release.sh build --commit --tag     # Increment build, commit bump & create dated tag
-#   ./packaging/release.sh minor --commit --tag     # Bump minor for a new Phase: 1.0.4 -> 1.1.0
-#   ./packaging/release.sh 1.2.0 --commit --tag     # Set explicit SemVer
+#   ./packaging/release.sh phase --commit --tag     # Bump phase (minor): 0.15.4 -> 0.16.0
+#   ./packaging/release.sh 0.16.0 --commit --tag    # Set explicit SemVer
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CURRENT_VER="$(awk -F'"' '/^version *=/{print $2; exit}' "$ROOT_DIR/Cargo.toml")"
@@ -56,7 +56,7 @@ case "$MODE" in
   build|patch)
     VERSION="${CUR_MAJ}.${CUR_MIN}.$((CUR_PAT + 1))"
     ;;
-  minor)
+  phase|minor)
     VERSION="${CUR_MAJ}.$((CUR_MIN + 1)).0"
     ;;
   major)

@@ -10,12 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version increment (build auto-increments X.Y.Z+1; minor resets Z to 0)"
+        description: "Version increment (build -> 0.phase.(build+1); phase -> 0.(phase+1).0)"
         type: choice
         required: true
         default: build
         options:
           - build
+          - phase
           - minor
           - major
           - none
