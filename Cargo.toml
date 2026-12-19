@@ -32,6 +32,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = "0.13"
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 # Keep jinrai crates fast to recompile in dev while running gpui, wgpu, image,
 # tree-sitter, markdown & rusqlite at native speed (eliminates 30-50x debug slowdowns).

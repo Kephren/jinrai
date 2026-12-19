@@ -94,12 +94,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/path",
-        description: "Jump inside active doc: key/path/tag, #heading, cell/row/col/sheet, or page (/path <target>)",
+        description: "Jump inside active doc: key/path/tag, #heading, cell/row/col/sheet, page, or slide (/path <target>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/page",
-        description: "Jump active PDF to page N or HTML doc to a section (/page 2 | /page summary)",
+        description: "Jump active PDF page, slide deck slide, or HTML section (/page 2 | /page next | /page summary)",
         needs_arg: true,
     },
     SlashCommandSpec {

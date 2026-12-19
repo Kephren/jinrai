@@ -1,14 +1,19 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Instant, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use lopdf::Document as LopdfDocument;
+use quick_xml::Reader as XmlReader;
+use quick_xml::events::Event as XmlEvent;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use zip::ZipArchive;
 
 use crate::workspace::MAX_PDF_FILE_BYTES;
 
@@ -16,6 +21,8 @@ use crate::workspace::MAX_PDF_FILE_BYTES;
 pub enum ReadOnlyDocKind {
     Pdf,
     Html,
+    Pptx,
+    Odp,
 }
 
 impl ReadOnlyDocKind {
@@ -24,6 +31,8 @@ impl ReadOnlyDocKind {
         match ext.as_str() {
             "pdf" => Some(Self::Pdf),
             "html" | "htm" => Some(Self::Html),
+            "pptx" => Some(Self::Pptx),
+            "odp" => Some(Self::Odp),
             _ => None,
         }
     }
@@ -32,6 +41,8 @@ impl ReadOnlyDocKind {
         match self {
             Self::Pdf => "PDF",
             Self::Html => "HTML",
+            Self::Pptx => "PPTX",
+            Self::Odp => "ODP",
         }
     }
 }
@@ -42,6 +53,21 @@ pub fn is_pdf_path(path: &Path) -> bool {
 
 pub fn is_html_path(path: &Path) -> bool {
     ReadOnlyDocKind::from_path(path) == Some(ReadOnlyDocKind::Html)
+}
+
+pub fn is_pptx_path(path: &Path) -> bool {
+    ReadOnlyDocKind::from_path(path) == Some(ReadOnlyDocKind::Pptx)
+}
+
+pub fn is_odp_path(path: &Path) -> bool {
+    ReadOnlyDocKind::from_path(path) == Some(ReadOnlyDocKind::Odp)
+}
+
+pub fn is_deck_path(path: &Path) -> bool {
+    matches!(
+        ReadOnlyDocKind::from_path(path),
+        Some(ReadOnlyDocKind::Pptx | ReadOnlyDocKind::Odp)
+    )
 }
 
 pub fn is_readonly_doc_path(path: &Path) -> bool {
@@ -1385,6 +1411,1347 @@ pub fn build_html_context_for_llm(
     ctx
 }
 
+// ---------------------------------------------------------------------------
+// Slide Deck Engine — Pure-Rust ZIP + XML (.pptx OOXML & .odp OpenDocument)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeckKind {
+    Pptx,
+    Odp,
+}
+
+impl DeckKind {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "pptx" => Some(Self::Pptx),
+            "odp" => Some(Self::Odp),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pptx => "PPTX",
+            Self::Odp => "ODP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeckBullet {
+    /// 0 = top-level bullet/paragraph, 1+ = nested sub-bullet.
+    pub level: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeckTable {
+    pub rows: Vec<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeckSlide {
+    /// 1-based slide number.
+    pub slide_num: usize,
+    pub title: String,
+    pub subtitle: String,
+    pub bullets: Vec<DeckBullet>,
+    pub tables: Vec<DeckTable>,
+    pub notes: String,
+    pub media: Vec<String>,
+    /// Extracted plain text (title, subtitle, bullets, tables) for search & plain-text view.
+    pub plain_text: String,
+    pub word_count: usize,
+}
+
+impl DeckSlide {
+    pub fn breadcrumb_label(&self, total_slides: usize) -> String {
+        let heading = self.title.trim();
+        if heading.is_empty() {
+            format!("Slide {} / {}", self.slide_num, total_slides)
+        } else {
+            format!(
+                "Slide {} / {} — {}",
+                self.slide_num,
+                total_slides,
+                truncate_chars(heading, 36)
+            )
+        }
+    }
+
+    /// Renders this slide into clean formatted Markdown for the Document Column viewer or export.
+    pub fn to_markdown(&self, total_slides: usize, include_notes: bool) -> String {
+        let mut out = String::new();
+        let heading = self.title.trim();
+        if heading.is_empty() {
+            out.push_str(&format!("## Slide {} / {}\n\n", self.slide_num, total_slides));
+        } else {
+            out.push_str(&format!(
+                "## Slide {} / {} — {}\n\n",
+                self.slide_num, total_slides, heading
+            ));
+        }
+        if !self.subtitle.trim().is_empty() {
+            out.push_str(&format!("*{}*\n\n", self.subtitle.trim()));
+        }
+        if !self.bullets.is_empty() {
+            for b in &self.bullets {
+                let indent = "  ".repeat(b.level.min(5));
+                out.push_str(&format!("{indent}- {}\n", b.text.trim()));
+            }
+            out.push('\n');
+        }
+        for tbl in &self.tables {
+            if tbl.rows.is_empty() {
+                continue;
+            }
+            let max_cols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if max_cols == 0 {
+                continue;
+            }
+            for (r_idx, row) in tbl.rows.iter().enumerate() {
+                out.push('|');
+                for c in 0..max_cols {
+                    let cell = row
+                        .get(c)
+                        .map(|s| s.replace('|', "\\|").replace('\n', " "))
+                        .unwrap_or_default();
+                    out.push_str(&format!(" {} |", cell.trim()));
+                }
+                out.push('\n');
+                if r_idx == 0 {
+                    out.push('|');
+                    for _ in 0..max_cols {
+                        out.push_str(" --- |");
+                    }
+                    out.push('\n');
+                }
+            }
+            out.push('\n');
+        }
+        if !self.media.is_empty() {
+            out.push_str(&format!("> **Embedded Media:** {}\n\n", self.media.join(", ")));
+        }
+        if self.bullets.is_empty() && self.tables.is_empty() && self.subtitle.trim().is_empty() {
+            if self.media.is_empty() {
+                out.push_str("*No body text on this slide.*\n\n");
+            }
+        }
+        if include_notes && !self.notes.trim().is_empty() {
+            out.push_str("---\n\n### Speaker Notes\n\n");
+            for para in self.notes.lines() {
+                let t = para.trim();
+                if !t.is_empty() {
+                    out.push_str(&format!("> {t}\n"));
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Plain-text representation for `Ctrl+Shift+M` Formatted ↔ Plain Text flip.
+    pub fn to_plain_text(&self, total_slides: usize, include_notes: bool) -> String {
+        let mut out = format!("=== Slide {} / {} ===\n", self.slide_num, total_slides);
+        if !self.title.trim().is_empty() {
+            out.push_str(&format!("Title: {}\n", self.title.trim()));
+        }
+        if !self.subtitle.trim().is_empty() {
+            out.push_str(&format!("Subtitle: {}\n", self.subtitle.trim()));
+        }
+        if !self.bullets.is_empty() {
+            out.push('\n');
+            for b in &self.bullets {
+                let indent = "  ".repeat(b.level.min(5));
+                out.push_str(&format!("{indent}- {}\n", b.text.trim()));
+            }
+        }
+        for tbl in &self.tables {
+            if !tbl.rows.is_empty() {
+                out.push('\n');
+                for row in &tbl.rows {
+                    out.push_str(&row.join("\t"));
+                    out.push('\n');
+                }
+            }
+        }
+        if !self.media.is_empty() {
+            out.push_str(&format!("\n[Media: {}]\n", self.media.join(", ")));
+        }
+        if include_notes && !self.notes.trim().is_empty() {
+            out.push_str(&format!("\n[Speaker Notes]\n{}\n", self.notes.trim()));
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedDeckDoc {
+    pub rel_path: String,
+    pub canonical_path: PathBuf,
+    pub kind: DeckKind,
+    pub title: String,
+    pub author: Option<String>,
+    pub slides: Vec<DeckSlide>,
+    pub total_words: usize,
+    pub total_notes_words: usize,
+    pub total_media: usize,
+    pub total_bytes: u64,
+    pub parse_ms: f32,
+}
+
+impl LoadedDeckDoc {
+    pub fn slide_count(&self) -> usize {
+        self.slides.len()
+    }
+
+    pub fn slide(&self, idx_0based: usize) -> Option<&DeckSlide> {
+        self.slides.get(idx_0based)
+    }
+
+    pub fn slide_markdown(&self, idx_0based: usize, include_notes: bool) -> String {
+        let total = self.slides.len();
+        self.slides
+            .get(idx_0based)
+            .map(|s| s.to_markdown(total, include_notes))
+            .unwrap_or_default()
+    }
+
+    pub fn slide_plain_text(&self, idx_0based: usize, include_notes: bool) -> String {
+        let total = self.slides.len();
+        self.slides
+            .get(idx_0based)
+            .map(|s| s.to_plain_text(total, include_notes))
+            .unwrap_or_default()
+    }
+
+    /// Full multi-slide handout Markdown (with page breaks between slides) for `/export-pdf` & `/export-html`.
+    pub fn full_markdown(&self, include_notes: bool) -> String {
+        let mut out = format!("# {}\n\n", self.title);
+        let mut meta = vec![
+            format!("**Format:** {}", self.kind.label()),
+            format!("**Slides:** {}", self.slides.len()),
+            format!("**Words:** {}", self.total_words),
+        ];
+        if let Some(ref author) = self.author {
+            meta.push(format!("**Author:** {author}"));
+        }
+        out.push_str(&format!("> {}\n\n", meta.join(" • ")));
+        let total = self.slides.len();
+        for (idx, slide) in self.slides.iter().enumerate() {
+            if idx > 0 {
+                out.push_str("\n<!-- pagebreak -->\n\n");
+            }
+            out.push_str(&slide.to_markdown(total, include_notes));
+        }
+        out
+    }
+
+    /// Resolves a `/page` or `/path` slide query: `"2"`, `"s.2"`, `"slide 2"`, `"slide_2"`, `"#2"`,
+    /// or case-insensitive substring match against slide titles / plain text.
+    pub fn find_slide_by_query(&self, query: &str) -> Option<usize> {
+        let q = query.trim();
+        if q.is_empty() || self.slides.is_empty() {
+            return None;
+        }
+        let low = q.to_ascii_lowercase();
+        let num_str = low
+            .strip_prefix("slide ")
+            .or_else(|| low.strip_prefix("slide_"))
+            .or_else(|| low.strip_prefix("slide."))
+            .or_else(|| low.strip_prefix("s."))
+            .or_else(|| low.strip_prefix('#'))
+            .unwrap_or(low.as_str())
+            .trim();
+        if let Ok(n) = num_str.parse::<usize>()
+            && n >= 1
+            && n <= self.slides.len()
+        {
+            return Some(n - 1);
+        }
+        // Exact or substring match against slide title first
+        if let Some(s) = self
+            .slides
+            .iter()
+            .find(|s| s.title.to_ascii_lowercase().contains(&low))
+        {
+            return Some(s.slide_num - 1);
+        }
+        // Fallback: substring match against full slide plain text or speaker notes
+        self.slides
+            .iter()
+            .find(|s| {
+                s.plain_text.to_ascii_lowercase().contains(&low)
+                    || s.notes.to_ascii_lowercase().contains(&low)
+            })
+            .map(|s| s.slide_num - 1)
+    }
+}
+
+/// Loads a `.pptx` or `.odp` presentation purely in Rust using `zip` + `quick-xml`.
+/// Safe for background threads (`rt.spawn_blocking`) and sub-20 ms for typical decks.
+pub fn load_deck_file(path: &Path, rel_path: &str) -> Result<LoadedDeckDoc> {
+    let t0 = Instant::now();
+    let kind = DeckKind::from_path(path)
+        .ok_or_else(|| anyhow!("unsupported slide deck extension: {rel_path}"))?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("failed to stat slide deck {rel_path}"))?;
+    let total_bytes = meta.len();
+    if total_bytes > MAX_PDF_FILE_BYTES {
+        return Err(anyhow!(
+            "slide deck exceeds 50 MiB read-only limit ({} MiB): {rel_path}",
+            total_bytes / (1024 * 1024)
+        ));
+    }
+    let file = File::open(path).with_context(|| format!("failed to open slide deck {rel_path}"))?;
+    let mut archive = ZipArchive::new(file)
+        .with_context(|| format!("invalid ZIP container in slide deck {rel_path}"))?;
+
+    let (meta_title, author, slides) = match kind {
+        DeckKind::Pptx => parse_pptx_archive(&mut archive)?,
+        DeckKind::Odp => parse_odp_archive(&mut archive)?,
+    };
+
+    let fallback_title = slides
+        .first()
+        .map(|s| s.title.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            Path::new(rel_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel_path)
+                .to_string()
+        });
+    let title = meta_title
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(fallback_title);
+
+    let total_words: usize = slides.iter().map(|s| s.word_count).sum();
+    let total_notes_words: usize = slides
+        .iter()
+        .map(|s| s.notes.split_whitespace().count())
+        .sum();
+    let total_media: usize = slides.iter().map(|s| s.media.len()).sum();
+
+    Ok(LoadedDeckDoc {
+        rel_path: rel_path.to_string(),
+        canonical_path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        kind,
+        title,
+        author,
+        slides,
+        total_words,
+        total_notes_words,
+        total_media,
+        total_bytes,
+        parse_ms: t0.elapsed().as_secs_f32() * 1000.0,
+    })
+}
+
+fn read_zip_entry_string(archive: &mut ZipArchive<File>, name: &str) -> Option<String> {
+    let mut entry = archive.by_name(name).ok()?;
+    let mut s = String::new();
+    entry.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Resolves a relative OOXML relationship target (e.g. `../notesSlides/notesSlide1.xml`)
+/// against a ZIP base directory (e.g. `ppt/slides`).
+fn resolve_zip_rel_path(base_dir: &str, target: &str) -> String {
+    let clean = target.trim().replace('\\', "/");
+    if let Some(abs) = clean.strip_prefix('/') {
+        return abs.to_string();
+    }
+    let mut parts: Vec<&str> = base_dir
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    for seg in clean.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn collapse_inline_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn xml_local_name(name: &str) -> &str {
+    name.rsplit_once(':').map(|(_, l)| l).unwrap_or(name)
+}
+
+fn xml_attr_by_local(e: &quick_xml::events::BytesStart<'_>, local: &str) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        let key = attr.key.as_ref();
+        if xml_local_name(key) == local {
+            return Some(decode_html_entities(attr.value.as_ref()));
+        }
+    }
+    None
+}
+
+fn parse_dublin_core_meta(xml: &str) -> (Option<String>, Option<String>) {
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut active_tag: Option<&'static str> = None;
+    let mut title = String::new();
+    let mut creator = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(e)) => {
+                let qn = e.name();
+                active_tag = match xml_local_name(qn.as_ref()) {
+                    "title" => Some("title"),
+                    "creator" | "initial-creator" => Some("creator"),
+                    _ => None,
+                };
+            }
+            Ok(XmlEvent::Text(t)) => {
+                let decoded = decode_html_entities(t.as_ref());
+                match active_tag {
+                    Some("title") => title.push_str(&decoded),
+                    Some("creator") if creator.is_empty() => creator.push_str(&decoded),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::GeneralRef(r)) => {
+                let decoded = decode_html_entities(&format!("&{};", r.as_ref()));
+                match active_tag {
+                    Some("title") => title.push_str(&decoded),
+                    Some("creator") if creator.is_empty() => creator.push_str(&decoded),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::End(_)) => active_tag = None,
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let t = title.trim().to_string();
+    let c = creator.trim().to_string();
+    (
+        (!t.is_empty()).then_some(t),
+        (!c.is_empty()).then_some(c),
+    )
+}
+
+#[derive(Debug, Clone)]
+struct OoxmlRel {
+    id: String,
+    rel_type: String,
+    target: String,
+}
+
+fn parse_ooxml_rels(xml: &str) -> Vec<OoxmlRel> {
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut rels = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Empty(e)) | Ok(XmlEvent::Start(e)) => {
+                if xml_local_name(e.name().as_ref()) == "Relationship" {
+                    let id = xml_attr_by_local(&e, "Id").unwrap_or_default();
+                    let rel_type = xml_attr_by_local(&e, "Type").unwrap_or_default();
+                    let target = xml_attr_by_local(&e, "Target").unwrap_or_default();
+                    if !id.is_empty() && !target.is_empty() {
+                        rels.push(OoxmlRel {
+                            id,
+                            rel_type,
+                            target,
+                        });
+                    }
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    rels
+}
+
+fn parse_pptx_slide_order(archive: &mut ZipArchive<File>) -> Vec<String> {
+    let mut ordered: Vec<String> = Vec::new();
+    if let (Some(pres_xml), Some(rels_xml)) = (
+        read_zip_entry_string(archive, "ppt/presentation.xml"),
+        read_zip_entry_string(archive, "ppt/_rels/presentation.xml.rels"),
+    ) {
+        let rel_map: HashMap<String, String> = parse_ooxml_rels(&rels_xml)
+            .into_iter()
+            .map(|r| (r.id, resolve_zip_rel_path("ppt", &r.target)))
+            .collect();
+        let mut reader = XmlReader::from_str(&pres_xml);
+        let mut buf = Vec::new();
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(XmlEvent::Empty(e)) | Ok(XmlEvent::Start(e)) => {
+                    if xml_local_name(e.name().as_ref()) == "sldId" {
+                        // Look for `r:id` (distinct from numeric `id="256"`)
+                        let mut rid = None;
+                        for attr in e.attributes().flatten() {
+                            let k = attr.key.as_ref();
+                            if k == "r:id" || k.ends_with(":id") {
+                                rid = Some(decode_html_entities(attr.value.as_ref()));
+                                break;
+                            }
+                        }
+                        if let Some(rid) = rid
+                            && let Some(target) = rel_map.get(&rid)
+                            && !ordered.contains(target)
+                        {
+                            ordered.push(target.clone());
+                        }
+                    }
+                }
+                Ok(XmlEvent::Eof) | Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+    }
+
+    if ordered.is_empty() {
+        // Fallback: collect all `ppt/slides/slideN.xml` entries sorted by natural slide number
+        let mut fallback: Vec<(usize, String)> = Vec::new();
+        for i in 0..archive.len() {
+            if let Ok(f) = archive.by_index(i)
+                && let Ok(name_cow) = f.name()
+            {
+                let name = name_cow.into_owned();
+                if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
+                    let stem = name
+                        .trim_start_matches("ppt/slides/slide")
+                        .trim_end_matches(".xml");
+                    let num = stem.parse::<usize>().unwrap_or(usize::MAX);
+                    fallback.push((num, name));
+                }
+            }
+        }
+        fallback.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ordered = fallback.into_iter().map(|(_, n)| n).collect();
+    }
+    ordered
+}
+
+fn parse_pptx_archive(
+    archive: &mut ZipArchive<File>,
+) -> Result<(Option<String>, Option<String>, Vec<DeckSlide>)> {
+    let (meta_title, author) = read_zip_entry_string(archive, "docProps/core.xml")
+        .map(|xml| parse_dublin_core_meta(&xml))
+        .unwrap_or((None, None));
+
+    let slide_paths = parse_pptx_slide_order(archive);
+    if slide_paths.is_empty() {
+        return Err(anyhow!("no slides found inside PPTX archive"));
+    }
+
+    let mut slides = Vec::with_capacity(slide_paths.len());
+    for (idx, slide_path) in slide_paths.iter().enumerate() {
+        let Some(slide_xml) = read_zip_entry_string(archive, slide_path) else {
+            continue;
+        };
+        // Locate slide relationships for speaker notes & embedded media
+        let (base_dir, file_name) = slide_path
+            .rsplit_once('/')
+            .unwrap_or(("ppt/slides", slide_path.as_str()));
+        let rels_path = format!("{base_dir}/_rels/{file_name}.rels");
+        let mut notes_path: Option<String> = None;
+        let mut media: Vec<String> = Vec::new();
+        if let Some(rels_xml) = read_zip_entry_string(archive, &rels_path) {
+            for r in parse_ooxml_rels(&rels_xml) {
+                let t_low = r.rel_type.to_ascii_lowercase();
+                let target_low = r.target.to_ascii_lowercase();
+                if t_low.ends_with("/notesslide") || target_low.contains("notesslide") {
+                    notes_path = Some(resolve_zip_rel_path(base_dir, &r.target));
+                } else if t_low.ends_with("/image")
+                    || t_low.ends_with("/audio")
+                    || t_low.ends_with("/video")
+                    || target_low.contains("/media/")
+                {
+                    let resolved = resolve_zip_rel_path(base_dir, &r.target);
+                    let fname = resolved
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&resolved)
+                        .to_string();
+                    if !fname.is_empty() && !media.contains(&fname) {
+                        media.push(fname);
+                    }
+                }
+            }
+        }
+
+        let notes = notes_path
+            .as_deref()
+            .and_then(|p| read_zip_entry_string(archive, p))
+            .map(|xml| parse_pptx_notes_xml(&xml))
+            .unwrap_or_default();
+
+        let slide = parse_pptx_slide_xml(idx + 1, &slide_xml, notes, media);
+        slides.push(slide);
+    }
+
+    Ok((meta_title, author, slides))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShapeRole {
+    Body,
+    Title,
+    Subtitle,
+    Boilerplate,
+}
+
+fn parse_pptx_slide_xml(
+    slide_num: usize,
+    xml: &str,
+    notes: String,
+    media: Vec<String>,
+) -> DeckSlide {
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+
+    let mut title_parts: Vec<String> = Vec::new();
+    let mut subtitle_parts: Vec<String> = Vec::new();
+    let mut bullets: Vec<DeckBullet> = Vec::new();
+    let mut tables: Vec<DeckTable> = Vec::new();
+
+    let mut in_sp = false;
+    let mut sp_role = ShapeRole::Body;
+    let mut in_tx_body = false;
+
+    let mut in_tbl = false;
+    let mut cur_table: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut in_tc = false;
+    let mut cur_cell_paras: Vec<String> = Vec::new();
+
+    let mut in_p = false;
+    let mut cur_p_lvl: usize = 0;
+    let mut cur_p_text = String::new();
+    let mut in_t = false;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "sp" => {
+                        in_sp = true;
+                        sp_role = ShapeRole::Body;
+                    }
+                    "ph" if in_sp => {
+                        if let Some(ph_type) = xml_attr_by_local(&e, "type") {
+                            sp_role = match ph_type.as_str() {
+                                "title" | "ctrTitle" => ShapeRole::Title,
+                                "subTitle" => ShapeRole::Subtitle,
+                                "sldNum" | "dt" | "ftr" | "hdr" => ShapeRole::Boilerplate,
+                                _ => ShapeRole::Body,
+                            };
+                        }
+                    }
+                    "txBody" if in_sp => in_tx_body = true,
+                    "tbl" => {
+                        in_tbl = true;
+                        cur_table.clear();
+                    }
+                    "tr" if in_tbl => cur_row.clear(),
+                    "tc" if in_tbl => {
+                        in_tc = true;
+                        cur_cell_paras.clear();
+                    }
+                    "p" if in_tx_body || in_tc => {
+                        in_p = true;
+                        cur_p_lvl = 0;
+                        cur_p_text.clear();
+                    }
+                    "pPr" if in_p => {
+                        if let Some(lvl_str) = xml_attr_by_local(&e, "lvl")
+                            && let Ok(lvl) = lvl_str.parse::<usize>()
+                        {
+                            cur_p_lvl = lvl;
+                        }
+                    }
+                    "t" if in_p => in_t = true,
+                    "br" if in_p => cur_p_text.push(' '),
+                    "tab" if in_p => cur_p_text.push(' '),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "ph" if in_sp => {
+                        if let Some(ph_type) = xml_attr_by_local(&e, "type") {
+                            sp_role = match ph_type.as_str() {
+                                "title" | "ctrTitle" => ShapeRole::Title,
+                                "subTitle" => ShapeRole::Subtitle,
+                                "sldNum" | "dt" | "ftr" | "hdr" => ShapeRole::Boilerplate,
+                                _ => ShapeRole::Body,
+                            };
+                        }
+                    }
+                    "pPr" if in_p => {
+                        if let Some(lvl_str) = xml_attr_by_local(&e, "lvl")
+                            && let Ok(lvl) = lvl_str.parse::<usize>()
+                        {
+                            cur_p_lvl = lvl;
+                        }
+                    }
+                    "br" if in_p => cur_p_text.push(' '),
+                    "tab" if in_p => cur_p_text.push(' '),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Text(t)) if in_t => {
+                cur_p_text.push_str(&decode_html_entities(t.as_ref()));
+            }
+            Ok(XmlEvent::GeneralRef(r)) if in_t => {
+                cur_p_text.push_str(&decode_html_entities(&format!("&{};", r.as_ref())));
+            }
+            Ok(XmlEvent::End(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "t" => in_t = false,
+                    "p" if in_p => {
+                        in_p = false;
+                        let cleaned = collapse_inline_ws(&cur_p_text);
+                        if !cleaned.is_empty() {
+                            if in_tc {
+                                cur_cell_paras.push(cleaned);
+                            } else if in_tx_body {
+                                match sp_role {
+                                    ShapeRole::Title => title_parts.push(cleaned),
+                                    ShapeRole::Subtitle => subtitle_parts.push(cleaned),
+                                    ShapeRole::Boilerplate => {}
+                                    ShapeRole::Body => bullets.push(DeckBullet {
+                                        level: cur_p_lvl,
+                                        text: cleaned,
+                                    }),
+                                }
+                            }
+                        }
+                        cur_p_text.clear();
+                    }
+                    "tc" if in_tc => {
+                        in_tc = false;
+                        cur_row.push(cur_cell_paras.join(" "));
+                        cur_cell_paras.clear();
+                    }
+                    "tr" if in_tbl => {
+                        if cur_row.iter().any(|c| !c.trim().is_empty()) {
+                            cur_table.push(std::mem::take(&mut cur_row));
+                        } else {
+                            cur_row.clear();
+                        }
+                    }
+                    "tbl" if in_tbl => {
+                        in_tbl = false;
+                        if !cur_table.is_empty() {
+                            tables.push(DeckTable {
+                                rows: std::mem::take(&mut cur_table),
+                            });
+                        }
+                    }
+                    "txBody" => in_tx_body = false,
+                    "sp" => {
+                        in_sp = false;
+                        in_tx_body = false;
+                        sp_role = ShapeRole::Body;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    finalize_deck_slide(
+        slide_num,
+        title_parts.join(" "),
+        subtitle_parts.join(" "),
+        bullets,
+        tables,
+        notes,
+        media,
+    )
+}
+
+fn parse_pptx_notes_xml(xml: &str) -> String {
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut paras: Vec<String> = Vec::new();
+    let mut in_sp = false;
+    let mut skip_shape = false;
+    let mut in_p = false;
+    let mut in_t = false;
+    let mut cur_p = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "sp" => {
+                        in_sp = true;
+                        skip_shape = false;
+                    }
+                    "ph" if in_sp => {
+                        if let Some(ph_type) = xml_attr_by_local(&e, "type")
+                            && matches!(ph_type.as_str(), "sldNum" | "sldImg" | "dt" | "ftr" | "hdr")
+                        {
+                            skip_shape = true;
+                        }
+                    }
+                    "p" if in_sp && !skip_shape => {
+                        in_p = true;
+                        cur_p.clear();
+                    }
+                    "t" if in_p => in_t = true,
+                    "br" if in_p => cur_p.push(' '),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                if local == "ph" && in_sp {
+                    if let Some(ph_type) = xml_attr_by_local(&e, "type")
+                        && matches!(ph_type.as_str(), "sldNum" | "sldImg" | "dt" | "ftr" | "hdr")
+                    {
+                        skip_shape = true;
+                    }
+                } else if local == "br" && in_p {
+                    cur_p.push(' ');
+                }
+            }
+            Ok(XmlEvent::Text(t)) if in_t => {
+                cur_p.push_str(&decode_html_entities(t.as_ref()));
+            }
+            Ok(XmlEvent::GeneralRef(r)) if in_t => {
+                cur_p.push_str(&decode_html_entities(&format!("&{};", r.as_ref())));
+            }
+            Ok(XmlEvent::End(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "t" => in_t = false,
+                    "p" if in_p => {
+                        in_p = false;
+                        let cleaned = collapse_inline_ws(&cur_p);
+                        if !cleaned.is_empty() {
+                            paras.push(cleaned);
+                        }
+                        cur_p.clear();
+                    }
+                    "sp" => {
+                        in_sp = false;
+                        skip_shape = false;
+                        in_p = false;
+                        in_t = false;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    paras.join("\n")
+}
+
+fn parse_odp_archive(
+    archive: &mut ZipArchive<File>,
+) -> Result<(Option<String>, Option<String>, Vec<DeckSlide>)> {
+    let (meta_title, author) = read_zip_entry_string(archive, "meta.xml")
+        .map(|xml| parse_dublin_core_meta(&xml))
+        .unwrap_or((None, None));
+    let content_xml = read_zip_entry_string(archive, "content.xml")
+        .ok_or_else(|| anyhow!("missing content.xml inside ODP archive"))?;
+
+    let mut reader = XmlReader::from_str(&content_xml);
+    let mut buf = Vec::new();
+    let mut slides: Vec<DeckSlide> = Vec::new();
+
+    let mut in_page = false;
+    let mut page_name = String::new();
+    let mut in_notes = false;
+    let mut frame_role = ShapeRole::Body;
+    let mut list_depth: usize = 0;
+
+    let mut title_parts: Vec<String> = Vec::new();
+    let mut subtitle_parts: Vec<String> = Vec::new();
+    let mut bullets: Vec<DeckBullet> = Vec::new();
+    let mut tables: Vec<DeckTable> = Vec::new();
+    let mut notes_parts: Vec<String> = Vec::new();
+    let mut media: Vec<String> = Vec::new();
+
+    let mut in_table = false;
+    let mut cur_table: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut in_cell = false;
+    let mut cell_repeat: usize = 1;
+    let mut cur_cell_paras: Vec<String> = Vec::new();
+
+    let mut in_text_p = false;
+    let mut skip_field_depth: usize = 0;
+    let mut cur_p = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "page" => {
+                        in_page = true;
+                        page_name = xml_attr_by_local(&e, "name").unwrap_or_default();
+                        in_notes = false;
+                        frame_role = ShapeRole::Body;
+                        list_depth = 0;
+                        title_parts.clear();
+                        subtitle_parts.clear();
+                        bullets.clear();
+                        tables.clear();
+                        notes_parts.clear();
+                        media.clear();
+                    }
+                    "notes" if in_page => {
+                        in_notes = true;
+                        frame_role = ShapeRole::Body;
+                    }
+                    "frame" if in_page => {
+                        frame_role = match xml_attr_by_local(&e, "class").as_deref() {
+                            Some("title") => ShapeRole::Title,
+                            Some("subtitle") => ShapeRole::Subtitle,
+                            Some("page-number" | "date-time" | "footer" | "header") => {
+                                ShapeRole::Boilerplate
+                            }
+                            _ => ShapeRole::Body,
+                        };
+                    }
+                    "list" if in_page && !in_notes => {
+                        list_depth = list_depth.saturating_add(1);
+                    }
+                    "table" if in_page && !in_notes => {
+                        in_table = true;
+                        cur_table.clear();
+                    }
+                    "table-row" if in_table => cur_row.clear(),
+                    "table-cell" if in_table => {
+                        in_cell = true;
+                        cur_cell_paras.clear();
+                        cell_repeat = xml_attr_by_local(&e, "number-columns-repeated")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 32);
+                    }
+                    "image" if in_page && !in_notes => {
+                        if let Some(href) = xml_attr_by_local(&e, "href") {
+                            let fname = href.rsplit('/').next().unwrap_or(&href).to_string();
+                            if !fname.is_empty() && !media.contains(&fname) {
+                                media.push(fname);
+                            }
+                        }
+                    }
+                    "p" | "h" if in_page => {
+                        in_text_p = true;
+                        cur_p.clear();
+                    }
+                    "page-number" | "date-time" if in_text_p => {
+                        skip_field_depth = skip_field_depth.saturating_add(1);
+                    }
+                    "s" if in_text_p => {
+                        let c = xml_attr_by_local(&e, "c")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .min(8);
+                        for _ in 0..c {
+                            cur_p.push(' ');
+                        }
+                    }
+                    "tab" | "line-break" if in_text_p => cur_p.push(' '),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "image" if in_page && !in_notes => {
+                        if let Some(href) = xml_attr_by_local(&e, "href") {
+                            let fname = href.rsplit('/').next().unwrap_or(&href).to_string();
+                            if !fname.is_empty() && !media.contains(&fname) {
+                                media.push(fname);
+                            }
+                        }
+                    }
+                    "s" if in_text_p => {
+                        let c = xml_attr_by_local(&e, "c")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .min(8);
+                        for _ in 0..c {
+                            cur_p.push(' ');
+                        }
+                    }
+                    "tab" | "line-break" if in_text_p => cur_p.push(' '),
+                    "table-cell" if in_table => {
+                        let rep = xml_attr_by_local(&e, "number-columns-repeated")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .clamp(1, 8);
+                        for _ in 0..rep {
+                            cur_row.push(String::new());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Text(t)) if in_text_p && skip_field_depth == 0 => {
+                cur_p.push_str(&decode_html_entities(t.as_ref()));
+            }
+            Ok(XmlEvent::GeneralRef(r)) if in_text_p && skip_field_depth == 0 => {
+                cur_p.push_str(&decode_html_entities(&format!("&{};", r.as_ref())));
+            }
+            Ok(XmlEvent::End(e)) => {
+                let qn = e.name();
+                let local = xml_local_name(qn.as_ref());
+                match local {
+                    "page-number" | "date-time" => {
+                        skip_field_depth = skip_field_depth.saturating_sub(1);
+                    }
+                    "p" | "h" if in_text_p => {
+                        in_text_p = false;
+                        let cleaned = collapse_inline_ws(&cur_p);
+                        if !cleaned.is_empty() {
+                            if in_notes {
+                                if frame_role != ShapeRole::Boilerplate {
+                                    notes_parts.push(cleaned);
+                                }
+                            } else if in_cell {
+                                cur_cell_paras.push(cleaned);
+                            } else {
+                                match frame_role {
+                                    ShapeRole::Title => title_parts.push(cleaned),
+                                    ShapeRole::Subtitle => subtitle_parts.push(cleaned),
+                                    ShapeRole::Boilerplate => {}
+                                    ShapeRole::Body => bullets.push(DeckBullet {
+                                        level: list_depth.saturating_sub(1),
+                                        text: cleaned,
+                                    }),
+                                }
+                            }
+                        }
+                        cur_p.clear();
+                    }
+                    "table-cell" if in_cell => {
+                        in_cell = false;
+                        let joined = cur_cell_paras.join(" ");
+                        let reps = if joined.is_empty() {
+                            cell_repeat.min(8)
+                        } else {
+                            cell_repeat
+                        };
+                        for _ in 0..reps {
+                            cur_row.push(joined.clone());
+                        }
+                        cur_cell_paras.clear();
+                    }
+                    "table-row" if in_table => {
+                        while cur_row.last().is_some_and(|c| c.trim().is_empty()) {
+                            cur_row.pop();
+                        }
+                        if !cur_row.is_empty() {
+                            cur_table.push(std::mem::take(&mut cur_row));
+                        }
+                    }
+                    "table" if in_table => {
+                        in_table = false;
+                        if !cur_table.is_empty() {
+                            tables.push(DeckTable {
+                                rows: std::mem::take(&mut cur_table),
+                            });
+                        }
+                    }
+                    "list" => list_depth = list_depth.saturating_sub(1),
+                    "frame" => frame_role = ShapeRole::Body,
+                    "notes" => in_notes = false,
+                    "page" if in_page => {
+                        in_page = false;
+                        let mut title = title_parts.join(" ");
+                        if title.trim().is_empty()
+                            && !page_name.trim().is_empty()
+                            && !page_name.to_ascii_lowercase().starts_with("page")
+                        {
+                            title = page_name.trim().to_string();
+                        }
+                        let slide_num = slides.len() + 1;
+                        slides.push(finalize_deck_slide(
+                            slide_num,
+                            title,
+                            subtitle_parts.join(" "),
+                            std::mem::take(&mut bullets),
+                            std::mem::take(&mut tables),
+                            notes_parts.join("\n"),
+                            std::mem::take(&mut media),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    if slides.is_empty() {
+        return Err(anyhow!("no slides (<draw:page>) found inside ODP archive"));
+    }
+    Ok((meta_title, author, slides))
+}
+
+fn finalize_deck_slide(
+    slide_num: usize,
+    title: String,
+    subtitle: String,
+    bullets: Vec<DeckBullet>,
+    tables: Vec<DeckTable>,
+    notes: String,
+    media: Vec<String>,
+) -> DeckSlide {
+    let mut plain_parts: Vec<String> = Vec::new();
+    if !title.trim().is_empty() {
+        plain_parts.push(title.trim().to_string());
+    }
+    if !subtitle.trim().is_empty() {
+        plain_parts.push(subtitle.trim().to_string());
+    }
+    for b in &bullets {
+        plain_parts.push(b.text.clone());
+    }
+    for tbl in &tables {
+        for row in &tbl.rows {
+            plain_parts.push(row.join(" | "));
+        }
+    }
+    let plain_text = plain_parts.join("\n");
+    let word_count = plain_text.split_whitespace().count();
+    DeckSlide {
+        slide_num,
+        title: title.trim().to_string(),
+        subtitle: subtitle.trim().to_string(),
+        bullets,
+        tables,
+        notes: notes.trim().to_string(),
+        media,
+        plain_text,
+        word_count,
+    }
+}
+
+/// Parses explicit slide references from a prompt (e.g., `slide 2`, `slides 1-3`, `s.2`, `slide_4`).
+/// Returns sorted unique 1-based slide numbers capped at 6 slides.
+pub fn resolve_deck_prompt_slides(prompt: &str, total_slides: usize) -> Vec<usize> {
+    if total_slides == 0 {
+        return Vec::new();
+    }
+    static RANGE_RE: OnceLock<Regex> = OnceLock::new();
+    static SINGLE_RE: OnceLock<Regex> = OnceLock::new();
+    let range_re = RANGE_RE
+        .get_or_init(|| Regex::new(r"(?i)\bslides?\s+(\d{1,3})\s*(?:-|\.\.|to)\s*(\d{1,3})\b").unwrap());
+    let single_re = SINGLE_RE
+        .get_or_init(|| Regex::new(r"(?i)(?:\bslide[\s_.]*|\bs\.)(\d{1,3})\b").unwrap());
+
+    let mut out: Vec<usize> = Vec::new();
+    for cap in range_re.captures_iter(prompt) {
+        if let (Ok(a), Ok(b)) = (cap[1].parse::<usize>(), cap[2].parse::<usize>()) {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            for s in lo.max(1)..=hi.min(total_slides) {
+                if !out.contains(&s) && out.len() < 6 {
+                    out.push(s);
+                }
+            }
+        }
+    }
+    for cap in single_re.captures_iter(prompt) {
+        if let Ok(s) = cap[1].parse::<usize>()
+            && s >= 1
+            && s <= total_slides
+            && !out.contains(&s)
+            && out.len() < 6
+        {
+            out.push(s);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Builds a strictly budgeted, slide-indexed LLM context for a read-only `.pptx` / `.odp` deck.
+/// Includes a compact Slide Index + addressed slides (with bullets, tables, media, and speaker notes).
+pub fn build_deck_context_for_llm(
+    doc: &LoadedDeckDoc,
+    prompt: &str,
+    active_slide_idx: usize,
+) -> String {
+    let mut ctx = String::new();
+    let total = doc.slides.len();
+    ctx.push_str(&format!(
+        "### Active Read-Only {} Slide Deck: `{}` (Title: \"{}\" • {} slides • {} body words • {} notes words)\n",
+        doc.kind.label(),
+        doc.rel_path,
+        doc.title,
+        total,
+        doc.total_words,
+        doc.total_notes_words
+    ));
+    if let Some(ref author) = doc.author {
+        ctx.push_str(&format!("- Author: {author}\n"));
+    }
+    ctx.push_str("- Note: This slide deck is **read-only**; cite exact slide numbers (e.g., `Slide 2`) when critiquing, rewriting copy suggestions, or summarizing.\n");
+
+    if total > 0 {
+        ctx.push_str("\n#### Slide Index:\n");
+        for s in doc.slides.iter().take(40) {
+            let title = if s.title.is_empty() {
+                "(untitled)".to_string()
+            } else {
+                truncate_chars(&s.title, 60)
+            };
+            let mut tags: Vec<String> = vec![format!("{}w", s.word_count)];
+            if !s.tables.is_empty() {
+                tags.push(format!("{} tbl", s.tables.len()));
+            }
+            if !s.notes.is_empty() {
+                tags.push("notes".to_string());
+            }
+            if !s.media.is_empty() {
+                tags.push(format!("{} media", s.media.len()));
+            }
+            ctx.push_str(&format!(
+                "- Slide {}: {} ({})\n",
+                s.slide_num,
+                title,
+                tags.join(", ")
+            ));
+        }
+        if total > 40 {
+            ctx.push_str(&format!(
+                "- … ({} more slides; ask for any `slide N` explicitly)\n",
+                total - 40
+            ));
+        }
+    }
+
+    let explicit_slides = resolve_deck_prompt_slides(prompt, total);
+    let total_chars: usize = doc
+        .slides
+        .iter()
+        .map(|s| s.plain_text.len() + s.notes.len())
+        .sum();
+    let compact_all = total <= 8 && total_chars <= 10_000;
+
+    let selected_slides: Vec<usize> = if !explicit_slides.is_empty() {
+        explicit_slides
+    } else if compact_all {
+        (1..=total).collect()
+    } else {
+        let mut chosen: Vec<usize> = Vec::new();
+        let active_s = (active_slide_idx + 1).clamp(1, total.max(1));
+        if total > 0 {
+            chosen.push(active_s);
+        }
+        let kws = prompt_keywords(prompt);
+        if !kws.is_empty() {
+            let mut scored: Vec<(usize, usize)> = doc
+                .slides
+                .iter()
+                .filter(|s| s.slide_num != active_s)
+                .map(|s| {
+                    let low_t = s.title.to_ascii_lowercase();
+                    let low_b = s.plain_text.to_ascii_lowercase();
+                    let low_n = s.notes.to_ascii_lowercase();
+                    let score: usize = kws
+                        .iter()
+                        .map(|kw| {
+                            low_t.matches(kw.as_str()).count() * 4
+                                + low_b.matches(kw.as_str()).count().min(5) * 2
+                                + low_n.matches(kw.as_str()).count().min(3)
+                        })
+                        .sum();
+                    (score, s.slide_num)
+                })
+                .filter(|(score, _)| *score > 0)
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, snum) in scored.into_iter().take(4) {
+                if !chosen.contains(&snum) {
+                    chosen.push(snum);
+                }
+            }
+        }
+        chosen.sort_unstable();
+        chosen
+    };
+
+    ctx.push_str("\n#### Addressed Slide Content:\n");
+    let mut budget = 12_000usize;
+    for snum in selected_slides {
+        if let Some(slide) = doc.slides.get(snum.saturating_sub(1)) {
+            if budget == 0 {
+                break;
+            }
+            let rendered = slide.to_markdown(total, true);
+            let chunk = if rendered.len() > budget {
+                format!("{}… [truncated]", truncate_chars(&rendered, budget))
+            } else {
+                rendered
+            };
+            budget = budget.saturating_sub(chunk.len());
+            ctx.push_str(&format!("\n{chunk}\n"));
+        }
+    }
+    ctx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1499,5 +2866,137 @@ mod tests {
         let ctx = build_html_context_for_llm(&doc, "Compare competitors", Some(2));
         assert!(ctx.contains("Competitor Snapshot"));
         assert!(ctx.contains("Aether"));
+    }
+
+    fn write_zip_entries(path: &Path, entries: &[(&str, &str)]) {
+        use std::io::Write;
+        let file = File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn loads_pptx_deck_order_bullets_tables_notes_media_and_slices_llm_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let pptx_path = dir.path().join("pitch.pptx");
+        write_zip_entries(
+            &pptx_path,
+            &[
+                (
+                    "docProps/core.xml",
+                    r#"<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Aether Seed Deck</dc:title><dc:creator>Maya Lin</dc:creator></cp:coreProperties>"#,
+                ),
+                (
+                    "ppt/presentation.xml",
+                    r#"<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>"#,
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#,
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Aether Coffee &amp; Co</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="subTitle"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Direct-Trade Micro-Roastery</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:pPr lvl="0"/><a:r><a:t>48-hour roast-to-door</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:t>68.4% gross margin</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+                ),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/roaster_hero.png"/></Relationships>"#,
+                ),
+                (
+                    "ppt/notesSlides/notesSlide1.xml",
+                    r#"<?xml version="1.0"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Open with the grower payment story.</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>1</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#,
+                ),
+                (
+                    "ppt/slides/slide2.xml",
+                    r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Unit Economics</a:t></a:r></a:p></p:txBody></p:sp><p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Metric</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Value</a:t></a:r></a:p></a:txBody></a:tc></a:tr><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Year 1 Rev</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>$1.01M</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>"#,
+                ),
+            ],
+        );
+
+        let deck = load_deck_file(&pptx_path, "pitch.pptx").unwrap();
+        assert_eq!(deck.kind, DeckKind::Pptx);
+        assert_eq!(deck.title, "Aether Seed Deck");
+        assert_eq!(deck.author.as_deref(), Some("Maya Lin"));
+        assert_eq!(deck.slide_count(), 2);
+
+        // Slide 1 comes first per presentation.xml sldIdLst (rId2 before rId1)
+        let s1 = &deck.slides[0];
+        assert_eq!(s1.title, "Aether Coffee & Co");
+        assert_eq!(s1.subtitle, "Direct-Trade Micro-Roastery");
+        assert_eq!(s1.bullets.len(), 2);
+        assert_eq!(s1.bullets[0].level, 0);
+        assert_eq!(s1.bullets[1].level, 1);
+        assert_eq!(s1.notes, "Open with the grower payment story.");
+        assert_eq!(s1.media, vec!["roaster_hero.png".to_string()]);
+        assert!(!s1.plain_text.contains("\n1\n")); // sldNum boilerplate skipped
+
+        // Slide 2 table extracted cleanly
+        let s2 = &deck.slides[1];
+        assert_eq!(s2.title, "Unit Economics");
+        assert_eq!(s2.tables.len(), 1);
+        assert_eq!(s2.tables[0].rows[1], vec!["Year 1 Rev", "$1.01M"]);
+        assert!(s2.to_markdown(2, true).contains("| Year 1 Rev | $1.01M |"));
+
+        // Navigation & slide-indexed LLM context
+        assert_eq!(deck.find_slide_by_query("s.2"), Some(1));
+        assert_eq!(deck.find_slide_by_query("unit economics"), Some(1));
+        assert_eq!(resolve_deck_prompt_slides("Critique slide 2 and s.1", 5), vec![1, 2]);
+        let ctx_s2 = build_deck_context_for_llm(&deck, "Critique slide 2 metrics", 0);
+        assert!(ctx_s2.contains("Slide 2 / 2 — Unit Economics"));
+        assert!(ctx_s2.contains("$1.01M"));
+        assert!(!ctx_s2.contains("Open with the grower payment story."));
+    }
+
+    #[test]
+    fn loads_odp_deck_slides_lists_tables_media_and_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let odp_path = dir.path().join("roadmap.odp");
+        write_zip_entries(
+            &odp_path,
+            &[
+                (
+                    "meta.xml",
+                    r#"<?xml version="1.0"?><office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><office:meta><dc:title>Q3 Launch Plan</dc:title><dc:creator>Operations</dc:creator></office:meta></office:document-meta>"#,
+                ),
+                (
+                    "content.xml",
+                    r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:presentation>
+  <draw:page draw:name="Intro">
+    <draw:frame presentation:class="title"><draw:text-box><text:p>Q3 Roastery Launch</text:p></draw:text-box></draw:frame>
+    <draw:frame presentation:class="outline"><draw:text-box><text:list><text:list-item><text:p>Install Loring S15</text:p><text:list><text:list-item><text:p>Venting inspection passed</text:p></text:list-item></text:list></text:list-item></text:list></draw:text-box></draw:frame>
+    <draw:frame><draw:image xlink:href="Pictures/floorplan.png"/></draw:frame>
+    <presentation:notes><draw:frame presentation:class="notes"><draw:text-box><text:p>Remind board of permit timeline.</text:p></draw:text-box></draw:frame></presentation:notes>
+  </draw:page>
+  <draw:page draw:name="Budget">
+    <draw:frame presentation:class="title"><draw:text-box><text:p>CapEx Breakdown</text:p></draw:text-box></draw:frame>
+    <draw:frame><table:table><table:table-row><table:table-cell><text:p>Item</text:p></table:table-cell><table:table-cell><text:p>Cost</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Roaster</text:p></table:table-cell><table:table-cell><text:p>$64,000</text:p></table:table-cell></table:table-row></table:table></draw:frame>
+  </draw:page>
+</office:presentation></office:body></office:document-content>"#,
+                ),
+            ],
+        );
+
+        let deck = load_deck_file(&odp_path, "roadmap.odp").unwrap();
+        assert_eq!(deck.kind, DeckKind::Odp);
+        assert_eq!(deck.title, "Q3 Launch Plan");
+        assert_eq!(deck.slide_count(), 2);
+        assert_eq!(deck.slides[0].title, "Q3 Roastery Launch");
+        assert_eq!(deck.slides[0].bullets[0].level, 0);
+        assert_eq!(deck.slides[0].bullets[1].level, 1);
+        assert_eq!(deck.slides[0].media, vec!["floorplan.png".to_string()]);
+        assert_eq!(deck.slides[0].notes, "Remind board of permit timeline.");
+        assert_eq!(deck.slides[1].tables[0].rows[1], vec!["Roaster", "$64,000"]);
+
+        // Export handout Markdown includes pagebreak & speaker notes
+        let handout = deck.full_markdown(true);
+        assert!(handout.contains("<!-- pagebreak -->"));
+        assert!(handout.contains("Remind board of permit timeline."));
+        assert!(handout.contains("| Roaster | $64,000 |"));
     }
 }

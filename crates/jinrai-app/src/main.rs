@@ -42,7 +42,7 @@ use jinrai_core::{
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, DelimitedConfig, DiffSummary,
     ExportFormat, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress,
-    LexiconRegister, LexiconStore, LexiconSynonym, LoadedHtmlDoc, LoadedPdfDoc,
+    LexiconRegister, LexiconStore, LexiconSynonym, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc,
     LoadedStructuredDoc, LoadedWorkbook,
     ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
     PredictiveContext, ProjectScaffoldKind, ProposedFileWrite, ProposedStructuredSplice,
@@ -54,6 +54,7 @@ use jinrai_core::{
     analyze_structured_doc, apply_structured_splice, apply_table_patch, apply_table_snippet,
     auto_feature_skills,
     build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
+    build_deck_context_for_llm,
     build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
     build_lexicon_nuance_prompt, build_manuscript_context_pack, build_pdf_context_for_llm,
     build_prompt_draft_system_prompt, build_structured_context_for_llm,
@@ -71,9 +72,11 @@ use jinrai_core::{
     find_mentioned_workspace_file, format_rendered_images_markdown, format_structured_document,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_sections,
-    install_lexicon, is_excel_path, is_html_path, is_manuscript_workspace, is_pdf_path,
+    install_lexicon, is_deck_path, is_excel_path, is_html_path, is_manuscript_workspace,
+    is_pdf_path,
     is_readonly_doc_path, is_structured_path, is_table_path, list_comfy_session_images,
-    list_comfy_workflows, list_workspace_files, load_html_file, load_omarchy_palette,
+    list_comfy_workflows, list_workspace_files, load_deck_file, load_html_file,
+    load_omarchy_palette,
     load_pdf_file, load_workbook_file, lookup_cached_thumbnail, match_word_case,
     ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
     parse_html_document,
@@ -1280,6 +1283,7 @@ enum PickerKind {
     StructuredPath,
     PdfPage,
     HtmlSection,
+    DeckSlide,
     MarkdownSection,
     ExportDoc,
 }
@@ -1322,6 +1326,7 @@ impl PickerKind {
             Self::StructuredPath => "Jump to key, path, tag, or line…",
             Self::PdfPage => "Jump to PDF page…",
             Self::HtmlSection => "Jump to HTML section…",
+            Self::DeckSlide => "Jump to slide…",
             Self::MarkdownSection => "Jump to Markdown heading…",
             Self::ExportDoc => "Filter export format or preset…",
         }
@@ -1345,6 +1350,7 @@ impl PickerKind {
             Self::StructuredPath => "Structural Outline",
             Self::PdfPage => "PDF Pages",
             Self::HtmlSection => "HTML Sections",
+            Self::DeckSlide => "Slides",
             Self::MarkdownSection => "Markdown Sections",
             Self::ExportDoc => "Export Document",
         }
@@ -1364,6 +1370,7 @@ impl PickerKind {
             Self::StructuredPath => 360.0,
             Self::PdfPage => 320.0,
             Self::HtmlSection => 320.0,
+            Self::DeckSlide => 340.0,
             Self::MarkdownSection => 340.0,
             Self::ExportDoc => 320.0,
         }
@@ -1857,6 +1864,13 @@ pub struct JinraiApp {
     active_html: Option<LoadedHtmlDoc>,
     active_html_section: Option<usize>,
 
+    // Phase 13: Read-Only Slide Decks (.pptx, .odp)
+    active_deck: Option<LoadedDeckDoc>,
+    active_deck_slide: usize,
+    active_deck_show_notes: bool,
+    active_deck_loading: bool,
+    active_deck_load_seq: u64,
+
     // Phase 5: Private LAN ComfyUI Diffusion & Online Web/Photo Search
     comfy_modal_open: bool,
     comfy_workflows_dir: Option<PathBuf>,
@@ -2008,6 +2022,7 @@ impl JinraiApp {
             PickerKind::StructuredPath,
             PickerKind::PdfPage,
             PickerKind::HtmlSection,
+            PickerKind::DeckSlide,
             PickerKind::MarkdownSection,
             PickerKind::ExportDoc,
         ] {
@@ -2723,6 +2738,11 @@ impl JinraiApp {
             pdf_scroll: ScrollHandle::new(),
             active_html: None,
             active_html_section: None,
+            active_deck: None,
+            active_deck_slide: 0,
+            active_deck_show_notes: true,
+            active_deck_loading: false,
+            active_deck_load_seq: 0,
             comfy_modal_open: false,
             comfy_workflows_dir,
             comfy_workflows,
@@ -2840,6 +2860,9 @@ impl JinraiApp {
                     .map(|p| p.text.clone())
                     .unwrap_or_default();
             }
+            if let Some(deck) = self.active_deck.as_ref() {
+                return deck.slide_plain_text(self.active_deck_slide, self.active_deck_show_notes);
+            }
         }
         self.doc_content.to_string()
     }
@@ -2850,6 +2873,7 @@ impl JinraiApp {
             && self.active_structured.is_none()
             && self.active_pdf.is_none()
             && self.active_html.is_none()
+            && self.active_deck.is_none()
             && let Some(sec) = self
                 .active_md_section
                 .and_then(|i| self.active_md_sections.get(i))
@@ -4296,6 +4320,9 @@ impl JinraiApp {
         self.active_pdf_page_image = None;
         self.active_html = None;
         self.active_html_section = None;
+        self.active_deck = None;
+        self.active_deck_slide = 0;
+        self.active_deck_loading = false;
         self.doc_title = SharedString::from("No document open");
         self.doc_content = SharedString::from("");
         self.sync_doc_views(window, cx);
@@ -4450,6 +4477,10 @@ impl JinraiApp {
             self.load_html_workspace_doc(rel, false, window, cx);
             return;
         }
+        if is_deck_path(std::path::Path::new(rel)) {
+            self.load_deck_workspace_doc(rel, false, window, cx);
+            return;
+        }
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
             self.active_table = None;
             self.active_table_loading = false;
@@ -4458,6 +4489,8 @@ impl JinraiApp {
             self.active_pdf_page_image = None;
             self.active_html = None;
             self.active_html_section = None;
+            self.active_deck = None;
+            self.active_deck_loading = false;
             self.refresh_active_structured_from_doc(&norm_rel, &content);
             self.workspace_active_doc = Some(norm_rel.clone());
             self.doc_title = SharedString::from(norm_rel);
@@ -4488,6 +4521,10 @@ impl JinraiApp {
             self.load_html_workspace_doc(rel, true, window, cx);
             return;
         }
+        if is_deck_path(std::path::Path::new(rel)) {
+            self.load_deck_workspace_doc(rel, true, window, cx);
+            return;
+        }
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
                 self.active_table = None;
@@ -4501,6 +4538,8 @@ impl JinraiApp {
                 self.active_pdf_page_image = None;
                 self.active_html = None;
                 self.active_html_section = None;
+                self.active_deck = None;
+                self.active_deck_loading = false;
                 let switching_doc =
                     self.workspace_active_doc.as_deref() != Some(norm_rel.as_str());
                 // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
@@ -4610,6 +4649,8 @@ impl JinraiApp {
         self.active_pdf_page_image = None;
         self.active_html = None;
         self.active_html_section = None;
+        self.active_deck = None;
+        self.active_deck_loading = false;
         self.workspace_active_doc = Some(norm_rel.clone());
         self.doc_title = SharedString::from(norm_rel.clone());
         if open_column && !self.zen_mode {
@@ -4783,7 +4824,7 @@ impl JinraiApp {
             && req.source_rel.is_none()
         {
             let msg = format!(
-                "Active file is already a PDF — open a .md/.csv/.xlsx/.json/.yaml/.toml/.xml/.html file, or run `/export-{} all`",
+                "Active file is already a PDF — open a .md/.csv/.xlsx/.json/.yaml/.toml/.xml/.html/.pptx/.odp file, or run `/export-{} all`",
                 format.ext()
             );
             self.status_text = SharedString::from(msg.clone());
@@ -4963,7 +5004,7 @@ impl JinraiApp {
         }
         if is_readonly_doc_path(std::path::Path::new(&rel)) {
             self.status_text = SharedString::from(
-                "PDF & HTML files are read-only — ask Ollama to summarize, cite pages/sections, or extract into a new .md/.csv file",
+                "PDF, HTML & Slide Deck files are read-only — ask Ollama to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
             );
             cx.notify();
             return;
@@ -5175,10 +5216,10 @@ impl JinraiApp {
             return;
         }
 
-        // 3. Read-Only PDF & HTML guard
-        if self.active_pdf.is_some() || self.active_html.is_some() {
+        // 3. Read-Only PDF, HTML & Slide Deck guard
+        if self.active_pdf.is_some() || self.active_html.is_some() || self.active_deck.is_some() {
             self.status_text = SharedString::from(
-                "PDF & HTML files are read-only — use `/path` or `/page` to navigate, or ask Ollama to extract into a new .md/.csv",
+                "PDF, HTML & Slide Deck files are read-only — use `/path` or `/page` to navigate, or ask Ollama to extract into a new .md/.csv",
             );
             cx.notify();
             return;
@@ -5477,8 +5518,8 @@ impl JinraiApp {
             return false;
         }
 
-        // 3. Read-Only PDF & HTML (unified with `/page`)
-        if self.active_pdf.is_some() || self.active_html.is_some() {
+        // 3. Read-Only PDF, HTML & Slide Decks (unified with `/page`)
+        if self.active_pdf.is_some() || self.active_html.is_some() || self.active_deck.is_some() {
             self.jump_to_page_or_section(q, None, cx);
             return true;
         }
@@ -5660,6 +5701,8 @@ impl JinraiApp {
         self.active_md_section = None;
         self.active_html = None;
         self.active_html_section = None;
+        self.active_deck = None;
+        self.active_deck_loading = false;
         self.editing_ws_file = None;
         self.editing_ws_snippet = None;
         self.workspace_active_doc = Some(norm_rel.clone());
@@ -5861,6 +5904,8 @@ impl JinraiApp {
                 self.active_pdf = None;
                 self.active_pdf_loading = false;
                 self.active_pdf_page_image = None;
+                self.active_deck = None;
+                self.active_deck_loading = false;
                 self.editing_ws_file = None;
                 self.editing_ws_snippet = None;
                 self.workspace_active_doc = Some(norm_rel.clone());
@@ -5974,7 +6019,199 @@ impl JinraiApp {
             }
             return;
         }
-        self.status_text = SharedString::from("Open a .pdf or .html file first (Ctrl+P)");
+        if let Some(deck) = self.active_deck.as_ref() {
+            let total = deck.slide_count();
+            if total == 0 {
+                return;
+            }
+            let lower = q.to_ascii_lowercase();
+            let target_idx = match lower.as_str() {
+                "next" | "+" => Some((self.active_deck_slide + 1).min(total - 1)),
+                "prev" | "previous" | "-" => Some(self.active_deck_slide.saturating_sub(1)),
+                "first" => Some(0),
+                "last" => Some(total - 1),
+                _ => deck.find_slide_by_query(q),
+            };
+            if let Some(idx) = target_idx {
+                self.select_deck_slide(idx, window, cx);
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "No slide matching '{q}' — use `/page <1..{total} | next | prev | first | last | title>`"
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        self.status_text =
+            SharedString::from("Open a .pdf, .html, .pptx, or .odp file first (Ctrl+P)");
+        cx.notify();
+    }
+
+    fn load_deck_workspace_doc(
+        &mut self,
+        rel: &str,
+        open_column: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot open '{rel}': {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
+        self.active_table = None;
+        self.active_table_selected_row = None;
+        self.active_table_loading = false;
+        self.active_structured = None;
+        self.active_structured_node = None;
+        self.active_md_sections.clear();
+        self.active_md_section = None;
+        self.active_pdf = None;
+        self.active_pdf_loading = false;
+        self.active_pdf_page_image = None;
+        self.active_html = None;
+        self.active_html_section = None;
+        self.editing_ws_file = None;
+        self.editing_ws_snippet = None;
+        self.workspace_active_doc = Some(norm_rel.clone());
+        self.doc_title = SharedString::from(norm_rel.clone());
+        if open_column && !self.zen_mode {
+            self.doc_col_open = true;
+        }
+        self.clear_pending_ws_approvals();
+        if !same_doc {
+            self.active_deck_slide = 0;
+        }
+        self.persist_active_workspace();
+
+        let file_bytes = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
+        // Compact slide decks (<= 512 KiB) parse synchronously in <5 ms for instant opening;
+        // larger decks with heavy embedded media parse off the UI thread via spawn_blocking!
+        if file_bytes <= 512 * 1024 {
+            match load_deck_file(&canon, &norm_rel) {
+                Ok(doc) => {
+                    self.apply_loaded_deck(doc, window, cx);
+                }
+                Err(err) => {
+                    self.active_deck = None;
+                    self.active_deck_loading = false;
+                    self.status_text = SharedString::from(format!("Slide deck load failed: {err}"));
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        self.active_deck_load_seq = self.active_deck_load_seq.wrapping_add(1);
+        let my_seq = self.active_deck_load_seq;
+        self.active_deck_loading = true;
+        self.status_text = SharedString::from(format!("Parsing slide deck {norm_rel} off-thread…"));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        let rel_bg = norm_rel.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        rt.spawn_blocking(move || {
+            let _ = tx.send(load_deck_file(&canon, &rel_bg));
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    if app.active_deck_load_seq != my_seq {
+                        return;
+                    }
+                    app.active_deck_loading = false;
+                    match res {
+                        Ok(doc) => app.apply_loaded_deck(doc, None, cx),
+                        Err(err) => {
+                            app.active_deck = None;
+                            app.status_text =
+                                SharedString::from(format!("Slide deck load failed: {err}"));
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn apply_loaded_deck(
+        &mut self,
+        doc: LoadedDeckDoc,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let total = doc.slide_count().max(1);
+        if self.active_deck_slide >= total {
+            self.active_deck_slide = 0;
+        }
+        let rel = doc.rel_path.clone();
+        let kind_lbl = doc.kind.label();
+        let words = doc.total_words;
+        let ms = doc.parse_ms;
+        let md = doc.slide_markdown(self.active_deck_slide, self.active_deck_show_notes);
+        self.active_deck = Some(doc);
+        self.active_deck_loading = false;
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.refresh_predictive_sources();
+        if self.editing_ws_file.is_none() {
+            self.on_prompt_changed(cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Opened {rel} ({kind_lbl} • {total} slides • {words} words • {ms:.1} ms • Read-Only)"
+        ));
+        cx.notify();
+    }
+
+    fn select_deck_slide(
+        &mut self,
+        slide_idx: usize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.active_deck.as_ref() else {
+            return;
+        };
+        let total = doc.slide_count();
+        if total == 0 {
+            return;
+        }
+        let clamped = slide_idx.min(total - 1);
+        let md = doc.slide_markdown(clamped, self.active_deck_show_notes);
+        let label = doc
+            .slide(clamped)
+            .map(|s| s.breadcrumb_label(total))
+            .unwrap_or_else(|| format!("Slide {} / {total}", clamped + 1));
+        self.active_deck_slide = clamped;
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.status_text = SharedString::from(label);
+        cx.notify();
+    }
+
+    fn toggle_deck_notes(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_deck.as_ref() else {
+            return;
+        };
+        self.active_deck_show_notes = !self.active_deck_show_notes;
+        let md = doc.slide_markdown(self.active_deck_slide, self.active_deck_show_notes);
+        self.doc_content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.status_text = SharedString::from(if self.active_deck_show_notes {
+            "Speaker notes shown"
+        } else {
+            "Speaker notes hidden"
+        });
         cx.notify();
     }
 
@@ -6747,10 +6984,7 @@ impl JinraiApp {
         let mut skipped_noop: Option<String> = None;
         for (proposal, focus_target, focus_line) in proposals {
             if is_readonly_doc_path(std::path::Path::new(&proposal.rel_path)) {
-                blocked_err = Some(format!(
-                    "{} is read-only (Phase 11)",
-                    proposal.rel_path
-                ));
+                blocked_err = Some(format!("{} is read-only", proposal.rel_path));
                 continue;
             }
             match resolve_workspace_path(&root, &proposal.rel_path, false) {
@@ -7207,6 +7441,15 @@ impl JinraiApp {
                     push(&format!("#{id}"), MAX_DOC_STRUCTURES);
                 }
                 if !push(&format!("#{}", sec.slug), MAX_DOC_STRUCTURES) {
+                    break;
+                }
+            }
+            return out;
+        }
+
+        if let Some(deck) = self.active_deck.as_ref() {
+            for slide in deck.slides.iter().take(60) {
+                if !push(&format!("s.{}", slide.slide_num), MAX_DOC_STRUCTURES) {
                     break;
                 }
             }
@@ -8282,6 +8525,20 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sections…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::DeckSlide => {
+                let lbl = self
+                    .active_deck
+                    .as_ref()
+                    .map(|doc| {
+                        let cur = doc
+                            .slide(self.active_deck_slide)
+                            .map(|s| s.slide_num)
+                            .unwrap_or(1);
+                        format!("Slide {} / {}", cur, doc.slide_count().max(1))
+                    })
+                    .unwrap_or_else(|| "Slide 1".to_string());
+                SharedString::from(lbl)
+            }
             PickerKind::MarkdownSection => {
                 let lbl = if let Some(sec) = self
                     .active_md_section
@@ -8671,6 +8928,20 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::DeckSlide => {
+                if let Some(doc) = self.active_deck.as_ref() {
+                    let total = doc.slide_count();
+                    let items: Vec<SharedString> = doc
+                        .slides
+                        .iter()
+                        .map(|s| SharedString::from(s.breadcrumb_label(total)))
+                        .collect();
+                    let idx = self.active_deck_slide.min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
             PickerKind::MarkdownSection => {
                 if !self.active_md_sections.is_empty() {
                     let mut items = vec![SharedString::from(format!(
@@ -9037,6 +9308,27 @@ impl JinraiApp {
                         .or_else(|| doc.find_section_by_query(chosen.as_ref()))
                     {
                         self.select_html_section(Some(idx), Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::DeckSlide => {
+                if let Some(doc) = self.active_deck.as_ref() {
+                    let total = doc.slide_count();
+                    let found_idx = doc
+                        .slides
+                        .iter()
+                        .position(|s| s.breadcrumb_label(total) == chosen.as_ref())
+                        .or_else(|| {
+                            chosen
+                                .as_ref()
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|&n| n >= 1 && n <= total)
+                                .map(|n| n - 1)
+                        });
+                    if let Some(idx) = found_idx {
+                        self.select_deck_slide(idx, Some(window), cx);
                     }
                 }
             }
@@ -10448,6 +10740,25 @@ impl JinraiApp {
                         .filter(|h| h.rel_path == *rel)
                         .and_then(|_| self.active_html_section);
                     sys_parts.push(build_html_context_for_llm(&html, &raw_cmd, sec_idx));
+                } else if is_deck_path(std::path::Path::new(rel))
+                    && let Some(deck) = self
+                        .active_deck
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_deck_file(&p, &r).ok())
+                        })
+                {
+                    let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == *rel)
+                    {
+                        self.active_deck_slide
+                    } else {
+                        0
+                    };
+                    sys_parts.push(build_deck_context_for_llm(&deck, &raw_cmd, slide_idx));
                 } else {
                     let ws_sys = build_workspace_system_prompt(
                         Some(rel.as_str()),
@@ -12747,7 +13058,10 @@ impl JinraiApp {
             let is_target_html = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_html_path(std::path::Path::new(rel)));
-            let active_content = if is_target_table || is_target_pdf {
+            let is_target_deck = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_deck_path(std::path::Path::new(rel)));
+            let active_content = if is_target_table || is_target_pdf || is_target_deck {
                 None
             } else {
                 target_ws_doc
@@ -12900,7 +13214,32 @@ impl JinraiApp {
                 structured_surgical_handled = true;
             }
 
-            // Skip redundant generic `jinrai-file` workspace prompt when structured/PDF/HTML context
+            if is_target_deck
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(deck) = self
+                    .active_deck
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_deck_file(&p, &r).ok())
+                    })
+            {
+                let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == rel) {
+                    self.active_deck_slide
+                } else {
+                    0
+                };
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_deck_context_for_llm(&deck, &prompt, slide_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            // Skip redundant generic `jinrai-file` workspace prompt when structured/PDF/HTML/Deck context
             // already supplied exact live slices (avoids conflicting formats & token bloat!)
             if !structured_surgical_handled {
                 let sys_prompt = build_workspace_system_prompt(
@@ -13505,6 +13844,30 @@ impl JinraiApp {
                 html.sections.len(),
                 html.total_words,
                 html.parse_ms
+            );
+        }
+        if let Some(deck) = self.active_deck.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let cur = deck
+                .slide(self.active_deck_slide)
+                .map(|s| s.slide_num)
+                .unwrap_or(1);
+            let mode = if self.markdown_formatted {
+                if self.active_deck_show_notes {
+                    "Slide + Notes"
+                } else {
+                    "Slide"
+                }
+            } else {
+                "Plain Text"
+            };
+            return format!(
+                "{} • Slide {cur}/{} • {} words • {mode} • Read-Only • {:.1} ms",
+                deck.kind.label(),
+                deck.slide_count().max(1),
+                deck.total_words,
+                deck.parse_ms
             );
         }
         let text = self.doc_content.as_ref();
@@ -20520,6 +20883,187 @@ impl JinraiApp {
             .into_any_element()
     }
 
+    fn render_deck_viewer(
+        &self,
+        doc_px: f32,
+        doc_font_override: Option<SharedString>,
+        doc_view: gpui_kit::gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(deck) = self.active_deck.as_ref() else {
+            return div()
+                .id("jinrai-deck-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No slide deck loaded.")
+                .into_any_element();
+        };
+
+        let total = deck.slide_count().max(1);
+        let slide_idx = self.active_deck_slide.min(total - 1);
+        let slide = deck.slide(slide_idx);
+        let slide_num = slide.map(|s| s.slide_num).unwrap_or(1);
+        let slide_title = slide
+            .map(|s| s.title.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(deck.title.as_str());
+        let has_notes = slide.is_some_and(|s| !s.notes.trim().is_empty());
+        let media_count = slide.map(|s| s.media.len()).unwrap_or(0);
+        let show_notes = self.active_deck_show_notes;
+
+        let notes_btn = Button::new("deck-toggle-notes-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::FileText))
+            .label(if has_notes { "Notes" } else { "Notes (0)" })
+            .tooltip(if show_notes {
+                "Hide speaker notes in slide viewer"
+            } else {
+                "Show speaker notes in slide viewer"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_deck_notes(Some(window), cx);
+            }));
+
+        let toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("deck-readonly-badge")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(primary.opacity(0.45))
+                            .bg(primary.opacity(0.12))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(primary)
+                            .child(format!("Read-Only {}", deck.kind.label())),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(slide_title.to_string()),
+                    )
+                    .when(media_count > 0, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg.opacity(0.6))
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(format!("{media_count} media")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(if show_notes && has_notes {
+                        notes_btn.primary()
+                    } else {
+                        notes_btn.outline()
+                    })
+                    .child(
+                        Button::new("deck-slide-prev-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(slide_idx == 0)
+                            .label("«")
+                            .tooltip("Previous slide (/page prev)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.active_deck_slide > 0 {
+                                    this.select_deck_slide(
+                                        this.active_deck_slide - 1,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .font_family(mono_font)
+                            .text_color(fg.opacity(0.85))
+                            .child(format!("{slide_num} / {total}")),
+                    )
+                    .child(
+                        Button::new("deck-slide-next-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(slide_idx + 1 >= total)
+                            .label("»")
+                            .tooltip("Next slide (/page next)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active_deck_slide + 1 < total {
+                                    this.select_deck_slide(
+                                        this.active_deck_slide + 1,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            );
+
+        let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+        if let Some(fam) = doc_font_override {
+            body_wrap = body_wrap.font_family(fam);
+        }
+
+        div()
+            .id("jinrai-deck-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .child(body_wrap.child(doc_view))
+            .into_any_element()
+    }
+
     fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
@@ -20622,10 +21166,17 @@ impl JinraiApp {
                                 .active_html
                                 .as_ref()
                                 .is_some_and(|h| !h.sections.is_empty());
+                        let show_deck_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && !show_html_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self.active_deck.is_some();
                         let show_md_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
                             && !show_html_crumb
+                            && !show_deck_crumb
                             && self.pending_ws_approvals.is_empty()
                             && !self.active_md_sections.is_empty();
                         let file_crumb = if has_ws && !self.workspace_files.is_empty() {
@@ -20751,6 +21302,29 @@ impl JinraiApp {
                                         )),
                                 )
                             })
+                            .when(show_deck_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(164.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::DeckSlide,
+                                            "deck-slide-select",
+                                            "Slide…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
                             .when(show_md_crumb, |row| {
                                 row.child(
                                     div()
@@ -20830,8 +21404,9 @@ impl JinraiApp {
                                 }
                             })
                             .when(has_active_ws_doc, |el| {
-                                let is_readonly =
-                                    self.active_pdf.is_some() || self.active_html.is_some();
+                                let is_readonly = self.active_pdf.is_some()
+                                    || self.active_html.is_some()
+                                    || self.active_deck.is_some();
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Pencil))
@@ -21035,6 +21610,15 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Extracting PDF pages off-thread…")
                         .into_any_element()
+                } else if self.active_deck_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Parsing slide deck off-thread…")
+                        .into_any_element()
                 } else if self.active_table.is_some()
                     && self.pending_ws_approvals.is_empty()
                     && self.markdown_formatted
@@ -21064,6 +21648,16 @@ impl JinraiApp {
                         .min_h_0()
                         .w_full()
                         .child(self.render_pdf_viewer(doc_px, doc_view, cx))
+                        .into_any_element()
+                } else if self.active_deck.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_deck_viewer(doc_px, doc_font_override, doc_view, cx))
                         .into_any_element()
                 } else if let Some(html) = self.active_html.as_ref()
                     && self.pending_ws_approvals.is_empty()
@@ -29061,6 +29655,234 @@ Launch Q3.
                     .value()
                     .contains("Updated details via LLM.")
             );
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[gpui_kit::test]
+    fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
+        cx: &mut TestAppContext,
+    ) {
+        use std::io::Write;
+        let _ = cx.update(|cx| {
+            gpui_kit::init(cx);
+            bind_keys(cx);
+        });
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "jinrai-gpui-phase13-deck-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ws_dir = tmp_dir.join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let write_zip = |path: &std::path::Path, entries: &[(&str, &str)]| {
+            let f = std::fs::File::create(path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, body) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(body.as_bytes()).unwrap();
+            }
+            zw.finish().unwrap();
+        };
+
+        // 3-slide PPTX deck with bullets, speaker notes, and media ref
+        write_zip(
+            &ws_dir.join("investor_deck.pptx"),
+            &[
+                (
+                    "ppt/presentation.xml",
+                    r#"<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>"#,
+                ),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/></Relationships>"#,
+                ),
+                (
+                    "ppt/slides/slide1.xml",
+                    r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Aether Coffee Roasters</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Seed pitch deck</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+                ),
+                (
+                    "ppt/slides/_rels/slide1.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/hero.png"/></Relationships>"#,
+                ),
+                (
+                    "ppt/notesSlides/notesSlide1.xml",
+                    r#"<?xml version="1.0"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Open with origin story.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#,
+                ),
+                (
+                    "ppt/slides/slide2.xml",
+                    r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Traction &amp; Margins</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>68.4% blended gross margin</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+                ),
+                (
+                    "ppt/slides/slide3.xml",
+                    r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>The Ask</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>$350k seed round</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+                ),
+            ],
+        );
+
+        // 2-slide ODP deck with speaker notes
+        write_zip(
+            &ws_dir.join("roadmap.odp"),
+            &[(
+                "content.xml",
+                r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="S1"><draw:frame presentation:class="title"><draw:text-box><text:p>Q3 Roadmap</text:p></draw:text-box></draw:frame><draw:frame presentation:class="outline"><draw:text-box><text:p>Ship Jinrai Phase 13</text:p></draw:text-box></draw:frame><presentation:notes><draw:frame presentation:class="notes"><draw:text-box><text:p>Highlight zero-bloat Rust parser.</text:p></draw:text-box></draw:frame></presentation:notes></draw:page><draw:page draw:name="S2"><draw:frame presentation:class="title"><draw:text-box><text:p>Next Milestones</text:p></draw:text-box></draw:frame><draw:frame presentation:class="outline"><draw:text-box><text:p>Table Editor discussion</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"#,
+            )],
+        );
+
+        let db_path = tmp_dir.join("jinrai-test.db");
+        let cfg_path = tmp_dir.join("config.toml");
+        let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        let store = JinraiStore::open(&db_path).unwrap();
+        let s1 = store
+            .create_session("Decks", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        store
+            .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+            .unwrap();
+        let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+        let mut app_entity: Option<Entity<JinraiApp>> = None;
+        let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let view = cx.new(|cx| {
+                JinraiApp::new(
+                    rt.clone(),
+                    cfg,
+                    Some(cfg_path.clone()),
+                    store,
+                    false,
+                    window,
+                    cx,
+                )
+            });
+            app_entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app_entity = app_entity.unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // 1. Open investor_deck.pptx
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("investor_deck.pptx", Some(window), cx);
+            });
+            window.render_frame(cx);
+
+            assert!(window.find("jinrai-deck-viewer").visible());
+            assert!(window.find("deck-slide-select").visible());
+            assert!(window.find("deck-toggle-notes-btn").visible());
+            assert!(
+                window.try_find("ws-doc-edit-btn").is_none(),
+                "Edit button must be hidden on read-only slide decks"
+            );
+
+            {
+                let app = app_entity.read(cx);
+                let deck = app.active_deck.as_ref().unwrap();
+                assert_eq!(deck.slide_count(), 3);
+                assert_eq!(app.active_deck_slide, 0);
+                assert!(app.doc_content.contains("Aether Coffee Roasters"));
+                assert!(app.doc_content.contains("Open with origin story."));
+                assert!(app.doc_content.contains("hero.png"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "s.1"));
+                assert!(app.cached_doc_structures.iter().any(|s| s == "s.3"));
+            }
+
+            // 2. Toggle Speaker Notes OFF then ON
+            window.click("deck-toggle-notes-btn", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).active_deck_show_notes);
+            assert!(!app_entity.read(cx).doc_content.contains("Open with origin story."));
+            window.click("deck-toggle-notes-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).active_deck_show_notes);
+            assert!(app_entity.read(cx).doc_content.contains("Open with origin story."));
+
+            // 3. Navigate slides via Next button -> Slide 2, `/path s.3` -> Slide 3, `/page prev` -> Slide 2
+            window.click("deck-slide-next-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_deck_slide, 1);
+            assert!(app_entity.read(cx).doc_content.contains("Traction & Margins"));
+
+            app_entity.update(cx, |app, cx| {
+                app.jump_to_structured_target("s.3", cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_deck_slide, 2);
+            assert!(app_entity.read(cx).doc_content.contains("$350k seed round"));
+
+            app_entity.update(cx, |app, cx| {
+                app.jump_to_page_or_section("prev", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_deck_slide, 1);
+
+            // 4. Ctrl+Shift+M flips Formatted Slide <-> Plain Text
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).markdown_formatted);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_raw_state
+                    .read(cx)
+                    .value()
+                    .contains("=== Slide 2 / 3 ===")
+            );
+            window.press("ctrl-shift-m", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).markdown_formatted);
+
+            // 5. Read-only guards block Alt+E and LLM write proposals on .pptx
+            window.press("alt-e", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).editing_ws_file.is_none());
+            assert!(app_entity.read(cx).status_text.contains("read-only"));
+
+            app_entity.update(cx, |app, cx| {
+                app.propose_or_apply_ws_write(
+                    ProposedFileWrite {
+                        rel_path: "investor_deck.pptx".into(),
+                        new_content: "overwrite".into(),
+                    },
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+
+            // 6. Open .odp deck + export deck handout to PDF!
+            app_entity.update(cx, |app, cx| {
+                app.open_workspace_doc("roadmap.odp", Some(window), cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-deck-viewer").visible());
+            assert_eq!(app_entity.read(cx).active_deck.as_ref().unwrap().slide_count(), 2);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .doc_content
+                    .contains("Highlight zero-bloat Rust parser.")
+            );
+
+            // Export ODP deck directly into a PDF handout via Phase 12 exporter!
+            let export_res = app_entity.update(cx, |app, cx| {
+                app.run_workspace_export(ExportFormat::Pdf, "", Some(window), cx)
+            });
+            window.render_frame(cx);
+            let summary = export_res.expect("exporting .odp handout to PDF should succeed");
+            let out_rel = summary.rsplit("→ ").next().unwrap().trim();
+            assert!(out_rel.ends_with(".pdf"));
+            assert!(ws_dir.join(out_rel).is_file());
+            // Exported PDF automatically opens in Jinrai's PDF viewer with 2+ pages
+            let pdf = app_entity.read(cx).active_pdf.as_ref().unwrap().clone();
+            assert!(pdf.page_count() >= 2);
         })
         .unwrap();
 

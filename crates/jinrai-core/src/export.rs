@@ -9,7 +9,7 @@ use flate2::write::ZlibEncoder;
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
 use crate::manuscript::analyze_manuscript;
-use crate::reader::{is_html_path, load_html_file};
+use crate::reader::{is_deck_path, is_html_path, load_deck_file, load_html_file};
 use crate::structured::{StructuredFormat, analyze_structured_doc};
 use crate::tables::{LoadedWorkbook, is_table_path, load_workbook_file};
 use crate::workspace::{
@@ -318,6 +318,7 @@ pub fn prepare_workspace_export(
             || src_rel.to_ascii_lowercase().contains("executive")
             || src_rel.to_ascii_lowercase().contains("budget")
             || src_rel.to_ascii_lowercase().contains("revenue")
+            || is_deck_path(Path::new(src_rel))
         {
             ExportPreset::Business
         } else {
@@ -347,7 +348,7 @@ pub fn prepare_workspace_export(
 }
 
 /// Converts any supported Workspace document (`.md`, `.txt`, `.csv`, `.tsv`, `.xlsx`,
-/// `.json`, `.yaml`, `.toml`, `.xml`, `.html`) into clean exportable Markdown.
+/// `.json`, `.yaml`, `.toml`, `.xml`, `.html`, `.pptx`, `.odp`) into clean exportable Markdown.
 pub fn load_single_file_as_export_markdown(workspace_dir: &Path, rel: &str) -> Result<String> {
     let path = Path::new(rel);
     if is_table_path(path) {
@@ -359,6 +360,11 @@ pub fn load_single_file_as_export_markdown(workspace_dir: &Path, rel: &str) -> R
         let (canon, norm_rel) = resolve_workspace_path(workspace_dir, rel, true)?;
         let html = load_html_file(&canon, &norm_rel)?;
         return Ok(html.full_markdown);
+    }
+    if is_deck_path(path) {
+        let (canon, norm_rel) = resolve_workspace_path(workspace_dir, rel, true)?;
+        let deck = load_deck_file(&canon, &norm_rel)?;
+        return Ok(deck.full_markdown(true));
     }
     let (norm_rel, raw) = read_workspace_file(workspace_dir, rel)?;
     if let Some(fmt) = StructuredFormat::from_path(Path::new(&norm_rel)) {

@@ -30,3 +30,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", features = ["test-support", "component", "assets"] }
+zip.workspace = true
