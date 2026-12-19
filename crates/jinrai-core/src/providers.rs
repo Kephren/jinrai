@@ -416,6 +416,18 @@ impl ComfyProviderConfig {
         }
     }
 
+    pub fn preset_comfy_cloud() -> Self {
+        Self {
+            id: "comfy-cloud".to_string(),
+            name: "Comfy Cloud".to_string(),
+            url: "https://cloud.comfy.org/api".to_string(),
+            auth_mode: ComfyAuthMode::Header,
+            auth_username: String::new(),
+            auth_header_name: "X-API-Key".to_string(),
+            enabled: true,
+        }
+    }
+
     pub fn preset_remote_header() -> Self {
         Self {
             id: "comfy-header".to_string(),
@@ -434,6 +446,7 @@ impl ComfyProviderConfig {
             ("ComfyUI (Local — 127.0.0.1)", Self::preset_local(default_url)),
             ("ComfyUI (LAN GPU Box)", Self::preset_lan()),
             ("ComfyUI (Tailscale Node)", Self::preset_tailscale()),
+            ("Comfy Cloud (cloud.comfy.org)", Self::preset_comfy_cloud()),
             ("ComfyUI (Remote HTTPS + Bearer)", Self::preset_remote_bearer()),
             ("ComfyUI (Remote HTTPS + Basic Auth)", Self::preset_remote_basic()),
             ("ComfyUI (Remote HTTPS + Custom Header)", Self::preset_remote_header()),

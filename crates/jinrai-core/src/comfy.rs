@@ -1745,6 +1745,7 @@ pub struct ComfyClient {
     base_url: String,
     http: reqwest::Client,
     auth_header: Option<(String, String)>,
+    is_remote: bool,
 }
 
 impl ComfyClient {
@@ -1761,7 +1762,7 @@ impl ComfyClient {
     ) -> Result<Self> {
         let raw = base_url.into();
         let trimmed = raw.trim().trim_end_matches('/');
-        let base = if trimmed.is_empty() {
+        let mut base = if trimmed.is_empty() {
             return Err(anyhow!("ComfyUI URL cannot be empty"));
         } else if !trimmed.contains("://") {
             format!("http://{trimmed}")
@@ -1771,10 +1772,17 @@ impl ComfyClient {
         if !base.starts_with("http://") && !base.starts_with("https://") {
             return Err(anyhow!("ComfyUI URL must start with http:// or https://"));
         }
+        // Comfy Cloud (https://cloud.comfy.org) serves all API routes under `/api`
+        if base.eq_ignore_ascii_case("https://cloud.comfy.org")
+            || base.eq_ignore_ascii_case("http://cloud.comfy.org")
+        {
+            base = "https://cloud.comfy.org/api".to_string();
+        }
         crate::providers::enforce_global_online_gate(&base, global_online, "ComfyUI")?;
+        let is_remote = !crate::providers::is_local_or_lan_url(&base);
         let mut builder = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(6))
-            .timeout(Duration::from_secs(30));
+            .connect_timeout(Duration::from_secs(if is_remote { 15 } else { 6 }))
+            .timeout(Duration::from_secs(if is_remote { 180 } else { 30 }));
         if let Some((ref k, ref v)) = auth_header {
             let mut hdrs = reqwest::header::HeaderMap::new();
             if let (Ok(name), Ok(val)) = (
@@ -1792,6 +1800,7 @@ impl ComfyClient {
             base_url: base,
             http,
             auth_header,
+            is_remote,
         })
     }
 
@@ -1799,25 +1808,115 @@ impl ComfyClient {
         &self.base_url
     }
 
-    pub async fn fetch_server_info(&self) -> Result<ComfyServerInfo> {
-        let stats_url = format!("{}/system_stats", self.base_url);
-        let stats: Value = self
-            .http
-            .get(&stats_url)
-            .header("Accept", "application/json")
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await
-            .with_context(|| format!("failed to reach ComfyUI at {}", self.base_url))?
-            .error_for_status()
-            .context("ComfyUI /system_stats returned HTTP error")?
-            .json()
-            .await
-            .context("failed to parse ComfyUI /system_stats JSON")?;
+    pub fn is_remote(&self) -> bool {
+        self.is_remote
+    }
 
-        let mut gpu_summary = "Connected".to_string();
-        if let Some(d0) = stats
-            .get("devices")
+    fn request_timeout(&self, local_secs: u64, remote_secs: u64) -> Duration {
+        Duration::from_secs(if self.is_remote {
+            remote_secs
+        } else {
+            local_secs
+        })
+    }
+
+    pub async fn fetch_server_info(&self) -> Result<ComfyServerInfo> {
+        let mut stats_json: Option<Value> = None;
+        let mut last_err = String::new();
+        let mut probe_urls = vec![format!("{}/system_stats", self.base_url)];
+        if !self.base_url.ends_with("/api") {
+            probe_urls.push(format!("{}/api/system_stats", self.base_url));
+        }
+
+        for url in &probe_urls {
+            match self
+                .http
+                .get(url)
+                .header("Accept", "application/json")
+                .timeout(self.request_timeout(6, 180))
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    let st = resp.status();
+                    if st.is_success() {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            stats_json = Some(val);
+                            break;
+                        } else {
+                            last_err = format!("Non-JSON response from {url}");
+                        }
+                    } else {
+                        let body = resp.text().await.unwrap_or_default();
+                        let snippet = body
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .take(2)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let snippet = if snippet.len() > 160 {
+                            format!("{}…", &snippet[..160])
+                        } else {
+                            snippet
+                        };
+                        last_err = if snippet.is_empty() {
+                            format!("HTTP {} at {url}", st)
+                        } else {
+                            format!("HTTP {} at {url}: {snippet}", st)
+                        };
+                        // Auth failures (401/403) won't succeed on another endpoint — surface immediately
+                        if st.as_u16() == 401 || st.as_u16() == 403 {
+                            return Err(anyhow!("{last_err}"));
+                        }
+                    }
+                }
+                Err(err) => {
+                    last_err = format!("failed to reach {url}: {err}");
+                }
+            }
+        }
+
+        // Many hosted/proxied ComfyUI providers disable `/system_stats` but allow `/queue` (or `/api/queue`).
+        if stats_json.is_none() {
+            let mut queue_urls = vec![format!("{}/queue", self.base_url)];
+            if !self.base_url.ends_with("/api") {
+                queue_urls.push(format!("{}/api/queue", self.base_url));
+            }
+            let mut queue_ok = false;
+            for qurl in &queue_urls {
+                if let Ok(resp) = self
+                    .http
+                    .get(qurl)
+                    .header("Accept", "application/json")
+                    .timeout(self.request_timeout(6, 60))
+                    .send()
+                    .await
+                {
+                    let st = resp.status();
+                    if st.is_success() {
+                        queue_ok = true;
+                        break;
+                    }
+                    if st.as_u16() == 401 || st.as_u16() == 403 {
+                        let body = resp.text().await.unwrap_or_default();
+                        return Err(anyhow!("HTTP {st} at {qurl}: {}", body.trim()));
+                    }
+                }
+            }
+            if !queue_ok {
+                return Err(anyhow!("{last_err}"));
+            }
+        }
+
+        let mut gpu_summary = if self.is_remote {
+            "Connected (Remote ComfyUI)".to_string()
+        } else {
+            "Connected".to_string()
+        };
+        if let Some(d0) = stats_json
+            .as_ref()
+            .and_then(|stats| stats.get("devices"))
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
             .and_then(Value::as_object)
@@ -1851,7 +1950,7 @@ impl ComfyClient {
         if let Ok(resp) = self
             .http
             .get(format!("{}/object_info/ResolutionSelector", self.base_url))
-            .timeout(Duration::from_secs(5))
+            .timeout(self.request_timeout(5, 20))
             .send()
             .await
             && let Ok(oinfo) = resp.json::<Value>().await
@@ -1871,7 +1970,7 @@ impl ComfyClient {
         if let Ok(resp) = self
             .http
             .get(format!("{}/object_info/KSampler", self.base_url))
-            .timeout(Duration::from_secs(5))
+            .timeout(self.request_timeout(5, 20))
             .send()
             .await
             && let Ok(kinfo) = resp.json::<Value>().await
@@ -1898,7 +1997,7 @@ impl ComfyClient {
             .http
             .post(format!("{}/interrupt", self.base_url))
             .json(&serde_json::json!({}))
-            .timeout(Duration::from_secs(3))
+            .timeout(self.request_timeout(3, 10))
             .send()
             .await;
     }
@@ -1920,6 +2019,18 @@ impl ComfyClient {
         // Connect to ComfyUI's live WebSocket BEFORE POST /prompt so we never miss early node/step events.
         let mut ws = ComfyWsStream::connect(&self.base_url, &client_id, self.auth_header.as_ref()).await;
 
+        if self.is_remote {
+            on_progress(ComfyProgress {
+                workflow: workflow_label.to_string(),
+                batch_index,
+                batch_total,
+                stage: "waking remote server".to_string(),
+                step: None,
+                max_steps: None,
+                elapsed_secs: 0,
+            });
+        }
+
         let payload = serde_json::json!({
             "prompt": patched_workflow,
             "client_id": client_id,
@@ -1929,7 +2040,7 @@ impl ComfyClient {
             .http
             .post(format!("{}/prompt", self.base_url))
             .json(&payload)
-            .timeout(Duration::from_secs(15))
+            .timeout(self.request_timeout(15, 180))
             .send()
             .await
             .with_context(|| format!("failed to POST /prompt to {}", self.base_url))?;
@@ -2068,7 +2179,7 @@ impl ComfyClient {
                 .http
                 .get(format!("{}/history/{}", self.base_url, prompt_id))
                 .header("Accept", "application/json")
-                .timeout(Duration::from_secs(8))
+                .timeout(self.request_timeout(8, 20))
                 .send()
                 .await
                 && let Ok(h_json) = h_resp.json::<Value>().await
@@ -2110,7 +2221,7 @@ impl ComfyClient {
                     if let Ok(q_resp) = self
                         .http
                         .get(format!("{}/queue", self.base_url))
-                        .timeout(Duration::from_secs(4))
+                        .timeout(self.request_timeout(4, 10))
                         .send()
                         .await
                         && let Ok(q_json) = q_resp.json::<Value>().await
@@ -2151,7 +2262,7 @@ impl ComfyClient {
         let img_bytes = self
             .http
             .get(view_url)
-            .timeout(Duration::from_secs(30))
+            .timeout(self.request_timeout(30, 90))
             .send()
             .await
             .context("failed to download rendered image from ComfyUI /view")?
@@ -2756,5 +2867,21 @@ mod tests {
             })
         );
         server.await.unwrap();
+    }
+
+    #[test]
+    fn comfy_client_uses_cold_start_timeouts_for_remote_urls() {
+        let local = ComfyClient::new("http://192.168.80.170:8188").unwrap();
+        assert!(!local.is_remote());
+        assert_eq!(local.request_timeout(6, 180), Duration::from_secs(6));
+        assert_eq!(local.request_timeout(15, 180), Duration::from_secs(15));
+
+        let remote = ComfyClient::new(
+            "https://kephren-newton--jinrai-comfy-comfyserver-server.us-east.modal.run",
+        )
+        .unwrap();
+        assert!(remote.is_remote());
+        assert_eq!(remote.request_timeout(6, 180), Duration::from_secs(180));
+        assert_eq!(remote.request_timeout(15, 180), Duration::from_secs(180));
     }
 }

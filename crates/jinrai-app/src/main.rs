@@ -1405,6 +1405,7 @@ enum ProvidersModalTab {
 enum PickerKind {
     Session,
     Provider,
+    ComfyBar,
     Model,
     ProviderEditProfile,
     ProviderAddPreset,
@@ -1464,6 +1465,7 @@ impl PickerKind {
         match self {
             Self::Session => "Filter sessions…",
             Self::Provider => "Filter LLM providers…",
+            Self::ComfyBar => "Filter ComfyUI servers…",
             Self::ProviderEditProfile => "Filter configured providers…",
             Self::ProviderAddPreset => "Search provider presets (OpenAI, Claude, Gemini, Groq…)",
             Self::ProviderProtocol => "Filter API protocol…",
@@ -1495,6 +1497,7 @@ impl PickerKind {
         match self {
             Self::Session => "Sessions",
             Self::Provider => "LLM Provider",
+            Self::ComfyBar => "ComfyUI Server",
             Self::ProviderEditProfile => "Configured Providers",
             Self::ProviderAddPreset => "Add Provider Preset",
             Self::ProviderProtocol => "API Protocol",
@@ -1526,6 +1529,7 @@ impl PickerKind {
         match self {
             Self::Session => 260.0,
             Self::Provider => 260.0,
+            Self::ComfyBar => 280.0,
             Self::ProviderEditProfile => 320.0,
             Self::ProviderAddPreset => 320.0,
             Self::ProviderProtocol => 260.0,
@@ -2226,6 +2230,7 @@ impl JinraiApp {
         for kind in [
             PickerKind::Session,
             PickerKind::Provider,
+            PickerKind::ComfyBar,
             PickerKind::ProviderEditProfile,
             PickerKind::ProviderAddPreset,
             PickerKind::ProviderProtocol,
@@ -11365,6 +11370,14 @@ impl JinraiApp {
                     SharedString::from(p.name)
                 }
             }
+            PickerKind::ComfyBar => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                if !p.is_local() && !self.config.providers.global_online {
+                    SharedString::from(format!("{} (Locked)", p.name))
+                } else {
+                    SharedString::from(p.name)
+                }
+            }
             PickerKind::ProviderEditProfile => {
                 let p = self
                     .config
@@ -11677,7 +11690,7 @@ impl JinraiApp {
                     .unwrap_or(0);
                 (items, idx)
             }
-            PickerKind::ComfyEditProfile => {
+            PickerKind::ComfyBar | PickerKind::ComfyEditProfile => {
                 let global_on = self.config.providers.global_online;
                 let items: Vec<SharedString> = self
                     .config
@@ -12343,6 +12356,36 @@ impl JinraiApp {
                         }
                     }
                     self.persist_config();
+                }
+            }
+            PickerKind::ComfyBar => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(prof) = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .cloned()
+                {
+                    if !prof.is_local() && !self.config.providers.global_online {
+                        self.status_text = SharedString::from(format!(
+                            "Global Online is OFF — toggle Online ON (top-left) to use external ComfyUI server '{}'",
+                            prof.name
+                        ));
+                    } else {
+                        self.load_comfy_profile_into_editor(&prof.id, window, cx);
+                        self.status_text = SharedString::from(format!(
+                            "ComfyUI server: {} ({})",
+                            prof.name,
+                            prof.scope_badge()
+                        ));
+                    }
                 }
             }
             PickerKind::ComfyEditProfile => {
@@ -15024,14 +15067,10 @@ impl JinraiApp {
     }
 
     fn test_comfy_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.comfy_url_input.read(cx).value().trim().to_string();
-        let target = if url.is_empty() {
-            self.config.comfyui.url.clone()
-        } else {
-            self.config.comfyui.url = url.clone();
-            self.persist_config();
-            url
-        };
+        self.save_current_comfy_profile_edit(cx);
+        self.persist_config();
+        self.persist_secrets();
+        let target = self.config.comfyui.url.clone();
         self.comfy_conn_status = SharedString::from("Testing connection…");
         cx.notify();
 
@@ -17899,6 +17938,7 @@ impl JinraiApp {
         let popup_card = div()
             .id("jinrai-picker-popup")
             .test_support()
+            .occlude()
             .w(px(popup_w))
             .max_w(px(460.))
             .p_2()
@@ -17912,6 +17952,7 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -17951,6 +17992,7 @@ impl JinraiApp {
             .id("jinrai-picker-backdrop")
             .absolute()
             .inset_0()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -17975,11 +18017,18 @@ impl JinraiApp {
     /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
     fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let active_prov = self.active_llm_provider();
+        let is_ollama = active_prov.protocol == LlmProtocol::Ollama;
         let refresh_tip = if self.models.is_empty() {
-            "Refresh models & GPU VRAM (F5)".to_string()
+            if is_ollama {
+                "Refresh models & GPU VRAM (F5)".to_string()
+            } else {
+                "Refresh models (F5)".to_string()
+            }
         } else {
             format!(
-                "Refresh models & GPU VRAM (F5 — {} {})",
+                "Refresh models{} (F5 — {} {})",
+                if is_ollama { " & GPU VRAM" } else { "" },
                 self.models.len(),
                 if self.models.len() == 1 {
                     "model"
@@ -18046,18 +18095,20 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when(is_ollama, |el| {
+                        el.child(
+                            Button::new("preload-model")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Microchip))
+                                .tooltip("Preload selected model into VRAM (Alt+P — uses current Ctx)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.preload_model(cx);
+                                })),
+                        )
+                    })
                     .child(
-                        Button::new("preload-model")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Microchip))
-                            .tooltip("Preload selected model into VRAM (Alt+P — uses current Ctx)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.preload_model(cx);
-                            })),
-                    )
-                    .child(
-                        div().w(px(164.)).flex_shrink_0().child(
+                        div().w(px(154.)).flex_shrink_0().child(
                             self.render_picker_trigger(
                                 PickerKind::Provider,
                                 "provider-select",
@@ -18068,7 +18119,7 @@ impl JinraiApp {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w(px(130.)).max_w(px(320.)).child(
+                        div().flex_1().min_w(px(130.)).max_w(px(280.)).child(
                             self.render_picker_trigger(
                                 PickerKind::Model,
                                 "model-select",
@@ -18078,8 +18129,31 @@ impl JinraiApp {
                             ),
                         ),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Icon::new(IconName::Paintbrush)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div().w(px(156.)).child(
+                                    self.render_picker_trigger(
+                                        PickerKind::ComfyBar,
+                                        "comfy-bar-select",
+                                        "ComfyUI…",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            ),
+                    )
                     .when(
-                        !self.active_llm_provider().is_local() && !self.config.providers.global_online,
+                        !active_prov.is_local() && !self.config.providers.global_online,
                         |el| {
                             el.child(
                                 div()
@@ -18103,22 +18177,24 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(ctx_auto_btn)
-                            .child(
-                                div().w(px(86.)).child(
-                                    Select::new(&self.ctx_select)
-                                        .id("ctx-select")
-                                        .xsmall()
-                                        .accessibility_label("Context size")
-                                        .menu_width(px(104.)),
+                    .when(is_ollama, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(ctx_auto_btn)
+                                .child(
+                                    div().w(px(86.)).child(
+                                        Select::new(&self.ctx_select)
+                                            .id("ctx-select")
+                                            .xsmall()
+                                            .accessibility_label("Context size")
+                                            .menu_width(px(104.)),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -18135,22 +18211,24 @@ impl JinraiApp {
                                 ),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(rep_auto_btn)
-                            .child(
-                                div().w(px(68.)).child(
-                                    Select::new(&self.rep_select)
-                                        .id("rep-select")
-                                        .xsmall()
-                                        .accessibility_label("Repeat penalty")
-                                        .menu_width(px(84.)),
+                    .when(is_ollama, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(rep_auto_btn)
+                                .child(
+                                    div().w(px(68.)).child(
+                                        Select::new(&self.rep_select)
+                                            .id("rep-select")
+                                            .xsmall()
+                                            .accessibility_label("Repeat penalty")
+                                            .menu_width(px(84.)),
+                                    ),
                                 ),
-                            ),
-                    )
+                        )
+                    })
                     .child(
                         Button::new("refresh-models")
                             .outline()
@@ -18326,7 +18404,10 @@ impl JinraiApp {
                     .overflow_hidden()
                     .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
             )
-            .child(gpu_pill)
+            .when(
+                self.active_llm_provider().protocol == LlmProtocol::Ollama,
+                |el| el.child(gpu_pill),
+            )
             .when_some(self.last_tok_per_sec, |el, tps| {
                 el.child(
                     div()
@@ -36271,6 +36352,11 @@ Launch Q3.
             assert!(!app_entity.read(cx).config.providers.global_online);
             assert!(window.find("global-online-switch").visible());
             assert!(window.find("providers-btn").visible());
+            assert!(window.find("comfy-bar-select").visible());
+            // Local Ollama shows Ollama-specific controls (Preload, Ctx, Rep)
+            assert!(window.find("preload-model").visible());
+            assert!(window.find("ctx-auto-btn").visible());
+            assert!(window.find("rep-auto-btn").visible());
 
             // Toggling per-session Search (Ctrl+Shift+W) works while Global Online remains OFF!
             window.press("ctrl-shift-w", cx);
@@ -36406,12 +36492,16 @@ Launch Q3.
             let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
             assert!(reloaded_cfg.providers.global_online);
 
-            // Now switching to external OpenAI succeeds!
+            // Now switching to external OpenAI succeeds, and hides Ollama-only controls (Preload/Ctx/Rep) while keeping Temp!
             app_entity.update(cx, |app, cx| {
                 app.switch_active_session_provider("openai", cx);
             });
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_provider_id, "openai");
+            assert!(window.try_find("preload-model").is_none());
+            assert!(window.try_find("ctx-auto-btn").is_none());
+            assert!(window.try_find("rep-auto-btn").is_none());
+            assert!(window.find("temp-auto-btn").visible());
 
             // Toggling Global Online switch OFF locks immediately without modal friction & keeps session Search independent!
             window.click("global-online-switch", cx);
