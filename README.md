@@ -717,18 +717,21 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 
 ### Storage & Configuration
 
-Jinrai separates human-readable configuration from fast indexed session history (using standard OS directories via `directories::ProjectDirs`):
+Jinrai separates human-readable configuration from fast indexed session history using standard OS directories (`directories::ProjectDirs`):
 
-| Linux Path | macOS Path | Purpose |
-| --- | --- | --- |
-| `~/.config/jinrai/config.toml` | `~/Library/Application Support/ai.jinr.jinrai/config.toml` | Settings for Global Online, non-secret LLM/ComfyUI profiles, theme, fonts, Vim & spellcheck |
-| `~/.config/jinrai/secrets.toml` | `~/Library/Application Support/ai.jinr.jinrai/secrets.toml` | Mode `0600` credential store for LLM API keys & ComfyUI tokens (supports `env:VAR_NAME`) |
-| `~/.config/jinrai/comfy-workflows/*.json` | `~/Library/Application Support/ai.jinr.jinrai/comfy-workflows/*.json` | API-format ComfyUI workflow presets |
-| `~/.config/jinrai/skills/<name>/SKILL.md` | `~/Library/Application Support/ai.jinr.jinrai/skills/<name>/SKILL.md` | Custom user skills (merged with bundled skills) |
-| `~/.config/jinrai/dictionary.txt` | `~/Library/Application Support/ai.jinr.jinrai/dictionary.txt` | Personal Hunspell dictionary (learned words) |
-| `~/.local/share/jinrai/jinrai.db` | `~/Library/Application Support/ai.jinr.jinrai/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, layout & search |
-| `~/.local/share/jinrai/lexicon.db` | `~/Library/Application Support/ai.jinr.jinrai/lexicon.db` | Optional offline English Dictionary & Thesaurus (`jinrai lexicon install [--full]`) |
-| `~/Pictures/jinrai/<session>/` | `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in ComfyUI modal) |
+- **`<config>`** — Linux: `~/.config/jinrai` • macOS: `~/Library/Application Support/ai.jinr.jinrai` • Windows: `%APPDATA%\jinr\jinrai\config`
+- **`<data>`** — Linux: `~/.local/share/jinrai` • macOS: `~/Library/Application Support/ai.jinr.jinrai` • Windows: `%APPDATA%\jinr\jinrai\data`
+
+| Location | Purpose |
+| --- | --- |
+| `<config>/config.toml` | Global `Online` setting, non-secret LLM & ComfyUI profiles, theme, fonts, Vim & spellcheck |
+| `<config>/secrets.toml` | Mode `0600` credential store for LLM API keys, OAuth tokens & ComfyUI tokens (`env:VAR_NAME` supported) |
+| `<config>/comfy-workflows/*.json` | API-format ComfyUI workflow presets |
+| `<config>/skills/<name>/SKILL.md` | Custom user skills (also scans `~/.agents/skills/`, merged with bundled skills) |
+| `<config>/dictionary.txt` | Personal Hunspell dictionary (learned words) |
+| `<data>/jinrai.db` | SQLite WAL + FTS5 database for sessions, turns, per-provider models, usability cache & layout |
+| `<data>/lexicon.db` | Optional offline English Dictionary & Thesaurus (`jinrai lexicon install [--full]`) |
+| `~/Pictures/jinrai/<session>/` | Saved ComfyUI PNG outputs (configurable in Providers → ComfyUI) |
 
 ---
 
