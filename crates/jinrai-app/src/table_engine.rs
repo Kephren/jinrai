@@ -804,7 +804,13 @@ impl JinraiApp {
         };
         match write_workbook_file_with_backup(&root, &rel, &wb, true) {
             Ok((norm_rel, _)) => {
+                self.mark_workspace_self_write(&norm_rel);
+                if self.workspace.disk_conflict_file.as_deref() == Some(norm_rel.as_str()) {
+                    self.workspace.disk_conflict_file = None;
+                }
                 self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
                 self.refresh_predictive_sources();
                 if close_after {
                     self.doc.active_table_editor = None;

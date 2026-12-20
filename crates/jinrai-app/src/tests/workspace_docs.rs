@@ -1563,3 +1563,236 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::base::init(cx);
+        gpui_kit::component::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai-phase19-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    std::fs::write(
+        ws_dir.join("spec.md"),
+        "# Overview\nHigh-level architecture.\n\n## Security\nZero-trust cryptography and sandboxing.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("budget.csv"),
+        "Department,Quarterly\nEngineering,42500\nMarketing,19000\n",
+    )
+    .unwrap();
+    std::fs::write(ws_dir.join("notes.md"), "# Notes\nInitial draft v1.\n").unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Phase19", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &sess.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("notes.md"),
+        )
+        .unwrap();
+    let _u1 = store
+        .append_turn(&sess.id, "user", "Review architecture", "", "")
+        .unwrap();
+    let a1 = store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            "Looks solid.",
+            "",
+            "gemma4:latest",
+        )
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Pin Tray is hidden when empty
+        assert!(window.try_find("jinrai-pin-tray").is_none());
+
+        // 2. Ctrl+Shift+F -> Workspace tab searches indexed files and pins/jumps to exact file::node
+        app_entity.update(cx, |app, cx| {
+            app.open_global_search(window, cx);
+            app.set_global_search_scope(GlobalSearchScope::Workspace, cx);
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("cryptography", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).results.global_search_ws_hits.len(), 1);
+        assert_eq!(
+            app_entity.read(cx).results.global_search_ws_hits[0].canonical_address(),
+            "spec.md::Security"
+        );
+        assert!(window.find("gsearch-ws-hit-0").visible());
+        assert!(window.find("gsearch-ws-pin-0").visible());
+
+        // Pin directly from search hit, then accept the hit to jump to spec.md::Security
+        window.click("gsearch-ws-pin-0", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.pinned_context.len(), 1);
+        assert_eq!(
+            app_entity.read(cx).workspace.pinned_context[0].canonical_address(),
+            "spec.md::Security"
+        );
+        assert!(window.find("jinrai-pin-tray").visible());
+        assert!(window.find("jinrai-pin-chip-0").visible());
+
+        app_entity.update(cx, |app, cx| {
+            app.accept_workspace_search_hit(0, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("spec.md")
+        );
+        assert!(app_entity.read(cx).doc.active_md_section.is_some());
+
+        // 3. Slash commands `/pin` & `/unpin` + breadcrumb Pin button + fork inheritance
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/pin budget.csv".to_string(), 15, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.pinned_context.len(), 2);
+        assert_eq!(
+            app_entity.read(cx).workspace.pinned_context[1].canonical_address(),
+            "budget.csv"
+        );
+
+        // Forking session inherits persisted pins cleanly!
+        app_entity.update(cx, |app, cx| {
+            app.fork_session_at_turn_by_id(&a1.id, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.pinned_context.len(), 2);
+
+        // Switch back to original session and unpin via `/unpin`
+        app_entity.update(cx, |app, cx| {
+            app.select_session(sess.id.clone(), window, cx);
+            app.set_prompt_text_at("/unpin spec.md::Security".to_string(), 24, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.pinned_context.len(), 1);
+        assert_eq!(
+            app_entity.read(cx).workspace.pinned_context[0].canonical_address(),
+            "budget.csv"
+        );
+
+        // Clear pins hides the Pin Tray completely
+        window.click("jinrai-pin-clear-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.pinned_context.is_empty());
+        assert!(window.try_find("jinrai-pin-tray").is_none());
+
+        // 4. Smart 1.5s Disk Watcher: silent reload in view-only mode vs conflict banner while editing!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("notes.md", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).doc.content.contains("Initial draft v1."));
+
+        // External write while viewing -> silent reload + status note
+        std::fs::write(
+            ws_dir.join("notes.md"),
+            "# Notes\nExternally updated from Neovim v2!\n",
+        )
+        .unwrap();
+        app_entity.update(cx, |app, cx| {
+            let diff = app.check_workspace_disk_changes(Some(window), cx);
+            assert_eq!(diff.modified, vec!["notes.md"]);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).doc.content.contains("Externally updated from Neovim v2!"));
+        assert!(app_entity.read(cx).workspace.disk_conflict_file.is_none());
+        assert!(app_entity.read(cx).status_text.contains("Reloaded notes.md from disk"));
+
+        // Enter Prompt edit mode (Alt+E), then modify notes.md externally -> conflict banner!
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_ws_file_in_prompt(None, window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("notes.md")
+        );
+
+        std::fs::write(
+            ws_dir.join("notes.md"),
+            "# Notes\nConflicting external write v3 with extra text!\n",
+        )
+        .unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.check_workspace_disk_changes(Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.disk_conflict_file.as_deref(),
+            Some("notes.md")
+        );
+        assert!(window.find("jinrai-doc-disk-conflict").visible());
+        assert!(window.find("doc-disk-reload-btn").visible());
+        assert!(window.find("doc-disk-keep-btn").visible());
+
+        // Click "Keep My Edits" -> dismisses conflict banner and keeps edit session alive
+        window.click("doc-disk-keep-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.disk_conflict_file.is_none());
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("notes.md")
+        );
+
+        // External write v4 -> click "Reload from Disk" -> exits edit & loads v4!
+        std::fs::write(
+            ws_dir.join("notes.md"),
+            "# Notes\nFinal authoritative external write v4 from disk!\n",
+        )
+        .unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.check_workspace_disk_changes(Some(window), cx);
+        });
+        window.render_frame(cx);
+        window.click("doc-disk-reload-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace.disk_conflict_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .doc
+                .content
+                .contains("Final authoritative external write v4 from disk!")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+

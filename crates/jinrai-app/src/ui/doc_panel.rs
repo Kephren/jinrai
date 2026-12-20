@@ -2610,6 +2610,59 @@ impl JinraiApp {
                         .test_support(),
                 )
             })
+            .when_some(self.workspace.disk_conflict_file.clone(), |el, rel| {
+                let warn_col = cx.theme().warning;
+                el.child(
+                    div()
+                        .id("jinrai-doc-disk-conflict")
+                        .test_support()
+                        .w_full()
+                        .px_3()
+                        .py_1p5()
+                        .bg(warn_col.opacity(0.14))
+                        .border_b_1()
+                        .border_color(warn_col.opacity(0.55))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(fg)
+                                .truncate()
+                                .child(format!("⚠ `{rel}` changed on disk while you have active edits")),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("doc-disk-reload-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .label("Reload from Disk")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reload_disk_conflict_file(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("doc-disk-keep-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Keep My Edits")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.keep_my_edits_for_disk_conflict(cx);
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .child({
                 if self.doc.active_table_loading && self.workspace.pending_approvals.is_empty() {
                     div()

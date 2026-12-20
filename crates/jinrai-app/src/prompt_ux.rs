@@ -152,8 +152,8 @@ impl JinraiApp {
             return true;
         }
         if self.results.global_search_open {
-            if !self.results.global_search_hits.is_empty() {
-                let len = self.results.global_search_hits.len();
+            let len = self.global_search_total_len();
+            if len > 0 {
                 self.results.global_search_selected_idx = if down {
                     (self.results.global_search_selected_idx + 1) % len
                 } else {

@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::ollama::DEFAULT_OLLAMA_URL;
+use crate::workspace_index::{
+    FileStatStamp, WorkspaceChunk, WorkspaceIndexReport, WorkspacePin, WorkspaceSearchHit,
+    diff_workspace_stamps, extract_file_chunks, scan_workspace_file_stamps,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
@@ -31,6 +35,7 @@ pub struct SessionRecord {
     pub workspace_mode: String,
     pub workspace_pane_open: bool,
     pub workspace_active_doc: Option<String>,
+    pub pinned_context: Vec<WorkspacePin>,
     pub sidebar_open: Option<bool>,
     pub sidebar_width: Option<f32>,
     pub doc_width: Option<f32>,
@@ -281,6 +286,38 @@ impl JinraiStore {
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (provider_id, model)
             );
+
+            CREATE TABLE IF NOT EXISTS workspace_files_meta (
+                workspace_root TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                indexed_at TEXT NOT NULL,
+                PRIMARY KEY (workspace_root, rel_path)
+            );
+
+            CREATE TABLE IF NOT EXISTS workspace_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                workspace_root TEXT NOT NULL,
+                rel_path TEXT NOT NULL,
+                node_addr TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                est_tokens INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_ws_chunks_root_file
+                ON workspace_chunks(workspace_root, rel_path);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS workspace_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                workspace_root UNINDEXED,
+                rel_path,
+                node_addr,
+                title,
+                body,
+                tokenize='unicode61'
+            );
             "#,
         )?;
         // Idempotent column migrations for existing DBs (zero data loss)
@@ -297,6 +334,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE sessions ADD COLUMN provider_models_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE sessions ADD COLUMN pinned_context_json TEXT NOT NULL DEFAULT '[]'",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -316,7 +354,7 @@ impl JinraiStore {
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
-                    provider_id, provider_models_json
+                    provider_id, provider_models_json, pinned_context_json
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -339,6 +377,11 @@ impl JinraiStore {
             {
                 provider_models.insert(provider_id.trim().to_string(), model.clone());
             }
+            let pins_raw: Option<String> = row.get(26)?;
+            let pinned_context: Vec<WorkspacePin> = pins_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
             Ok(SessionRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -360,6 +403,7 @@ impl JinraiStore {
                 workspace_mode: row.get(15)?,
                 workspace_pane_open: row.get::<_, i64>(16)? != 0,
                 workspace_active_doc: row.get(17)?,
+                pinned_context,
                 sidebar_open: row.get::<_, Option<i64>>(18)?.map(|v| v != 0),
                 sidebar_width: row.get::<_, Option<f64>>(19)?.map(|v| v as f32),
                 doc_width: row.get::<_, Option<f64>>(20)?.map(|v| v as f32),
@@ -412,6 +456,7 @@ impl JinraiStore {
             workspace_mode: "approval".to_string(),
             workspace_pane_open: false,
             workspace_active_doc: None,
+            pinned_context: Vec::new(),
             sidebar_open: None,
             sidebar_width: None,
             doc_width: None,
@@ -761,6 +806,9 @@ impl JinraiStore {
             src.workspace_pane_open,
             src.workspace_active_doc.as_deref(),
         )?;
+        if !src.pinned_context.is_empty() {
+            let _ = self.update_session_pinned_context(&dup.id, &src.pinned_context);
+        }
         if src.sidebar_open.is_some()
             || src.sidebar_width.is_some()
             || src.doc_width.is_some()
@@ -985,6 +1033,19 @@ impl JinraiStore {
         self.conn.execute(
             "UPDATE sessions SET workspace_mode = ?1, updated_at = ?2 WHERE id = ?3",
             params![norm, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_pinned_context(
+        &self,
+        session_id: &str,
+        pins: &[WorkspacePin],
+    ) -> Result<()> {
+        let json = serde_json::to_string(pins)?;
+        self.conn.execute(
+            "UPDATE sessions SET pinned_context_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
@@ -1442,6 +1503,219 @@ impl JinraiStore {
         }
         Ok(out)
     }
+
+    pub fn list_workspace_file_stamps(
+        &self,
+        workspace_root: &str,
+    ) -> Result<HashMap<String, FileStatStamp>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, mtime_ns, size_bytes
+             FROM workspace_files_meta
+             WHERE workspace_root = ?1",
+        )?;
+        let rows = stmt.query_map(params![workspace_root], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                FileStatStamp {
+                    mtime_ns: r.get(1)?,
+                    size_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                },
+            ))
+        })?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (k, v) = r?;
+            out.insert(k, v);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_workspace_file_chunks(
+        &self,
+        workspace_root: &str,
+        rel_path: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM workspace_chunks_fts
+             WHERE workspace_root = ?1 AND chunk_id IN (
+                 SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+             )",
+            params![workspace_root, rel_path],
+        )?;
+        self.conn.execute(
+            "DELETE FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2",
+            params![workspace_root, rel_path],
+        )?;
+        self.conn.execute(
+            "DELETE FROM workspace_files_meta WHERE workspace_root = ?1 AND rel_path = ?2",
+            params![workspace_root, rel_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn replace_workspace_file_chunks(
+        &self,
+        workspace_root: &str,
+        rel_path: &str,
+        stamp: FileStatStamp,
+        chunks: &[WorkspaceChunk],
+    ) -> Result<usize> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<usize> {
+            self.conn.execute(
+                "DELETE FROM workspace_chunks_fts
+                 WHERE workspace_root = ?1 AND chunk_id IN (
+                     SELECT id FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2
+                 )",
+                params![workspace_root, rel_path],
+            )?;
+            self.conn.execute(
+                "DELETE FROM workspace_chunks WHERE workspace_root = ?1 AND rel_path = ?2",
+                params![workspace_root, rel_path],
+            )?;
+            let mut written = 0usize;
+            for ch in chunks {
+                self.conn.execute(
+                    "INSERT INTO workspace_chunks (workspace_root, rel_path, node_addr, title, body, est_tokens)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        workspace_root,
+                        ch.rel_path,
+                        ch.node_addr,
+                        ch.title,
+                        ch.body,
+                        ch.est_tokens as i64,
+                    ],
+                )?;
+                let chunk_id = self.conn.last_insert_rowid();
+                self.conn.execute(
+                    "INSERT INTO workspace_chunks_fts (chunk_id, workspace_root, rel_path, node_addr, title, body)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        chunk_id,
+                        workspace_root,
+                        ch.rel_path,
+                        ch.node_addr,
+                        ch.title,
+                        ch.body,
+                    ],
+                )?;
+                written += 1;
+            }
+            self.conn.execute(
+                "INSERT INTO workspace_files_meta (workspace_root, rel_path, mtime_ns, size_bytes, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(workspace_root, rel_path) DO UPDATE SET
+                   mtime_ns = excluded.mtime_ns,
+                   size_bytes = excluded.size_bytes,
+                   indexed_at = excluded.indexed_at",
+                params![
+                    workspace_root,
+                    rel_path,
+                    stamp.mtime_ns,
+                    stamp.size_bytes as i64,
+                    now,
+                ],
+            )?;
+            Ok(written)
+        })();
+        match res {
+            Ok(w) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(w)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    /// Incrementally synchronizes the SQLite FTS5 workspace index for `root`.
+    /// Unchanged files (matching `mtime_ns` + `size_bytes`) are skipped in `<5 ms`.
+    pub fn sync_workspace_index(&self, root: &Path) -> Result<WorkspaceIndexReport> {
+        let canon = root
+            .canonicalize()
+            .unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let curr_stamps = scan_workspace_file_stamps(&canon, 400);
+        let prev_stamps = self.list_workspace_file_stamps(&ws_key)?;
+        let diff = diff_workspace_stamps(&prev_stamps, &curr_stamps);
+
+        let mut report = WorkspaceIndexReport {
+            scanned: curr_stamps.len(),
+            reindexed: 0,
+            removed: 0,
+            chunks_written: 0,
+        };
+        for rel in &diff.removed {
+            let _ = self.delete_workspace_file_chunks(&ws_key, rel);
+            report.removed += 1;
+        }
+        for rel in diff.added.iter().chain(diff.modified.iter()) {
+            let Some(&stamp) = curr_stamps.get(rel) else {
+                continue;
+            };
+            if let Ok(chunks) = extract_file_chunks(&canon, rel) {
+                let written = self.replace_workspace_file_chunks(&ws_key, rel, stamp, &chunks)?;
+                report.reindexed += 1;
+                report.chunks_written += written;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Runs a BM25-ranked SQLite FTS5 query across all indexed chunks in `root`,
+    /// returning exact canonical `rel_path` + `node_addr` jump targets and highlighted snippets.
+    pub fn search_workspace(
+        &self,
+        root: &Path,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<WorkspaceSearchHit>> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let canon = root
+            .canonicalize()
+            .unwrap_or_else(|_| root.to_path_buf());
+        let ws_key = canon.to_string_lossy().to_string();
+        let fts_query = q
+            .split_whitespace()
+            .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT c.rel_path, c.node_addr, c.title,
+                    snippet(workspace_chunks_fts, 5, char(1), char(2), '…', 20),
+                    c.est_tokens
+             FROM workspace_chunks_fts
+             JOIN workspace_chunks c ON c.id = workspace_chunks_fts.chunk_id
+             WHERE workspace_chunks_fts.workspace_root = ?1
+               AND workspace_chunks_fts MATCH ?2
+             ORDER BY rank
+             LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![ws_key, fts_query, limit as i64], |r| {
+            Ok(WorkspaceSearchHit {
+                rel_path: r.get(0)?,
+                node_addr: r.get(1)?,
+                title: r.get(2)?,
+                snippet: r.get(3)?,
+                est_tokens: r.get::<_, i64>(4)?.max(0) as usize,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -1798,5 +2072,77 @@ mod tests {
         assert_eq!(store.list_turns(&s.id).unwrap().len(), 4);
         let branch2 = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
         assert_eq!(branch2.name, "Story (branch 2)");
+    }
+
+    #[test]
+    fn workspace_fts5_incremental_index_and_session_pins_work() {
+        let dir = TempDir::new().unwrap();
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(
+            ws_dir.join("spec.md"),
+            "# Overview\nIntro.\n\n## Security\nZero-trust cryptography and sandboxing.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("budget.csv"),
+            "Department,Quarterly\nEngineering,42500\nMarketing,19000\n",
+        )
+        .unwrap();
+
+        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
+
+        // First sync indexes both files
+        let r1 = store.sync_workspace_index(&ws_dir).unwrap();
+        assert_eq!(r1.scanned, 2);
+        assert_eq!(r1.reindexed, 2);
+        assert!(r1.chunks_written >= 3);
+
+        // Second sync with unchanged files skips everything
+        let r2 = store.sync_workspace_index(&ws_dir).unwrap();
+        assert_eq!(r2.scanned, 2);
+        assert_eq!(r2.reindexed, 0);
+        assert_eq!(r2.removed, 0);
+
+        // FTS5 search hits exact dataspace addresses across Markdown & CSV
+        let sec_hits = store.search_workspace(&ws_dir, "cryptography", 10).unwrap();
+        assert_eq!(sec_hits.len(), 1);
+        assert_eq!(sec_hits[0].rel_path, "spec.md");
+        assert_eq!(sec_hits[0].node_addr, "Security");
+
+        let csv_hits = store.search_workspace(&ws_dir, "Engineering", 10).unwrap();
+        assert_eq!(csv_hits.len(), 1);
+        assert_eq!(csv_hits[0].rel_path, "budget.csv");
+        assert_eq!(csv_hits[0].node_addr, "row[1]");
+
+        // Deleting a file removes its chunks from FTS5 cleanly
+        std::fs::remove_file(ws_dir.join("budget.csv")).unwrap();
+        let r3 = store.sync_workspace_index(&ws_dir).unwrap();
+        assert_eq!(r3.removed, 1);
+        assert!(store.search_workspace(&ws_dir, "Engineering", 10).unwrap().is_empty());
+
+        // Per-session pins persist in SQLite and clone across duplicate & fork
+        let s = store
+            .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        let _u1 = store.append_turn(&s.id, "user", "Hi", "", "").unwrap();
+        let a1 = store
+            .append_turn(&s.id, "assistant", "Hello", "", "gemma4:latest")
+            .unwrap();
+        let pins = vec![
+            WorkspacePin::parse("spec.md::Security").unwrap(),
+            WorkspacePin::parse("budget.csv").unwrap(),
+        ];
+        store.update_session_pinned_context(&s.id, &pins).unwrap();
+        let reloaded = store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == s.id)
+            .unwrap();
+        assert_eq!(reloaded.pinned_context, pins);
+
+        let branch = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
+        assert_eq!(branch.pinned_context, pins);
     }
 }

@@ -901,6 +901,26 @@ impl JinraiApp {
                             .justify_between()
                             .gap_1p5()
                             .child(self.render_doc_breadcrumb_indicator(cx))
+                            .when_some(self.current_focus_workspace_pin(), |el, pin| {
+                                let is_pinned = self
+                                    .workspace
+                                    .pinned_context
+                                    .iter()
+                                    .any(|p| p.same_target(&pin));
+                                let tip = if is_pinned {
+                                    format!("Pinned in Context Tray: {} — click to unpin", pin.canonical_address())
+                                } else {
+                                    format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
+                                };
+                                let btn = Button::new("doc-breadcrumb-pin-btn")
+                                    .xsmall()
+                                    .label(if is_pinned { "Pinned" } else { "Pin" })
+                                    .tooltip(tip)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_workspace_pin(pin.clone(), cx);
+                                    }));
+                                el.child(if is_pinned { btn.primary() } else { btn.ghost() })
+                            })
                             .child(doc_controls),
                     )
                     .into_any_element()

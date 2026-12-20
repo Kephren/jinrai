@@ -586,6 +586,14 @@ impl JinraiApp {
                             self.navigate_to_dataspace_address(&arg, false, Some(window), cx);
                             return None;
                         }
+                        "/pin" => {
+                            self.handle_pin_slash_command(&arg, cx);
+                            return None;
+                        }
+                        "/unpin" => {
+                            self.handle_unpin_slash_command(&arg, cx);
+                            return None;
+                        }
                         "/yank" => {
                             self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                             return None;

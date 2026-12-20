@@ -103,6 +103,16 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/pin",
+        description: "Pin active file/node or an address into the Context Pin Tray (/pin [file::node])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/unpin",
+        description: "Remove a pinned context item or clear all pins (/unpin [target | all])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats & chapter overview",
         needs_arg: false,

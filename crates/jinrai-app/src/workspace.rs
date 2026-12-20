@@ -341,6 +341,9 @@ impl JinraiApp {
                     inp.set_value(canon_str.clone(), window, cx);
                 });
                 self.refresh_workspace_files();
+                self.workspace.disk_conflict_file = None;
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
                 if let Some(first) = self.workspace.files.first().map(|f| f.rel.clone()) {
                     self.layout.doc_col_open = true;
                     self.open_workspace_doc(&first, Some(window), cx);
@@ -372,6 +375,9 @@ impl JinraiApp {
     pub(crate) fn detach_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.dir = None;
         self.workspace.files.clear();
+        self.workspace.file_stamps.clear();
+        self.workspace.disk_conflict_file = None;
+        self.workspace.pinned_resolved.clear();
         self.workspace.dir_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
@@ -1428,12 +1434,16 @@ impl JinraiApp {
         }
         match write_workspace_file(&root, &rel, &new_content, true) {
             Ok((norm_rel, diff)) => {
+                self.mark_workspace_self_write(&norm_rel);
+                self.workspace.disk_conflict_file = None;
                 self.doc.title = SharedString::from(norm_rel.clone());
                 self.refresh_active_structured_from_doc(&norm_rel, &new_content);
                 self.refresh_active_md_sections(&norm_rel, &new_content);
                 self.doc.content = SharedString::from(new_content);
                 self.sync_doc_views(Some(window), cx);
                 self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
                 self.refresh_predictive_sources();
                 if close_after {
                     self.workspace.editing_file = None;
@@ -1975,12 +1985,15 @@ impl JinraiApp {
                         && let Ok((rel, _)) =
                             write_workbook_file_with_backup(&root, &item.rel_path, wb, true)
                     {
+                        self.mark_workspace_self_write(&rel);
                         written.push(rel);
                     }
                 }
                 if let Some(first) = written.first() {
                     self.load_table_workspace_doc(first, true, None, cx);
                     self.refresh_workspace_files();
+                    self.refresh_pinned_context_cache();
+                    self.trigger_workspace_index_sync(cx);
                     self.persist_active_workspace();
                     self.refresh_predictive_sources();
                     self.status_text = SharedString::from(format!(
@@ -2276,6 +2289,7 @@ impl JinraiApp {
                 for item in prepared {
                     match write_workspace_file(&root, &item.rel_path, &item.new_content, true) {
                         Ok((written_rel, d)) => {
+                            self.mark_workspace_self_write(&written_rel);
                             written.push((
                                 written_rel,
                                 d,
@@ -2442,6 +2456,10 @@ impl JinraiApp {
             };
         match write_result {
             Ok((norm_rel, d)) => {
+                self.mark_workspace_self_write(&norm_rel);
+                if self.workspace.disk_conflict_file.as_deref() == Some(norm_rel.as_str()) {
+                    self.workspace.disk_conflict_file = None;
+                }
                 self.workspace.active_doc = Some(norm_rel.clone());
                 if self.workspace.editing_file.as_deref() == Some(norm_rel.as_str())
                     && let Some(win) = window.as_deref_mut()
@@ -2452,6 +2470,8 @@ impl JinraiApp {
                     });
                 }
                 self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
                 self.persist_active_workspace();
                 self.refresh_predictive_sources();
                 if !self.workspace.pending_approvals.is_empty() {
@@ -2669,6 +2689,422 @@ impl JinraiApp {
                 SharedString::from("No Workspace file open in editor (press Alt+E to edit active doc)");
             cx.notify();
         }
+    }
+
+    // ─── Phase 19: Workspace FTS5 Index, Context Pin Tray & 1.5s Smart Disk Watcher ───
+
+    pub(crate) fn persist_pinned_context(&mut self) {
+        let _ = self
+            .store
+            .update_session_pinned_context(&self.active_session_id, &self.workspace.pinned_context);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.pinned_context = self.workspace.pinned_context.clone();
+        }
+    }
+
+    pub(crate) fn refresh_pinned_context_cache(&mut self) {
+        let Some(root) = self.workspace.dir.as_deref() else {
+            self.workspace.pinned_resolved.clear();
+            return;
+        };
+        self.workspace.pinned_resolved = self
+            .workspace
+            .pinned_context
+            .iter()
+            .map(|p| resolve_workspace_pin(root, p))
+            .collect();
+    }
+
+    /// Returns the canonical `WorkspacePin` corresponding to what the user is currently focused on
+    /// in the Document Panel (e.g. `spec.md::Security`, `budget.xlsx::Summary`, or `notes.md`).
+    pub(crate) fn current_focus_workspace_pin(&self) -> Option<WorkspacePin> {
+        let active_rel = self.workspace.active_doc.as_deref()?;
+        let (addr, _) = self.doc_breadcrumb_address();
+        if let Some((_, node_part)) = addr.split_once("::") {
+            let clean_node = node_part.trim();
+            if !clean_node.is_empty() {
+                return Some(WorkspacePin::new(
+                    active_rel.to_string(),
+                    Some(clean_node.to_string()),
+                ));
+            }
+        }
+        Some(WorkspacePin::new(active_rel.to_string(), None))
+    }
+
+    pub(crate) fn pin_workspace_target(&mut self, mut pin: WorkspacePin, cx: &mut Context<Self>) {
+        if self.workspace.dir.is_none() {
+            self.status_text = SharedString::from("Attach a Workspace folder (Alt+W) before pinning");
+            cx.notify();
+            return;
+        }
+        if let Some(resolved_rel) = self.resolve_workspace_rel_by_name(&pin.rel_path) {
+            pin.rel_path = resolved_rel;
+        }
+        if self
+            .workspace
+            .pinned_context
+            .iter()
+            .any(|p| p.same_target(&pin))
+        {
+            self.status_text = SharedString::from(format!("Already pinned: {}", pin.canonical_address()));
+            cx.notify();
+            return;
+        }
+        if self.workspace.pinned_context.len() >= MAX_WORKSPACE_PINS {
+            self.status_text = SharedString::from(format!(
+                "Context Pin Tray full ({MAX_WORKSPACE_PINS}/{MAX_WORKSPACE_PINS}) — unpin an item first"
+            ));
+            cx.notify();
+            return;
+        }
+        let addr = pin.canonical_address();
+        self.workspace.pinned_context.push(pin);
+        self.persist_pinned_context();
+        self.refresh_pinned_context_cache();
+        self.status_text = SharedString::from(format!("Pinned `{addr}` into Context Pin Tray"));
+        cx.notify();
+    }
+
+    pub(crate) fn unpin_workspace_target(&mut self, pin: &WorkspacePin, cx: &mut Context<Self>) {
+        let before = self.workspace.pinned_context.len();
+        self.workspace
+            .pinned_context
+            .retain(|p| !p.same_target(pin));
+        if self.workspace.pinned_context.len() != before {
+            self.persist_pinned_context();
+            self.refresh_pinned_context_cache();
+            self.status_text = SharedString::from(format!("Unpinned `{}`", pin.canonical_address()));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn unpin_workspace_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.workspace.pinned_context.len() {
+            return;
+        }
+        let removed = self.workspace.pinned_context.remove(idx);
+        self.persist_pinned_context();
+        self.refresh_pinned_context_cache();
+        self.status_text = SharedString::from(format!("Unpinned `{}`", removed.canonical_address()));
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_workspace_pin(&mut self, mut pin: WorkspacePin, cx: &mut Context<Self>) {
+        if let Some(resolved_rel) = self.resolve_workspace_rel_by_name(&pin.rel_path) {
+            pin.rel_path = resolved_rel;
+        }
+        if self
+            .workspace
+            .pinned_context
+            .iter()
+            .any(|p| p.same_target(&pin))
+        {
+            self.unpin_workspace_target(&pin, cx);
+        } else {
+            self.pin_workspace_target(pin, cx);
+        }
+    }
+
+    pub(crate) fn clear_workspace_pins(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.pinned_context.is_empty() {
+            return;
+        }
+        self.workspace.pinned_context.clear();
+        self.workspace.pinned_resolved.clear();
+        self.persist_pinned_context();
+        self.status_text = SharedString::from("Cleared all Context Pin Tray items");
+        cx.notify();
+    }
+
+    pub(crate) fn handle_pin_slash_command(&mut self, arg: &str, cx: &mut Context<Self>) {
+        let trimmed = arg.trim();
+        let target = if trimmed.is_empty() {
+            match self.current_focus_workspace_pin() {
+                Some(p) => p,
+                None => {
+                    self.status_text = SharedString::from(
+                        "Open a Workspace doc or pass an address: /pin file.md::Section",
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            match WorkspacePin::parse(trimmed) {
+                Some(p) => p,
+                None => {
+                    self.status_text = SharedString::from("Usage: /pin [file.md | file.md::node]");
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        self.pin_workspace_target(target, cx);
+    }
+
+    pub(crate) fn handle_unpin_slash_command(&mut self, arg: &str, cx: &mut Context<Self>) {
+        let trimmed = arg.trim();
+        if trimmed.eq_ignore_ascii_case("all") || trimmed.eq_ignore_ascii_case("clear") {
+            self.clear_workspace_pins(cx);
+            return;
+        }
+        if trimmed.is_empty() {
+            if let Some(cur) = self.current_focus_workspace_pin()
+                && self
+                    .workspace
+                    .pinned_context
+                    .iter()
+                    .any(|p| p.same_target(&cur))
+            {
+                self.unpin_workspace_target(&cur, cx);
+                return;
+            }
+            if !self.workspace.pinned_context.is_empty() {
+                let last = self.workspace.pinned_context.len() - 1;
+                self.unpin_workspace_index(last, cx);
+            } else {
+                self.status_text = SharedString::from("Context Pin Tray is already empty");
+                cx.notify();
+            }
+            return;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if let Some(pos) = self.workspace.pinned_context.iter().position(|p| {
+            p.canonical_address().eq_ignore_ascii_case(&low)
+                || p.rel_path.eq_ignore_ascii_case(&low)
+                || p.short_label().eq_ignore_ascii_case(&low)
+                || p.canonical_address().to_ascii_lowercase().contains(&low)
+        }) {
+            self.unpin_workspace_index(pos, cx);
+        } else {
+            self.status_text = SharedString::from(format!("No pin matching `{trimmed}`"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn trigger_workspace_index_sync(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.workspace.index_busy = false;
+            return;
+        };
+        if cfg!(test) {
+            let _ = self.store.sync_workspace_index(&root);
+            self.workspace.file_stamps = scan_workspace_file_stamps(&root, 400);
+            self.workspace.index_busy = false;
+            return;
+        }
+        self.workspace.index_seq = self.workspace.index_seq.wrapping_add(1);
+        let seq = self.workspace.index_seq;
+        self.workspace.index_busy = true;
+        let db_path = self.store.db_path().to_path_buf();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn_blocking(move || {
+                    let bg_store = JinraiStore::open(&db_path)?;
+                    let report = bg_store.sync_workspace_index(&root)?;
+                    let stamps = scan_workspace_file_stamps(&root, 400);
+                    Ok::<_, anyhow::Error>((report, stamps))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.workspace.index_seq != seq {
+                    return;
+                }
+                app.workspace.index_busy = false;
+                if let Ok(Ok((report, stamps))) = res {
+                    app.workspace.file_stamps = stamps;
+                    if report.reindexed > 0 || report.removed > 0 {
+                        app.refresh_pinned_context_cache();
+                        if app.results.global_search_open
+                            && app.results.global_search_scope != GlobalSearchScope::Sessions
+                        {
+                            app.recompute_global_search(cx);
+                            return;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn mark_workspace_self_write(&mut self, rel_path: &str) {
+        let norm = rel_path.trim().replace('\\', "/");
+        if norm.is_empty() {
+            return;
+        }
+        self.workspace
+            .self_write_guards
+            .insert(norm.clone(), Instant::now());
+        if let Some(root) = self.workspace.dir.as_deref()
+            && let Ok((abs, canonical_rel)) = resolve_workspace_path(root, &norm, true)
+            && let Ok(meta) = std::fs::metadata(&abs)
+        {
+            let mtime_ns = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+                .unwrap_or(0);
+            self.workspace.file_stamps.insert(
+                canonical_rel.clone(),
+                FileStatStamp {
+                    mtime_ns,
+                    size_bytes: meta.len(),
+                },
+            );
+            self.workspace
+                .self_write_guards
+                .insert(canonical_rel, Instant::now());
+        }
+    }
+
+    /// Runs one lightweight stat check against `self.workspace.file_stamps` (Approach 2B).
+    /// Suppresses Jinrai's own recent writes, refreshes the file list + FTS5 index + Pin Tray,
+    /// silently reloads view-only open docs, and flags an inline conflict banner only when
+    /// an actively edited or approval-queued file changed externally on disk.
+    pub(crate) fn check_workspace_disk_changes(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> WorkspaceDiskDiff {
+        let Some(root) = self.workspace.dir.clone() else {
+            return WorkspaceDiskDiff::default();
+        };
+        let curr = scan_workspace_file_stamps(&root, 400);
+        if self.workspace.file_stamps.is_empty() {
+            self.workspace.file_stamps = curr;
+            return WorkspaceDiskDiff::default();
+        }
+        let mut diff = diff_workspace_stamps(&self.workspace.file_stamps, &curr);
+        self.workspace.file_stamps = curr;
+
+        // Prune expired self-write guards (> 2.5s) and filter out Jinrai's own writes
+        let now = Instant::now();
+        self.workspace
+            .self_write_guards
+            .retain(|_, ts| now.duration_since(*ts) < Duration::from_millis(2500));
+        diff.added
+            .retain(|rel| !self.workspace.self_write_guards.contains_key(rel));
+        diff.modified
+            .retain(|rel| !self.workspace.self_write_guards.contains_key(rel));
+        if diff.is_empty() {
+            return diff;
+        }
+
+        self.refresh_workspace_files();
+        self.refresh_pinned_context_cache();
+        self.trigger_workspace_index_sync(cx);
+
+        if let Some(active_rel) = self.workspace.active_doc.clone() {
+            if diff.modified.iter().any(|r| r.eq_ignore_ascii_case(&active_rel)) {
+                let has_unsaved_edit = self
+                    .workspace
+                    .editing_file
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(&active_rel))
+                    || self
+                        .doc
+                        .active_table_editor
+                        .as_ref()
+                        .is_some_and(|te| te.rel_path.eq_ignore_ascii_case(&active_rel))
+                    || self
+                        .workspace
+                        .pending_approvals
+                        .iter()
+                        .any(|p| p.rel_path.eq_ignore_ascii_case(&active_rel));
+                if has_unsaved_edit {
+                    self.workspace.disk_conflict_file = Some(active_rel.clone());
+                    self.status_text = SharedString::from(format!(
+                        "⚠ {active_rel} changed on disk — Reload from Disk or Keep My Edits"
+                    ));
+                } else {
+                    self.workspace.disk_conflict_file = None;
+                    self.restore_workspace_doc(&active_rel, window, cx);
+                    self.status_text =
+                        SharedString::from(format!("Reloaded {active_rel} from disk"));
+                }
+            } else if diff.removed.iter().any(|r| r.eq_ignore_ascii_case(&active_rel)) {
+                self.status_text = SharedString::from(format!("⚠ {active_rel} was removed on disk"));
+            }
+        }
+        cx.notify();
+        diff
+    }
+
+    pub(crate) fn reload_disk_conflict_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.workspace.disk_conflict_file.take() else {
+            return;
+        };
+        if self
+            .workspace
+            .editing_file
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(&rel))
+        {
+            self.cancel_edit_ws_file(window, cx);
+        }
+        if self
+            .doc
+            .active_table_editor
+            .as_ref()
+            .is_some_and(|te| te.rel_path.eq_ignore_ascii_case(&rel))
+        {
+            self.doc.active_table_editor = None;
+        }
+        self.workspace
+            .pending_approvals
+            .retain(|p| !p.rel_path.eq_ignore_ascii_case(&rel));
+        if self.workspace.pending_idx >= self.workspace.pending_approvals.len() {
+            self.workspace.pending_idx = 0;
+        }
+        self.restore_workspace_doc(&rel, Some(window), cx);
+        self.refresh_pinned_context_cache();
+        self.status_text = SharedString::from(format!("Reloaded {rel} from disk"));
+        cx.notify();
+    }
+
+    pub(crate) fn keep_my_edits_for_disk_conflict(&mut self, cx: &mut Context<Self>) {
+        if let Some(rel) = self.workspace.disk_conflict_file.take() {
+            self.status_text =
+                SharedString::from(format!("Keeping your in-memory edits for {rel}"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn start_workspace_disk_watcher(&self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let alive = this
+                    .update(cx, |app, cx| {
+                        if app.workspace.dir.is_some() && !app.llm.busy {
+                            app.check_workspace_disk_changes(None, cx);
+                        }
+                    })
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
 }

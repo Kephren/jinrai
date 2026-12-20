@@ -21,6 +21,7 @@ pub mod tables;
 pub mod thumbs;
 pub mod vim;
 pub mod workspace;
+pub mod workspace_index;
 
 pub use comfy::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
@@ -155,4 +156,10 @@ pub use workspace::{
     extract_file_proposal_with_fallback, extract_file_proposals,
     extract_file_proposals_with_fallback, find_mentioned_workspace_file, list_workspace_files,
     read_workspace_file, resolve_workspace_path, unified_diff, write_workspace_file,
+};
+pub use workspace_index::{
+    FileStatStamp, MAX_PIN_BYTES, MAX_WORKSPACE_PINS, PIN_BUDGET_WARN_RATIO, ResolvedPin,
+    WorkspaceChunk, WorkspaceDiskDiff, WorkspaceIndexReport, WorkspacePin, WorkspaceSearchHit,
+    build_pinned_context_system_message, diff_workspace_stamps, estimate_tokens,
+    extract_file_chunks, format_compact_tokens, resolve_workspace_pin, scan_workspace_file_stamps,
 };

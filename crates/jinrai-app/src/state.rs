@@ -376,6 +376,13 @@ pub(crate) struct LayoutState {
     pub(crate) zen_auto_opened_doc: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GlobalSearchScope {
+    Sessions,
+    Workspace,
+    All,
+}
+
 pub(crate) struct ResultsState {
     pub(crate) markdown_formatted: bool,
     pub(crate) brief_mode: bool,
@@ -396,8 +403,10 @@ pub(crate) struct ResultsState {
     pub(crate) find_error: Option<SharedString>,
     pub(crate) find_input: Entity<InputState>,
     pub(crate) global_search_open: bool,
+    pub(crate) global_search_scope: GlobalSearchScope,
     pub(crate) global_search_all: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
+    pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
     pub(crate) global_search_selected_idx: usize,
     pub(crate) global_search_scroll: ScrollHandle,
     pub(crate) global_search_input: Entity<InputState>,
@@ -573,6 +582,13 @@ pub(crate) struct WorkspaceState {
     pub(crate) manuscript_baseline_words: Option<(PathBuf, usize)>,
     pub(crate) manuscript_style_register: Option<LexiconRegister>,
     pub(crate) target_words: Option<usize>,
+    pub(crate) pinned_context: Vec<WorkspacePin>,
+    pub(crate) pinned_resolved: Vec<ResolvedPin>,
+    pub(crate) index_busy: bool,
+    pub(crate) index_seq: u64,
+    pub(crate) file_stamps: HashMap<String, FileStatStamp>,
+    pub(crate) self_write_guards: HashMap<String, Instant>,
+    pub(crate) disk_conflict_file: Option<String>,
 }
 
 pub(crate) struct DocViewState {

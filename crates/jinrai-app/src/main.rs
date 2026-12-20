@@ -42,29 +42,31 @@ use jinrai_core::{
     ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig, ComfyServerInfo,
     ComfyWorkflowSummary, CompletionItem,
     DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ErrorCategory,
-    ErrorDomain, ExportFormat, GuardStatus, GuardTripReason,
+    ErrorDomain, ExportFormat, FileStatStamp, GuardStatus, GuardTripReason,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWorkbook, ManuscriptStats, MarkdownSection, ModelProbeOutcome, ModelSamplingProfile,
-    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext,
-    ProjectScaffoldKind, PromptIntent, ProposedFileWrite, ProposedStructuredSplice,
-    ProposedTablePatch, QuoteWritePolicy, RenderOverrides, SearchHit, SecretsStore, SessionRecord,
-    SkillEntry, SlashCommandSpec, StreamDelta, StreamGuard, StructuredFormat,
-    StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
-    TableSnippetTarget, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript, analyze_prose,
-    analyze_structured_doc, api_key_fingerprint, apply_structured_splice, apply_table_patch,
-    apply_table_snippet, auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
-    build_compaction_messages, build_deck_context_for_llm, build_draw_system_prompt,
-    build_effective_skill_system_message, build_html_context_for_llm, build_lexicon_nuance_prompt,
-    build_manuscript_context_pack, build_pdf_context_for_llm, build_prompt_draft_system_prompt,
-    build_structured_context_for_llm, build_table_context_for_llm, build_validator_repair_prompt,
-    build_workspace_system_prompt, chat_once_provider, classify_prompt_intent,
-    compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
-    default_lexicon_db_path, default_thumbs_cache_dir, detect_style_guide_register,
-    detect_workspace_write_intent, diagnose_error, discover_user_skills,
-    enforce_global_online_gate,
+    LoadedWorkbook, MAX_WORKSPACE_PINS, ManuscriptStats, MarkdownSection, ModelProbeOutcome,
+    ModelSamplingProfile, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
+    PIN_BUDGET_WARN_RATIO, PredictiveContext, ProjectScaffoldKind, PromptIntent,
+    ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
+    RenderOverrides, ResolvedPin, SearchHit, SecretsStore, SessionRecord, SkillEntry,
+    SlashCommandSpec, StreamDelta, StreamGuard, StructuredFormat, StructuredTargetSlice,
+    StructuredValidation, SuggestionSource, TableFileKind, TableSheet, TableSnippetTarget,
+    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
+    WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode, WorkspacePin, WorkspaceSearchHit,
+    analyze_manuscript, analyze_prose, analyze_structured_doc, api_key_fingerprint,
+    apply_structured_splice, apply_table_patch, apply_table_snippet, auto_feature_skills,
+    build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
+    build_deck_context_for_llm, build_draw_system_prompt, build_effective_skill_system_message,
+    build_html_context_for_llm, build_lexicon_nuance_prompt, build_manuscript_context_pack,
+    build_pdf_context_for_llm, build_pinned_context_system_message,
+    build_prompt_draft_system_prompt, build_structured_context_for_llm,
+    build_table_context_for_llm, build_validator_repair_prompt, build_workspace_system_prompt,
+    chat_once_provider, classify_prompt_intent, compute_ghost_suggestion,
+    create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
+    default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
+    diagnose_error, diff_workspace_stamps, discover_user_skills, enforce_global_online_gate,
     ensure_fresh_oauth_credential, ensure_thumbnail, estimate_reading_minutes, excel_col_letter,
     expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
     export_workspace_document, extract_best_snippet, extract_dataspace_addresses,
@@ -73,27 +75,28 @@ use jinrai_core::{
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
     extract_table_snippet, filter_slash_commands, find_markdown_section,
-    find_mentioned_workspace_file, format_dataspace_ident, format_rendered_images_markdown,
-    format_structured_document, format_table_patch_json, format_web_search_context_for_llm,
-    format_wikimedia_photos_markdown, has_pdftoppm, index_markdown_sections, install_lexicon,
-    is_deck_path, is_html_path, is_local_or_lan_url, is_manuscript_workspace, is_pdf_path,
-    is_readonly_doc_path, is_structured_path, is_table_path, is_unusable_model_error,
-    join_dataspace_segment,
-    list_comfy_session_images, list_comfy_workflows, list_provider_models, list_workspace_files,
-    load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
+    find_mentioned_workspace_file, format_compact_tokens, format_dataspace_ident,
+    format_rendered_images_markdown, format_structured_document, format_table_patch_json,
+    format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
+    index_markdown_sections, install_lexicon, is_deck_path, is_html_path, is_local_or_lan_url,
+    is_manuscript_workspace, is_pdf_path, is_readonly_doc_path, is_structured_path, is_table_path,
+    is_unusable_model_error, join_dataspace_segment, list_comfy_session_images,
+    list_comfy_workflows, list_provider_models, list_workspace_files, load_deck_file,
+    load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
     lookup_cached_thumbnail, match_word_case, model_family_hint, normalize_assistant_output,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response,
-    parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
-    parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
+    parse_html_document, parse_image_prompt_update, parse_pasted_delimited_grid,
+    parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
     probe_provider_models_batch, provider_browser_auth_kind, provider_capabilities,
-    provider_console_key_url, read_style_guide, read_workspace_file,
-    relative_luminance, render_pdf_page_image, repeat_penalty_warning, resolve_comfy_workflow, resolve_structured_targets,
-    resolve_workspace_path, run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
-    search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
-    stream_provider_chat, strip_file_anchor, suggest_completions, token_at_cursor, unified_diff,
-    upsert_chapter_summary, word_span_at_cursor, write_workbook_file_with_backup,
-    write_workspace_file,
+    provider_console_key_url, read_style_guide, read_workspace_file, relative_luminance,
+    render_pdf_page_image, repeat_penalty_warning, resolve_comfy_workflow,
+    resolve_structured_targets, resolve_workspace_path, resolve_workspace_pin,
+    run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace,
+    scan_workspace_file_stamps, search_manuscript_continuity, search_prompt_history,
+    serialize_sheet_delimited, splice_markdown_section, stream_provider_chat, strip_file_anchor,
+    suggest_completions, token_at_cursor, unified_diff, upsert_chapter_summary,
+    word_span_at_cursor, write_workbook_file_with_backup, write_workspace_file,
 };
 use regex::RegexBuilder;
 use tokio::sync::mpsc;
@@ -417,8 +420,8 @@ impl Render for JinraiApp {
                     }
                     cx.stop_propagation();
                 } else if this.results.global_search_open {
-                    if !this.results.global_search_hits.is_empty() {
-                        let len = this.results.global_search_hits.len();
+                    let len = this.global_search_total_len();
+                    if len > 0 {
                         this.results.global_search_selected_idx =
                             (this.results.global_search_selected_idx + 1) % len;
                         this.results.global_search_scroll
@@ -441,8 +444,8 @@ impl Render for JinraiApp {
                     }
                     cx.stop_propagation();
                 } else if this.results.global_search_open {
-                    if !this.results.global_search_hits.is_empty() {
-                        let len = this.results.global_search_hits.len();
+                    let len = this.global_search_total_len();
+                    if len > 0 {
                         this.results.global_search_selected_idx =
                             (this.results.global_search_selected_idx + len - 1) % len;
                         this.results.global_search_scroll

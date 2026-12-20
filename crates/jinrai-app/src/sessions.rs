@@ -906,6 +906,28 @@ impl JinraiApp {
     // ─── Unified Searchable Picker Engine (Session, Model, WorkspaceDoc, ComfyUI) ───
 
 
+    pub(crate) fn global_search_total_len(&self) -> usize {
+        match self.results.global_search_scope {
+            GlobalSearchScope::Sessions => self.results.global_search_hits.len(),
+            GlobalSearchScope::Workspace => self.results.global_search_ws_hits.len(),
+            GlobalSearchScope::All => {
+                self.results.global_search_ws_hits.len() + self.results.global_search_hits.len()
+            }
+        }
+    }
+
+    pub(crate) fn set_global_search_scope(
+        &mut self,
+        scope: GlobalSearchScope,
+        cx: &mut Context<Self>,
+    ) {
+        self.results.global_search_scope = scope;
+        if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All) {
+            self.trigger_workspace_index_sync(cx);
+        }
+        self.recompute_global_search(cx);
+    }
+
     pub(crate) fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.results.global_search_open = !self.results.global_search_open;
         if self.results.global_search_open {
@@ -918,6 +940,9 @@ impl JinraiApp {
             self.results.global_search_scroll.scroll_to_item(0);
             self.results.global_search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
+            if self.workspace.dir.is_some() {
+                self.trigger_workspace_index_sync(cx);
+            }
             self.recompute_global_search(cx);
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -930,46 +955,64 @@ impl JinraiApp {
         let q = self.results.global_search_input.read(cx).value().trim().to_string();
         if q.is_empty() {
             self.results.global_search_hits.clear();
+            self.results.global_search_ws_hits.clear();
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
             cx.notify();
             return;
         }
-        let mut hits = self.store.search_global(&q, 40).unwrap_or_default();
-        if self.results.global_search_all {
-            let ql = q.to_lowercase();
-            for s in &self.sessions {
-                let meta = format!(
-                    "{} {} {} {}",
-                    s.name,
-                    s.model,
-                    s.api_base,
-                    s.workspace_dir.as_deref().unwrap_or("")
-                );
-                if meta.to_lowercase().contains(&ql)
-                    && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
-                {
-                    let mut parts = vec![
-                        format!("Model: {}", s.model),
-                        format!("API: {}", s.api_base),
-                    ];
-                    if let Some(ws) = s.workspace_dir.as_deref()
-                        && !ws.is_empty()
+        let scope = self.results.global_search_scope;
+        if matches!(scope, GlobalSearchScope::Sessions | GlobalSearchScope::All) {
+            let mut hits = self.store.search_global(&q, 40).unwrap_or_default();
+            if self.results.global_search_all {
+                let ql = q.to_lowercase();
+                for s in &self.sessions {
+                    let meta = format!(
+                        "{} {} {} {}",
+                        s.name,
+                        s.model,
+                        s.api_base,
+                        s.workspace_dir.as_deref().unwrap_or("")
+                    );
+                    if meta.to_lowercase().contains(&ql)
+                        && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
                     {
-                        parts.push(format!("Workspace: {ws}"));
+                        let mut parts = vec![
+                            format!("Model: {}", s.model),
+                            format!("API: {}", s.api_base),
+                        ];
+                        if let Some(ws) = s.workspace_dir.as_deref()
+                            && !ws.is_empty()
+                        {
+                            parts.push(format!("Workspace: {ws}"));
+                        }
+                        hits.push(SearchHit {
+                            session_id: s.id.clone(),
+                            session_name: s.name.clone(),
+                            turn_id: format!("meta-{}", s.id),
+                            role: "settings".to_string(),
+                            model: s.model.clone(),
+                            snippet: parts.join("  •  "),
+                        });
                     }
-                    hits.push(SearchHit {
-                        session_id: s.id.clone(),
-                        session_name: s.name.clone(),
-                        turn_id: format!("meta-{}", s.id),
-                        role: "settings".to_string(),
-                        model: s.model.clone(),
-                        snippet: parts.join("  •  "),
-                    });
                 }
             }
+            self.results.global_search_hits = hits;
+        } else {
+            self.results.global_search_hits.clear();
         }
-        self.results.global_search_hits = hits;
+
+        if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All)
+            && let Some(root) = self.workspace.dir.as_deref()
+        {
+            self.results.global_search_ws_hits = self
+                .store
+                .search_workspace(root, &q, 40)
+                .unwrap_or_default();
+        } else {
+            self.results.global_search_ws_hits.clear();
+        }
+
         self.results.global_search_selected_idx = 0;
         self.results.global_search_scroll.scroll_to_item(0);
         cx.notify();
@@ -986,16 +1029,46 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn accept_workspace_search_hit(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hit) = self.results.global_search_ws_hits.get(idx).cloned() else {
+            return;
+        };
+        self.results.global_search_open = false;
+        if !self.layout.doc_col_open {
+            self.layout.doc_col_open = true;
+            self.persist_session_layout();
+        }
+        let addr = hit.canonical_address();
+        self.navigate_to_dataspace_address(&addr, false, Some(window), cx);
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
 
     pub(crate) fn accept_selected_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.results.global_search_hits.is_empty() {
+        if self.global_search_total_len() == 0 {
             self.recompute_global_search(cx);
         }
-        if !self.results.global_search_hits.is_empty() {
-            let idx = self
-                .results.global_search_selected_idx
-                .min(self.results.global_search_hits.len() - 1);
-            self.accept_global_search_hit(idx, window, cx);
+        let total = self.global_search_total_len();
+        if total == 0 {
+            return;
+        }
+        let idx = self.results.global_search_selected_idx.min(total - 1);
+        match self.results.global_search_scope {
+            GlobalSearchScope::Sessions => self.accept_global_search_hit(idx, window, cx),
+            GlobalSearchScope::Workspace => self.accept_workspace_search_hit(idx, window, cx),
+            GlobalSearchScope::All => {
+                let ws_len = self.results.global_search_ws_hits.len();
+                if idx < ws_len {
+                    self.accept_workspace_search_hit(idx, window, cx);
+                } else {
+                    self.accept_global_search_hit(idx - ws_len, window, cx);
+                }
+            }
         }
     }
 
@@ -1404,6 +1477,8 @@ impl JinraiApp {
                 WorkspaceMode::Approval
             };
             self.workspace.active_doc = sess.workspace_active_doc.clone();
+            self.workspace.pinned_context = sess.pinned_context.clone();
+            self.workspace.disk_conflict_file = None;
             self.workspace.dir_input.update(cx, |inp, cx| {
                 inp.set_value(sess.workspace_dir.clone().unwrap_or_default(), window, cx);
             });
@@ -1411,6 +1486,8 @@ impl JinraiApp {
             self.clear_pending_ws_approvals();
             self.workspace.editing_file = None;
             self.refresh_workspace_files();
+            self.refresh_pinned_context_cache();
+            self.trigger_workspace_index_sync(cx);
             if let Some(rel) = self.workspace.active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
             } else {
@@ -1490,6 +1567,10 @@ impl JinraiApp {
             self.apply_session_layout(&rec);
             self.workspace.dir = None;
             self.workspace.files.clear();
+            self.workspace.pinned_context.clear();
+            self.workspace.pinned_resolved.clear();
+            self.workspace.file_stamps.clear();
+            self.workspace.disk_conflict_file = None;
             self.workspace.dir_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
             });
@@ -1534,6 +1615,8 @@ impl JinraiApp {
                 self.reload_sessions_sorted();
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
+                self.workspace.pinned_context = dup.pinned_context.clone();
+                self.refresh_pinned_context_cache();
                 self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
                 self.prompt.editing_turn = None;
@@ -1630,6 +1713,9 @@ impl JinraiApp {
         let _ = self.store.touch_session_accessed(&next.id);
         self.active_session_id = next.id.clone();
         self.turns = self.store.list_turns(&next.id).unwrap_or_default();
+        self.workspace.pinned_context = next.pinned_context.clone();
+        self.workspace.disk_conflict_file = None;
+        self.refresh_pinned_context_cache();
         self.llm.thinking_enabled = next.thinking;
         self.llm.online_enabled = next.online;
         self.results.images_enabled = next.images;

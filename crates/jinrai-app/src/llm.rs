@@ -2073,7 +2073,29 @@ impl JinraiApp {
             });
         }
         let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
-        if let Some(root) = &self.workspace.dir {
+        if let Some(root) = self.workspace.dir.clone() {
+            let root = &root;
+            // Phase 19: Resolve pinned workspace slices fresh from disk and inject them in
+            // deterministic KV-cache-friendly order before the active turn (deduplicating active_doc!).
+            let mut active_covered_by_pin = false;
+            if !self.workspace.pinned_context.is_empty() {
+                let resolved_pins: Vec<ResolvedPin> = self
+                    .workspace
+                    .pinned_context
+                    .iter()
+                    .map(|p| resolve_workspace_pin(root, p))
+                    .collect();
+                if let Some((pin_msg, _tok, covers_active)) =
+                    build_pinned_context_system_message(&resolved_pins, target_ws_doc.as_deref())
+                {
+                    active_covered_by_pin = covers_active;
+                    messages.push(ChatMessage {
+                        role: "system".to_string(),
+                        content: pin_msg,
+                    });
+                }
+                self.workspace.pinned_resolved = resolved_pins;
+            }
             let is_target_table = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_table_path(std::path::Path::new(rel)));
@@ -2282,7 +2304,10 @@ impl JinraiApp {
             if !structured_surgical_handled {
                 let sys_prompt = build_workspace_system_prompt(
                     target_ws_doc.as_deref(),
-                    if is_manuscript_workspace(root) || is_target_table {
+                    if is_manuscript_workspace(root)
+                        || is_target_table
+                        || (active_covered_by_pin && !ws_write_armed)
+                    {
                         None
                     } else {
                         active_content.as_deref()

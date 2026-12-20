@@ -122,9 +122,41 @@ impl JinraiApp {
     pub(crate) fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let query_str = self.results.global_search_input.read(cx).value().trim().to_string();
+        let scope = self.results.global_search_scope;
+        let has_ws = self.workspace.dir.is_some();
+
+        let mk_scope_btn = |id: &'static str, label: &'static str, target: GlobalSearchScope, tip: &'static str| {
+            let b = Button::new(id)
+                .xsmall()
+                .label(label)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_global_search_scope(target, cx);
+                }));
+            if scope == target { b.primary() } else { b.ghost() }
+        };
+        let scope_sessions_btn = mk_scope_btn(
+            "gsearch-scope-sessions",
+            "Sessions",
+            GlobalSearchScope::Sessions,
+            "Search chat history across all sessions (SQLite FTS5)",
+        );
+        let scope_ws_btn = mk_scope_btn(
+            "gsearch-scope-workspace",
+            "Workspace",
+            GlobalSearchScope::Workspace,
+            "Search all files in the attached Workspace (jump straight to file::node)",
+        );
+        let scope_all_btn = mk_scope_btn(
+            "gsearch-scope-all",
+            "All",
+            GlobalSearchScope::All,
+            "Search both Workspace files and Session chat history together",
+        );
+
         let all_btn = Button::new("global-search-all")
             .xsmall()
-            .label("All")
+            .label("Meta")
             .tooltip("Include session metadata (model, API URL, workspace)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.results.global_search_all = !this.results.global_search_all;
@@ -148,11 +180,30 @@ impl JinraiApp {
             .track_scroll(&self.results.global_search_scroll)
             .pr_3();
 
-        if self.results.global_search_hits.is_empty() {
-            let msg = if query_str.is_empty() {
-                "Type to search across every session with SQLite FTS5…"
+        let total_hits = self.global_search_total_len();
+        if total_hits == 0 {
+            let msg = if scope == GlobalSearchScope::Workspace && !has_ws {
+                "Attach a Workspace folder (Alt+W) to search across documents, spreadsheets, PDFs, and slides."
+            } else if self.workspace.index_busy && scope != GlobalSearchScope::Sessions {
+                "Indexing Workspace files with SQLite FTS5…"
+            } else if query_str.is_empty() {
+                match scope {
+                    GlobalSearchScope::Sessions => {
+                        "Type to search across every session with SQLite FTS5…"
+                    }
+                    GlobalSearchScope::Workspace => {
+                        "Type to search every Workspace file (.md, .xlsx, .csv, .json, .xml, .pdf, .pptx)…"
+                    }
+                    GlobalSearchScope::All => {
+                        "Type to search across Workspace files and all chat sessions…"
+                    }
+                }
             } else {
-                "No matches across sessions"
+                match scope {
+                    GlobalSearchScope::Sessions => "No matches across sessions",
+                    GlobalSearchScope::Workspace => "No matches in Workspace files",
+                    GlobalSearchScope::All => "No matches in Workspace or sessions",
+                }
             };
             results_col = results_col.child(
                 div()
@@ -170,8 +221,182 @@ impl JinraiApp {
                 background_color: Some(theme.warning.opacity(0.28)),
                 ..Default::default()
             };
+            let ws_len = if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All) {
+                self.results.global_search_ws_hits.len()
+            } else {
+                0
+            };
+
+            // Workspace FTS5 hits
+            for (ws_idx, hit) in self.results.global_search_ws_hits.iter().enumerate() {
+                if scope == GlobalSearchScope::Sessions {
+                    break;
+                }
+                let selected = ws_idx == self.results.global_search_selected_idx;
+                let row_bg = if selected {
+                    theme.primary.opacity(0.14)
+                } else {
+                    theme.background
+                };
+                let row_border = if selected {
+                    theme.primary
+                } else {
+                    theme.border.opacity(0.65)
+                };
+                let (clean_snippet, match_ranges) =
+                    parse_search_snippet(&hit.snippet, &query_str);
+                let display_snippet = if clean_snippet.is_empty() {
+                    hit.title.clone()
+                } else {
+                    clean_snippet
+                };
+                let styled_snippet = StyledText::new(display_snippet).with_highlights(
+                    match_ranges
+                        .into_iter()
+                        .map(|r| (r, match_highlight))
+                        .collect::<Vec<_>>(),
+                );
+                let pin_target = hit.to_pin();
+                let is_pinned = self
+                    .workspace
+                    .pinned_context
+                    .iter()
+                    .any(|p| p.same_target(&pin_target));
+                let pin_btn_target = pin_target.clone();
+                let pin_btn = Button::new(SharedString::from(format!("gsearch-ws-pin-{ws_idx}")))
+                    .xsmall()
+                    .label(if is_pinned { "Pinned" } else { "Pin" })
+                    .tooltip(if is_pinned {
+                        "Remove from Context Pin Tray"
+                    } else {
+                        "Pin this slice into the Context Pin Tray"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_workspace_pin(pin_btn_target.clone(), cx);
+                    }));
+                let pin_btn = if is_pinned { pin_btn.primary() } else { pin_btn.outline() };
+
+                results_col = results_col.child(
+                    div()
+                        .id(SharedString::from(format!("gsearch-ws-hit-{ws_idx}")))
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(row_border)
+                        .bg(row_bg)
+                        .hover(|s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(theme.list_hover).border_color(theme.border)
+                            }
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_workspace_search_hit(ws_idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .child(
+                                            Icon::new(IconName::FileText)
+                                                .xsmall()
+                                                .text_color(theme.primary),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(hit.rel_path.clone()),
+                                        )
+                                        .when(!hit.node_addr.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(theme.primary.opacity(0.16))
+                                                    .text_xs()
+                                                    .font_family(theme.mono_font_family.clone())
+                                                    .text_color(theme.primary)
+                                                    .child(format!("::{}", hit.node_addr)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!(
+                                                    "~{} tok",
+                                                    format_compact_tokens(hit.est_tokens)
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .flex_shrink_0()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(pin_btn)
+                                        .when(selected, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_semibold()
+                                                    .text_color(theme.primary)
+                                                    .child("Enter ↵"),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .text_color(theme.muted_foreground)
+                                .child(styled_snippet),
+                        ),
+                );
+            }
+
+            // Session chat history FTS5 hits
             for (idx, hit) in self.results.global_search_hits.iter().enumerate() {
-                let selected = idx == self.results.global_search_selected_idx;
+                if scope == GlobalSearchScope::Workspace {
+                    break;
+                }
+                let combined_idx = ws_len + idx;
+                let selected = combined_idx == self.results.global_search_selected_idx;
                 let is_current_session = hit.session_id == self.active_session_id;
                 let row_bg = if selected {
                     theme.primary.opacity(0.14)
@@ -320,11 +545,12 @@ impl JinraiApp {
             }
         }
 
-        let hits_count = self.results.global_search_hits.len();
-        let count_label = if hits_count == 1 {
+        let count_label = if self.workspace.index_busy && scope != GlobalSearchScope::Sessions {
+            "Indexing…".to_string()
+        } else if total_hits == 1 {
             "1 match • ↑↓ Enter/Tab Esc".to_string()
         } else {
-            format!("{hits_count} matches • ↑↓ Enter/Tab Esc")
+            format!("{total_hits} matches • ↑↓ Enter/Tab Esc")
         };
 
         div()
@@ -349,11 +575,26 @@ impl JinraiApp {
                         div().flex_1().child(
                             Input::new(&self.results.global_search_input)
                                 .id("global-search-input")
-                                .aria_label("Global search across all sessions")
+                                .aria_label("Global search across sessions and workspace")
                                 .xsmall(),
                         ),
                     )
-                    .child(all_btn)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_0p5()
+                            .px_1()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(scope_sessions_btn)
+                            .child(scope_ws_btn)
+                            .child(scope_all_btn),
+                    )
+                    .when(scope != GlobalSearchScope::Workspace, |el| el.child(all_btn))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -1599,6 +1840,9 @@ impl JinraiApp {
                     )
                     .test_support(),
             )
+            .when(!self.workspace.pinned_context.is_empty(), |el| {
+                el.child(self.render_context_pin_tray(cx))
+            })
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
             .when(self.lexicon.open, |el| {
                 el.child(self.render_lexicon_popover(cx))
@@ -1614,6 +1858,207 @@ impl JinraiApp {
                     && !self.prompt.predictive_popup_open
                     && !self.prompt.slash_matches.is_empty(),
                 |el| el.child(self.render_slash_popup(cx)),
+            )
+    }
+
+
+    /// Slim 1-line Context Pin Tray directly above the Prompt box (hidden when empty).
+    pub(crate) fn render_context_pin_tray(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let warning = theme.warning;
+        let danger = theme.danger;
+        let mono_font = theme.mono_font_family.clone();
+
+        let total_tokens: usize = self
+            .workspace
+            .pinned_resolved
+            .iter()
+            .filter(|r| !r.missing)
+            .map(|r| r.est_tokens)
+            .sum();
+        let effective_ctx = self
+            .llm
+            .ctx_override
+            .or(self.llm.running_model_ctx)
+            .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+        let warn_budget = (total_tokens as f32) > (effective_ctx as f32 * PIN_BUDGET_WARN_RATIO);
+
+        let mut chips_row = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .overflow_hidden();
+
+        for (idx, pin) in self.workspace.pinned_context.iter().enumerate() {
+            let resolved = self.workspace.pinned_resolved.get(idx);
+            let is_missing = resolved.is_some_and(|r| r.missing);
+            let tok = resolved.map(|r| r.est_tokens).unwrap_or(0);
+            let full_addr = pin.canonical_address();
+            let short = pin.short_label();
+            let tip = if is_missing {
+                format!(
+                    "⚠ Missing on disk: {full_addr} ({}) — click × to remove",
+                    resolved
+                        .and_then(|r| r.error.as_deref())
+                        .unwrap_or("not found")
+                )
+            } else {
+                format!(
+                    "Pinned: {full_addr} (~{} tok) — click to jump in Document Panel",
+                    format_compact_tokens(tok)
+                )
+            };
+            let jump_addr = full_addr.clone();
+            let chip_border = if is_missing {
+                danger.opacity(0.75)
+            } else {
+                primary.opacity(0.45)
+            };
+            let chip_bg = if is_missing {
+                danger.opacity(0.10)
+            } else {
+                primary.opacity(0.10)
+            };
+
+            chips_row = chips_row.child(
+                div()
+                    .id(SharedString::from(format!("jinrai-pin-chip-{idx}")))
+                    .test_support()
+                    .flex_shrink_0()
+                    .max_w(px(230.))
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(chip_border)
+                    .bg(chip_bg)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if !this.layout.doc_col_open {
+                                this.layout.doc_col_open = true;
+                                this.persist_session_layout();
+                            }
+                            this.navigate_to_dataspace_address(&jump_addr, false, Some(window), cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_family(mono_font.clone())
+                            .text_xs()
+                            .text_color(if is_missing { danger } else { fg })
+                            .truncate()
+                            .child(short),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(if is_missing { danger } else { muted_fg })
+                            .child(if is_missing {
+                                "missing".to_string()
+                            } else {
+                                format!("({})", format_compact_tokens(tok))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("jinrai-pin-remove-{idx}")))
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_0p5()
+                            .rounded_sm()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .hover(|s| s.text_color(danger))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.unpin_workspace_index(idx, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            );
+        }
+
+        let budget_label = if warn_budget {
+            format!(
+                "⚠ {} tok (>40% ctx)",
+                format_compact_tokens(total_tokens)
+            )
+        } else {
+            format!("{} tok", format_compact_tokens(total_tokens))
+        };
+
+        div()
+            .id("jinrai-pin-tray")
+            .test_support()
+            .w_full()
+            .px_3()
+            .py_1()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(primary)
+                    .child(Icon::new(IconName::Waypoints).xsmall().text_color(primary))
+                    .child("Pinned"),
+            )
+            .child(chips_row)
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("jinrai-pin-budget")
+                            .test_support()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(if warn_budget { warning } else { muted_fg })
+                            .child(budget_label),
+                    )
+                    .child(
+                        Button::new("jinrai-pin-clear-btn")
+                            .ghost()
+                            .xsmall()
+                            .label("Clear")
+                            .tooltip("Remove all pinned context items (/unpin all)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_workspace_pins(cx);
+                            })),
+                    ),
             )
     }
 

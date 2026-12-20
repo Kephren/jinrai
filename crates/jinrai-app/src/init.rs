@@ -882,8 +882,10 @@ impl JinraiApp {
                 find_error: None,
                 find_input,
                 global_search_open: false,
+                global_search_scope: GlobalSearchScope::Sessions,
                 global_search_all: false,
                 global_search_hits: Vec::new(),
+                global_search_ws_hits: Vec::new(),
                 global_search_selected_idx: 0,
                 global_search_scroll: ScrollHandle::new(),
                 global_search_input,
@@ -1054,6 +1056,13 @@ impl JinraiApp {
                 manuscript_baseline_words: None,
                 manuscript_style_register: None,
                 target_words: None,
+                pinned_context: active.pinned_context.clone(),
+                pinned_resolved: Vec::new(),
+                index_busy: false,
+                index_seq: 0,
+                file_stamps: HashMap::new(),
+                self_write_guards: HashMap::new(),
+                disk_conflict_file: None,
             },
             doc: DocViewState {
                 title: SharedString::from("shortcuts.md"),
@@ -1124,6 +1133,9 @@ impl JinraiApp {
         };
 
         app.refresh_workspace_files();
+        app.refresh_pinned_context_cache();
+        app.trigger_workspace_index_sync(cx);
+        app.start_workspace_disk_watcher(cx);
         app.ensure_lexicon_loaded();
         if let Some(rel) = app.workspace.active_doc.clone() {
             app.restore_workspace_doc(&rel, Some(window), cx);
