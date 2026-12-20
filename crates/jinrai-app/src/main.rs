@@ -39,7 +39,7 @@ use gpui_kit::{
 use jinrai_core::{
     BoardCommand, BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS,
     COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions,
-    CollageCard, CollageCardKind, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
+    ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark, DEFAULT_LOCAL_PROVIDER_ID,
     DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiffSummary, DivergeCard, ErrorCategory,
@@ -387,37 +387,7 @@ impl Render for JinraiApp {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some((edge, start_pos, start_w, start_h)) = this.lexicon.resize_drag {
-                    if !ev.dragging() {
-                        this.lexicon.resize_drag = None;
-                        this.config.ui.lexicon_width = this.lexicon.width;
-                        this.config.ui.lexicon_height = this.lexicon.height;
-                        this.persist_config();
-                        cx.notify();
-                        return;
-                    }
-                    let dx: f32 = (ev.position.x - start_pos.x).into();
-                    let dy: f32 = (ev.position.y - start_pos.y).into();
-                    match edge {
-                        LexiconResizeEdge::Right => {
-                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
-                        }
-                        LexiconResizeEdge::Top => {
-                            this.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
-                        }
-                        LexiconResizeEdge::Bottom => {
-                            this.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
-                        }
-                        LexiconResizeEdge::TopRight => {
-                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
-                            this.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
-                        }
-                        LexiconResizeEdge::BottomRight => {
-                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
-                            this.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
-                        }
-                    }
-                    cx.notify();
+                if this.handle_lexicon_resize_move(ev, cx) {
                     return;
                 }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
@@ -449,12 +419,7 @@ impl Render for JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.lexicon.resize_drag.take().is_some() {
-                        this.config.ui.lexicon_width = this.lexicon.width;
-                        this.config.ui.lexicon_height = this.lexicon.height;
-                        this.persist_config();
-                        cx.notify();
-                    }
+                    this.finish_lexicon_resize(cx);
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -464,12 +429,7 @@ impl Render for JinraiApp {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.lexicon.resize_drag.take().is_some() {
-                        this.config.ui.lexicon_width = this.lexicon.width;
-                        this.config.ui.lexicon_height = this.lexicon.height;
-                        this.persist_config();
-                        cx.notify();
-                    }
+                    this.finish_lexicon_resize(cx);
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -1035,14 +995,30 @@ impl Render for JinraiApp {
                         .id("lexicon-resize-capture-overlay")
                         .absolute()
                         .inset_0()
+                        .occlude()
                         .map(|d| match edge {
                             LexiconResizeEdge::Right => d.cursor_col_resize(),
-                            LexiconResizeEdge::Top | LexiconResizeEdge::Bottom => {
-                                d.cursor_row_resize()
-                            }
+                            LexiconResizeEdge::Top => d.cursor_row_resize(),
                             LexiconResizeEdge::TopRight => d.cursor_nesw_resize(),
-                            LexiconResizeEdge::BottomRight => d.cursor_nwse_resize(),
-                        }),
+                        })
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            this.handle_lexicon_resize_move(ev, cx);
+                            cx.stop_propagation();
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.finish_lexicon_resize(cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.finish_lexicon_resize(cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
                 )
             })
             .when_some(self.layout.active_resize, |el, (kind, _, _)| {

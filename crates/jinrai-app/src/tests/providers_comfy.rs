@@ -1524,13 +1524,37 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("lexicon-definitions").is_some());
         assert!(window.try_find("lexicon-ai-fit-link").is_some());
         assert!(window.try_find("lexicon-help-btn").is_some());
-        assert!(window.try_find("lexicon-resize-corner-br").is_some());
+        assert!(window.try_find("lexicon-resize-corner-br").is_none());
+        assert!(window.try_find("lexicon-resize-top").is_some());
+        assert!(window.try_find("lexicon-resize-right").is_some());
+        assert!(window.try_find("lexicon-resize-tr").is_some());
+        assert!(window.try_find("lexicon-open-deck-web").is_some());
+
+        // Verify Alt+L top-right resize works smoothly with bottom-left locked
+        app_entity.update(cx, |app, cx| {
+            let orig_w = app.lexicon.width;
+            let orig_h = app.lexicon.height;
+            app.lexicon.resize_drag = Some((
+                LexiconResizeEdge::TopRight,
+                point(px(400.0), px(300.0)),
+                orig_w,
+                orig_h,
+            ));
+            let ev = MouseMoveEvent {
+                position: point(px(480.0), px(240.0)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Default::default(),
+            };
+            assert!(app.handle_lexicon_resize_move(&ev, cx));
+            assert!((app.lexicon.width - (orig_w + 80.0)).abs() < 0.5);
+            assert!((app.lexicon.height - (orig_h + 60.0)).abs() < 0.5);
+            app.finish_lexicon_resize(cx);
+            assert!(app.lexicon.resize_drag.is_none());
+        });
 
         // Toggle in-popover Lexicon Guide via bordered bottom-right `?` icon & F1
         assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
         assert!(app_entity.read(cx).has_blocking_modal_overlay());
-        assert!(window.try_find("lexicon-pin-collage-link").is_some());
-        assert!(window.try_find("lexicon-open-deck-web").is_some());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         window.render_frame(cx);
         assert!(app_entity.read(cx).lexicon.help_open);
@@ -1544,7 +1568,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.help_open);
 
-        // Handoff from Alt+L -> Deck Word-Web Constellation (full pane!) + Texture + Fresh Leaps + Pin Word
+        // Handoff from Alt+L -> Deck Word-Web Constellation (full pane!) + Texture + Fresh Leaps
         app_entity.update(cx, |app, cx| {
             app.open_word_in_deck_web("storm".to_string(), Some(window), cx);
             assert!(!app.lexicon.open);
@@ -1566,9 +1590,6 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             // Fresh leaps increments shuffle seed cleanly
             app.reshuffle_lexicon_word_web(cx);
             assert_eq!(app.lexicon.web_shuffle_seed, 1);
-
-            // Pin word straight onto Deck Collage!
-            app.pin_word_to_collage("lantern", Some("warm glowing brass light"), cx);
         });
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-word-web").is_some());
@@ -1576,9 +1597,8 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("deck-web-trail").is_some());
         assert!(window.try_find("deck-web-reshuffle").is_some());
         assert!(window.try_find("deck-web-inspector").is_some());
-        assert!(window.try_find("deck-web-pin-collage").is_some());
 
-        // Switch Deck to 2×2 Multi-Category Spark Board (`Spark` view): 4 categories + Lock + Pin to Collage
+        // Switch Deck to 2×2 Multi-Category Spark Board (`Spark` view): 4 categories + Pin/Unpin icon
         app_entity.update(cx, |app, cx| {
             app.set_deck_view(DeckViewMode::Spark, cx);
             assert_eq!(app.deck.view, DeckViewMode::Spark);
@@ -1588,14 +1608,10 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             assert_eq!(app.lexicon.spark_board[2].category, SparkCategory::Story);
             assert_eq!(app.lexicon.spark_board[3].category, SparkCategory::Palette);
 
-            let locked_title = app.lexicon.spark_board[1].title.clone();
+            let pinned_title = app.lexicon.spark_board[1].title.clone();
             app.toggle_lexicon_spark_pin(1, cx);
             app.roll_lexicon_spark_board(SparkCategory::All, true, cx);
-            assert_eq!(app.lexicon.spark_board[1].title, locked_title);
-
-            // Pin Palette Spark card onto Deck Collage!
-            let pal = app.lexicon.spark_board[3].clone();
-            app.pin_spark_to_collage(&pal, cx);
+            assert_eq!(app.lexicon.spark_board[1].title, pinned_title);
         });
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-spark").is_some());
@@ -1603,24 +1619,6 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("deck-spark-card-1").is_some());
         assert!(window.try_find("deck-spark-card-2").is_some());
         assert!(window.try_find("deck-spark-card-3").is_some());
-
-        // Switch Deck to Mixed-Media Collage Pinboard (`Collage` view): verify Word chip + Palette card + Compose!
-        app_entity.update(cx, |app, cx| {
-            app.set_deck_view(DeckViewMode::Collage, cx);
-            assert_eq!(app.deck.view, DeckViewMode::Collage);
-            assert_eq!(app.deck.collage_cards.len(), 2);
-            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
-            app.compose_collage_to_prompt(window, cx);
-            let composed = app.prompt.input.read(cx).value().to_string();
-            assert!(composed.contains("lantern"));
-            assert!(composed.contains("Palette —"));
-        });
-        window.render_frame(cx);
-        assert!(window.try_find("jinrai-deck-collage").is_some());
-        assert!(window.try_find("deck-collage-words-strip").is_some());
-        assert!(window.try_find("collage-word-chip-0").is_some());
-        assert!(window.try_find("collage-rich-card-0").is_some());
-        assert!(window.try_find("deck-collage-compose").is_some());
 
         // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)
         app_entity.update(cx, |app, cx| {

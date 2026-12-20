@@ -24,7 +24,6 @@ impl JinraiApp {
             DeckViewMode::Matrix => 3,
             DeckViewMode::WordWeb => 4,
             DeckViewMode::Spark => 5,
-            DeckViewMode::Collage => 6,
         };
         self.deck.view_select.update(cx, |st, cx| {
             st.set_selected_index(Some(IndexPath::new(view_idx)), window, cx);
@@ -289,18 +288,6 @@ impl JinraiApp {
     /// scrolling to the bottom displays `[...-<total>]/<total>`.
     pub(crate) fn deck_visible_counter_label(&self) -> Option<String> {
         match self.deck.view {
-            DeckViewMode::Collage => {
-                let n = self.deck.collage_cards.len();
-                let sel = self.deck.collage_selected.len();
-                if sel > 0 {
-                    return Some(format!("{sel}/{n} sel"));
-                }
-                return Some(if n == 1 {
-                    "1 card".to_string()
-                } else {
-                    format!("{n} cards")
-                });
-            }
             DeckViewMode::WordWeb => {
                 let seed = self.lexicon.web_constellation.seed.trim();
                 if !seed.is_empty() {
@@ -908,13 +895,6 @@ impl JinraiApp {
                 self.roll_lexicon_spark_board(cat, false, cx);
                 return;
             }
-            "collage" | "board" | "pinboard" => {
-                self.set_deck_view(DeckViewMode::Collage, cx);
-                self.status_text = SharedString::from(format!(
-                    "Deck: Collage ({} card(s))",
-                    self.deck.collage_cards.len()
-                ));
-            }
             "trash" => {
                 self.set_deck_scope(DeckScope::Trash, cx);
                 self.set_deck_view(DeckViewMode::Grid, cx);
@@ -985,7 +965,6 @@ impl JinraiApp {
             DeckViewMode::Matrix => self.render_deck_matrix(cx).into_any_element(),
             DeckViewMode::WordWeb => self.render_deck_word_web(cx).into_any_element(),
             DeckViewMode::Spark => self.render_deck_spark(cx).into_any_element(),
-            DeckViewMode::Collage => self.render_deck_collage(cx).into_any_element(),
         };
 
         div()
@@ -1331,24 +1310,6 @@ impl JinraiApp {
                                             }));
                                         btn
                                     })
-                                    .child({
-                                        let pin_path = item.path.clone();
-                                        let pin_cap = item.filename.clone();
-                                        let pin_prompt = item.meta.prompt_text.clone();
-                                        Button::new(SharedString::from(format!("deck-pin-collage-{idx}")))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::Plus).text_color(muted_fg))
-                                            .tooltip("Pin image to Collage board")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.pin_image_to_collage(
-                                                    &pin_path,
-                                                    &pin_cap,
-                                                    &pin_prompt,
-                                                    cx,
-                                                );
-                                            }))
-                                    })
                                     .child(
                                         Button::new(SharedString::from(format!("deck-set-a-{idx}")))
                                             .ghost()
@@ -1580,34 +1541,24 @@ impl JinraiApp {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
                                 )
-                                .child({
+                                .when(self.workspace.dir.is_some(), |r| {
                                     let item_for_board = item.clone();
-                                    let pin_path = item.path.clone();
-                                    let pin_cap = item.filename.clone();
-                                    let pin_prompt = item.meta.prompt_text.clone();
-                                    let has_ws = self.workspace.dir.is_some();
-                                    Button::new("deck-inspect-board")
-                                        .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("+ Collage")
-                                        .tooltip("Pin render & prompt onto Collage board (and moodboard.md if Workspace attached)")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.pin_image_to_collage(
-                                                &pin_path,
-                                                &pin_cap,
-                                                &pin_prompt,
-                                                cx,
-                                            );
-                                            if has_ws {
+                                    r.child(
+                                        Button::new("deck-inspect-board")
+                                            .outline()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .label("+ Board")
+                                            .tooltip("Pin render & prompt into moodboard.md")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.add_deck_item_to_moodboard(
                                                     &item_for_board,
                                                     Some(window),
                                                     cx,
                                                 );
-                                            }
-                                        }))
+                                            })),
+                                    )
                                 })
                                 .child(
                                     Button::new("deck-inspect-rerender")
@@ -3198,7 +3149,7 @@ impl JinraiApp {
                 ),
         );
 
-        // Inspector strip at bottom: hovered/selected word + gloss + `+ Collage` pin action
+        // Inspector strip at bottom: hovered/selected word + gloss
         let (insp_word, insp_gloss, insp_rel) =
             if let Some((ref w, ref g, ref via)) = self.lexicon.web_hover_word {
                 (
@@ -3227,8 +3178,6 @@ impl JinraiApp {
                 (seed_word.clone(), seed_gloss, "center".to_string())
             };
 
-        let pin_word = insp_word.clone();
-        let pin_gloss = insp_gloss.clone();
         let inspector = div()
             .id("deck-web-inspector")
             .test_support()
@@ -3280,33 +3229,9 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .child(
-                        div()
-                            .id("deck-web-pin-collage")
-                            .test_support()
-                            .cursor_pointer()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(primary)
-                            .hover(|s| s.underline())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.pin_word_to_collage(&pin_word, pin_gloss.as_deref(), cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("+ Collage"),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(muted_fg)
-                            .child("Click re-center · 2× insert"),
-                    ),
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child("Click re-center · 2× insert"),
             );
 
         root = root.child(trail_row).child(field).child(inspector);
@@ -3417,7 +3342,6 @@ impl JinraiApp {
         let render_card = |idx: usize, spark: &CreativeSpark| {
             let pinned = *self.lexicon.spark_pinned.get(idx).unwrap_or(&false);
             let pull_txt = spark.prompt_text();
-            let spark_for_pin = spark.clone();
             let hexes = spark.hex_colors.clone();
             div()
                 .id(SharedString::from(format!("deck-spark-card-{idx}")))
@@ -3462,52 +3386,27 @@ impl JinraiApp {
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("deck-spark-pin-{idx}")))
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .text_color(if pinned { primary } else { muted_fg })
-                                        .hover(|s| s.text_color(primary).underline())
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Lock this card while rolling the rest",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_lexicon_spark_pin(idx, cx);
-                                                cx.stop_propagation();
-                                            }),
+                                    Button::new(SharedString::from(format!("deck-spark-pin-{idx}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(
+                                            Icon::new(if pinned {
+                                                IconName::PinOff
+                                            } else {
+                                                IconName::Pin
+                                            })
+                                            .text_color(if pinned { primary } else { muted_fg }),
                                         )
-                                        .child(if pinned { "Locked" } else { "Lock" }),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("deck-spark-collage-{idx}")))
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .text_color(primary)
-                                        .hover(|s| s.underline())
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Pin this Spark card onto your Collage board",
-                                            )
-                                            .build(window, cx)
+                                        .tooltip(if pinned {
+                                            "Unpin card"
+                                        } else {
+                                            "Pin card while rolling"
                                         })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.pin_spark_to_collage(&spark_for_pin, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child("+ Collage"),
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_lexicon_spark_pin(idx, cx);
+                                        })),
                                 )
                                 .child(
                                     div()
@@ -3653,691 +3552,4 @@ impl JinraiApp {
             )
     }
 
-    /// Living Mixed-Media Text & Visual Collage Pinboard inside the Deck (`Collage` view):
-    /// Collects pinned Words (from Word-Web / Alt+L), painted Palette strips (from Spark / inline #hex),
-    /// Visual render swatches (from Gallery / Inspect), Spark cards, /diverge ideas, and quick Notes —
-    /// then lets you select any cluster and compose it straight into the Prompt or save to moodboard.md!
-    fn render_deck_collage(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
-        let primary = theme.primary;
-        let border = theme.border;
-        let secondary = theme.secondary;
-        let warning = theme.warning;
-        let danger = theme.danger;
-        let mono_font = theme.mono_font_family.clone();
-
-        let total_cards = self.deck.collage_cards.len();
-        let sel_count = self.deck.collage_selected.len();
-        let compose_lbl = if sel_count > 0 {
-            format!("→ Compose ({sel_count})")
-        } else {
-            "→ Compose".to_string()
-        };
-
-        let top_bar = div()
-            .flex_shrink_0()
-            .w_full()
-            .px_2p5()
-            .py_1p5()
-            .bg(secondary.opacity(0.45))
-            .border_b_1()
-            .border_color(border)
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .child(
-                div()
-                    .id("deck-collage-note-input")
-                    .test_support()
-                    .flex_1()
-                    .min_w(px(180.))
-                    .child(Input::new(&self.deck.collage_note_input).text_base()),
-            )
-            .when(total_cards > 0, |bar| {
-                bar.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .child(
-                            div()
-                                .id("deck-collage-compose")
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(primary)
-                                .hover(|s| s.underline())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Synthesize selected cards (or all cards) into a creative brief in Prompt",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.compose_collage_to_prompt(window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(compose_lbl),
-                        )
-                        .when(self.workspace.dir.is_some(), |r| {
-                            r.child(
-                                div()
-                                    .id("deck-collage-export")
-                                    .test_support()
-                                    .cursor_pointer()
-                                    .text_base()
-                                    .text_color(muted_fg)
-                                    .hover(|s| s.text_color(primary).underline())
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
-                                            "Append Collage cards into workspace moodboard.md",
-                                        )
-                                        .build(window, cx)
-                                    })
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.export_collage_to_moodboard(Some(window), cx);
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("Save Board"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("deck-collage-clear")
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(muted_fg)
-                                .hover(|s| s.text_color(danger).underline())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.clear_deck_collage(cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("Clear"),
-                        ),
-                )
-            });
-
-        let mut root = div()
-            .id("jinrai-deck-collage")
-            .test_support()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(top_bar);
-
-        if total_cards == 0 {
-            return root.child(
-                div()
-                    .id("deck-collage-empty")
-                    .test_support()
-                    .flex_1()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_semibold()
-                            .text_color(fg)
-                            .child("Living Text & Visual Collage"),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(440.))
-                            .text_base()
-                            .text_color(muted_fg)
-                            .child(
-                                "Pin evocative words, color palettes, visual renders, Sparks, and /diverge beats side-by-side — then compose any selection straight into your Prompt.",
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .id("collage-empty-web")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(secondary.opacity(0.8))
-                                    .border_1()
-                                    .border_color(border)
-                                    .hover(|s| s.border_color(primary).text_color(primary))
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_deck_view(DeckViewMode::WordWeb, cx);
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("✦ Word-Web"),
-                            )
-                            .child(
-                                div()
-                                    .id("collage-empty-spark")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(secondary.opacity(0.8))
-                                    .border_1()
-                                    .border_color(border)
-                                    .hover(|s| s.border_color(primary).text_color(primary))
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_deck_view(DeckViewMode::Spark, cx);
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("✦ Spark Board"),
-                            )
-                            .child(
-                                div()
-                                    .id("collage-empty-gallery")
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(secondary.opacity(0.8))
-                                    .border_1()
-                                    .border_color(border)
-                                    .hover(|s| s.border_color(primary).text_color(primary))
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_deck_view(DeckViewMode::Grid, cx);
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("✦ Gallery"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(muted_fg.opacity(0.82))
-                            .child("Tip: type a single word, a scene note, or `#1E2A32 #C89B3C Harbor Brass` above."),
-                    ),
-            );
-        }
-
-        let parse_hex = |hex: &str| -> Option<u32> {
-            let trimmed = hex.trim().trim_start_matches('#');
-            if trimmed.len() == 6 {
-                u32::from_str_radix(trimmed, 16).ok()
-            } else {
-                None
-            }
-        };
-
-        let word_cards: Vec<&CollageCard> = self
-            .deck
-            .collage_cards
-            .iter()
-            .filter(|c| c.kind == CollageCardKind::Word)
-            .collect();
-        let rich_cards: Vec<&CollageCard> = self
-            .deck
-            .collage_cards
-            .iter()
-            .filter(|c| c.kind != CollageCardKind::Word)
-            .collect();
-
-        let mut scroll_col = div()
-            .id("jinrai-deck-collage-scroll")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.deck.collage_scroll)
-            .p_2p5()
-            .pr_3()
-            .flex()
-            .flex_col()
-            .gap_3();
-
-        // ── 1. Pinned Vocabulary Chips Strip ──
-        if !word_cards.is_empty() {
-            let mut chips_wrap = div()
-                .id("deck-collage-words-strip")
-                .test_support()
-                .flex_shrink_0()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5();
-
-            for (wi, card) in word_cards.iter().enumerate() {
-                let is_sel = self.deck.collage_selected.contains(&card.id);
-                let id_sel = card.id.clone();
-                let id_del = card.id.clone();
-                let word_jump = card.title.clone();
-                let short_gloss: String = card.body.chars().take(36).collect();
-                let has_more = card.body.chars().count() > 36;
-                chips_wrap = chips_wrap.child(
-                    div()
-                        .id(SharedString::from(format!("collage-word-chip-{wi}")))
-                        .test_support()
-                        .px_2()
-                        .py_1()
-                        .rounded_full()
-                        .bg(if is_sel {
-                            primary.opacity(0.18)
-                        } else {
-                            secondary.opacity(0.75)
-                        })
-                        .border_1()
-                        .border_color(if is_sel { primary } else { border })
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-word-sel-{wi}")))
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(if is_sel { primary } else { muted_fg })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.toggle_collage_card_select(&id_sel, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(if is_sel { "✓" } else { "○" }),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-word-open-{wi}")))
-                                .cursor_pointer()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(fg)
-                                .hover(|s| s.text_color(primary).underline())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Click to branch from this word in Word-Web",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_word_in_deck_web(
-                                            word_jump.clone(),
-                                            Some(window),
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(card.title.clone()),
-                        )
-                        .when(!short_gloss.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_base()
-                                    .text_color(muted_fg)
-                                    .child(if has_more {
-                                        format!("· {short_gloss}…")
-                                    } else {
-                                        format!("· {short_gloss}")
-                                    }),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-word-del-{wi}")))
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(muted_fg)
-                                .hover(|s| s.text_color(danger))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.delete_collage_card_by_id(&id_del, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("×"),
-                        ),
-                );
-            }
-            scroll_col = scroll_col.child(chips_wrap);
-        }
-
-        // ── 2. Mixed-Media 2-Column Tactile Card Wall (Palettes, Visuals, Sparks, Notes) ──
-        let render_rich_card = |idx: usize, card: &CollageCard| {
-            let is_sel = self.deck.collage_selected.contains(&card.id);
-            let id_sel = card.id.clone();
-            let id_del = card.id.clone();
-            let pull_frag = card.prompt_fragment();
-            let accent_col = match card.kind {
-                CollageCardKind::Spark => primary,
-                CollageCardKind::Note => warning,
-                CollageCardKind::Palette => primary,
-                CollageCardKind::Image | CollageCardKind::Word => border,
-            };
-
-            let card_header = div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_1p5()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-card-sel-{idx}")))
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(if is_sel { primary } else { muted_fg })
-                                .hover(|s| s.text_color(primary))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.toggle_collage_card_select(&id_sel, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(if is_sel { "✓" } else { "○" }),
-                        )
-                        .child(
-                            div()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(if card.kind == CollageCardKind::Note {
-                                    warning
-                                } else {
-                                    primary
-                                })
-                                .truncate()
-                                .child(card.kind.label()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-card-pull-{idx}")))
-                                .cursor_pointer()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(primary)
-                                .hover(|s| s.underline())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Pull this card into Prompt",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.pull_text_into_prompt(
-                                            pull_frag.clone(),
-                                            "Pulled Collage card into Prompt",
-                                            window,
-                                            cx,
-                                        );
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("→"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("collage-card-del-{idx}")))
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(muted_fg)
-                                .hover(|s| s.text_color(danger))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.delete_collage_card_by_id(&id_del, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("×"),
-                        ),
-                );
-
-            let mut box_el = div()
-                .id(SharedString::from(format!("collage-rich-card-{idx}")))
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .rounded_md()
-                .overflow_hidden()
-                .bg(if is_sel {
-                    primary.opacity(0.10)
-                } else {
-                    secondary.opacity(0.55)
-                })
-                .border_1()
-                .border_color(if is_sel { primary } else { border.opacity(0.75) })
-                .flex()
-                .flex_col();
-
-            match card.kind {
-                CollageCardKind::Palette if !card.hex_colors.is_empty() => {
-                    // Full-width painted multi-color swatch strip!
-                    let strip = div()
-                        .w_full()
-                        .h(px(32.))
-                        .flex()
-                        .flex_row()
-                        .children(card.hex_colors.iter().filter_map(|hx| {
-                            parse_hex(hx).map(|c| div().flex_1().h_full().bg(rgb(c)))
-                        }));
-                    box_el = box_el.child(strip).child(
-                        div()
-                            .p_2p5()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(card_header)
-                            .when(!card.title.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .child(card.title.clone()),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_family(mono_font.clone())
-                                    .text_color(muted_fg)
-                                    .child(card.hex_colors.join("  ·  ")),
-                            )
-                            .when(!card.body.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_base()
-                                        .text_color(fg.opacity(0.86))
-                                        .child(card.body.clone()),
-                                )
-                            }),
-                    );
-                }
-                CollageCardKind::Image => {
-                    let media_pb = card.media_path.as_ref().map(PathBuf::from);
-                    let img_preview = if let Some(ref p) = media_pb
-                        && p.is_file()
-                    {
-                        let thumb_src = self
-                            .thumbs_dir
-                            .as_deref()
-                            .and_then(|td| lookup_cached_thumbnail(p, td, 360))
-                            .unwrap_or_else(|| p.clone());
-                        let p_inspect = p.clone();
-                        div()
-                            .id(SharedString::from(format!("collage-img-open-{idx}")))
-                            .w_full()
-                            .h(px(136.))
-                            .bg(theme.background)
-                            .cursor_pointer()
-                            .overflow_hidden()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(pos) =
-                                        this.deck.items.iter().position(|it| it.path == p_inspect)
-                                    {
-                                        this.select_deck_item_inspect(pos, cx);
-                                    }
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child(
-                                img(thumb_src)
-                                    .w_full()
-                                    .h_full()
-                                    .object_fit(gpui_kit::gpui::ObjectFit::Cover),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
-                            .w_full()
-                            .h(px(80.))
-                            .bg(theme.background)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::Image).large().text_color(muted_fg))
-                            .into_any_element()
-                    };
-                    box_el = box_el.child(img_preview).child(
-                        div()
-                            .p_2p5()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(card_header)
-                            .when(!card.title.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(fg)
-                                        .truncate()
-                                        .child(card.title.clone()),
-                                )
-                            })
-                            .when(!card.body.is_empty(), |el| {
-                                let clipped: String = card.body.chars().take(160).collect();
-                                let ell = if card.body.chars().count() > 160 {
-                                    "…"
-                                } else {
-                                    ""
-                                };
-                                el.child(
-                                    div()
-                                        .text_base()
-                                        .text_color(muted_fg)
-                                        .child(format!("{clipped}{ell}")),
-                                )
-                            }),
-                    );
-                }
-                _ => {
-                    box_el = box_el
-                        .border_l_2()
-                        .border_color(if is_sel { primary } else { accent_col })
-                        .p_2p5()
-                        .gap_1()
-                        .child(card_header)
-                        .when(!card.title.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child(card.title.clone()),
-                            )
-                        })
-                        .when(!card.body.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .text_base()
-                                    .text_color(fg.opacity(0.88))
-                                    .child(card.body.clone()),
-                            )
-                        });
-                }
-            }
-            box_el
-        };
-
-        for (row_idx, pair) in rich_cards.chunks(2).enumerate() {
-            let mut row = div().w_full().flex().flex_row().items_stretch().gap_2();
-            for (col_idx, card) in pair.iter().enumerate() {
-                let idx = row_idx * 2 + col_idx;
-                row = row.child(render_rich_card(idx, card));
-            }
-            scroll_col = scroll_col.child(row);
-        }
-
-        root = root.child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .child(scroll_col)
-                .child(Scrollbar::vertical(&self.deck.collage_scroll)),
-        );
-        root
-    }
 }

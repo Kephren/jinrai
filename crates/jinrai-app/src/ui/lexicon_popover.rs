@@ -2,6 +2,47 @@ use crate::keybindings::LEXICON_COLS;
 use crate::*;
 
 impl JinraiApp {
+    /// Updates `Alt+L` popover dimensions during a top, right, or top-right resize drag
+    /// while keeping the bottom-left corner locked above the prompt cursor.
+    pub(crate) fn handle_lexicon_resize_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((edge, start_pos, start_w, start_h)) = self.lexicon.resize_drag else {
+            return false;
+        };
+        if !ev.dragging() {
+            self.finish_lexicon_resize(cx);
+            return true;
+        }
+        let dx: f32 = (ev.position.x - start_pos.x).into();
+        let dy: f32 = (ev.position.y - start_pos.y).into();
+        match edge {
+            LexiconResizeEdge::Right => {
+                self.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+            }
+            LexiconResizeEdge::Top => {
+                self.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
+            }
+            LexiconResizeEdge::TopRight => {
+                self.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+                self.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_lexicon_resize(&mut self, cx: &mut Context<Self>) {
+        if self.lexicon.resize_drag.take().is_some() {
+            self.config.ui.lexicon_width = self.lexicon.width;
+            self.config.ui.lexicon_height = self.lexicon.height;
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
     /// Cursor-anchored, resizable Dictionary & Synonyms Popover (`Alt+L`):
     /// - Focused strictly on fast editorial lookup (Definitions, IPA, Etymology, Register-filtered
     ///   scroll-hydrated Synonyms, Workspace Glossary, and AI Fit / Nuance)
@@ -599,12 +640,6 @@ impl JinraiApp {
             .map(|e| e.word.clone())
             .filter(|w| !w.is_empty())
             .unwrap_or_else(|| query_word.clone());
-        let handoff_gloss = self
-            .lexicon
-            .entry
-            .as_ref()
-            .and_then(|e| e.senses.first())
-            .map(|s| s.gloss.clone());
 
         let footer = div()
             .flex_shrink_0()
@@ -665,8 +700,6 @@ impl JinraiApp {
                         )
                     })
                     .when(show_entry_links, |row| {
-                        let hw_pin = handoff_word.clone();
-                        let hg_pin = handoff_gloss.clone();
                         let hw_web = handoff_word.clone();
                         row.child(
                             div()
@@ -734,40 +767,6 @@ impl JinraiApp {
                         )
                         .child(
                             div()
-                                .id("lexicon-pin-collage-link")
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(theme.primary)
-                                .hover(|s| s.underline())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Pin this word onto your Deck Collage pinboard",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.pin_word_to_collage(
-                                            &hw_pin,
-                                            hg_pin.as_deref(),
-                                            cx,
-                                        );
-                                        this.refocus_lexicon_popover(window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("+ Collage"),
-                        )
-                        .child(
-                            div()
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child("·"),
-                        )
-                        .child(
-                            div()
                                 .id("lexicon-open-deck-web")
                                 .test_support()
                                 .cursor_pointer()
@@ -812,7 +811,6 @@ impl JinraiApp {
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_2()
                     .child(
                         Button::new("lexicon-help-btn")
                             .outline()
@@ -824,43 +822,6 @@ impl JinraiApp {
                                 this.refocus_lexicon_popover(window, cx);
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        div()
-                            .id("lexicon-resize-corner-br")
-                            .test_support()
-                            .cursor_nwse_resize()
-                            .text_base()
-                            .text_color(theme.muted_foreground.opacity(0.75))
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Drag edges or corners to resize • double-click to reset size",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                    if ev.click_count >= 2 {
-                                        this.lexicon.width = 720.0;
-                                        this.lexicon.height = 480.0;
-                                        this.lexicon.resize_drag = None;
-                                        this.config.ui.lexicon_width = 720.0;
-                                        this.config.ui.lexicon_height = 480.0;
-                                        this.persist_config();
-                                    } else {
-                                        this.lexicon.resize_drag = Some((
-                                            LexiconResizeEdge::BottomRight,
-                                            ev.position,
-                                            this.lexicon.width,
-                                            this.lexicon.height,
-                                        ));
-                                    }
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            )
-                            .child("◢"),
                     ),
             );
 
@@ -905,6 +866,17 @@ impl JinraiApp {
             .on_scroll(|_, _, cx| {
                 cx.stop_propagation();
             })
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.handle_lexicon_resize_move(ev, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_lexicon_resize(cx);
+                }),
+            )
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 if ks.key == "escape"
@@ -1001,43 +973,35 @@ impl JinraiApp {
                     .child(Scrollbar::vertical(&self.lexicon.scroll)),
             )
             .child(footer)
-            // Edge & Corner Resize Handles
+            // Top, Right, and Top-Right Resize Handles (bottom-left stays locked above prompt cursor; double-click resets size)
             .child(
                 div()
                     .id("lexicon-resize-top")
+                    .test_support()
                     .absolute()
                     .top_0()
-                    .left(px(8.))
+                    .left_0()
                     .right(px(14.))
-                    .h(px(6.))
+                    .h(px(7.))
                     .cursor_row_resize()
                     .on_mouse_down(MouseButton::Left, start_edge_drag(LexiconResizeEdge::Top)),
             )
             .child(
                 div()
                     .id("lexicon-resize-right")
+                    .test_support()
                     .absolute()
                     .top(px(14.))
-                    .bottom(px(14.))
+                    .bottom_0()
                     .right_0()
-                    .w(px(6.))
+                    .w(px(7.))
                     .cursor_col_resize()
                     .on_mouse_down(MouseButton::Left, start_edge_drag(LexiconResizeEdge::Right)),
             )
             .child(
                 div()
-                    .id("lexicon-resize-bottom")
-                    .absolute()
-                    .bottom_0()
-                    .left(px(8.))
-                    .right(px(18.))
-                    .h(px(6.))
-                    .cursor_row_resize()
-                    .on_mouse_down(MouseButton::Left, start_edge_drag(LexiconResizeEdge::Bottom)),
-            )
-            .child(
-                div()
                     .id("lexicon-resize-tr")
+                    .test_support()
                     .absolute()
                     .top_0()
                     .right_0()
@@ -1056,6 +1020,17 @@ impl JinraiApp {
             .inset_0()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.handle_lexicon_resize_move(ev, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_lexicon_resize(cx);
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
