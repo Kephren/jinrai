@@ -2570,16 +2570,12 @@ impl JinraiApp {
     }
 
 
-    /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
-    /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
+    /// Search-first focus discipline (L1): keeps keyboard focus right inside the Lexicon
+    /// search box so typing always searches cleanly and zero unmodified letters leak or hijack keys.
     pub(crate) fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lexicon.mode != LexiconMode::Spark && self.active_lexicon_word().is_none() {
-            self.lexicon
-                .search_input
-                .update(cx, |inp, cx| inp.focus(window, cx));
-        } else {
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-        }
+        self.lexicon
+            .search_input
+            .update(cx, |inp, cx| inp.focus(window, cx));
     }
 
 
@@ -2617,6 +2613,8 @@ impl JinraiApp {
         self.lexicon.syn_visible_limit = 16;
         self.lexicon.help_open = false;
         self.lexicon.spark_card = None;
+        self.lexicon.spark_board.clear();
+        self.lexicon.spark_pinned = [false; 4];
         self.lexicon.selects_dirty = true;
         self.lexicon.ai_picks.clear();
         self.lexicon.ai_note = None;
@@ -2629,9 +2627,9 @@ impl JinraiApp {
             let w_val = w.clone();
             self.lexicon.search_input.update(cx, |inp, cx| {
                 inp.set_value(w_val, window, cx);
+                inp.focus(window, cx);
             });
             self.refresh_lexicon_lookup(cx);
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         } else {
             self.lexicon.search_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
@@ -2725,10 +2723,10 @@ impl JinraiApp {
         let active = self.active_lexicon_word().unwrap_or_default();
         if !typed.eq_ignore_ascii_case(&active) || self.lexicon.entry.is_none() {
             // Explicit fresh search: scratch mode (does not overwrite an unrelated cursor word)
-            // and move focus out of the text box so Lexicon hotkeys (w, s, t, r, ←/→, Enter) work immediately!
+            // and keep focus cleanly inside the Lexicon search box (L1: zero hidden focus jumps).
             self.lexicon.replace_span = false;
             self.lookup_lexicon_word_scratch(typed, true, window, cx);
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.refocus_lexicon_popover(window, cx);
         } else if !self.lexicon.suggestions.is_empty() {
             self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
         } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
@@ -2949,109 +2947,70 @@ impl JinraiApp {
         cx.notify();
     }
 
-    /// Unified keyboard handler when Lexicon is open and Prompt holds focus (normal & Zen modes).
+    /// Fallback keyboard guard if Prompt ever receives a keydown while Lexicon is open (L1):
+    /// no bare single-letter hotkeys — only `Esc`, `F1`, and non-conflicting `Ctrl+1/2/3` / `Ctrl+Tab`.
     pub(crate) fn handle_lexicon_prompt_keydown(
         &mut self,
         ev: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ks = &ev.keystroke;
-        if !self.lexicon.open
-            || ks.modifiers.control
-            || ks.modifiers.alt
-            || ks.modifiers.platform
-        {
+        if !self.lexicon.open {
             return false;
         }
-        if ks.key == "?" || ks.key_char.as_deref() == Some("?") {
-            self.lexicon.help_open = !self.lexicon.help_open;
+        let ks = &ev.keystroke;
+        if ks.key == "escape" {
+            self.close_overlays(window, cx);
             cx.stop_propagation();
-            cx.notify();
             return true;
         }
-        match ks.key.as_str() {
-            "escape" => {
-                self.close_overlays(window, cx);
-                cx.stop_propagation();
-                true
-            }
-            "/" => {
-                self.lexicon.help_open = false;
-                self.lexicon.search_input.update(cx, |inp, cx| {
-                    inp.focus(window, cx);
-                });
-                cx.stop_propagation();
-                cx.notify();
-                true
-            }
-            "r" => {
-                if self.lexicon.web_mode {
-                    self.cycle_lexicon_web_texture(cx);
-                } else {
-                    self.cycle_lexicon_register(cx);
+        if ks.key == "f1" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+            self.cycle_help_modal(window, cx);
+            cx.stop_propagation();
+            return true;
+        }
+        if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform && !ks.modifiers.shift {
+            match ks.key.as_str() {
+                "1" => {
+                    self.lexicon.help_open = false;
+                    self.set_lexicon_mode(LexiconMode::Synonyms, cx);
+                    self.refocus_lexicon_popover(window, cx);
+                    cx.stop_propagation();
+                    return true;
                 }
-                cx.stop_propagation();
-                true
+                "2" => {
+                    self.lexicon.help_open = false;
+                    self.set_lexicon_mode(LexiconMode::WordWeb, cx);
+                    self.refocus_lexicon_popover(window, cx);
+                    cx.stop_propagation();
+                    return true;
+                }
+                "3" => {
+                    self.lexicon.help_open = false;
+                    self.set_lexicon_mode(LexiconMode::Spark, cx);
+                    self.refocus_lexicon_popover(window, cx);
+                    cx.stop_propagation();
+                    return true;
+                }
+                "tab" => {
+                    self.cycle_lexicon_active_lens(cx);
+                    self.refocus_lexicon_popover(window, cx);
+                    cx.stop_propagation();
+                    return true;
+                }
+                _ => {}
             }
-            "w" => {
-                self.lexicon.help_open = false;
-                self.toggle_lexicon_web_mode(cx);
-                cx.stop_propagation();
-                true
+        }
+        false
+    }
+
+    pub(crate) fn cycle_lexicon_active_lens(&mut self, cx: &mut Context<Self>) {
+        match self.lexicon.mode {
+            LexiconMode::Synonyms => self.cycle_lexicon_register(cx),
+            LexiconMode::WordWeb => self.cycle_lexicon_web_texture(cx),
+            LexiconMode::Spark => {
+                self.roll_lexicon_spark_board(self.lexicon.spark_category, true, cx);
             }
-            "t" if self.lexicon.web_mode => {
-                self.cycle_lexicon_web_texture(cx);
-                cx.stop_propagation();
-                true
-            }
-            "f" if self.lexicon.web_mode => {
-                self.reshuffle_lexicon_word_web(cx);
-                cx.stop_propagation();
-                true
-            }
-            "s" => {
-                self.lexicon.help_open = false;
-                self.roll_lexicon_spark(self.lexicon.spark_category, cx);
-                cx.stop_propagation();
-                true
-            }
-            "right" if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() => {
-                self.step_into_lexicon_web_node(self.lexicon.selected_idx, window, cx);
-                cx.stop_propagation();
-                true
-            }
-            "left" if !self.lexicon.history.is_empty() => {
-                self.lexicon_go_back(window, cx);
-                cx.stop_propagation();
-                true
-            }
-            "a" => {
-                self.run_lexicon_ai_fit(cx);
-                cx.stop_propagation();
-                true
-            }
-            "n" => {
-                self.run_lexicon_ask_ai(cx);
-                cx.stop_propagation();
-                true
-            }
-            "b" if !self.lexicon.history.is_empty() => {
-                self.lexicon_go_back(window, cx);
-                cx.stop_propagation();
-                true
-            }
-            "j" if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal => {
-                self.navigate_active_popup(true, cx);
-                cx.stop_propagation();
-                true
-            }
-            "k" if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal => {
-                self.navigate_active_popup(false, cx);
-                cx.stop_propagation();
-                true
-            }
-            _ => false,
         }
     }
 
@@ -3116,16 +3075,18 @@ impl JinraiApp {
                 self.lexicon.tab_full_def = false;
                 self.refresh_lexicon_word_web();
                 self.status_text = SharedString::from(format!(
-                    "Lexicon: Word-Web ({} texture — → walk deeper, ← back)",
+                    "Lexicon: Word-Web ({} texture • Alt+←/→ history/step)",
                     self.lexicon.web_texture.label()
                 ));
             }
             LexiconMode::Spark => {
-                if self.lexicon.spark_card.is_none() {
-                    let seed = self.next_spark_seed();
-                    self.lexicon.spark_card = Some(roll_spark(self.lexicon.spark_category, seed));
+                if self.lexicon.spark_board.len() < 4 {
+                    self.roll_lexicon_spark_board(self.lexicon.spark_category, false, cx);
+                    return;
                 }
-                self.status_text = SharedString::from("Lexicon: Creative Spark (press 's' to roll)");
+                self.status_text = SharedString::from(
+                    "Lexicon: Spark Board (Ctrl+Tab rolls unpinned cards)",
+                );
             }
         }
         cx.notify();
@@ -3168,17 +3129,9 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         self.lexicon.spark_category = cat;
+        self.lexicon.spark_pinned = [false; 4];
         self.lexicon.selects_dirty = true;
-        self.roll_lexicon_spark(cat, cx);
-    }
-
-    pub(crate) fn toggle_lexicon_web_mode(&mut self, cx: &mut Context<Self>) {
-        let next = if self.lexicon.web_mode {
-            LexiconMode::Synonyms
-        } else {
-            LexiconMode::WordWeb
-        };
-        self.set_lexicon_mode(next, cx);
+        self.roll_lexicon_spark_board(cat, false, cx);
     }
 
     pub(crate) fn cycle_lexicon_web_texture(&mut self, cx: &mut Context<Self>) {
@@ -3195,20 +3148,142 @@ impl JinraiApp {
         nanos ^ self.lexicon.spark_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 
-    pub(crate) fn roll_lexicon_spark(&mut self, cat: SparkCategory, cx: &mut Context<Self>) {
+    fn spark_board_slot_categories(cat: SparkCategory) -> [SparkCategory; 4] {
+        match cat {
+            SparkCategory::All => [
+                SparkCategory::Constraint,
+                SparkCategory::Visual,
+                SparkCategory::Story,
+                SparkCategory::Palette,
+            ],
+            other => [other, other, other, other],
+        }
+    }
+
+    fn roll_distinct_spark(&mut self, cat: SparkCategory, avoid: &HashSet<String>) -> CreativeSpark {
+        for _ in 0..16 {
+            let seed = self.next_spark_seed();
+            let cand = roll_spark(cat, seed);
+            if !avoid.contains(&cand.title) {
+                return cand;
+            }
+        }
         let seed = self.next_spark_seed();
-        let spark = roll_spark(cat, seed);
+        roll_spark(cat, seed)
+    }
+
+    /// Rolls the 2×2 multi-category Spark board (SP1), preserving pinned slots when `respect_pins` is true.
+    pub(crate) fn roll_lexicon_spark_board(
+        &mut self,
+        cat: SparkCategory,
+        respect_pins: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let slot_cats = Self::spark_board_slot_categories(cat);
+        let mut used_titles: HashSet<String> = HashSet::new();
+        let mut next_board: Vec<Option<CreativeSpark>> = vec![None; 4];
+
+        if respect_pins {
+            for i in 0..4 {
+                if self.lexicon.spark_pinned[i]
+                    && let Some(existing) = self.lexicon.spark_board.get(i).cloned()
+                    && existing.category == slot_cats[i]
+                {
+                    used_titles.insert(existing.title.clone());
+                    next_board[i] = Some(existing);
+                }
+            }
+        }
+
+        let mut final_board = Vec::with_capacity(4);
+        for (i, slot_cat) in slot_cats.into_iter().enumerate() {
+            if let Some(kept) = next_board[i].take() {
+                final_board.push(kept);
+            } else {
+                let rolled = self.roll_distinct_spark(slot_cat, &used_titles);
+                used_titles.insert(rolled.title.clone());
+                final_board.push(rolled);
+            }
+        }
+
         self.lexicon.spark_category = cat;
         self.lexicon.mode = LexiconMode::Spark;
         self.lexicon.web_mode = false;
         self.lexicon.selects_dirty = true;
-        self.status_text = SharedString::from(format!(
-            "✦ {}: {}",
-            spark.category.label(),
-            spark.title
-        ));
-        self.lexicon.spark_card = Some(spark);
+        self.lexicon.spark_card = final_board.first().cloned();
+        self.lexicon.spark_board = final_board;
+        let pinned_n = self.lexicon.spark_pinned.iter().filter(|&&p| p).count();
+        self.status_text = SharedString::from(if pinned_n > 0 {
+            format!("✦ Rolled Spark board ({pinned_n} pinned kept)")
+        } else if cat == SparkCategory::All {
+            "✦ Rolled 4-category Spark board".to_string()
+        } else {
+            format!("✦ Rolled 4 {} cards", cat.label())
+        });
         cx.notify();
+    }
+
+    pub(crate) fn reroll_lexicon_spark_slot(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if slot >= 4 || self.lexicon.spark_board.len() < 4 {
+            self.roll_lexicon_spark_board(self.lexicon.spark_category, true, cx);
+            return;
+        }
+        let slot_cat = Self::spark_board_slot_categories(self.lexicon.spark_category)[slot];
+        let avoid: HashSet<String> = self
+            .lexicon
+            .spark_board
+            .iter()
+            .map(|c| c.title.clone())
+            .collect();
+        let rolled = self.roll_distinct_spark(slot_cat, &avoid);
+        let msg = format!("✦ {}: {}", rolled.category.label(), rolled.title);
+        self.lexicon.spark_board[slot] = rolled;
+        if slot == 0 {
+            self.lexicon.spark_card = self.lexicon.spark_board.first().cloned();
+        }
+        self.status_text = SharedString::from(msg);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_lexicon_spark_pin(&mut self, slot: usize, cx: &mut Context<Self>) {
+        if slot < 4 {
+            self.lexicon.spark_pinned[slot] = !self.lexicon.spark_pinned[slot];
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pull_lexicon_spark_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lexicon.spark_board.is_empty() {
+            return;
+        }
+        let any_pinned = self.lexicon.spark_pinned.iter().any(|&p| p);
+        let chosen: Vec<&CreativeSpark> = self
+            .lexicon
+            .spark_board
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !any_pinned || *self.lexicon.spark_pinned.get(*i).unwrap_or(&false))
+            .map(|(_, c)| c)
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let combined = chosen
+            .iter()
+            .map(|c| c.prompt_text())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let label = if any_pinned {
+            format!("Inserted {} pinned Spark(s) into Prompt", chosen.len())
+        } else {
+            format!("Inserted {} Spark cards into Prompt", chosen.len())
+        };
+        self.lexicon.open = false;
+        self.pull_text_into_prompt(combined, &label, window, cx);
     }
 
     pub(crate) fn accept_lexicon_web_node(

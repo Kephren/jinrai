@@ -1535,8 +1535,13 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
         // In Prose mode, slang "lit" is tucked aside (not in main candidates)
         assert!(!app_entity.read(cx).lexicon.candidates.iter().any(|s| s.word == "lit"));
 
-        // Press 'r' -> Ideation mode surfaces slang "lit"
-        window.press("r", cx);
+        // Background Alt+W must NOT open Workspace modal behind open Lexicon!
+        window.press("alt-w", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).workspace.panel_open);
+
+        // Press Ctrl+Tab (L1 zero-conflict lens cycle) -> Ideation mode surfaces slang "lit"
+        window.press("ctrl-tab", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).lexicon.register, LexiconRegister::Ideation);
         assert!(app_entity.read(cx).lexicon.candidates.iter().any(|s| s.word == "lit"));

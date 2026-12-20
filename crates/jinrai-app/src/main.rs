@@ -207,6 +207,7 @@ gpui_kit::actions!(
         ZoomOut,
         ZoomReset,
         ShowShortcuts,
+        CycleHelp,
         ToggleZenMode,
         ToggleAiDrawer,
         SaveWorkspaceDoc,
@@ -551,8 +552,9 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.lexicon.open {
-                    this.lexicon.web_mode = false;
-                    this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
+                    if this.lexicon.mode == LexiconMode::Synonyms {
+                        this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
+                    }
                     cx.stop_propagation();
                     cx.notify();
                 } else if this.overlays.active_picker.is_some() {
@@ -636,42 +638,67 @@ impl Render for JinraiApp {
                 this.compact_session(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSkillsModal, _, cx| {
-                this.toggle_skills_modal(cx);
+                if this.overlays.skills_modal_open || !this.has_blocking_modal_overlay() {
+                    this.toggle_skills_modal(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleThemeMode, window, cx| {
                 this.toggle_theme_mode(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusApiInput, window, cx| {
-                this.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusModelSelect, window, cx| {
-                this.open_picker(PickerKind::Model, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.open_picker(PickerKind::Model, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusSessionSelect, window, cx| {
-                this.open_picker(PickerKind::Session, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.open_picker(PickerKind::Session, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleCtx, _, cx| {
-                this.cycle_ctx(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_ctx(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ResetCtx, _, cx| {
-                this.reset_ctx(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.reset_ctx(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleTemp, _, cx| {
-                this.cycle_temp(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_temp(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ResetTemp, _, cx| {
-                this.reset_temp(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.reset_temp(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
-                this.cycle_repeat(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_repeat(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ResetRepeat, _, cx| {
-                this.reset_repeat(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.reset_repeat(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.toggle_sidebar(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.toggle_sidebar(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.layout.zen_mode {
                     this.layout.zen_preview_open = !this.layout.zen_preview_open;
                     cx.notify();
@@ -680,12 +707,19 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
-                this.toggle_collage_layout(cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.toggle_collage_layout(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
-                this.toggle_workspace_panel(cx);
+                if this.workspace.panel_open || !this.has_blocking_modal_overlay() {
+                    this.toggle_workspace_panel(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.workspace.dir.is_some() && !this.workspace.files.is_empty() {
                     if !this.layout.zen_mode && !this.layout.doc_col_open {
                         this.toggle_doc_column(cx);
@@ -696,6 +730,16 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceBreadthPrev, window, cx| {
+                if this.lexicon.open {
+                    if !this.lexicon.history.is_empty() {
+                        this.lexicon_go_back(window, cx);
+                        this.refocus_lexicon_popover(window, cx);
+                    }
+                    return;
+                }
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
                     this.dataspace_step_depth(true, window, cx);
                 } else {
@@ -703,6 +747,16 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceBreadthNext, window, cx| {
+                if this.lexicon.open {
+                    if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
+                        this.step_into_lexicon_web_node(this.lexicon.selected_idx, window, cx);
+                        this.refocus_lexicon_popover(window, cx);
+                    }
+                    return;
+                }
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
                     this.dataspace_step_depth(false, window, cx);
                 } else {
@@ -710,6 +764,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceDepthAscend, window, cx| {
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
                     this.dataspace_step_breadth(-1, window, cx);
                 } else {
@@ -717,6 +774,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &DataspaceDepthDescend, window, cx| {
+                if this.has_blocking_modal_overlay() {
+                    return;
+                }
                 if this.config.ui.dataspace_arrows.eq_ignore_ascii_case("tree") {
                     this.dataspace_step_breadth(1, window, cx);
                 } else {
@@ -724,25 +784,39 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &InsertDataspacePath, window, cx| {
-                this.insert_focused_dataspace_path(false, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.insert_focused_dataspace_path(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &InsertFullDataspacePath, window, cx| {
-                this.insert_focused_dataspace_path(true, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.insert_focused_dataspace_path(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &EditActiveWorkspaceDoc, window, cx| {
-                this.start_edit_ws_file_in_prompt(None, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.start_edit_ws_file_in_prompt(None, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &EditActiveStructuredSnippet, window, cx| {
-                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
-                this.resolve_pending_ws_approval(true, Some(window), cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.resolve_pending_ws_approval(true, Some(window), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ApproveAllWorkspaceEdits, window, cx| {
-                this.approve_all_pending_ws_approvals(Some(window), cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.approve_all_pending_ws_approvals(Some(window), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, window, cx| {
-                this.resolve_pending_ws_approval(false, Some(window), cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.resolve_pending_ws_approval(false, Some(window), cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
                 this.toggle_markdown(window, cx);
@@ -765,15 +839,19 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleComfyModal, window, cx| {
                 if this.comfy.modal_open && this.llm.providers_modal_tab == ProvidersModalTab::ComfyUi {
                     this.save_comfy_settings(true, cx);
-                } else {
+                } else if !this.has_blocking_modal_overlay() {
                     this.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
-                this.render_latest_prompt_card("", None, window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.render_latest_prompt_card("", None, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SendDirectComfy, window, cx| {
-                this.send_direct_comfy_from_prompt(window, cx);
+                if !this.has_blocking_modal_overlay() {
+                    this.send_direct_comfy_from_prompt(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenFindBar, _, cx| {
                 this.open_find_bar(cx);
@@ -794,12 +872,21 @@ impl Render for JinraiApp {
                 this.open_floating_completions(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenLexicon, window, cx| {
-                this.open_lexicon_at_cursor(window, cx);
+                if this.lexicon.open {
+                    this.lexicon.help_open = false;
+                    this.lexicon.open = false;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                } else if !this.has_blocking_modal_overlay() {
+                    this.open_lexicon_at_cursor(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
                 if this.lexicon.open {
-                    this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
-                    cx.notify();
+                    if this.lexicon.mode == LexiconMode::Synonyms {
+                        this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
+                        cx.notify();
+                    }
                 } else if this.overlays.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
                 } else if this.results.global_search_open {
@@ -869,6 +956,9 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.show_shortcuts_doc(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleHelp, window, cx| {
+                this.cycle_help_modal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
                 this.toggle_zen_mode(window, cx);

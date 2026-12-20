@@ -1619,7 +1619,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::CircleQuestionMark))
-                                        .tooltip("Keyboard Shortcuts & Help (Ctrl+/)")
+                                        .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.show_shortcuts_doc(window, cx);
                                         })),
@@ -2785,7 +2785,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::CircleQuestionMark))
-                                    .tooltip("Keyboard Shortcuts & Help (Ctrl+/)")
+                                    .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_shortcuts_doc(window, cx);
                                     })),

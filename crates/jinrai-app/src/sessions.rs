@@ -1396,6 +1396,52 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Universal `F1` help trigger:
+    /// - When Lexicon is open, toggles the in-popover Lexicon Help Guide cleanly.
+    /// - Otherwise opens Help (Shortcuts) and cycles `Shortcuts -> Vim -> Lexicon -> Shortcuts` on each press.
+    pub(crate) fn cycle_help_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lexicon.open {
+            self.lexicon.help_open = !self.lexicon.help_open;
+            self.refocus_lexicon_popover(window, cx);
+            cx.notify();
+            return;
+        }
+        let next = match self.overlays.help_modal {
+            None => {
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                });
+                HelpModalKind::Shortcuts
+            }
+            Some(cur) => cur.next(),
+        };
+        self.overlays.help_modal = Some(next);
+        self.overlays.about_modal_open = false;
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.help_search_input.update(cx, |inp, cx| {
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// True whenever a modal or Lexicon popover is open above the main workspace so background
+    /// `Alt+` shortcuts never fire behind an active overlay.
+    pub(crate) fn has_blocking_modal_overlay(&self) -> bool {
+        self.lexicon.open
+            || self.overlays.help_modal.is_some()
+            || self.overlays.about_modal_open
+            || self.overlays.skills_modal_open
+            || self.overlays.font_modal_open
+            || self.overlays.global_online_confirm_open
+            || self.overlays.pending_delete_turn.is_some()
+            || self.overlays.pending_delete_session.is_some()
+            || self.comfy.modal_open
+            || self.workspace.panel_open
+    }
+
 
     pub(crate) fn apply_current_theme(&self, window: Option<&mut Window>, cx: &mut App) {
         apply_jinrai_theme_with_fonts(

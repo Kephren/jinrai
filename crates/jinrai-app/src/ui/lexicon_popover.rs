@@ -1,5 +1,6 @@
 use std::f32::consts::PI;
 
+use crate::keybindings::LEXICON_COLS;
 use crate::*;
 
 impl JinraiApp {
@@ -55,131 +56,7 @@ impl JinraiApp {
         if self.lexicon.help_open {
             body = body.child(self.render_lexicon_help_sheet(cx));
         } else if self.lexicon.mode == LexiconMode::Spark {
-            // Dedicated offline Spark view (S1 — zero boxed buttons!)
-            let spark_cat = self.lexicon.spark_category;
-            let spark_bar = div()
-                .flex_shrink_0()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .text_base()
-                                .text_color(theme.muted_foreground)
-                                .child("Category"),
-                        )
-                        .child(
-                            div().w(px(136.)).child(
-                                Select::new(&self.lexicon.spark_cat_select)
-                                    .id("lexicon-spark-cat-select")
-                                    .small()
-                                    .text_base()
-                                    .accessibility_label("Spark category")
-                                    .menu_width(px(150.)),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .id("lexicon-spark-reroll")
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .text_color(theme.primary)
-                                .hover(|s| s.underline())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.roll_lexicon_spark(spark_cat, cx);
-                                        this.refocus_lexicon_popover(window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child("↻ Roll another (s)"),
-                        )
-                        .when_some(self.lexicon.spark_card.as_ref(), |row, spark| {
-                            let pull_txt = spark.prompt_text();
-                            row.child(
-                                div()
-                                    .id("lexicon-spark-pull")
-                                    .test_support()
-                                    .cursor_pointer()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(theme.primary)
-                                    .hover(|s| s.underline())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.lexicon.open = false;
-                                            this.pull_text_into_prompt(
-                                                pull_txt.clone(),
-                                                "Inserted Spark into Prompt",
-                                                window,
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child("→ Pull into Prompt"),
-                            )
-                        }),
-                );
-            body = body.child(spark_bar);
-
-            if let Some(ref spark) = self.lexicon.spark_card {
-                let hexes = spark.hex_colors.clone();
-                body = body.child(
-                    div()
-                        .id("lexicon-spark-card")
-                        .test_support()
-                        .flex_shrink_0()
-                        .w_full()
-                        .p_3()
-                        .rounded_md()
-                        .bg(theme.secondary.opacity(0.65))
-                        .border_l_2()
-                        .border_color(theme.primary)
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(theme.primary)
-                                .child(format!("✦ {} — {}", spark.category.label(), spark.title)),
-                        )
-                        .child(
-                            div()
-                                .text_base()
-                                .text_color(theme.foreground)
-                                .child(spark.body.clone()),
-                        )
-                        .when(!hexes.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_base()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(hexes.join("  ·  ")),
-                            )
-                        }),
-                );
-            }
+            body = body.child(self.render_lexicon_spark_board(cx));
         } else if !has_store {
             body = body.child(
                 div()
@@ -812,7 +689,7 @@ impl JinraiApp {
                                 .child(if ai_busy {
                                     "AI ranking…"
                                 } else {
-                                    "Rank for sentence (a)"
+                                    "Rank for sentence"
                                 }),
                         )
                         .child(
@@ -843,7 +720,7 @@ impl JinraiApp {
                                         cx.stop_propagation();
                                     }),
                                 )
-                                .child("Explain nuance (n)"),
+                                .child("Explain nuance"),
                         )
                     })
                     .when(
@@ -853,7 +730,7 @@ impl JinraiApp {
                                 div()
                                     .text_base()
                                     .text_color(theme.muted_foreground)
-                                    .child("Type a word + Enter • Press ? for Lexicon guide"),
+                                    .child("Type + Enter • Ctrl+1/2/3 Modes • F1 Help"),
                             )
                         },
                     ),
@@ -869,7 +746,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::CircleQuestionMark))
-                            .tooltip("Lexicon Guide & Shortcuts (?)")
+                            .tooltip("Lexicon Guide & Shortcuts (F1)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.lexicon.help_open = !this.lexicon.help_open;
                                 this.refocus_lexicon_popover(window, cx);
@@ -965,45 +842,63 @@ impl JinraiApp {
                     cx.stop_propagation();
                     return;
                 }
-                // `?` toggles Lexicon guide when not typing in the search field
-                if !this.lexicon_search_focused(window, cx)
-                    && !ks.modifiers.control
-                    && !ks.modifiers.alt
-                    && !ks.modifiers.platform
-                    && (ks.key == "?" || ks.key_char.as_deref() == Some("?"))
-                {
-                    this.lexicon.help_open = !this.lexicon.help_open;
+                if ks.key == "f1" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+                    this.cycle_help_modal(window, cx);
                     cx.stop_propagation();
-                    cx.notify();
                     return;
                 }
-                // Alt+ hotkeys work even while typing inside the Lexicon search input
-                if ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform {
+                // L1 non-conflicting shortcuts (work cleanly while typing in Lexicon search box):
+                // Ctrl+1/2/3 switch modes; Ctrl+Tab cycles Register/Texture/Roll; Alt+←/→ history/step.
+                if ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.shift
+                {
                     match ks.key.as_str() {
-                        "w" => {
+                        "1" => {
                             this.lexicon.help_open = false;
-                            this.toggle_lexicon_web_mode(cx);
+                            this.set_lexicon_mode(LexiconMode::Synonyms, cx);
+                            this.refocus_lexicon_popover(window, cx);
                             cx.stop_propagation();
+                            return;
                         }
-                        "s" => {
+                        "2" => {
                             this.lexicon.help_open = false;
-                            this.roll_lexicon_spark(this.lexicon.spark_category, cx);
+                            this.set_lexicon_mode(LexiconMode::WordWeb, cx);
+                            this.refocus_lexicon_popover(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "3" => {
+                            this.lexicon.help_open = false;
+                            this.set_lexicon_mode(LexiconMode::Spark, cx);
+                            this.refocus_lexicon_popover(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "tab" => {
+                            this.cycle_lexicon_active_lens(cx);
+                            this.refocus_lexicon_popover(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.shift {
+                    match ks.key.as_str() {
+                        "left" if !this.lexicon.history.is_empty() => {
+                            this.lexicon_go_back(window, cx);
+                            this.refocus_lexicon_popover(window, cx);
                             cx.stop_propagation();
                         }
-                        "t" if this.lexicon.web_mode => {
-                            this.cycle_lexicon_web_texture(cx);
-                            cx.stop_propagation();
-                        }
-                        "f" if this.lexicon.web_mode => {
-                            this.reshuffle_lexicon_word_web(cx);
-                            cx.stop_propagation();
-                        }
-                        "r" => {
-                            if this.lexicon.web_mode {
-                                this.cycle_lexicon_web_texture(cx);
-                            } else {
-                                this.cycle_lexicon_register(cx);
-                            }
+                        "right" if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() => {
+                            this.step_into_lexicon_web_node(
+                                this.lexicon.selected_idx,
+                                window,
+                                cx,
+                            );
+                            this.refocus_lexicon_popover(window, cx);
                             cx.stop_propagation();
                         }
                         _ => {}
@@ -1013,9 +908,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt.input.focus_handle(cx).is_focused(window)
-                    {
+                    if !this.lexicon_search_focused(window, cx) {
                         this.refocus_lexicon_popover(window, cx);
                     }
                     cx.stop_propagation();
@@ -1241,7 +1134,7 @@ impl JinraiApp {
                             .hover(|s| s.underline())
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(
-                                    "Sample fresh associative leaps without alphabetical bias (f)",
+                                    "Sample fresh associative leaps without alphabetical bias",
                                 )
                                 .build(window, cx)
                             })
@@ -1796,62 +1689,339 @@ impl JinraiApp {
         container
     }
 
-    /// Plain-English Lexicon Guide & Shortcuts sheet toggled via `?` or the bottom-right `?` icon.
-    fn render_lexicon_help_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// 2×2 Live Multi-Category Spark Board (SP1):
+    /// Shows all 4 categories (Constraint, Visual, Story, Palette) at once — or 4 variations of a single
+    /// filtered category — with per-card Pin, single-card ↻ Roll, single-card → Pull, and Roll All / Pull All.
+    fn render_lexicon_spark_board(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let primary = theme.primary;
         let border = theme.border;
         let secondary = theme.secondary;
+        let mono_font = theme.mono_font_family.clone();
 
-        let section_hdr = |title: &'static str| {
-            div()
-                .pt_1()
-                .text_base()
-                .font_semibold()
-                .text_color(primary)
-                .child(title)
+        let spark_cat = self.lexicon.spark_category;
+        let pinned_count = self.lexicon.spark_pinned.iter().filter(|&&p| p).count();
+        let pull_all_lbl = if pinned_count > 0 {
+            format!("→ Pull Pinned ({pinned_count})")
+        } else {
+            "→ Pull All".to_string()
         };
 
-        let row_item = |key: &'static str, desc: &'static str| {
+        let header = div()
+            .flex_shrink_0()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().text_base().text_color(muted_fg).child("Category"))
+                    .child(
+                        div().w(px(142.)).child(
+                            Select::new(&self.lexicon.spark_cat_select)
+                                .id("lexicon-spark-cat-select")
+                                .small()
+                                .text_base()
+                                .accessibility_label("Spark category")
+                                .menu_width(px(156.)),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("lexicon-spark-reroll")
+                            .test_support()
+                            .cursor_pointer()
+                            .text_base()
+                            .text_color(primary)
+                            .hover(|s| s.underline())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Roll all unpinned Spark cards (Ctrl+Tab)",
+                                )
+                                .build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.roll_lexicon_spark_board(spark_cat, true, cx);
+                                    this.refocus_lexicon_popover(window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child("↻ Roll All"),
+                    )
+                    .when(!self.lexicon.spark_board.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .id("lexicon-spark-pull")
+                                .test_support()
+                                .cursor_pointer()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(primary)
+                                .hover(|s| s.underline())
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.pull_lexicon_spark_selection(window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(pull_all_lbl),
+                        )
+                    }),
+            );
+
+        let parse_hex_rgb = |hex: &str| -> Option<u32> {
+            let trimmed = hex.trim().trim_start_matches('#');
+            if trimmed.len() == 6 {
+                u32::from_str_radix(trimmed, 16).ok()
+            } else {
+                None
+            }
+        };
+
+        let render_card = |idx: usize, spark: &CreativeSpark| {
+            let pinned = *self.lexicon.spark_pinned.get(idx).unwrap_or(&false);
+            let pull_txt = spark.prompt_text();
+            let hexes = spark.hex_colors.clone();
             div()
-                .w_full()
+                .id(SharedString::from(format!("lexicon-spark-card-{idx}")))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .p_2p5()
+                .rounded_md()
+                .bg(if pinned {
+                    primary.opacity(0.10)
+                } else {
+                    secondary.opacity(0.62)
+                })
+                .border_1()
+                .border_color(if pinned {
+                    primary.opacity(0.85)
+                } else {
+                    border.opacity(0.70)
+                })
+                .border_l_2()
                 .flex()
-                .items_baseline()
-                .gap_2()
+                .flex_col()
+                .gap_1p5()
                 .child(
                     div()
-                        .w(px(148.))
-                        .flex_shrink_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(primary)
+                                .truncate()
+                                .child(format!("✦ {}", spark.category.label())),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("lexicon-spark-pin-{idx}")))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .text_base()
+                                        .text_color(if pinned { primary } else { muted_fg })
+                                        .hover(|s| s.text_color(primary).underline())
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Keep this card locked when rolling the board",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.toggle_lexicon_spark_pin(idx, cx);
+                                                this.refocus_lexicon_popover(window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(if pinned { "Pinned" } else { "Pin" }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("lexicon-spark-roll-{idx}")))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .text_base()
+                                        .text_color(muted_fg)
+                                        .hover(|s| s.text_color(primary))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Re-roll this card",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.reroll_lexicon_spark_slot(idx, cx);
+                                                this.refocus_lexicon_popover(window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child("↻"),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("lexicon-spark-pull-{idx}")))
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .hover(|s| s.underline())
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Pull just this card into Prompt",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.lexicon.open = false;
+                                                this.pull_text_into_prompt(
+                                                    pull_txt.clone(),
+                                                    "Inserted Spark into Prompt",
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child("→"),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
                         .text_base()
                         .font_semibold()
                         .text_color(fg)
-                        .child(key),
+                        .child(spark.title.clone()),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .text_base()
-                        .text_color(muted_fg)
-                        .child(desc),
+                        .text_color(fg.opacity(0.88))
+                        .child(spark.body.clone()),
                 )
+                .when(!hexes.is_empty(), |col| {
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .children(hexes.into_iter().map(|hx| {
+                                let swatch_rgb = parse_hex_rgb(&hx);
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when_some(swatch_rgb, |r, c| {
+                                        r.child(
+                                            div()
+                                                .w(px(11.))
+                                                .h(px(11.))
+                                                .rounded_full()
+                                                .bg(rgb(c))
+                                                .border_1()
+                                                .border_color(border),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_family(mono_font.clone())
+                                            .text_color(muted_fg)
+                                            .child(hx),
+                                    )
+                            })),
+                    )
+                })
         };
 
+        let mut grid = div()
+            .id("lexicon-spark-card")
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        for (row_idx, pair) in self.lexicon.spark_board.chunks(2).enumerate() {
+            let mut row = div().w_full().flex().flex_row().items_stretch().gap_2();
+            for (col_idx, spark) in pair.iter().enumerate() {
+                let idx = row_idx * 2 + col_idx;
+                row = row.child(render_card(idx, spark));
+            }
+            grid = grid.child(row);
+        }
+
         div()
+            .flex_shrink_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(grid)
+    }
+
+    /// Unified Lexicon Guide & Shortcuts sheet matching the exact card + bordered monospace keycap
+    /// styling of `render_help_modal` (`F1` / `Ctrl+/`), driven directly from `LEXICON_COLS`.
+    fn render_lexicon_help_sheet(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let panel = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let accent = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+        let help_row_px = self.config.ui.font_size;
+        let help_row_lh = (help_row_px + 3.5).round();
+        let badge_w = (help_row_px * 10.6).round().max(144.0);
+
+        let mut cards_col = div()
             .id("lexicon-help-sheet")
             .test_support()
             .flex_shrink_0()
             .w_full()
-            .p_2()
-            .rounded_md()
-            .bg(secondary.opacity(0.32))
-            .border_1()
-            .border_color(border.opacity(0.55))
             .flex()
             .flex_col()
-            .gap_1p5()
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -1859,20 +2029,32 @@ impl JinraiApp {
                     .justify_between()
                     .pb_1()
                     .border_b_1()
-                    .border_color(border.opacity(0.5))
+                    .border_color(border)
                     .child(
                         div()
-                            .text_base()
-                            .font_bold()
-                            .text_color(fg)
-                            .child("Lexicon Guide & Shortcuts"),
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_bold()
+                                    .text_color(fg)
+                                    .child("Lexicon Guide"),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("F1 toggles • Esc closes"),
+                            ),
                     )
                     .child(
                         div()
                             .id("lexicon-help-close-link")
                             .cursor_pointer()
                             .text_base()
-                            .text_color(primary)
+                            .text_color(accent)
                             .hover(|s| s.underline())
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1885,43 +2067,81 @@ impl JinraiApp {
                             )
                             .child("Done"),
                     ),
-            )
-            .child(section_hdr("Modes"))
-            .child(row_item(
-                "Synonyms",
-                "Full definitions, IPA pronunciation, etymology, and scroll-hydrated synonym definitions filtered by Register.",
-            ))
-            .child(row_item(
-                "Word-Web",
-                "2D radial constellation of 1-hop and 2-hop associative leaps without alphabetical bias. Click any node to re-center, double-click to insert, or click Fresh leaps to sample new branches.",
-            ))
-            .child(row_item(
-                "Spark",
-                "Instant offline creative nudges across Constraints, Visual lighting, Story twists, and Color Palettes.",
-            ))
-            .child(section_hdr("Lenses"))
-            .child(row_item(
-                "Register",
-                "Prose (clean everyday, tucks slang) • Ideation (broad brainstorming) • Literary (poetic/elevated) • Technical (precise).",
-            ))
-            .child(row_item(
-                "Sensory Texture",
-                "Biases the Word-Web constellation toward All, Visual, Tactile, Atmospheric, or Archaic imagery.",
-            ))
-            .child(section_hdr("Keyboard Shortcuts"))
-            .child(row_item("Alt+L", "Open Lexicon on the word under cursor (or blank search)"))
-            .child(row_item("Enter", "Look up typed word, or insert/replace selected word in Prompt"))
-            .child(row_item("/", "Jump cursor to the Lexicon search box"))
-            .child(row_item("↑ / ↓ or Ctrl+J / K", "Move selection through results"))
-            .child(row_item("Tab", "Expand or collapse all headword definitions"))
-            .child(row_item("w  or  Alt+W", "Switch between Synonyms and Word-Web constellation"))
-            .child(row_item("s  or  Alt+S", "Roll a fresh offline Creative Spark"))
-            .child(row_item("r  or  Alt+R", "Cycle Register (or Sensory Texture in Word-Web)"))
-            .child(row_item("t  or  Alt+T", "Cycle Sensory Texture in Word-Web"))
-            .child(row_item("f  or  Alt+F", "Roll Fresh leaps in Word-Web"))
-            .child(row_item("→  /  ← or b", "Step deeper into selected node / walk back history"))
-            .child(row_item("a  /  n", "AI Rank for current sentence / AI Explain nuance"))
-            .child(row_item("?", "Toggle this Lexicon guide"))
-            .child(row_item("Esc", "Close guide, then close Lexicon"))
+            );
+
+        for col_cards in LEXICON_COLS {
+            for &(card_title, rows) in col_cards {
+                let mut body = div().flex().flex_col().gap(px(1.5));
+                for (row_idx, &(combo, desc)) in rows.iter().enumerate() {
+                    let tip = SharedString::from(format!("{combo} — {desc}"));
+                    body = body.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "lexicon-help-row-{card_title}-{row_idx}"
+                            )))
+                            .test_support()
+                            .w_full()
+                            .rounded_sm()
+                            .hover(|s| s.bg(bg.opacity(0.45)))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                    .build(window, cx)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .w(px(badge_w))
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(0.5))
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_size(px(help_row_px))
+                                    .line_height(px(help_row_lh))
+                                    .font_family(mono_font.clone())
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(combo),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(help_row_px))
+                                    .line_height(px(help_row_lh))
+                                    .text_color(fg)
+                                    .child(desc),
+                            ),
+                    );
+                }
+                cards_col = cards_col.child(
+                    div()
+                        .w_full()
+                        .p_2()
+                        .gap_1()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .bg(panel)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .text_base()
+                                .line_height(px(help_row_lh + 1.0))
+                                .font_semibold()
+                                .text_color(accent)
+                                .child(card_title),
+                        )
+                        .child(body),
+                );
+            }
+        }
+
+        cards_col
     }
 }

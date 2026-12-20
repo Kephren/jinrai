@@ -958,7 +958,7 @@ impl JinraiApp {
         let lexicon_spark_cat_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(vec![
-                    SharedString::from("All"),
+                    SharedString::from("All (4-up)"),
                     SharedString::from("Constraint"),
                     SharedString::from("Visual"),
                     SharedString::from("Story"),
@@ -1154,6 +1154,8 @@ impl JinraiApp {
                 list_viewport_h: Rc::new(Cell::new(0.0)),
                 spark_category: SparkCategory::All,
                 spark_card: None,
+                spark_board: Vec::new(),
+                spark_pinned: [false; 4],
                 spark_counter: 0,
                 register: LexiconRegister::Prose,
                 span: None,

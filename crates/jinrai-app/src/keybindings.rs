@@ -112,7 +112,8 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
                 ("Alt + N", "Reject inline Workspace diff"),
                 ("/", "Open live slash-command menu (/go, /yank, /edit, /draft, /export…)"),
-                ("Ctrl + /", "Toggle this shortcuts cheatsheet"),
+                ("F1", "Open & cycle Help (Shortcuts → Vim → Lexicon)"),
+                ("Ctrl + /", "Toggle Keyboard Shortcuts cheatsheet"),
             ],
         ),
     ],
@@ -204,6 +205,46 @@ pub(crate) const VIM_COLS: [&[HelpCardSpec]; 3] = [
     ],
 ];
 
+pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
+    &[(
+        "Lookup & Navigation  (Alt + L)",
+        &[
+            ("Alt + L", "Open / close Lexicon on word under cursor"),
+            ("Type", "Always searches directly in the Lexicon box"),
+            ("Enter", "Look up typed word, or insert selected synonym"),
+            ("↑ / ↓", "Move selection through synonyms or web nodes"),
+            ("Ctrl + J / K", "Next / previous item (home-row navigation)"),
+            ("Tab", "Expand or collapse all headword definitions"),
+            ("Alt + ←", "Walk back through lookup history"),
+            ("Alt + →", "Step deeper into selected Word-Web node"),
+            ("F1", "Toggle Lexicon guide / cycle Help tabs"),
+            ("Esc", "Close guide, then close Lexicon"),
+        ],
+    )],
+    &[(
+        "Modes & Lenses  (Zero Conflicts)",
+        &[
+            ("Ctrl + 1", "Synonyms — definitions, IPA & register swaps"),
+            ("Ctrl + 2", "Word-Web — 2D radial associative constellation"),
+            ("Ctrl + 3", "Spark — 2×2 multi-category creative board"),
+            ("Ctrl + Tab", "Cycle Register / Texture / Roll All Sparks"),
+            ("Register", "Prose (clean) • Ideation • Literary • Technical"),
+            ("Texture", "All • Visual • Tactile • Atmospheric • Archaic"),
+        ],
+    )],
+    &[(
+        "Constellation, Spark & AI",
+        &[
+            ("Click node", "Re-center Word-Web constellation on that word"),
+            ("2× Click node", "Insert or replace that word in Prompt"),
+            ("Hover node", "Preview definition & bridge path below web"),
+            ("↻ Fresh leaps", "Reshuffle constellation without A–Z bias"),
+            ("Pin / ↻ / →", "Lock, re-roll, or pull individual Spark cards"),
+            ("Rank / Nuance", "AI sentence ranking & usage nuance (footer)"),
+        ],
+    )],
+];
+
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", SendPrompt, None),
@@ -280,6 +321,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-/", ShowShortcuts, None),
+        KeyBinding::new("f1", CycleHelp, None),
         KeyBinding::new("ctrl-shift-z", ToggleZenMode, None),
         KeyBinding::new("f11", ToggleZenMode, None),
         KeyBinding::new("ctrl-i", ToggleAiDrawer, None),

@@ -2747,7 +2747,7 @@ impl JinraiApp {
     /// Filterable 3-column Cheatsheet Modal for Keyboard Shortcuts (Ctrl+/)
     /// and Prompt Vim Reference (? / :help), with live cross-tab search.
     pub(crate) fn render_help_modal(&self, kind: HelpModalKind, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::keybindings::{HelpCardSpec, SHORTCUTS_COLS, VIM_COLS};
+        use crate::keybindings::{HelpCardSpec, LEXICON_COLS, SHORTCUTS_COLS, VIM_COLS};
 
 
         let query = self.overlays.help_search_input.read(cx).value().trim().to_string();
@@ -2872,45 +2872,66 @@ impl JinraiApp {
             )
         };
 
-        let (
-            title,
-            subtitle,
-            icon,
-            active_cols,
-            other_cols,
-            switch_base_label,
-            other_tab_name,
-            switch_target,
-        ) = match kind {
+        let cols_for_kind = |k: HelpModalKind| -> &'static [&'static [HelpCardSpec]; 3] {
+            match k {
+                HelpModalKind::Shortcuts => &SHORTCUTS_COLS,
+                HelpModalKind::Vim => &VIM_COLS,
+                HelpModalKind::Lexicon => &LEXICON_COLS,
+            }
+        };
+        let tab_name = |k: HelpModalKind| -> &'static str {
+            match k {
+                HelpModalKind::Shortcuts => "Keyboard Shortcuts",
+                HelpModalKind::Vim => "Prompt Vim Reference",
+                HelpModalKind::Lexicon => "Lexicon Guide",
+            }
+        };
+        let short_tab_label = |k: HelpModalKind| -> &'static str {
+            match k {
+                HelpModalKind::Shortcuts => "Shortcuts",
+                HelpModalKind::Vim => "Prompt Vim",
+                HelpModalKind::Lexicon => "Lexicon",
+            }
+        };
+
+        let (title, subtitle, icon) = match kind {
             HelpModalKind::Shortcuts => (
                 "Keyboard Shortcuts",
-                "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & Vim",
+                "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & F1 Help",
                 None,
-                &SHORTCUTS_COLS,
-                &VIM_COLS,
-                "Vim Help (?)",
-                "Prompt Vim Reference",
-                HelpModalKind::Vim,
             ),
             HelpModalKind::Vim => (
                 "Prompt Vim Reference",
                 "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
                 Some(IconName::Terminal),
-                &VIM_COLS,
-                &SHORTCUTS_COLS,
-                "All Shortcuts (Ctrl+/)",
-                "Keyboard Shortcuts",
-                HelpModalKind::Shortcuts,
+            ),
+            HelpModalKind::Lexicon => (
+                "Lexicon Guide",
+                "Search-first lookup • Ctrl+1/2/3 Modes • 2D Constellation & 2×2 Spark Board",
+                Some(IconName::BookOpen),
             ),
         };
 
+        let active_cols = cols_for_kind(kind);
         let (active_matched, active_total) = count_cols(active_cols);
-        let (other_matched, _) = count_cols(other_cols);
-
-        let switch_label = if has_query && other_matched > 0 {
-            format!("{switch_base_label} • {other_matched}")
+        let other_kinds: [HelpModalKind; 2] = match kind {
+            HelpModalKind::Shortcuts => [HelpModalKind::Vim, HelpModalKind::Lexicon],
+            HelpModalKind::Vim => [HelpModalKind::Lexicon, HelpModalKind::Shortcuts],
+            HelpModalKind::Lexicon => [HelpModalKind::Shortcuts, HelpModalKind::Vim],
+        };
+        let best_other = other_kinds
+            .into_iter()
+            .map(|k| (k, count_cols(cols_for_kind(k)).0))
+            .max_by_key(|(_, m)| *m)
+            .unwrap_or((kind.next(), 0));
+        let (switch_target, other_matched) = best_other;
+        let other_tab_name = tab_name(switch_target);
+        let next_tab = kind.next();
+        let next_matched = count_cols(cols_for_kind(next_tab)).0;
+        let switch_label = if has_query && next_matched > 0 {
+            format!("{} (F1) • {next_matched}", short_tab_label(next_tab))
         } else {
-            switch_base_label.to_string()
+            format!("{} (F1)", short_tab_label(next_tab))
         };
 
         let count_badge = if has_query {
@@ -3212,21 +3233,70 @@ impl JinraiApp {
                                         Button::new("help-footer-switch")
                                             .outline()
                                             .large().h(px(28.)).px_2()
-                                            .icon(Icon::new(IconName::Terminal))
+                                            .icon(Icon::new(IconName::CircleQuestionMark))
                                             .label(switch_label)
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.overlays.help_modal = Some(switch_target);
+                                                this.overlays.help_modal = Some(next_tab);
                                                 this.overlays.help_search_input
                                                     .update(cx, |inp, cx| inp.focus(window, cx));
                                                 cx.notify();
                                             })),
+                                    )
+                                    .children(
+                                        [
+                                            HelpModalKind::Shortcuts,
+                                            HelpModalKind::Vim,
+                                            HelpModalKind::Lexicon,
+                                        ]
+                                        .into_iter()
+                                        .map(|tab_k| {
+                                            let is_cur = tab_k == kind;
+                                            let m_cnt = count_cols(cols_for_kind(tab_k)).0;
+                                            let lbl = if has_query {
+                                                format!("{} ({m_cnt})", short_tab_label(tab_k))
+                                            } else {
+                                                short_tab_label(tab_k).to_string()
+                                            };
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "help-tab-{}",
+                                                    short_tab_label(tab_k)
+                                                )))
+                                                .test_support()
+                                                .cursor_pointer()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .text_base()
+                                                .font_semibold()
+                                                .bg(if is_cur {
+                                                    accent.opacity(0.18)
+                                                } else {
+                                                    gpui_kit::transparent_black()
+                                                })
+                                                .text_color(if is_cur { accent } else { muted_fg })
+                                                .hover(|s| s.text_color(fg))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.overlays.help_modal = Some(tab_k);
+                                                        this.overlays.help_search_input.update(
+                                                            cx,
+                                                            |inp, cx| inp.focus(window, cx),
+                                                        );
+                                                        cx.notify();
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child(lbl)
+                                        }),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_base()
                                     .text_color(fg.opacity(0.80))
-                                    .child("Type to filter • Hover any row for full description • Ctrl+= / - / 0 zooms • /font opens Typography"),
+                                    .child("F1 cycles help • Esc closes • Type to filter • Hover any row"),
                             ),
                     )
                     .test_support(),

@@ -1526,18 +1526,21 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("lexicon-help-btn").is_some());
         assert!(window.try_find("lexicon-resize-corner-br").is_some());
 
-        // Toggle in-popover Lexicon Guide via bordered bottom-right `?` icon
-        window.click("lexicon-help-btn", cx);
+        // Toggle in-popover Lexicon Guide via bordered bottom-right `?` icon & F1
+        assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+        assert!(app_entity.read(cx).has_blocking_modal_overlay());
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         window.render_frame(cx);
         assert!(app_entity.read(cx).lexicon.help_open);
         assert!(window.try_find("lexicon-help-sheet").is_some());
+        assert!(window.try_find("lexicon-help-row-Lookup & Navigation  (Alt + L)-0").is_some());
         window.click("lexicon-help-btn", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.help_open);
 
         // Switch to 2D Radial Constellation Word-Web (`W1`) + Sensory Texture + Fresh Leaps
         app_entity.update(cx, |app, cx| {
-            app.toggle_lexicon_web_mode(cx);
+            app.set_lexicon_mode(LexiconMode::WordWeb, cx);
             assert!(app.lexicon.web_mode);
             assert!(!app.lexicon.web_constellation.spokes.is_empty());
             assert!(app.lexicon.web_nodes.iter().any(|n| n.word == "lantern"));
@@ -1572,14 +1575,28 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("lexicon-help-btn").is_some());
         assert!(window.try_find("lexicon-resize-corner-br").is_some());
 
-        // Switch to dedicated Spark mode (`S1`) inside Lexicon -> renders Spark card cleanly
+        // Switch to 2×2 Multi-Category Spark Board (`SP1`): 4 categories at once + Pin lock + Roll All + Pull Pinned
         app_entity.update(cx, |app, cx| {
-            app.roll_lexicon_spark(SparkCategory::Palette, cx);
+            app.roll_lexicon_spark_board(SparkCategory::All, false, cx);
             assert_eq!(app.lexicon.mode, LexiconMode::Spark);
-            assert!(app.lexicon.spark_card.is_some());
+            assert_eq!(app.lexicon.spark_board.len(), 4);
+            assert_eq!(app.lexicon.spark_board[0].category, SparkCategory::Constraint);
+            assert_eq!(app.lexicon.spark_board[1].category, SparkCategory::Visual);
+            assert_eq!(app.lexicon.spark_board[2].category, SparkCategory::Story);
+            assert_eq!(app.lexicon.spark_board[3].category, SparkCategory::Palette);
+
+            // Pin card #1 (Visual), roll the board -> pinned card stays locked while others roll!
+            let pinned_title = app.lexicon.spark_board[1].title.clone();
+            app.toggle_lexicon_spark_pin(1, cx);
+            app.roll_lexicon_spark_board(SparkCategory::All, true, cx);
+            assert_eq!(app.lexicon.spark_board[1].title, pinned_title);
         });
         window.render_frame(cx);
         assert!(window.try_find("lexicon-spark-card").is_some());
+        assert!(window.try_find("lexicon-spark-card-0").is_some());
+        assert!(window.try_find("lexicon-spark-card-1").is_some());
+        assert!(window.try_find("lexicon-spark-card-2").is_some());
+        assert!(window.try_find("lexicon-spark-card-3").is_some());
 
         // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)
         app_entity.update(cx, |app, cx| {

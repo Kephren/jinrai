@@ -49,6 +49,17 @@ impl SessionSortBy {
 pub(crate) enum HelpModalKind {
     Shortcuts,
     Vim,
+    Lexicon,
+}
+
+impl HelpModalKind {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Shortcuts => Self::Vim,
+            Self::Vim => Self::Lexicon,
+            Self::Lexicon => Self::Shortcuts,
+        }
+    }
 }
 
 
@@ -494,6 +505,8 @@ pub(crate) struct LexiconState {
     pub(crate) list_viewport_h: Rc<Cell<f32>>,
     pub(crate) spark_category: SparkCategory,
     pub(crate) spark_card: Option<CreativeSpark>,
+    pub(crate) spark_board: Vec<CreativeSpark>,
+    pub(crate) spark_pinned: [bool; 4],
     pub(crate) spark_counter: u64,
     pub(crate) register: LexiconRegister,
     pub(crate) span: Option<(usize, usize, String)>,

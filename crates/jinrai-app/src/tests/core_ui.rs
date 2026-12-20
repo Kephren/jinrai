@@ -643,6 +643,20 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.click("help-modal-close", cx);
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
+        // F1 cycles cleanly through all 3 help tabs: Shortcuts -> Vim -> Lexicon -> Shortcuts
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Vim));
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Lexicon));
+        window.render_frame(cx);
+        assert!(window.find("help-row-Lookup & Navigation  (Alt + L)-0").visible());
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
+        app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
+
         // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
         app_entity.update(cx, |app, cx| {
             app.toggle_skills_modal(cx);
