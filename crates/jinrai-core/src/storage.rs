@@ -926,10 +926,12 @@ impl JinraiStore {
                 rec.created_at,
             ],
         )?;
-        self.conn.execute(
-            "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
-            params![rec.id, rec.session_id, rec.content, rec.thinking],
-        )?;
+        if rec.role != "error" {
+            self.conn.execute(
+                "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
+                params![rec.id, rec.session_id, rec.content, rec.thinking],
+            )?;
+        }
         self.conn.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![rec.created_at, session_id],
@@ -963,7 +965,7 @@ impl JinraiStore {
         let mut to_delete = vec![turns[idx].id.clone()];
         if turns[idx].role == "user"
             && idx + 1 < turns.len()
-            && turns[idx + 1].role == "assistant"
+            && matches!(turns[idx + 1].role.as_str(), "assistant" | "error")
         {
             to_delete.push(turns[idx + 1].id.clone());
         }
@@ -998,20 +1000,33 @@ impl JinraiStore {
             .ok_or_else(|| anyhow!("user turn '{user_turn_id}' not found"))?;
         let now = Utc::now().to_rfc3339();
 
-        if idx + 1 < turns.len() && turns[idx + 1].role == "assistant" {
+        if idx + 1 < turns.len() && matches!(turns[idx + 1].role.as_str(), "assistant" | "error") {
             let mut reply = turns[idx + 1].clone();
+            let was_error = reply.role == "error";
             self.conn.execute(
-                "UPDATE turns SET content = ?1, thinking = ?2, model = ?3, created_at = ?4 WHERE id = ?5",
+                "UPDATE turns SET role = 'assistant', content = ?1, thinking = ?2, model = ?3, created_at = ?4 WHERE id = ?5",
                 params![new_content, new_thinking, model, now, reply.id],
             )?;
-            self.conn.execute(
-                "UPDATE turns_fts SET content = ?1, thinking = ?2 WHERE turn_id = ?3",
-                params![new_content, new_thinking, reply.id],
-            )?;
+            if was_error {
+                self.conn.execute(
+                    "DELETE FROM turns_fts WHERE turn_id = ?1",
+                    params![reply.id],
+                )?;
+                self.conn.execute(
+                    "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
+                    params![reply.id, session_id, new_content, new_thinking],
+                )?;
+            } else {
+                self.conn.execute(
+                    "UPDATE turns_fts SET content = ?1, thinking = ?2 WHERE turn_id = ?3",
+                    params![new_content, new_thinking, reply.id],
+                )?;
+            }
             self.conn.execute(
                 "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                 params![now, session_id],
             )?;
+            reply.role = "assistant".to_string();
             reply.content = new_content.to_string();
             reply.thinking = new_thinking.to_string();
             reply.model = model.to_string();
@@ -1052,6 +1067,80 @@ impl JinraiStore {
         self.conn.execute(
             "INSERT INTO turns_fts (turn_id, session_id, content, thinking) VALUES (?1, ?2, ?3, ?4)",
             params![turn.id, turn.session_id, turn.content, turn.thinking],
+        )?;
+        self.conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )?;
+        Ok(turn)
+    }
+
+    /// Records a visual-only `role = "error"` failure note right after `user_turn_id` in place
+    /// (replacing any existing paired reply/error and excluding it from FTS5 and LLM context).
+    pub fn replace_error_note_for_user_turn(
+        &self,
+        session_id: &str,
+        user_turn_id: &str,
+        error_note: &str,
+        model: &str,
+    ) -> Result<TurnRecord> {
+        let turns = self.list_turns(session_id)?;
+        let idx = turns
+            .iter()
+            .position(|t| t.id == user_turn_id)
+            .ok_or_else(|| anyhow!("user turn '{user_turn_id}' not found"))?;
+        let now = Utc::now().to_rfc3339();
+
+        if idx + 1 < turns.len() && matches!(turns[idx + 1].role.as_str(), "assistant" | "error") {
+            let mut reply = turns[idx + 1].clone();
+            self.conn.execute(
+                "UPDATE turns SET role = 'error', content = ?1, thinking = '', model = ?2, created_at = ?3 WHERE id = ?4",
+                params![error_note, model, now, reply.id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM turns_fts WHERE turn_id = ?1",
+                params![reply.id],
+            )?;
+            self.conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?;
+            reply.role = "error".to_string();
+            reply.content = error_note.to_string();
+            reply.thinking.clear();
+            reply.model = model.to_string();
+            reply.created_at = now;
+            return Ok(reply);
+        }
+
+        let insert_seq = turns[idx].seq + 1;
+        self.conn.execute(
+            "UPDATE turns SET seq = seq + 1 WHERE session_id = ?1 AND seq >= ?2",
+            params![session_id, insert_seq],
+        )?;
+        let turn = TurnRecord {
+            id: Uuid::new_v4().to_string(),
+            session_id: session_id.to_string(),
+            seq: insert_seq,
+            role: "error".to_string(),
+            content: error_note.to_string(),
+            thinking: String::new(),
+            model: model.to_string(),
+            created_at: now.clone(),
+        };
+        self.conn.execute(
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                turn.id,
+                turn.session_id,
+                turn.seq,
+                turn.role,
+                turn.content,
+                turn.thinking,
+                turn.model,
+                turn.created_at,
+            ],
         )?;
         self.conn.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",

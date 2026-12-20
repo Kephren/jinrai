@@ -1087,6 +1087,37 @@ fn apply_omarchy_palette(
     }
 }
 
+/// Builds the LLM chat message history from persisted turns while strictly excluding
+/// `role == "error"` failure notes AND the failed `user` prompt right before an error note
+/// (unless we are explicitly retrying that specific `stop_at_user_turn_id` in place).
+/// Guarantees failed calls consume zero LLM context tokens.
+fn build_llm_context_messages(
+    turns: &[TurnRecord],
+    stop_at_user_turn_id: Option<&str>,
+) -> Vec<ChatMessage> {
+    let mut out = Vec::with_capacity(turns.len());
+    for (idx, t) in turns.iter().enumerate() {
+        let is_target_retry = stop_at_user_turn_id == Some(t.id.as_str());
+        if t.role == "error" {
+            continue;
+        }
+        if t.role == "user"
+            && !is_target_retry
+            && turns.get(idx + 1).is_some_and(|next| next.role == "error")
+        {
+            continue;
+        }
+        out.push(ChatMessage {
+            role: t.role.clone(),
+            content: t.content.clone(),
+        });
+        if is_target_retry {
+            break;
+        }
+    }
+    out
+}
+
 fn merge_session_prompt_history(turns: &[TurnRecord], db_history: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(turns.len() + db_history.len());
     for t in turns {
@@ -4265,6 +4296,40 @@ impl JinraiApp {
         .detach();
     }
 
+    fn retry_failed_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        let mut found: Option<TurnRecord> = None;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    found = Some(t.clone());
+                    break;
+                }
+            }
+        }
+        let Some(target) = found else {
+            self.status_text = SharedString::from("Entry not found in this session");
+            cx.notify();
+            return;
+        };
+        if self.editing_turn.is_none() {
+            self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        }
+        self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
+        self.send_prompt_from_text(target.content, false, window, cx);
+    }
+
     fn start_edit_turn_by_id(
         &mut self,
         turn_id: &str,
@@ -4803,6 +4868,10 @@ impl JinraiApp {
             self.start_edit_turn_by_id(turn_id, window, cx);
             return;
         }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-turn/") {
+            self.retry_failed_turn_by_id(turn_id, window, cx);
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
             self.request_delete_entry_by_id(turn_id, cx);
             return;
@@ -4943,7 +5012,18 @@ impl JinraiApp {
         }
 
         let split_at = self.turns.len() - KEEP_RECENT;
-        let older_turns = self.turns[..split_at].to_vec();
+        let older_turns: Vec<TurnRecord> = self.turns[..split_at]
+            .iter()
+            .enumerate()
+            .filter(|(idx, t)| {
+                t.role != "error"
+                    && !(t.role == "user"
+                        && self.turns[..split_at]
+                            .get(*idx + 1)
+                            .is_some_and(|n| n.role == "error"))
+            })
+            .map(|(_, t)| t.clone())
+            .collect();
         let msgs = build_compaction_messages(&older_turns);
         let session_id = self.active_session_id.clone();
         let prov = self.active_llm_provider();
@@ -17322,23 +17402,12 @@ impl JinraiApp {
                 content: extra_sys,
             });
         }
-        // For in-place edits, feed ONLY context up through the edited user turn (preserving later turns intact!)
-        if let Some(ref target_tid) = in_place_turn_id {
-            for t in &self.turns {
-                messages.push(ChatMessage {
-                    role: t.role.clone(),
-                    content: t.content.clone(),
-                });
-                if &t.id == target_tid {
-                    break;
-                }
-            }
-        } else {
-            messages.extend(self.turns.iter().map(|t| ChatMessage {
-                role: t.role.clone(),
-                content: t.content.clone(),
-            }));
-        }
+        // Build context history excluding any failed prompt/error pairs (0 context tokens wasted);
+        // for in-place edits/retries, feed ONLY context up through the target user turn!
+        messages.extend(build_llm_context_messages(
+            &self.turns,
+            in_place_turn_id.as_deref(),
+        ));
 
         // Private-by-default Online search: ONLY runs when Online toggle is ON and not locked off by local-only slash commands
         let run_web_query = if let Some(explicit_q) = web_search_query {
@@ -17703,11 +17772,17 @@ impl JinraiApp {
                         StreamDelta::Error(err) => {
                             app.streaming_thinking.clear();
                             app.streaming_content.clear();
-                            app.in_place_streaming_turn_id = None;
+                            let splice_tid = app.in_place_streaming_turn_id.take();
                             app.busy = false;
                             app.thinking_started_at = None;
                             app.thinking_finished_elapsed = None;
                             app.cancel_flag = None;
+                            let failed_model = if model.trim().is_empty() {
+                                app.selected_model.clone()
+                            } else {
+                                model.clone()
+                            };
+                            let mut note_text = err.clone();
                             if is_unusable_model_error(&err) {
                                 let pid = app.active_provider_id.clone();
                                 let bad_model = app.selected_model.clone();
@@ -17727,6 +17802,7 @@ impl JinraiApp {
                                     if let Some(next) = app.models.first().map(|m| m.name.clone()) {
                                         app.selected_model = next.clone();
                                         app.persist_active_session_model();
+                                        note_text = format!("{err} — switched to `{next}`");
                                         app.status_text = SharedString::from(format!(
                                             "{err} — switched to {next}"
                                         ));
@@ -17738,6 +17814,27 @@ impl JinraiApp {
                                 }
                             } else {
                                 app.status_text = SharedString::from(format!("Error: {err}"));
+                            }
+                            // Record a visual-only `role = "error"` note in Results (0 LLM context tokens)
+                            if let Some(ref uid) = splice_tid {
+                                let _ = app.store.replace_error_note_for_user_turn(
+                                    &session_id,
+                                    uid,
+                                    &note_text,
+                                    &failed_model,
+                                );
+                                app.turns = app
+                                    .store
+                                    .list_turns(&session_id)
+                                    .unwrap_or_default();
+                            } else if let Ok(turn) = app.store.append_turn(
+                                &session_id,
+                                "error",
+                                &note_text,
+                                "",
+                                &failed_model,
+                            ) {
+                                app.turns.push(turn);
                             }
                         }
                     }
@@ -17830,14 +17927,34 @@ impl JinraiApp {
                     }
                     md.push_str(&self.streaming_content);
                     md.push_str("\n\n---\n\n");
-                    // Skip the old paired assistant reply while streaming its replacement in place
-                    if idx + 1 < self.turns.len() && self.turns[idx + 1].role == "assistant" {
+                    // Skip the old paired assistant/error reply while streaming its replacement in place
+                    if idx + 1 < self.turns.len()
+                        && matches!(self.turns[idx + 1].role.as_str(), "assistant" | "error")
+                    {
                         idx += 2;
                         continue;
                     }
                 } else {
                     md.push_str("---\n\n");
                 }
+            } else if t.role == "error" {
+                let mlabel = if t.model.is_empty() {
+                    "provider"
+                } else {
+                    t.model.as_str()
+                };
+                let retry_link = if idx > 0 && self.turns[idx - 1].role == "user" {
+                    format!(" · [↻ Retry](jinrai://retry-turn/{})", self.turns[idx - 1].id)
+                } else {
+                    String::new()
+                };
+                md.push_str(&format!(
+                    "`[{mlabel}]` · *unavailable*{retry_link}\n\n"
+                ));
+                md.push_str(&format!(
+                    "> **Unavailable / Failed:** {} *(not included in context)*\n\n---\n\n",
+                    t.content.trim()
+                ));
             } else {
                 let mlabel = if t.model.is_empty() {
                     "assistant"
@@ -37406,6 +37523,61 @@ Launch Q3.
                 assert_eq!(app.selected_model, "gemini-2.5-pro");
                 app.switch_active_session_provider("openai", cx);
                 assert_eq!(app.selected_model, "gpt-4.1-mini");
+
+                // 4. Failed calls show an "unavailable" note in Results with [↻ Retry] while
+                //    consuming ZERO LLM context tokens on subsequent turns!
+                let sid = app.active_session_id.clone();
+                let u_ok = app
+                    .store
+                    .append_turn(&sid, "user", "Healthy question", "", "")
+                    .unwrap();
+                let a_ok = app
+                    .store
+                    .append_turn(&sid, "assistant", "Healthy answer", "", "gpt-4.1-mini")
+                    .unwrap();
+                let u_fail = app
+                    .store
+                    .append_turn(&sid, "user", "Prompt that errored out", "", "")
+                    .unwrap();
+                let e_fail = app
+                    .store
+                    .append_turn(
+                        &sid,
+                        "error",
+                        "Provider unavailable (HTTP 503)",
+                        "",
+                        "gpt-4.1-mini",
+                    )
+                    .unwrap();
+                let u_next = app
+                    .store
+                    .append_turn(&sid, "user", "Follow-up question", "", "")
+                    .unwrap();
+                app.turns.extend([u_ok, a_ok, u_fail.clone(), e_fail, u_next]);
+
+                let ctx_msgs = build_llm_context_messages(&app.turns, None);
+                assert!(ctx_msgs.iter().any(|m| m.content == "Healthy question"));
+                assert!(ctx_msgs.iter().any(|m| m.content == "Healthy answer"));
+                assert!(ctx_msgs.iter().any(|m| m.content == "Follow-up question"));
+                assert!(
+                    !ctx_msgs
+                        .iter()
+                        .any(|m| m.content == "Prompt that errored out"
+                            || m.content.contains("Provider unavailable")),
+                    "Failed prompt and error note must never consume LLM context tokens"
+                );
+
+                // Retrying the failed turn explicitly includes it as the target prompt
+                let retry_msgs = build_llm_context_messages(&app.turns, Some(&u_fail.id));
+                assert_eq!(
+                    retry_msgs.last().map(|m| m.content.as_str()),
+                    Some("Prompt that errored out")
+                );
+
+                let md_err = app.build_transcript_markdown();
+                assert!(md_err.contains("Unavailable / Failed:"));
+                assert!(md_err.contains("not included in context"));
+                assert!(md_err.contains(&format!("jinrai://retry-turn/{}", u_fail.id)));
             });
         })
         .unwrap();
