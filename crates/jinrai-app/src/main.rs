@@ -90,7 +90,7 @@ use jinrai_core::{
     list_comfy_workflows, list_provider_models, list_workspace_files, load_deck_file,
     load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
     lookup_cached_thumbnail, match_word_case, model_family_hint, normalize_assistant_output,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_board_args, parse_deck_matrix_args,
+    normalize_lexicon_ai_markdown, ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_board_args, parse_deck_matrix_args,
     parse_diverge_args, parse_export_args, parse_hex_rgb,
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
@@ -898,6 +898,9 @@ impl Render for JinraiApp {
             })
             .when(self.ai_drawer.open, |el| {
                 el.child(self.render_ai_drawer(cx))
+            })
+            .when(self.lexicon.open, |el| {
+                el.child(self.render_lexicon_popover(cx))
             })
             .when(self.workspace.panel_open, |el| {
                 el.child(self.render_workspace_modal(cx))

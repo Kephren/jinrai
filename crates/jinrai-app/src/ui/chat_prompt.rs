@@ -1921,9 +1921,6 @@ impl JinraiApp {
                 el.child(self.render_context_pin_tray(cx))
             })
             .child(div().w_full().h(px(prompt_h)).child(self.render_prompt_panel_body(cx)))
-            .when(self.lexicon.open, |el| {
-                el.child(self.render_lexicon_popover(cx))
-            })
             .when(self.prompt.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
             })
@@ -2100,9 +2097,6 @@ impl JinraiApp {
             .child(top_row)
             .child(self.render_prompt_resize_bar(cx))
             .child(bottom_row)
-            .when(self.lexicon.open, |el| {
-                el.child(self.render_lexicon_popover(cx))
-            })
             .when(self.prompt.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
             })
@@ -2901,9 +2895,6 @@ impl JinraiApp {
             )
             .when(self.prompt.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
-            })
-            .when(self.lexicon.open, |el| {
-                el.child(self.render_lexicon_popover(cx))
             })
             .when(self.prompt.predictive_popup_open && !self.prompt.predictive_items.is_empty(), |el| {
                 el.child(self.render_predictive_popup(cx))

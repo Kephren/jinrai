@@ -511,6 +511,7 @@ pub(crate) struct LexiconState {
     pub(crate) ai_busy: bool,
     pub(crate) ai_picks: Vec<(String, String)>,
     pub(crate) ai_note: Option<String>,
+    pub(crate) ai_note_md: Entity<TextViewState>,
     pub(crate) install_progress: Option<LexiconProgress>,
 }
 

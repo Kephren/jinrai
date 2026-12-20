@@ -3102,11 +3102,14 @@ impl JinraiApp {
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = cancel.clone();
+        let fam_rep = model_family_hint(&model)
+            .map(|h| h.recommended_rep)
+            .unwrap_or(1.05);
         rt.spawn(async move {
             let opts = ChatOptions {
                 num_ctx: ctx_override,
                 temperature: Some(0.25),
-                repeat_penalty: Some(1.05),
+                repeat_penalty: Some(fam_rep),
             };
             stream_provider_chat(
                 &prov,
@@ -3141,7 +3144,8 @@ impl JinraiApp {
                 if let Some(err) = err_msg {
                     app.status_text = SharedString::from(format!("AI Fit error: {err}"));
                 } else {
-                    let picks = parse_ai_fit_response(&acc, &allowed);
+                    let cleaned = normalize_assistant_output(&acc, "").content;
+                    let picks = parse_ai_fit_response(&cleaned, &allowed);
                     if picks.is_empty() {
                         app.status_text =
                             SharedString::from("AI Fit returned no matching candidates");
@@ -3161,6 +3165,14 @@ impl JinraiApp {
         .detach();
     }
 
+
+    pub(crate) fn set_lexicon_ai_note(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        let md_text = note.clone().unwrap_or_default();
+        self.lexicon.ai_note = note;
+        self.lexicon.ai_note_md.update(cx, |st, cx| {
+            st.set_text(&md_text, cx);
+        });
+    }
 
     pub(crate) fn run_lexicon_ask_ai(&mut self, cx: &mut Context<Self>) {
         if self.lexicon.ai_busy {
@@ -3189,9 +3201,15 @@ impl JinraiApp {
         let word = entry.word.clone();
         let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon.register);
         let ctx_override = self.llm.ctx_override;
+        let fam_rep = model_family_hint(&model)
+            .map(|h| h.recommended_rep)
+            .unwrap_or(1.05);
+        let fam_temp = model_family_hint(&model)
+            .map(|h| h.recommended_temp.min(0.6))
+            .unwrap_or(0.35);
         let rt = self.rt.clone();
         self.lexicon.ai_busy = true;
-        self.lexicon.ai_note = Some(format!("Asking {model} about '{word}'…"));
+        self.set_lexicon_ai_note(Some(format!("*Asking {model} about '{word}'…*")), cx);
         self.status_text = SharedString::from(format!("Lexicon Ask AI ({model}): '{word}'…"));
         cx.notify();
 
@@ -3201,8 +3219,8 @@ impl JinraiApp {
         rt.spawn(async move {
             let opts = ChatOptions {
                 num_ctx: ctx_override,
-                temperature: Some(0.35),
-                repeat_penalty: Some(1.05),
+                temperature: Some(fam_temp),
+                repeat_penalty: Some(fam_rep),
             };
             stream_provider_chat(
                 &prov,
@@ -3225,11 +3243,13 @@ impl JinraiApp {
                 match delta {
                     StreamDelta::Content(s) => {
                         acc.push_str(&s);
-                        let snap = acc.trim().to_string();
-                        let _ = this.update(cx, |app, cx| {
-                            app.lexicon.ai_note = Some(snap);
-                            cx.notify();
-                        });
+                        let snap = normalize_lexicon_ai_markdown(&acc);
+                        if !snap.is_empty() {
+                            let _ = this.update(cx, |app, cx| {
+                                app.set_lexicon_ai_note(Some(snap), cx);
+                                cx.notify();
+                            });
+                        }
                     }
                     StreamDelta::Error(e) => {
                         err_msg = Some(e);
@@ -3242,15 +3262,18 @@ impl JinraiApp {
             let _ = this.update(cx, |app, cx| {
                 app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
-                    app.lexicon.ai_note = Some(format!("Ask AI error: {err}"));
+                    app.set_lexicon_ai_note(Some(format!("**Ask AI error:** {err}")), cx);
                     app.status_text = SharedString::from(format!("Ask AI error: {err}"));
                 } else {
-                    let final_note = acc.trim().to_string();
-                    app.lexicon.ai_note = if final_note.is_empty() {
-                        Some("Model returned no nuance note.".to_string())
+                    let final_note = normalize_lexicon_ai_markdown(&acc);
+                    if final_note.is_empty() {
+                        app.set_lexicon_ai_note(
+                            Some("*Model returned no nuance note.*".to_string()),
+                            cx,
+                        );
                     } else {
-                        Some(final_note)
-                    };
+                        app.set_lexicon_ai_note(Some(final_note), cx);
+                    }
                     app.status_text =
                         SharedString::from(format!("Lexicon Ask AI ready for '{word}'"));
                 }
@@ -3893,10 +3916,6 @@ impl JinraiApp {
             content: user_instruction,
         });
 
-        let api_base = self.llm.api_base.clone();
-        let ctx_override = self.llm.ctx_override;
-        let temp_override = self.llm.temp_override;
-        let repeat_penalty = self.llm.repeat_penalty;
         let prov = self.active_llm_provider();
         let api_key = self.active_llm_api_key(&prov);
         let global_online = self.config.providers.global_online;
@@ -3906,7 +3925,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let _ = api_base;
+        let drawer_opts = self.effective_chat_options(&prov);
         let thinking = self.llm.thinking_enabled;
         let rt = self.rt.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3918,11 +3937,6 @@ impl JinraiApp {
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let cancel_bg = cancel.clone();
         rt.spawn(async move {
-            let opts = ChatOptions {
-                num_ctx: ctx_override,
-                temperature: temp_override,
-                repeat_penalty,
-            };
             stream_provider_chat(
                 &prov,
                 api_key.as_deref(),
@@ -3930,7 +3944,7 @@ impl JinraiApp {
                 model,
                 msgs,
                 Some(thinking),
-                opts,
+                drawer_opts,
                 cancel_bg,
                 tx,
             )
@@ -3948,10 +3962,12 @@ impl JinraiApp {
                         acc.push_str(&s);
                         if last_tick.elapsed() >= Duration::from_millis(60) {
                             last_tick = std::time::Instant::now();
-                            let snap = acc.clone();
-                            let _ = this.update(cx, |app, cx| {
-                                app.set_ai_drawer_reply(snap, cx);
-                            });
+                            let snap = normalize_lexicon_ai_markdown(&acc);
+                            if !snap.is_empty() {
+                                let _ = this.update(cx, |app, cx| {
+                                    app.set_ai_drawer_reply(snap, cx);
+                                });
+                            }
                         }
                     }
                     StreamDelta::Thinking(_) => {}

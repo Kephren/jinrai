@@ -1489,6 +1489,71 @@ pub fn build_lexicon_nuance_prompt(
     ]
 }
 
+/// Cleans & normalizes AI nuance replies from Gemma 4, Qwen 3, DeepSeek, Claude, GPT, and Gemini
+/// into crisp, render-ready Markdown for the Lexicon popover:
+/// - Strips `<thought>`, `<|thought|>`, `<think>`, and `<|channel|>thought` reasoning leaks
+/// - Unwraps stray outer ```` ```markdown ```` code fences
+/// - Converts leading `• ` dots to Markdown `- ` bullets and ensures clean list spacing
+///   so GPUI `TextView` renders crisp lists & bold/italic formatting.
+pub fn normalize_lexicon_ai_markdown(raw: &str) -> String {
+    let norm = crate::output_normalizer::normalize_assistant_output(raw, "");
+    let mut text = norm.content.trim().to_string();
+    if text.is_empty() {
+        return String::new();
+    }
+
+    // Unwrap accidental outer ```markdown ... ``` or ``` ... ``` wrapper
+    if let Some(first_nl) = text.find('\n') {
+        let first_line = text[..first_nl].trim();
+        let rest = text[first_nl + 1..].trim_end();
+        if first_line.starts_with("```")
+            && first_line.len() <= 16
+            && rest.ends_with("```")
+        {
+            let inner = rest[..rest.len() - 3].trim();
+            if !inner.is_empty() {
+                text = inner.to_string();
+            }
+        }
+    }
+
+    let mut normalized_lines: Vec<String> = Vec::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            normalized_lines.push(String::new());
+            continue;
+        }
+        let line = if let Some(rest) = trimmed.strip_prefix("• ") {
+            format!("- {rest}")
+        } else if let Some(rest) = trimmed.strip_prefix("•") {
+            format!("- {}", rest.trim_start())
+        } else {
+            trimmed.to_string()
+        };
+
+        let is_list = line.starts_with("- ")
+            || line.starts_with("* ")
+            || (line.len() > 2
+                && line.as_bytes()[0].is_ascii_digit()
+                && (line[1..].starts_with(". ") || line[1..].starts_with(") ")));
+        if is_list
+            && let Some(prev) = normalized_lines.last()
+            && !prev.is_empty()
+            && !prev.starts_with("- ")
+            && !prev.starts_with("* ")
+            && !(prev.len() > 2
+                && prev.as_bytes()[0].is_ascii_digit()
+                && (prev[1..].starts_with(". ") || prev[1..].starts_with(") ")))
+        {
+            normalized_lines.push(String::new());
+        }
+        normalized_lines.push(line);
+    }
+
+    normalized_lines.join("\n").trim().to_string()
+}
+
 /// Parses Ollama's `word — note` lines, keeping ONLY words grounded in `allowed_candidates`.
 pub fn parse_ai_fit_response(raw: &str, allowed_candidates: &[String]) -> Vec<(String, String)> {
     let allowed_map: HashMap<String, String> = allowed_candidates
@@ -2386,5 +2451,20 @@ mod tests {
         let tac = store.word_web("storm", SensoryTexture::Tactile, 10);
         assert_eq!(tac[0].word, "salt");
         assert!(tac[0].texture_match);
+    }
+
+    #[test]
+    fn normalizes_gemma4_and_local_model_lexicon_ai_markdown() {
+        let raw = "<thought>Let me analyze the register carefully...</thought>\n\
+                   ```markdown\n\
+                   **Connotation**\n\
+                   • **Tone:** Warm and evocative.\n\
+                   • **Swap:** Choose *luminous* for soft glow.\n\
+                   ```";
+        let clean = normalize_lexicon_ai_markdown(raw);
+        assert!(!clean.contains("<thought>"));
+        assert!(!clean.contains("```"));
+        assert!(clean.contains("**Connotation**\n\n- **Tone:** Warm and evocative."));
+        assert!(clean.contains("- **Swap:** Choose *luminous* for soft glow."));
     }
 }

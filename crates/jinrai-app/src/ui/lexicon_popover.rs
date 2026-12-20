@@ -379,23 +379,23 @@ impl JinraiApp {
                     );
                 }
 
-                // Optional inline AI nuance note (never saved to disk)
-                if let Some(ref note) = self.lexicon.ai_note {
+                // Optional inline AI nuance note (formatted Markdown, never saved to disk)
+                if self.lexicon.ai_note.is_some() {
                     body = body.child(
                         div()
                             .id("lexicon-ai-note")
                             .test_support()
                             .flex_shrink_0()
                             .w_full()
-                            .px_2()
-                            .py_1p5()
+                            .px_2p5()
+                            .py_2()
                             .rounded_sm()
                             .bg(theme.warning.opacity(0.10))
                             .border_l_2()
                             .border_color(theme.warning)
                             .flex()
                             .flex_col()
-                            .gap_0p5()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_base()
@@ -404,10 +404,14 @@ impl JinraiApp {
                                     .child("AI Nuance & Usage"),
                             )
                             .child(
-                                div()
-                                    .text_base()
-                                    .text_color(theme.foreground)
-                                    .child(note.clone()),
+                                TextView::new(&self.lexicon.ai_note_md)
+                                    .style(compact_markdown_table_style(
+                                        self.config.ui.font_size,
+                                        None,
+                                    ))
+                                    .selectable(true)
+                                    .scrollable(false)
+                                    .w_full(),
                             ),
                     );
                 }
@@ -1044,6 +1048,7 @@ impl JinraiApp {
             .id("jinrai-lexicon-popup")
             .test_support()
             .relative()
+            .occlude()
             .w(px(pop_w))
             .h(px(pop_h))
             .p_3()
@@ -1055,6 +1060,9 @@ impl JinraiApp {
             .border_1()
             .border_color(theme.primary)
             .shadow_lg()
+            .on_scroll(|_, _, cx| {
+                cx.stop_propagation();
+            })
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 if ks.key == "escape"
@@ -1203,13 +1211,26 @@ impl JinraiApp {
                     ),
             );
 
-        deferred(
-            anchored()
-                .position(anchor_pos)
-                .anchor(Anchor::BottomLeft)
-                .snap_to_window_with_margin(px(8.0))
-                .child(popup_card),
-        )
-        .with_priority(10)
+        div()
+            .id("jinrai-lexicon-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.lexicon.open = false;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }),
+            )
+            .child(
+                anchored()
+                    .position(anchor_pos)
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(popup_card),
+            )
     }
 }

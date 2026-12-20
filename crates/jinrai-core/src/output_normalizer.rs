@@ -111,17 +111,37 @@ fn is_closing_fence(line: &str, fence_char: char, fence_len: usize) -> bool {
     run >= fence_len && rest[run..].trim().is_empty()
 }
 
-/// Extracts `<think>...</think>` (and unclosed trailing `<think>`) outside fenced code blocks.
+const THINK_TAG_PAIRS: &[(&str, &str)] = &[
+    ("<think>", "</think>"),
+    ("<thought>", "</thought>"),
+    ("<thinking>", "</thinking>"),
+    ("<|thought|>", "<|/thought|>"),
+];
+
+fn find_think_open_tag(lower: &str) -> Option<(usize, usize, &'static str)> {
+    let mut best: Option<(usize, usize, &'static str)> = None;
+    for &(open, close) in THINK_TAG_PAIRS {
+        if let Some(pos) = lower.find(open)
+            && best.is_none_or(|(bpos, _, _)| pos < bpos)
+        {
+            best = Some((pos, open.len(), close));
+        }
+    }
+    best
+}
+
+/// Extracts `<think>...</think>`, `<thought>...</thought>`, `<thinking>...</thinking>`, and
+/// `<|thought|>...<|/thought|>` blocks (including unclosed trailing blocks) outside fenced code.
 fn extract_inline_think_blocks(input: &str) -> (String, String) {
-    // Fast path: skip full scan if no `<think` (case-insensitive) exists at all.
-    if !input.to_ascii_lowercase().contains("<think") {
+    let lower_all = input.to_ascii_lowercase();
+    if !lower_all.contains("<think") && !lower_all.contains("<thought") && !lower_all.contains("<|thought") {
         return (input.to_string(), String::new());
     }
 
     let mut out_lines: Vec<String> = Vec::new();
     let mut think_chunks: Vec<String> = Vec::new();
     let mut active_think = String::new();
-    let mut in_think = false;
+    let mut active_close_tag: Option<&'static str> = None;
     let mut open_fence: Option<(char, usize)> = None;
 
     for line in input.split('\n') {
@@ -133,12 +153,12 @@ fn extract_inline_think_blocks(input: &str) -> (String, String) {
             continue;
         }
 
-        if !in_think {
-            if let Some((_, fc, flen, _)) = parse_opening_fence(line) {
-                open_fence = Some((fc, flen));
-                out_lines.push(line.to_string());
-                continue;
-            }
+        if active_close_tag.is_none()
+            && let Some((_, fc, flen, _)) = parse_opening_fence(line)
+        {
+            open_fence = Some((fc, flen));
+            out_lines.push(line.to_string());
+            continue;
         }
 
         let mut remaining = line;
@@ -147,31 +167,30 @@ fn extract_inline_think_blocks(input: &str) -> (String, String) {
 
         while !remaining.is_empty() {
             let low = remaining.to_ascii_lowercase();
-            if !in_think {
-                if let Some(open_pos) = find_think_open_tag(&low) {
-                    kept_line.push_str(&remaining[..open_pos]);
-                    let after_open_start = open_pos + "<think>".len();
-                    remaining = &remaining[after_open_start..];
-                    in_think = true;
+            if let Some(close_tag) = active_close_tag {
+                if let Some(close_pos) = low.find(close_tag) {
+                    active_think.push_str(&remaining[..close_pos]);
+                    let trimmed_chunk = active_think.trim();
+                    if !trimmed_chunk.is_empty() {
+                        think_chunks.push(trimmed_chunk.to_string());
+                    }
+                    active_think.clear();
+                    remaining = &remaining[close_pos + close_tag.len()..];
+                    active_close_tag = None;
                     touched_think = true;
                 } else {
-                    kept_line.push_str(remaining);
+                    active_think.push_str(remaining);
+                    active_think.push('\n');
+                    touched_think = true;
                     break;
                 }
-            } else if let Some(close_pos) = low.find("</think>") {
-                active_think.push_str(&remaining[..close_pos]);
-                let trimmed_chunk = active_think.trim();
-                if !trimmed_chunk.is_empty() {
-                    think_chunks.push(trimmed_chunk.to_string());
-                }
-                active_think.clear();
-                remaining = &remaining[close_pos + "</think>".len()..];
-                in_think = false;
+            } else if let Some((open_pos, open_len, close_tag)) = find_think_open_tag(&low) {
+                kept_line.push_str(&remaining[..open_pos]);
+                remaining = &remaining[open_pos + open_len..];
+                active_close_tag = Some(close_tag);
                 touched_think = true;
             } else {
-                active_think.push_str(remaining);
-                active_think.push('\n');
-                touched_think = true;
+                kept_line.push_str(remaining);
                 break;
             }
         }
@@ -181,8 +200,8 @@ fn extract_inline_think_blocks(input: &str) -> (String, String) {
         }
     }
 
-    // Handle unclosed trailing `<think>...` (e.g. cancelled or truncated stream)
-    if in_think {
+    // Handle unclosed trailing thinking block (e.g. cancelled or truncated stream)
+    if active_close_tag.is_some() {
         let trimmed_chunk = active_think.trim();
         if !trimmed_chunk.is_empty() {
             think_chunks.push(trimmed_chunk.to_string());
@@ -191,10 +210,6 @@ fn extract_inline_think_blocks(input: &str) -> (String, String) {
 
     let cleaned = out_lines.join("\n").trim_start_matches('\n').to_string();
     (cleaned, think_chunks.join("\n\n"))
-}
-
-fn find_think_open_tag(lower: &str) -> Option<usize> {
-    lower.find("<think>")
 }
 
 /// Unwraps a single outer ```` ```markdown ```` / ```` ```md ```` / `~~~markdown` fence when it

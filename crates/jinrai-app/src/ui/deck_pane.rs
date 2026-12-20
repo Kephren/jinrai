@@ -2392,6 +2392,8 @@ impl JinraiApp {
                 .id("deck-matrix-multiselect-backdrop")
                 .absolute()
                 .inset_0()
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -2408,6 +2410,7 @@ impl JinraiApp {
                             div()
                                 .id("deck-matrix-multiselect-popover")
                                 .test_support()
+                                .occlude()
                                 .w(px(popup_w))
                                 .p_2()
                                 .rounded_md()
@@ -2418,6 +2421,7 @@ impl JinraiApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1p5()
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })

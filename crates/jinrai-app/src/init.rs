@@ -93,6 +93,7 @@ impl JinraiApp {
         });
         let table_editor_focus = cx.focus_handle();
         let ai_drawer_md_state = cx.new(|cx| TextViewState::markdown("", cx));
+        let lexicon_ai_note_md = cx.new(|cx| TextViewState::markdown("", cx));
         let mut picker_trigger_bounds = HashMap::new();
         for kind in [
             PickerKind::Session,
@@ -1170,6 +1171,7 @@ impl JinraiApp {
                 ai_busy: false,
                 ai_picks: Vec::new(),
                 ai_note: None,
+                ai_note_md: lexicon_ai_note_md,
                 install_progress: None,
             },
             ai_drawer: AiDrawerState {
