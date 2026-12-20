@@ -19670,6 +19670,7 @@ impl JinraiApp {
     /// Right: Doc (Alt+D), Find (Ctrl+F), Compact (Ctrl+Shift+A), ctx meter + bar, GPU %, tok/s
     /// (Edit Last = Alt+E, Copy Last = Ctrl+Shift+C, Global Search = Ctrl+Shift+F — shortcuts, not button clutter!)
     fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
         let muted = cx.theme().muted;
@@ -19905,15 +19906,35 @@ impl JinraiApp {
             .child(results_header)
             .child(if self.doc_col_open {
                 div()
-                    .w(px(doc_w + 6.0))
                     .h_full()
-                    .px_3()
-                    .border_l_1()
-                    .border_color(border)
                     .flex()
                     .items_center()
-                    .justify_end()
-                    .child(doc_controls)
+                    .child(
+                        div()
+                            .id("doc-header-double-border")
+                            .test_support()
+                            .w(px(6.))
+                            .h_full()
+                            .bg(bg)
+                            .border_l_1()
+                            .border_color(border),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-doc-breadcrumb-bar")
+                            .test_support()
+                            .w(px(doc_w))
+                            .h_full()
+                            .px_2()
+                            .border_l_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(self.render_doc_breadcrumb_indicator(cx))
+                            .child(doc_controls),
+                    )
                     .into_any_element()
             } else {
                 div()
@@ -19924,6 +19945,309 @@ impl JinraiApp {
                     .child(doc_controls)
                     .into_any_element()
             })
+    }
+
+    /// Computes `(matching_symbol, type_badge, breadcrumb_segments, tooltip)` for the live
+    /// Document Panel Dataspace Breadcrumb bar above the filename dropdown.
+    fn doc_breadcrumb_meta(&self) -> (IconName, &'static str, Vec<String>, String) {
+        if let Some(pending) = self.current_pending_ws_approval() {
+            let segs = vec![
+                pending.rel_path.clone(),
+                format!("+{} / -{}", pending.diff.added, pending.diff.removed),
+            ];
+            let tip = format!(
+                "Reviewing proposed edit to {} — Alt+Y Approve • Alt+N Reject",
+                pending.rel_path
+            );
+            return (IconName::FileCode, "Diff", segs, tip);
+        }
+
+        let Some(rel) = self.workspace_active_doc.as_deref() else {
+            let title = self.doc_title.to_string();
+            return (
+                IconName::FileText,
+                "Preview",
+                vec![title],
+                "Document preview — attach a Workspace (Alt+W) or press Ctrl+P to open files"
+                    .to_string(),
+            );
+        };
+
+        // Depth 0: Files breadth navigation
+        if self.dataspace_depth == 0 {
+            let tip = format!(
+                "Depth 0 (Files): {rel} — Alt+←/→ cycles workspace files • Alt+↓ descends into document • Click or Alt+. inserts path"
+            );
+            return (IconName::Folder, "Files", vec![rel.to_string()], tip);
+        }
+
+        // 1. Tables (.csv / .tsv / .xlsx / .xls / .ods)
+        if let Some(wb) = self.active_table.as_ref() {
+            if let Some(sh) = wb.active_sheet(self.active_table_sheet) {
+                let multi_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
+                let sh_name = sh.name.clone();
+                let mut segs = Vec::new();
+                if multi_sheet {
+                    segs.push(sh_name.clone());
+                }
+                let (icon, badge) = if self.dataspace_depth >= 3
+                    || self.active_table_selected_cell.is_some()
+                {
+                    let (r, c) = self.active_table_selected_cell.unwrap_or((
+                        self.active_table_selected_row.unwrap_or(0),
+                        self.active_table_selected_col.unwrap_or(0),
+                    ));
+                    let coord = format!(
+                        "{}{}",
+                        excel_col_letter(c),
+                        if sh.has_header { r + 2 } else { r + 1 }
+                    );
+                    segs.push(format!("cell[{coord}]"));
+                    (IconName::Grid3x3, "Cell")
+                } else if self.dataspace_depth == 2 || self.active_table_selected_row.is_some() {
+                    let r = self.active_table_selected_row.unwrap_or(0);
+                    segs.push(format!("row[{}]", r + 1));
+                    (IconName::Table, "Row")
+                } else if self.dataspace_depth == 1 && multi_sheet {
+                    (IconName::FileSpreadsheet, "Sheet")
+                } else if let Some(c) = self.active_table_selected_col {
+                    if let Some(col) = sh.columns.get(c) {
+                        segs.push(format!("col[{}]", col.key));
+                    } else {
+                        segs.push(format!("col[{}]", excel_col_letter(c)));
+                    }
+                    (IconName::Columns2, "Col")
+                } else {
+                    segs.push(sh_name);
+                    (IconName::FileSpreadsheet, "Table")
+                };
+                let full_addr = self
+                    .focused_dataspace_address(true)
+                    .unwrap_or_else(|| rel.to_string());
+                let tip = format!(
+                    "Dataspace: {full_addr} — Click or Alt+. inserts path • Alt+←/→ breadth • Alt+↑/↓ depth"
+                );
+                return (icon, badge, segs, tip);
+            }
+        }
+
+        // 2. Structured Data (JSON / YAML / TOML / XML)
+        if let Some(doc) = self.active_structured.as_ref() {
+            let (icon, badge) = match doc.format {
+                StructuredFormat::Json => (IconName::Braces, "JSON"),
+                StructuredFormat::Yaml => (IconName::ListTree, "YAML"),
+                StructuredFormat::Toml => (IconName::ListTree, "TOML"),
+                StructuredFormat::Xml => (IconName::Code, "XML"),
+            };
+            let mut segs = Vec::new();
+            if let Some(node) = self
+                .active_structured_node
+                .and_then(|i| doc.nodes.get(i))
+            {
+                let norm = if doc.format == StructuredFormat::Xml {
+                    node.path
+                        .trim_start_matches('/')
+                        .replace('/', ".")
+                        .replace("[@", "[")
+                } else {
+                    node.path.clone()
+                };
+                let parts: Vec<String> = norm
+                    .split('.')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                if parts.len() > 3 {
+                    segs.push("…".to_string());
+                    segs.extend(parts[parts.len() - 2..].iter().cloned());
+                } else if !parts.is_empty() {
+                    segs.extend(parts);
+                } else {
+                    segs.push(norm);
+                }
+                segs.push(format!("L{}", node.line_start));
+            } else {
+                segs.push(rel.to_string());
+            }
+            let full_addr = self
+                .focused_dataspace_address(true)
+                .unwrap_or_else(|| rel.to_string());
+            let tip = format!(
+                "Dataspace: {full_addr} — Click or Alt+. inserts path • Alt+←/→ siblings • Alt+↑/↓ parent/child"
+            );
+            return (icon, badge, segs, tip);
+        }
+
+        // 3. PDF
+        if let Some(pdf) = self.active_pdf.as_ref() {
+            let total = pdf.page_count().max(1);
+            let cur = self.active_pdf_page.min(total - 1) + 1;
+            let segs = vec![format!("page[{cur}]"), format!("of {total}")];
+            let tip = format!(
+                "Dataspace: {rel}::page[{cur}] — Alt+←/→ prev/next page • Alt+↑ Files"
+            );
+            return (IconName::BookOpen, "PDF", segs, tip);
+        }
+
+        // 4. Slide Decks (.pptx / .odp)
+        if let Some(deck) = self.active_deck.as_ref() {
+            let total = deck.slide_count().max(1);
+            let cur = self.active_deck_slide.min(total - 1) + 1;
+            let segs = vec![format!("slide[{cur}]"), format!("of {total}")];
+            let tip = format!(
+                "Dataspace: {rel}::slide[{cur}] — Alt+←/→ prev/next slide • Alt+↑ Files"
+            );
+            return (IconName::Presentation, "Slide", segs, tip);
+        }
+
+        // 5. HTML
+        if let Some(html) = self.active_html.as_ref() {
+            let segs = if let Some(sec) = self
+                .active_html_section
+                .and_then(|i| html.sections.get(i))
+            {
+                vec![format!("section[{}]", sec.slug)]
+            } else {
+                vec![format!("All sections ({})", html.sections.len())]
+            };
+            let full_addr = self
+                .focused_dataspace_address(true)
+                .unwrap_or_else(|| rel.to_string());
+            let tip = format!(
+                "Dataspace: {full_addr} — Alt+←/→ sections • Alt+↑ All / Files"
+            );
+            return (IconName::Globe, "HTML", segs, tip);
+        }
+
+        // 6. Markdown / Prose Documents
+        if let Some(sec) = self
+            .active_md_section
+            .and_then(|i| self.active_md_sections.get(i))
+        {
+            let clean_slug = sec.slug.trim_start_matches('#');
+            let segs = vec![
+                format!("section[{clean_slug}]"),
+                sec.line_span_label(),
+            ];
+            let tip = format!(
+                "Dataspace: {rel}::section[{clean_slug}] — Click or Alt+. inserts path • Alt+←/→ sections • Alt+↑ All / Files"
+            );
+            return (IconName::Heading, "Section", segs, tip);
+        }
+
+        if !self.active_md_sections.is_empty() {
+            let segs = vec![format!("All sections ({})", self.active_md_sections.len())];
+            let tip = format!(
+                "Markdown: {rel} — Alt+←/→ or Alt+↓ to step into sections • Alt+↑ Files"
+            );
+            return (IconName::FileText, "Markdown", segs, tip);
+        }
+
+        let tip = format!("Document: {rel} — Alt+←/→ cycles files");
+        (IconName::FileText, "Doc", vec![rel.to_string()], tip)
+    }
+
+    fn render_doc_breadcrumb_indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let mono_font = theme.mono_font_family.clone();
+
+        let (icon, badge, segments, tip) = self.doc_breadcrumb_meta();
+        let seg_count = segments.len();
+        let has_meta_tail = seg_count > 1
+            && segments.last().is_some_and(|s| {
+                s.starts_with('L') || s.starts_with("of ") || s.starts_with('+')
+            });
+
+        let mut trail = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .overflow_hidden();
+
+        for (i, seg) in segments.into_iter().enumerate() {
+            let is_last = i + 1 == seg_count;
+            let is_meta_tail = is_last && has_meta_tail;
+            let is_primary_leaf = if has_meta_tail {
+                i + 2 == seg_count
+            } else {
+                is_last
+            };
+            if i > 0 && !is_meta_tail {
+                trail = trail.child(
+                    Icon::new(IconName::ChevronRight)
+                        .xsmall()
+                        .text_color(muted_fg.opacity(0.65)),
+                );
+            }
+            let seg_color = if is_meta_tail {
+                muted_fg
+            } else if is_primary_leaf {
+                fg
+            } else {
+                muted_fg
+            };
+            let mut seg_div = div()
+                .text_xs()
+                .font_family(mono_font.clone())
+                .text_color(seg_color)
+                .whitespace_nowrap();
+            if is_primary_leaf {
+                seg_div = seg_div.font_medium().min_w_0().truncate();
+            } else if is_meta_tail {
+                seg_div = seg_div.flex_shrink_0().ml_0p5();
+            } else {
+                seg_div = seg_div.min_w_0().truncate();
+            }
+            trail = trail.child(seg_div.child(seg));
+        }
+
+        div()
+            .id("jinrai-doc-breadcrumb-trigger")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .overflow_hidden()
+            .cursor_pointer()
+            .rounded_sm()
+            .hover(|s| s.bg(theme.list_hover.opacity(0.45)))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.insert_focused_dataspace_path(false, window, cx);
+            }))
+            .child(
+                div()
+                    .id("jinrai-doc-breadcrumb-badge")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(primary.opacity(0.38))
+                    .bg(primary.opacity(0.11))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(icon).xsmall().text_color(primary))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(primary)
+                            .child(badge),
+                    ),
+            )
+            .child(trail)
     }
 
     fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -38483,6 +38807,15 @@ Launch Q3.
             window.render_frame(cx);
 
             // --- A. Structured XML: Alt+Down / Alt+Right autoscrolls & crosses 300-line page ---
+            assert!(window.try_find("doc-header-double-border").is_some());
+            assert!(window.try_find("jinrai-doc-breadcrumb-bar").is_some());
+            assert!(window.try_find("jinrai-doc-breadcrumb-badge").is_some());
+            {
+                let (icon, badge, segs, _) = app_entity.read(cx).doc_breadcrumb_meta();
+                assert_eq!(icon, IconName::Code);
+                assert_eq!(badge, "XML");
+                assert!(!segs.is_empty());
+            }
             let xml_max_y: f32 = app_entity.read(cx).structured_scroll.max_offset().y.into();
             assert!(
                 xml_max_y > 200.0,
@@ -38609,6 +38942,12 @@ Launch Q3.
             window.render_frame(cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_table_selected_col, Some(14));
+            {
+                let (icon, badge, segs, _) = app_entity.read(cx).doc_breadcrumb_meta();
+                assert_eq!(icon, IconName::Grid3x3);
+                assert_eq!(badge, "Cell");
+                assert!(segs.iter().any(|s| s.starts_with("cell[")));
+            }
             let tbl_off_x: f32 = app_entity.read(cx).table_h_scroll.offset().x.into();
             assert!(
                 tbl_off_x < -100.0,
@@ -38715,6 +39054,10 @@ Launch Q3.
                 let sec5_line = app.active_md_sections[4].line_start + 2;
                 assert!(app.jump_to_structured_target(&format!("L{sec5_line}"), cx));
                 assert_eq!(app.active_md_section, Some(4));
+                let (icon, badge, segs, _) = app.doc_breadcrumb_meta();
+                assert_eq!(icon, IconName::Heading);
+                assert_eq!(badge, "Section");
+                assert!(segs.iter().any(|s| s.contains("sec-5")));
             });
         })
         .unwrap();
