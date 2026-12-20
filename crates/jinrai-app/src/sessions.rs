@@ -159,6 +159,7 @@ impl JinraiApp {
             .unwrap_or(self.config.ui.sidebar_width)
             .clamp(160.0, 380.0);
         self.layout.doc_col_open = sess.workspace_pane_open;
+        self.layout.collage_mode = sess.collage_mode;
         self.layout.doc_width = sess
             .doc_width
             .unwrap_or(self.config.ui.doc_column_width)
@@ -860,16 +861,65 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_doc_column(&mut self, cx: &mut Context<Self>) {
+        if self.layout.collage_mode {
+            self.set_collage_mode(false, cx);
+            if !self.layout.doc_col_open {
+                self.layout.doc_col_open = true;
+                self.persist_session_layout();
+            }
+            self.status_text = SharedString::from("Conversation layout (Document open)");
+            self.refresh_predictive_sources();
+            self.on_prompt_changed(cx);
+            cx.notify();
+            return;
+        }
         self.layout.doc_col_open = !self.layout.doc_col_open;
         self.persist_session_layout();
         self.status_text = SharedString::from(if self.layout.doc_col_open {
-            "Document column opened"
+            "Document opened"
         } else {
-            "Document column hidden"
+            "Document hidden"
         });
         self.refresh_predictive_sources();
         self.on_prompt_changed(cx);
         cx.notify();
+    }
+
+
+    pub(crate) fn set_collage_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.layout.collage_mode = enabled;
+        let _ = self
+            .store
+            .update_session_collage_mode(&self.active_session_id, enabled);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.collage_mode = enabled;
+        }
+        if enabled {
+            self.refresh_deck_items();
+            self.deck.selects_dirty = true;
+            self.status_text = SharedString::from(format!(
+                "Collage layout ON — Deck ({} renders) + Document",
+                self.deck.items.len()
+            ));
+        } else {
+            self.status_text = SharedString::from("Conversation layout");
+        }
+        self.refresh_predictive_sources();
+        self.on_prompt_changed(cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_collage_layout(&mut self, cx: &mut Context<Self>) {
+        if self.layout.zen_mode {
+            self.layout.zen_mode = false;
+        }
+        let next = !self.layout.collage_mode;
+        self.set_collage_mode(next, cx);
     }
 
 
@@ -1547,6 +1597,7 @@ impl JinraiApp {
             self.workspace.editing_file = None;
             self.refresh_workspace_files();
             self.refresh_pinned_context_cache();
+            self.refresh_deck_items();
             self.trigger_workspace_index_sync(cx);
             if let Some(rel) = self.workspace.active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
@@ -1637,6 +1688,7 @@ impl JinraiApp {
             self.workspace.panel_open = false;
             self.refresh_workspace_files();
             self.clear_doc_panel(true, Some(window), cx);
+            self.refresh_deck_items();
             self.prompt.editing_turn = None;
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
@@ -1679,6 +1731,7 @@ impl JinraiApp {
                 self.refresh_pinned_context_cache();
                 self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
+                self.refresh_deck_items();
                 self.prompt.editing_turn = None;
                 self.llm.last_tok_per_sec = None;
                 self.llm.last_prompt_tokens = None;
@@ -1785,6 +1838,7 @@ impl JinraiApp {
         }
         self.apply_model_profile_for_active_model();
         self.apply_session_layout(&next);
+        self.refresh_deck_items();
         self.prompt.editing_turn = None;
         self.llm.last_tok_per_sec = None;
         self.llm.last_prompt_tokens = None;

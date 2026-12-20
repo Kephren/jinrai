@@ -3,6 +3,7 @@ pub mod config;
 pub mod dataspace;
 pub mod error_ux;
 pub mod export;
+pub mod gallery;
 pub mod lexicon;
 pub mod manuscript;
 pub mod ollama;
@@ -51,6 +52,11 @@ pub use export::{
     ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,
     export_workspace_document, load_single_file_as_export_markdown, parse_export_args,
     prepare_workspace_export, render_export_html, render_export_pdf,
+};
+pub use gallery::{
+    DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
+    PngComfyMeta, count_deck_trash, diff_deck_items, empty_deck_trash, extract_png_comfy_meta,
+    parse_deck_matrix_args, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
 };
 pub use lexicon::{
     LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,

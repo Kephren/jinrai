@@ -253,7 +253,8 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `Alt+Shift+R` | Reset Repeat penalty to Auto |
 | `Alt+K` | Open Skills Manager modal (auto-bundled + user skills) |
 | `Alt+G` | Open Unified Providers modal (ComfyUI / Diffusion tab) |
-| `Alt+D` | Toggle Document column |
+| `Alt+D` | Toggle Document |
+| `Alt+Shift+D` | Toggle Conversation ↔ Collage layout (`Results` + `Deck` over `Prompt` + `Document`) |
 | `Alt+W` | Open Workspace Manager modal |
 | `Ctrl+P` | Open Workspace file switcher |
 | `Alt+Left` / `Alt+Right` | 2D Dataspace Breadth: prev / next sibling at current depth (Files, Sheets, Pages, Slides, Sections, Rows, Cells — `⌘+⌥+←`/`→` on macOS) |

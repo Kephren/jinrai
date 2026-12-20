@@ -667,14 +667,27 @@ impl JinraiApp {
         let doc_btn = Button::new("toggle-doc")
             .xsmall()
             .icon(Icon::new(IconName::FileText))
-            .tooltip("Toggle Document column (Alt+D)")
+            .tooltip("Toggle Document (Alt+D)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_doc_column(cx);
             }));
-        let doc_btn = if self.layout.doc_col_open {
+        let doc_btn = if self.layout.doc_col_open && !self.layout.collage_mode {
             doc_btn.primary()
         } else {
             doc_btn.outline()
+        };
+
+        let collage_btn = Button::new("toggle-collage-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Grid2x2))
+            .tooltip("Toggle Conversation ↔ Collage layout (Alt+Shift+D)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_collage_layout(cx);
+            }));
+        let collage_btn = if self.layout.collage_mode {
+            collage_btn.primary()
+        } else {
+            collage_btn.outline()
         };
 
         let est_tokens = self
@@ -754,7 +767,8 @@ impl JinraiApp {
             .items_center()
             .gap_1p5()
             .child(ws_btn)
-            .child(doc_btn);
+            .child(doc_btn)
+            .child(collage_btn);
 
         let results_right_group = div()
             .flex()
@@ -835,7 +849,7 @@ impl JinraiApp {
                         "Rich",
                         self.results.markdown_formatted,
                         false,
-                        "Toggle Rich view across Results & Document Panel (turn off for raw text — Ctrl+Shift+R)",
+                        "Toggle Rich view across Results & Document (turn off for raw text — Ctrl+Shift+R)",
                         |this, _, window, cx| this.toggle_markdown(window, cx),
                         cx,
                     ))
@@ -872,7 +886,100 @@ impl JinraiApp {
             .border_b_1()
             .border_color(border)
             .child(results_header)
-            .child(if self.layout.doc_col_open {
+            .child(if self.layout.collage_mode {
+                let deck_refresh_btn = Button::new("deck-refresh-btn")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .tooltip("Refresh Deck renders from disk")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_deck_items();
+                        this.status_text = SharedString::from(format!(
+                            "Deck refreshed ({} renders)",
+                            this.deck.items.len()
+                        ));
+                        cx.notify();
+                    }));
+
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("doc-header-double-border")
+                            .test_support()
+                            .w(px(6.))
+                            .h_full()
+                            .bg(bg)
+                            .border_l_1()
+                            .border_color(border),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-deck-header-bar")
+                            .test_support()
+                            .w(px(doc_w))
+                            .h_full()
+                            .px_2()
+                            .border_l_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Icon::new(IconName::Images)
+                                                    .xsmall()
+                                                    .text_color(primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(cx.theme().foreground)
+                                                    .child("Deck"),
+                                            ),
+                                    )
+                                    .child(
+                                        div().w(px(100.)).flex_shrink_0().child(
+                                            Select::new(&self.deck.view_select)
+                                                .id("deck-view-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Deck view")
+                                                .menu_width(px(120.)),
+                                        ),
+                                    )
+                                    .child(
+                                        div().w(px(114.)).flex_shrink_0().child(
+                                            Select::new(&self.deck.scope_select)
+                                                .id("deck-scope-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Deck scope")
+                                                .menu_width(px(136.)),
+                                        ),
+                                    )
+                                    .child(deck_refresh_btn),
+                            )
+                            .child(doc_controls),
+                    )
+                    .into_any_element()
+            } else if self.layout.doc_col_open {
                 div()
                     .h_full()
                     .flex()

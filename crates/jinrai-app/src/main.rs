@@ -41,14 +41,16 @@ use jinrai_core::{
     COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
     ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig, ComfyServerInfo,
     ComfyWorkflowSummary, CompletionItem,
-    DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ErrorCategory,
+    DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry,
+    DeckScope, DelimitedConfig, DiffSummary, ErrorCategory,
     ErrorDomain, ExportFormat, FileStatStamp, GuardStatus, GuardTripReason,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWorkbook, MAX_WORKSPACE_PINS, ManuscriptStats, MarkdownSection, ModelProbeOutcome,
-    ModelSamplingProfile, OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient,
-    PIN_BUDGET_WARN_RATIO, PredictiveContext, ProjectScaffoldKind, PromptIntent,
+    LoadedWorkbook, MAX_WORKSPACE_PINS, ManuscriptStats, MarkdownSection, MatrixAxis, MatrixRunSpec,
+    ModelProbeOutcome, ModelSamplingProfile, OllamaClient, OllamaModelInfo, OmarchyPalette,
+    OnlineClient, PIN_BUDGET_WARN_RATIO, PngComfyMeta, PredictiveContext, ProjectScaffoldKind,
+    PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
     RenderOverrides, ResolvedPin, SearchHit, SecretsStore, SessionRecord, SkillEntry,
     SlashCommandSpec, StreamDelta, StreamGuard, StructuredFormat, StructuredTargetSlice,
@@ -63,15 +65,16 @@ use jinrai_core::{
     build_pdf_context_for_llm, build_pinned_context_system_message,
     build_prompt_draft_system_prompt, build_structured_context_for_llm,
     build_table_context_for_llm, build_validator_repair_prompt, build_workspace_system_prompt,
-    chat_once_provider, classify_prompt_intent, compute_ghost_suggestion,
+    chat_once_provider, classify_prompt_intent, compute_ghost_suggestion, count_deck_trash,
     create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
     default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
-    diagnose_error, diff_workspace_stamps, discover_user_skills, enforce_global_online_gate,
-    ensure_fresh_oauth_credential, ensure_thumbnail, estimate_reading_minutes, excel_col_letter,
-    expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
-    export_workspace_document, extract_best_snippet, extract_dataspace_addresses,
-    extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
-    extract_local_file_paths, extract_markdown_tables_as_csv, extract_prompt_cards,
+    diagnose_error, diff_deck_items, diff_workspace_stamps, discover_user_skills,
+    empty_deck_trash, enforce_global_online_gate, ensure_fresh_oauth_credential, ensure_thumbnail,
+    estimate_reading_minutes, excel_col_letter, expand_tilde_path, export_manuscript_markdown,
+    export_workbook_to_path, export_workspace_document, extract_best_snippet,
+    extract_dataspace_addresses, extract_file_proposals, extract_file_proposals_with_fallback,
+    extract_latest_prompt_card, extract_local_file_paths, extract_markdown_tables_as_csv,
+    extract_png_comfy_meta, extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
     extract_table_snippet, filter_slash_commands, find_markdown_section,
@@ -84,7 +87,8 @@ use jinrai_core::{
     list_comfy_workflows, list_provider_models, list_workspace_files, load_deck_file,
     load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
     lookup_cached_thumbnail, match_word_case, model_family_hint, normalize_assistant_output,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_export_args, parse_hex_rgb,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_deck_matrix_args, parse_export_args,
+    parse_hex_rgb,
     parse_html_document, parse_image_prompt_update, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
@@ -92,10 +96,11 @@ use jinrai_core::{
     provider_console_key_url, read_style_guide, read_workspace_file, relative_luminance,
     render_pdf_page_image, repeat_penalty_warning, resolve_comfy_workflow,
     resolve_structured_targets, resolve_workspace_path, resolve_workspace_pin,
-    run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace,
-    scan_workspace_file_stamps, search_manuscript_continuity, search_prompt_history,
-    serialize_sheet_delimited, splice_markdown_section, stream_provider_chat, strip_file_anchor,
-    suggest_completions, token_at_cursor, unified_diff, upsert_chapter_summary,
+    restore_trashed_deck_image, run_browser_oauth_pkce, scaffold_manuscript_workspace,
+    scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
+    search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
+    splice_markdown_section, stream_provider_chat, strip_file_anchor, suggest_completions,
+    token_at_cursor, trash_deck_image, unified_diff, upsert_chapter_summary,
     word_span_at_cursor, write_workbook_file_with_backup, write_workspace_file,
 };
 use regex::RegexBuilder;
@@ -149,6 +154,7 @@ gpui_kit::actions!(
         ResetRepeat,
         ToggleSidebar,
         ToggleDocColumn,
+        ToggleCollageLayout,
         ToggleWorkspacePanel,
         OpenWorkspaceFiles,
         DataspaceBreadthPrev,
@@ -208,6 +214,7 @@ gpui_kit::actions!(
 impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_bar_selects(window, cx);
+        self.sync_deck_selects(window, cx);
         self.sync_results_scroll_state();
         self.flush_pending_doc_scrolls(window, cx);
         if !self.results.markdown_formatted && self.doc.raw_dirty {
@@ -223,50 +230,55 @@ impl Render for JinraiApp {
         let sidebar_w = self.layout.sidebar_width;
         let doc_w = self.layout.doc_width;
 
-        let workspace_body = div()
-            .size_full()
-            .flex()
-            .flex_row()
-            .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
-            .when(self.layout.doc_col_open, |el| {
-                el.child(
-                    div()
-                        .id("doc-resize-bar")
-                        .h_full()
-                        .w(px(6.))
-                        .bg(bg)
-                        .border_l_1()
-                        .border_color(border)
-                        .cursor_col_resize()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                if ev.click_count >= 2 {
-                                    this.layout.doc_width = 460.0;
-                                    this.layout.active_resize = None;
-                                    this.persist_session_layout();
+        let workspace_body = if self.layout.collage_mode {
+            self.render_collage_workspace(cx).into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
+                .when(self.layout.doc_col_open, |el| {
+                    el.child(
+                        div()
+                            .id("doc-resize-bar")
+                            .h_full()
+                            .w(px(6.))
+                            .bg(bg)
+                            .border_l_1()
+                            .border_color(border)
+                            .cursor_col_resize()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.layout.doc_width = 460.0;
+                                        this.layout.active_resize = None;
+                                        this.persist_session_layout();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.layout.active_resize =
+                                        Some((ResizeKind::Doc, ev.position, this.layout.doc_width));
+                                    cx.stop_propagation();
                                     cx.notify();
-                                    return;
-                                }
-                                this.layout.active_resize =
-                                    Some((ResizeKind::Doc, ev.position, this.layout.doc_width));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .w(px(2.))
-                                .h(px(28.))
-                                .rounded_full()
-                                .bg(muted_fg.opacity(0.35)),
-                        ),
-                )
-                .child(div().w(px(doc_w)).h_full().child(self.render_doc_column(cx)))
-            });
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h(px(28.))
+                                    .rounded_full()
+                                    .bg(muted_fg.opacity(0.35)),
+                            ),
+                    )
+                    .child(div().w(px(doc_w)).h_full().child(self.render_doc_column(cx)))
+                })
+                .into_any_element()
+        };
 
         let right_column = div()
             .flex_1()
@@ -608,6 +620,9 @@ impl Render for JinraiApp {
                 } else {
                     this.toggle_doc_column(cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
+                this.toggle_collage_layout(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {
                 this.toggle_workspace_panel(cx);

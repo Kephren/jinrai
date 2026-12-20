@@ -1,0 +1,1671 @@
+use crate::*;
+
+const DECK_MATRIX_AR_OPTIONS: &[&str] = &[
+    "1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4", "21:9",
+];
+
+impl JinraiApp {
+    /// Synchronizes the Deck's View, Scope (including live `Trash (N)` count), and Matrix Axis
+    /// dropdowns whenever `self.deck.selects_dirty` is flagged.
+    pub(crate) fn sync_deck_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.deck.selects_dirty {
+            return;
+        }
+        self.deck.selects_dirty = false;
+
+        let view_idx = match self.deck.view {
+            DeckViewMode::Grid => 0,
+            DeckViewMode::Inspect => 1,
+            DeckViewMode::Compare => 2,
+            DeckViewMode::Matrix => 3,
+        };
+        self.deck.view_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(view_idx)), window, cx);
+        });
+
+        let trash_label = if self.deck.trash_count > 0 {
+            SharedString::from(format!("Trash ({})", self.deck.trash_count))
+        } else {
+            SharedString::from("Trash")
+        };
+        let scope_items = SearchableVec::new(vec![
+            SharedString::from("Session"),
+            SharedString::from("Starred"),
+            SharedString::from("All"),
+            trash_label,
+        ]);
+        let scope_idx = match self.deck.scope {
+            DeckScope::Session => 0,
+            DeckScope::Starred => 1,
+            DeckScope::All => 2,
+            DeckScope::Trash => 3,
+        };
+        self.deck.scope_select.update(cx, |st, cx| {
+            st.set_items(scope_items, window, cx);
+            st.set_selected_index(Some(IndexPath::new(scope_idx)), window, cx);
+        });
+
+        let axis_idx = match self.deck.matrix_axis {
+            MatrixAxis::Seeds => 0,
+            MatrixAxis::Workflows => 1,
+            MatrixAxis::AspectRatios => 2,
+        };
+        self.deck.matrix_axis_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(axis_idx)), window, cx);
+        });
+    }
+
+    /// Re-scans the Deck's active scope from `comfyui.output_dir`, updates `trash_count`,
+    /// preserves Inspect/Compare selections when files still exist, and marks selects dirty.
+    pub(crate) fn refresh_deck_items(&mut self) {
+        let prev_selected_path = self
+            .deck
+            .selected_idx
+            .and_then(|i| self.deck.items.get(i))
+            .map(|it| it.path.clone());
+
+        let sess_name = self.active_session_name();
+        let out_dir = self.config.comfyui.output_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
+        let thumbs_dir = self.thumbs_dir.as_deref();
+
+        self.deck.trash_count = count_deck_trash(&out_dir);
+        self.deck.items = scan_deck_items(
+            &out_dir,
+            &sess_name,
+            self.deck.scope,
+            &self.deck.stars,
+            thumbs_dir,
+            thumb_px,
+            &mut self.deck.meta_cache,
+        );
+
+        // Preserve Inspect selection by path if still present; otherwise clamp cleanly.
+        self.deck.selected_idx = prev_selected_path
+            .and_then(|p| self.deck.items.iter().position(|it| it.path == p))
+            .or_else(|| (!self.deck.items.is_empty()).then_some(0));
+
+        // Drop compare slots that no longer exist on disk.
+        if let Some(ref p) = self.deck.compare_a
+            && !p.is_file()
+        {
+            self.deck.compare_a = None;
+        }
+        if let Some(ref p) = self.deck.compare_b
+            && !p.is_file()
+        {
+            self.deck.compare_b = None;
+        }
+        self.deck.confirm_empty_trash = false;
+        self.deck.selects_dirty = true;
+    }
+
+    pub(crate) fn set_deck_view(&mut self, view: DeckViewMode, cx: &mut Context<Self>) {
+        self.deck.view = view;
+        if view == DeckViewMode::Inspect && self.deck.selected_idx.is_none() && !self.deck.items.is_empty() {
+            self.deck.selected_idx = Some(0);
+        }
+        if view == DeckViewMode::Compare {
+            self.ensure_default_compare_slots();
+        }
+        if view == DeckViewMode::Matrix {
+            self.ensure_default_matrix_workflows();
+        }
+        self.deck.selects_dirty = true;
+        cx.notify();
+    }
+
+    pub(crate) fn set_deck_scope(&mut self, scope: DeckScope, cx: &mut Context<Self>) {
+        self.deck.scope = scope;
+        self.deck.confirm_empty_trash = false;
+        self.refresh_deck_items();
+        if scope == DeckScope::Trash && self.deck.view == DeckViewMode::Matrix {
+            self.deck.view = DeckViewMode::Grid;
+        }
+        self.status_text = SharedString::from(format!(
+            "Deck scope: {} ({} {})",
+            scope.label(),
+            self.deck.items.len(),
+            if self.deck.items.len() == 1 { "render" } else { "renders" }
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn ensure_default_compare_slots(&mut self) {
+        if self.deck.compare_a.is_none()
+            && let Some(first) = self.deck.items.first()
+        {
+            self.deck.compare_a = Some(first.path.clone());
+        }
+        if self.deck.compare_b.is_none()
+            && let Some(second) = self
+                .deck
+                .items
+                .iter()
+                .find(|it| self.deck.compare_a.as_ref() != Some(&it.path))
+        {
+            self.deck.compare_b = Some(second.path.clone());
+        }
+    }
+
+    pub(crate) fn ensure_default_matrix_workflows(&mut self) {
+        if !self.deck.matrix_workflows.is_empty() || self.comfy.workflows.is_empty() {
+            return;
+        }
+        if let Some(ref active) = self.comfy.active_workflow {
+            self.deck.matrix_workflows.push(active.clone());
+        }
+        for wf in &self.comfy.workflows {
+            if self.deck.matrix_workflows.len() >= 2 {
+                break;
+            }
+            if !self
+                .deck
+                .matrix_workflows
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case(&wf.stem))
+            {
+                self.deck.matrix_workflows.push(wf.stem.clone());
+            }
+        }
+    }
+
+    pub(crate) fn toggle_deck_star_by_key(&mut self, rel_key: &str, cx: &mut Context<Self>) {
+        let next = !self.deck.stars.contains(rel_key);
+        if let Err(err) = self.store.set_deck_star(rel_key, next) {
+            self.status_text = SharedString::from(format!("Star update failed: {err}"));
+            cx.notify();
+            return;
+        }
+        if next {
+            self.deck.stars.insert(rel_key.to_string());
+        } else {
+            self.deck.stars.remove(rel_key);
+        }
+        self.refresh_deck_items();
+        self.status_text = SharedString::from(if next {
+            "Starred render ★"
+        } else {
+            "Unstarred render"
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn select_deck_item_inspect(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.deck.items.len() {
+            self.deck.selected_idx = Some(idx);
+            self.deck.view = DeckViewMode::Inspect;
+            self.deck.selects_dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_deck_compare_slot(
+        &mut self,
+        is_b: bool,
+        path: PathBuf,
+        open_compare: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if is_b {
+            self.deck.compare_b = Some(path);
+        } else {
+            self.deck.compare_a = Some(path);
+        }
+        let slot = if is_b { "B" } else { "A" };
+        if open_compare && self.deck.compare_a.is_some() && self.deck.compare_b.is_some() {
+            self.deck.view = DeckViewMode::Compare;
+            self.deck.selects_dirty = true;
+        }
+        self.status_text = SharedString::from(format!("Assigned render to Compare slot {slot}"));
+        cx.notify();
+    }
+
+    pub(crate) fn swap_deck_compare(&mut self, cx: &mut Context<Self>) {
+        std::mem::swap(&mut self.deck.compare_a, &mut self.deck.compare_b);
+        self.status_text = SharedString::from("Swapped Compare A ↔ B");
+        cx.notify();
+    }
+
+    pub(crate) fn trash_deck_item_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let out_dir = self.config.comfyui.output_dir.clone();
+        match trash_deck_image(&out_dir, path) {
+            Ok(_) => {
+                if self.deck.compare_a.as_deref() == Some(path) {
+                    self.deck.compare_a = None;
+                }
+                if self.deck.compare_b.as_deref() == Some(path) {
+                    self.deck.compare_b = None;
+                }
+                self.refresh_deck_items();
+                if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
+                    self.deck.view = DeckViewMode::Grid;
+                    self.deck.selects_dirty = true;
+                }
+                self.status_text = SharedString::from(format!(
+                    "Moved render to Deck Trash ({} in Trash — recoverable)",
+                    self.deck.trash_count
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Trash failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn restore_deck_item_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let out_dir = self.config.comfyui.output_dir.clone();
+        match restore_trashed_deck_image(&out_dir, path) {
+            Ok(restored) => {
+                let name = restored
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("image");
+                self.refresh_deck_items();
+                if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
+                    self.deck.view = DeckViewMode::Grid;
+                    self.deck.selects_dirty = true;
+                }
+                self.status_text = SharedString::from(format!("Restored `{name}` from Trash"));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Restore failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn empty_deck_trash_confirmed(&mut self, cx: &mut Context<Self>) {
+        let out_dir = self.config.comfyui.output_dir.clone();
+        match empty_deck_trash(&out_dir) {
+            Ok(n) => {
+                self.deck.confirm_empty_trash = false;
+                self.refresh_deck_items();
+                self.status_text = SharedString::from(format!(
+                    "Emptied Deck Trash ({n} {} permanently deleted)",
+                    if n == 1 { "render" } else { "renders" }
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Empty Trash failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn pull_deck_item_prompt(
+        &mut self,
+        item: &DeckItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = item.meta.prompt_text.trim().to_string();
+        if prompt.is_empty() {
+            self.status_text =
+                SharedString::from("No embedded prompt metadata found in this PNG");
+            cx.notify();
+            return;
+        }
+        self.pull_text_into_prompt(
+            prompt,
+            format!("Pulled prompt from `{}` into Prompt", item.filename),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn rerender_deck_item(
+        &mut self,
+        item: &DeckItem,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = item.meta.prompt_text.trim().to_string();
+        if prompt.is_empty() {
+            self.status_text =
+                SharedString::from("No embedded prompt metadata found to re-render");
+            cx.notify();
+            return;
+        }
+        let wf = (!item.meta.workflow.trim().is_empty()).then(|| item.meta.workflow.clone());
+        let ov = RenderOverrides {
+            workflow: wf,
+            ..Default::default()
+        };
+        self.render_in_comfy(prompt, ov, None, cx);
+    }
+
+    /// Resolves a Compare slot path into a full [`DeckItem`] (even if the image belongs to another
+    /// scope than the current Deck filter).
+    pub(crate) fn resolve_deck_item_by_path(&self, path: &std::path::Path) -> Option<DeckItem> {
+        if let Some(found) = self.deck.items.iter().find(|it| it.path == path) {
+            return Some(found.clone());
+        }
+        if !path.is_file() {
+            return None;
+        }
+        let fs_meta = std::fs::metadata(path).ok()?;
+        let mtime_secs = fs_meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let size_bytes = fs_meta.len();
+        let meta = self
+            .deck
+            .meta_cache
+            .get(&(path.to_path_buf(), mtime_secs, size_bytes))
+            .cloned()
+            .unwrap_or_else(|| extract_png_comfy_meta(path));
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let sess_folder = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Default")
+            .to_string();
+        let rel_key = format!("{sess_folder}/{filename}");
+        let starred = self.deck.stars.contains(&rel_key);
+        let in_trash = sess_folder == DECK_TRASH_DIR_NAME;
+        let thumb_path = self
+            .thumbs_dir
+            .as_deref()
+            .and_then(|td| lookup_cached_thumbnail(path, td, self.config.comfyui.thumb_px))
+            .unwrap_or_else(|| path.to_path_buf());
+        Some(DeckItem {
+            path: path.to_path_buf(),
+            thumb_path,
+            rel_key,
+            session_folder: sess_folder,
+            filename,
+            mtime_secs,
+            size_bytes,
+            starred,
+            in_trash,
+            meta,
+        })
+    }
+
+    /// Returns the prompt text used for Matrix sweeps: current Prompt text if non-empty,
+    /// otherwise the latest Prompt Card from the active session.
+    pub(crate) fn deck_matrix_prompt_source(&self, cx: &Context<Self>) -> Option<(String, &'static str)> {
+        let draft = self.prompt.input.read(cx).value().trim().to_string();
+        if !draft.is_empty() && !draft.starts_with('/') {
+            return Some((draft, "Prompt"));
+        }
+        if let Some(card) = extract_latest_prompt_card(&self.turns) {
+            return Some((card, "Latest Prompt Card"));
+        }
+        None
+    }
+
+    /// Builds a [`MatrixRunSpec`] from the current Deck → Matrix UI selections.
+    pub(crate) fn current_deck_matrix_spec(&self) -> Result<MatrixRunSpec, String> {
+        match self.deck.matrix_axis {
+            MatrixAxis::Seeds => Ok(MatrixRunSpec {
+                axis: MatrixAxis::Seeds,
+                values: Vec::new(),
+                seed_count: self.deck.matrix_seed_count.clamp(2, 4),
+            }),
+            MatrixAxis::Workflows => {
+                if self.deck.matrix_workflows.len() < 2 {
+                    Err("Select at least 2 workflows to compare in Matrix".to_string())
+                } else {
+                    Ok(MatrixRunSpec {
+                        axis: MatrixAxis::Workflows,
+                        values: self.deck.matrix_workflows.clone(),
+                        seed_count: 1,
+                    })
+                }
+            }
+            MatrixAxis::AspectRatios => {
+                if self.deck.matrix_ars.len() < 2 {
+                    Err("Select at least 2 aspect ratios to compare in Matrix".to_string())
+                } else {
+                    let resolved: Vec<String> = self
+                        .deck
+                        .matrix_ars
+                        .iter()
+                        .map(|tok| {
+                            COMFY_DEFAULT_ASPECT_RATIOS
+                                .iter()
+                                .find(|r| r.starts_with(tok.as_str()))
+                                .map(|r| (*r).to_string())
+                                .unwrap_or_else(|| tok.clone())
+                        })
+                        .collect();
+                    Ok(MatrixRunSpec {
+                        axis: MatrixAxis::AspectRatios,
+                        values: resolved,
+                        seed_count: 1,
+                    })
+                }
+            }
+        }
+    }
+
+    /// Handles `/deck [grid | inspect | compare | matrix ... | trash | starred | all | session]`.
+    pub(crate) fn handle_deck_slash_command(
+        &mut self,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = raw_arg.trim();
+        if !self.layout.collage_mode {
+            self.set_collage_mode(true, cx);
+        } else {
+            self.refresh_deck_items();
+        }
+        if trimmed.is_empty() {
+            self.set_deck_view(DeckViewMode::Grid, cx);
+            self.status_text = SharedString::from(format!(
+                "Deck: Grid ({} renders)",
+                self.deck.items.len()
+            ));
+            cx.notify();
+            return;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let sub = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let rest = parts.next().unwrap_or("").trim();
+
+        match sub.as_str() {
+            "grid" => {
+                self.set_deck_view(DeckViewMode::Grid, cx);
+                self.status_text = SharedString::from("Deck: Grid");
+            }
+            "inspect" => {
+                self.set_deck_view(DeckViewMode::Inspect, cx);
+                self.status_text = SharedString::from("Deck: Inspect");
+            }
+            "compare" | "ab" | "a/b" => {
+                self.set_deck_view(DeckViewMode::Compare, cx);
+                self.status_text = SharedString::from("Deck: A/B Compare");
+            }
+            "trash" => {
+                self.set_deck_scope(DeckScope::Trash, cx);
+                self.set_deck_view(DeckViewMode::Grid, cx);
+            }
+            "starred" | "stars" => {
+                self.set_deck_scope(DeckScope::Starred, cx);
+                self.set_deck_view(DeckViewMode::Grid, cx);
+            }
+            "all" => {
+                self.set_deck_scope(DeckScope::All, cx);
+                self.set_deck_view(DeckViewMode::Grid, cx);
+            }
+            "session" => {
+                self.set_deck_scope(DeckScope::Session, cx);
+                self.set_deck_view(DeckViewMode::Grid, cx);
+            }
+            "matrix" | "batch" => {
+                self.set_deck_view(DeckViewMode::Matrix, cx);
+                if rest.is_empty() {
+                    self.status_text = SharedString::from(
+                        "Deck: Matrix — pick axis & run, or use /deck matrix seeds 3 | workflows a,b | ar 1:1,3:2",
+                    );
+                } else if let Some(spec) = parse_deck_matrix_args(rest) {
+                    self.deck.matrix_axis = spec.axis;
+                    match spec.axis {
+                        MatrixAxis::Seeds => self.deck.matrix_seed_count = spec.seed_count,
+                        MatrixAxis::Workflows => self.deck.matrix_workflows = spec.values.clone(),
+                        MatrixAxis::AspectRatios => self.deck.matrix_ars = spec.values.clone(),
+                    }
+                    self.deck.selects_dirty = true;
+                    self.run_deck_matrix(spec, window, cx);
+                    return;
+                } else {
+                    self.status_text = SharedString::from(
+                        "Usage: /deck matrix seeds <2-4> | workflows <a,b> | ar <1:1,3:2>",
+                    );
+                }
+            }
+            _ => {
+                self.status_text = SharedString::from(
+                    "Usage: /deck [grid | inspect | compare | matrix ... | trash | starred | all | session]",
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Top-level Deck pane renderer (top-right quadrant of Collage layout).
+    pub(crate) fn render_deck_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let border = theme.border;
+
+        let body = match self.deck.view {
+            DeckViewMode::Grid => self.render_deck_grid(cx).into_any_element(),
+            DeckViewMode::Inspect => self.render_deck_inspect(cx).into_any_element(),
+            DeckViewMode::Compare => self.render_deck_compare(cx).into_any_element(),
+            DeckViewMode::Matrix => self.render_deck_matrix(cx).into_any_element(),
+        };
+
+        div()
+            .id("jinrai-deck-pane")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_l_1()
+            .border_color(border)
+            .child(body)
+    }
+
+    fn render_deck_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let is_trash = self.deck.scope == DeckScope::Trash;
+
+        let mut root = div()
+            .id("jinrai-deck-grid")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col();
+
+        // Contextual Trash management bar — ONLY visible when Scope == Trash!
+        if is_trash {
+            let trash_bar = div()
+                .id("jinrai-deck-trash-bar")
+                .test_support()
+                .px_3()
+                .py_1p5()
+                .bg(danger.opacity(0.08))
+                .border_b_1()
+                .border_color(danger.opacity(0.30))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_base()
+                        .text_color(fg)
+                        .child(format!(
+                            "Trash ({}) — recoverable until emptied",
+                            self.deck.trash_count
+                        )),
+                )
+                .when(self.deck.trash_count > 0, |row| {
+                    if self.deck.confirm_empty_trash {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("deck-confirm-empty-trash")
+                                        .danger()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Confirm Empty")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.empty_deck_trash_confirmed(cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-cancel-empty-trash")
+                                        .ghost()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.deck.confirm_empty_trash = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    } else {
+                        row.child(
+                            Button::new("deck-empty-trash-btn")
+                                .outline()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .icon(Icon::new(IconName::Trash))
+                                .label("Empty Trash")
+                                .tooltip("Permanently delete all renders in Trash")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.deck.confirm_empty_trash = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }
+                });
+            root = root.child(trash_bar);
+        }
+
+        if self.deck.items.is_empty() {
+            let empty_msg = match self.deck.scope {
+                DeckScope::Session => "No renders in this session yet — render with /comfy, /render, or Deck → Matrix.",
+                DeckScope::Starred => "No starred renders yet — click ★ on any render to bookmark it.",
+                DeckScope::All => "No rendered images found in your ComfyUI output folder.",
+                DeckScope::Trash => "Trash is empty.",
+            };
+            return root.child(
+                div()
+                    .flex_1()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(IconName::Images)
+                            .large()
+                            .text_color(muted_fg.opacity(0.6)),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(empty_msg),
+                    ),
+            );
+        }
+
+        let cols = if self.layout.doc_width >= 600.0 { 3 } else { 2 };
+        let mut grid_rows = div()
+            .id("jinrai-deck-grid-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.deck.scroll)
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        for (row_idx, chunk) in self.deck.items.chunks(cols).enumerate() {
+            let mut row = div().w_full().flex().flex_row().gap_2();
+            for (col_idx, item) in chunk.iter().enumerate() {
+                let idx = row_idx * cols + col_idx;
+                let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
+                let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
+                let is_selected = self.deck.selected_idx == Some(idx);
+                let rel_key = item.rel_key.clone();
+                let item_path_a = item.path.clone();
+                let item_path_b = item.path.clone();
+                let item_path_restore = item.path.clone();
+                let item_path_trash = item.path.clone();
+                let caption = if !item.meta.workflow.is_empty() {
+                    item.meta.workflow.clone()
+                } else {
+                    item.filename.clone()
+                };
+                let dims = if item.meta.width > 0 && item.meta.height > 0 {
+                    format!("{}×{}", item.meta.width, item.meta.height)
+                } else {
+                    String::new()
+                };
+                let card_border = if is_a || is_b {
+                    primary
+                } else if is_selected {
+                    primary.opacity(0.65)
+                } else {
+                    border
+                };
+
+                let card = div()
+                    .id(SharedString::from(format!("deck-card-{idx}")))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .rounded_md()
+                    .overflow_hidden()
+                    .bg(secondary.opacity(0.55))
+                    .border_1()
+                    .border_color(card_border)
+                    .hover(|s| s.border_color(primary))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("deck-card-img-{idx}")))
+                            .relative()
+                            .w_full()
+                            .h(px(136.))
+                            .bg(theme.background)
+                            .cursor_pointer()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_deck_item_inspect(idx, cx);
+                            }))
+                            .child(
+                                img(item.thumb_path.clone())
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Cover),
+                            )
+                            .when(is_a || is_b, |el| {
+                                let badge = match (is_a, is_b) {
+                                    (true, true) => "A/B",
+                                    (true, false) => "A",
+                                    (false, true) => "B",
+                                    _ => "",
+                                };
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top_1()
+                                        .left_1()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(primary)
+                                        .text_base()
+                                        .font_bold()
+                                        .text_color(theme.primary_foreground)
+                                        .child(badge),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(if dims.is_empty() {
+                                        caption
+                                    } else {
+                                        format!("{caption} • {dims}")
+                                    }),
+                            )
+                            .child(if item.in_trash {
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(SharedString::from(format!("deck-restore-{idx}")))
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::RotateCcw))
+                                            .tooltip("Restore render from Trash")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.restore_deck_item_path(&item_path_restore, cx);
+                                            })),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .child({
+                                        let btn = Button::new(SharedString::from(format!("deck-star-{idx}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(
+                                                Icon::new(if item.starred {
+                                                    IconName::StarFill
+                                                } else {
+                                                    IconName::Star
+                                                })
+                                                .text_color(if item.starred {
+                                                    warning
+                                                } else {
+                                                    muted_fg
+                                                }),
+                                            )
+                                            .tooltip(if item.starred {
+                                                "Unstar render"
+                                            } else {
+                                                "Star render"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_deck_star_by_key(&rel_key, cx);
+                                            }));
+                                        btn
+                                    })
+                                    .child(
+                                        Button::new(SharedString::from(format!("deck-set-a-{idx}")))
+                                            .ghost()
+                                            .large()
+                                            .h(px(24.))
+                                            .px_1()
+                                            .label("A")
+                                            .tooltip("Assign as Compare slot A")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_deck_compare_slot(
+                                                    false,
+                                                    item_path_a.clone(),
+                                                    false,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("deck-set-b-{idx}")))
+                                            .ghost()
+                                            .large()
+                                            .h(px(24.))
+                                            .px_1()
+                                            .label("B")
+                                            .tooltip("Assign as Compare slot B & open Compare")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_deck_compare_slot(
+                                                    true,
+                                                    item_path_b.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!("deck-trash-{idx}")))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Trash))
+                                            .tooltip("Move render to Deck Trash (recoverable)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.trash_deck_item_path(&item_path_trash, cx);
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }),
+                    );
+                row = row.child(card);
+            }
+            // Pad incomplete final row so grid tiles stay equal width.
+            for _ in chunk.len()..cols {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            grid_rows = grid_rows.child(row);
+        }
+
+        root.child(grid_rows)
+    }
+
+    fn render_deck_inspect(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let secondary = theme.secondary;
+        let warning = theme.warning;
+
+        let Some(item) = self
+            .deck
+            .selected_idx
+            .and_then(|i| self.deck.items.get(i))
+            .or_else(|| self.deck.items.first())
+            .cloned()
+        else {
+            return div()
+                .id("jinrai-deck-inspect")
+                .test_support()
+                .flex_1()
+                .p_4()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_base()
+                .text_color(muted_fg)
+                .child("Select any render in Grid to inspect it.");
+        };
+
+        let rel_key = item.rel_key.clone();
+        let path_a = item.path.clone();
+        let path_b = item.path.clone();
+        let path_open = item.path.to_string_lossy().to_string();
+        let path_trash = item.path.clone();
+        let path_restore = item.path.clone();
+        let item_for_pull = item.clone();
+        let item_for_rerender = item.clone();
+        let summary = item.summary_line();
+        let prompt_text = item.meta.prompt_text.clone();
+        let preview_src = if item.size_bytes <= 4_000_000 {
+            item.path.clone()
+        } else {
+            item.thumb_path.clone()
+        };
+
+        div()
+            .id("jinrai-deck-inspect")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                // Compact Inspect action bar
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .bg(secondary.opacity(0.6))
+                    .border_b_1()
+                    .border_color(border)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("deck-inspect-back")
+                                    .ghost()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label("← Grid")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_deck_view(DeckViewMode::Grid, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(item.filename.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .when(!item.in_trash, |row| {
+                                row.child(
+                                    Button::new("deck-inspect-star")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(
+                                            Icon::new(if item.starred {
+                                                IconName::StarFill
+                                            } else {
+                                                IconName::Star
+                                            })
+                                            .text_color(if item.starred {
+                                                warning
+                                            } else {
+                                                muted_fg
+                                            }),
+                                        )
+                                        .tooltip("Toggle Star")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_deck_star_by_key(&rel_key, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-set-a")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Set A")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_deck_compare_slot(
+                                                false,
+                                                path_a.clone(),
+                                                false,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-set-b")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Set B")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_deck_compare_slot(
+                                                true,
+                                                path_b.clone(),
+                                                true,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-pull")
+                                        .outline()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .label("Pull Prompt")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.pull_deck_item_prompt(&item_for_pull, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-rerender")
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .icon(Icon::new(IconName::Paintbrush))
+                                        .label("Re-render")
+                                        .disabled(self.llm.busy || self.comfy.progress.is_some())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.rerender_deck_item(
+                                                &item_for_rerender,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-open")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open image in external viewer")
+                                        .on_click(cx.listener(move |_, _, _, _| {
+                                            open_external_target(&path_open);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("deck-inspect-trash")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Trash))
+                                        .tooltip("Move render to Deck Trash (recoverable)")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trash_deck_item_path(&path_trash, cx);
+                                        })),
+                                )
+                            })
+                            .when(item.in_trash, |row| {
+                                row.child(
+                                    Button::new("deck-inspect-restore")
+                                        .primary()
+                                        .large()
+                                        .h(px(28.))
+                                        .px_2()
+                                        .icon(Icon::new(IconName::RotateCcw))
+                                        .label("Restore")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.restore_deck_item_path(&path_restore, cx);
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("jinrai-deck-inspect-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(180.))
+                            .max_h(px(360.))
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(border)
+                            .bg(theme.background)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                img(preview_src)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(secondary.opacity(0.65))
+                            .border_1()
+                            .border_color(border)
+                            .text_base()
+                            .text_color(fg)
+                            .child(summary),
+                    )
+                    .when(!prompt_text.trim().is_empty(), |col| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_1p5()
+                                .rounded_md()
+                                .bg(secondary.opacity(0.35))
+                                .border_l_2()
+                                .border_color(theme.primary)
+                                .text_base()
+                                .text_color(fg.opacity(0.92))
+                                .child(prompt_text),
+                        )
+                    }),
+            )
+    }
+
+    fn render_deck_compare(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let warning = theme.warning;
+
+        let item_a = self
+            .deck
+            .compare_a
+            .as_deref()
+            .and_then(|p| self.resolve_deck_item_by_path(p));
+        let item_b = self
+            .deck
+            .compare_b
+            .as_deref()
+            .and_then(|p| self.resolve_deck_item_by_path(p));
+
+        let diffs: Vec<DeckMetaDiffEntry> = match (&item_a, &item_b) {
+            (Some(a), Some(b)) => diff_deck_items(a, b),
+            _ => Vec::new(),
+        };
+
+        let render_slot = |slot_lbl: &'static str, item: Option<&DeckItem>| {
+            let mut box_el = div()
+                .flex_1()
+                .min_w_0()
+                .rounded_md()
+                .overflow_hidden()
+                .border_1()
+                .border_color(border)
+                .bg(secondary.opacity(0.45))
+                .flex()
+                .flex_col();
+
+            if let Some(it) = item {
+                let rel_key = it.rel_key.clone();
+                let it_pull = it.clone();
+                let preview = if it.size_bytes <= 4_000_000 {
+                    it.path.clone()
+                } else {
+                    it.thumb_path.clone()
+                };
+                box_el = box_el
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(format!("{slot_lbl} • {}", it.filename)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "deck-cmp-star-{slot_lbl}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(
+                                            Icon::new(if it.starred {
+                                                IconName::StarFill
+                                            } else {
+                                                IconName::Star
+                                            })
+                                            .text_color(if it.starred {
+                                                warning
+                                            } else {
+                                                muted_fg
+                                            }),
+                                        )
+                                        .tooltip(format!("Star {slot_lbl}"))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_deck_star_by_key(&rel_key, cx);
+                                        })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "deck-cmp-pull-{slot_lbl}"
+                                        )))
+                                        .outline()
+                                        .large()
+                                        .h(px(26.))
+                                        .px_2()
+                                        .label(format!("Pull {slot_lbl}"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.pull_deck_item_prompt(&it_pull, window, cx);
+                                        })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(200.))
+                            .bg(theme.background)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                img(preview)
+                                    .w_full()
+                                    .h_full()
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain),
+                            ),
+                    );
+            } else {
+                box_el = box_el.child(
+                    div()
+                        .h(px(200.))
+                        .p_3()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_base()
+                        .text_color(muted_fg)
+                        .child(format!("Assign {slot_lbl} from Grid")),
+                );
+            }
+            box_el
+        };
+
+        div()
+            .id("jinrai-deck-compare")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .bg(secondary.opacity(0.6))
+                    .border_b_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child("A / B Compare"),
+                    )
+                    .child(
+                        Button::new("deck-compare-swap")
+                            .outline()
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .icon(Icon::new(IconName::ArrowLeftRight))
+                            .label("Swap A ↔ B")
+                            .disabled(item_a.is_none() && item_b.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.swap_deck_compare(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("jinrai-deck-compare-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(render_slot("A", item_a.as_ref()))
+                            .child(render_slot("B", item_b.as_ref())),
+                    )
+                    .child({
+                        let mut diff_box = div()
+                            .id("jinrai-deck-compare-diff")
+                            .test_support()
+                            .w_full()
+                            .p_2()
+                            .rounded_md()
+                            .bg(secondary.opacity(0.55))
+                            .border_1()
+                            .border_color(border)
+                            .flex()
+                            .flex_col()
+                            .gap_1();
+
+                        if item_a.is_none() || item_b.is_none() {
+                            diff_box = diff_box.child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("Pick both A and B from Grid (or run a Matrix sweep) to diff parameters."),
+                            );
+                        } else if diffs.is_empty() {
+                            diff_box = diff_box.child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("All recorded workflow & sampler metadata matches."),
+                            );
+                        } else {
+                            diff_box = diff_box.child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(primary)
+                                    .child(format!("Differences ({})", diffs.len())),
+                            );
+                            for entry in &diffs {
+                                diff_box = diff_box.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_row()
+                                        .items_start()
+                                        .gap_2()
+                                        .text_base()
+                                        .child(
+                                            div()
+                                                .w(px(90.))
+                                                .flex_shrink_0()
+                                                .font_semibold()
+                                                .text_color(muted_fg)
+                                                .child(entry.field),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(fg)
+                                                .child(format!("A: {}", entry.left)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_color(fg)
+                                                .child(format!("B: {}", entry.right)),
+                                        ),
+                                );
+                            }
+                        }
+                        diff_box
+                    }),
+            )
+    }
+
+    fn render_deck_matrix(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let prompt_src = self.deck_matrix_prompt_source(cx);
+        let busy = self.llm.busy || self.comfy.progress.is_some();
+
+        let axis_controls = match self.deck.matrix_axis {
+            MatrixAxis::Seeds => {
+                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                for n in [2usize, 3, 4] {
+                    let selected = self.deck.matrix_seed_count == n;
+                    let btn = Button::new(SharedString::from(format!("deck-mx-seed-{n}")))
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label(format!("{n} seeds"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.deck.matrix_seed_count = n;
+                            cx.notify();
+                        }));
+                    row = row.child(if selected { btn.primary() } else { btn.outline() });
+                }
+                row.into_any_element()
+            }
+            MatrixAxis::Workflows => {
+                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                if self.comfy.workflows.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child("No ComfyUI workflows installed in ~/.config/jinrai/comfyui/workflows/"),
+                    );
+                } else {
+                    for (i, wf) in self.comfy.workflows.iter().enumerate() {
+                        let stem = wf.stem.clone();
+                        let selected = self
+                            .deck
+                            .matrix_workflows
+                            .iter()
+                            .any(|w| w.eq_ignore_ascii_case(&stem));
+                        let btn = Button::new(SharedString::from(format!("deck-mx-wf-{i}")))
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .label(wf.stem.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(pos) = this
+                                    .deck
+                                    .matrix_workflows
+                                    .iter()
+                                    .position(|w| w.eq_ignore_ascii_case(&stem))
+                                {
+                                    this.deck.matrix_workflows.remove(pos);
+                                } else if this.deck.matrix_workflows.len() < 4 {
+                                    this.deck.matrix_workflows.push(stem.clone());
+                                }
+                                cx.notify();
+                            }));
+                        row = row.child(if selected { btn.primary() } else { btn.outline() });
+                    }
+                }
+                row.into_any_element()
+            }
+            MatrixAxis::AspectRatios => {
+                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                for (i, ar) in DECK_MATRIX_AR_OPTIONS.iter().enumerate() {
+                    let ar_s = (*ar).to_string();
+                    let selected = self
+                        .deck
+                        .matrix_ars
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(ar));
+                    let btn = Button::new(SharedString::from(format!("deck-mx-ar-{i}")))
+                        .large()
+                        .h(px(28.))
+                        .px_2()
+                        .label(*ar)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(pos) = this
+                                .deck
+                                .matrix_ars
+                                .iter()
+                                .position(|a| a.eq_ignore_ascii_case(&ar_s))
+                            {
+                                this.deck.matrix_ars.remove(pos);
+                            } else if this.deck.matrix_ars.len() < 4 {
+                                this.deck.matrix_ars.push(ar_s.clone());
+                            }
+                            cx.notify();
+                        }));
+                    row = row.child(if selected { btn.primary() } else { btn.outline() });
+                }
+                row.into_any_element()
+            }
+        };
+
+        let preview_label = match &prompt_src {
+            Some((text, source)) => {
+                let snippet: String = text.chars().take(160).collect();
+                let suffix = if text.chars().count() > 160 { "…" } else { "" };
+                format!("{source}: {snippet}{suffix}")
+            }
+            None => "Type an image prompt below (or generate a Prompt Card) before running a Matrix sweep.".to_string(),
+        };
+
+        div()
+            .id("jinrai-deck-matrix")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child("Sweep Axis"),
+                            )
+                            .child(
+                                div().w(px(150.)).child(
+                                    Select::new(&self.deck.matrix_axis_select)
+                                        .id("deck-matrix-axis-select")
+                                        .small()
+                                        .text_base()
+                                        .accessibility_label("Matrix sweep axis")
+                                        .menu_width(px(164.)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        Button::new("deck-matrix-run-btn")
+                            .primary()
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .icon(Icon::new(IconName::Paintbrush))
+                            .label("Run Matrix")
+                            .disabled(busy || prompt_src.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.current_deck_matrix_spec() {
+                                    Ok(spec) => this.run_deck_matrix(spec, Some(window), cx),
+                                    Err(msg) => {
+                                        this.status_text = SharedString::from(msg);
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    ),
+            )
+            .child(axis_controls)
+            .child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(secondary.opacity(0.55))
+                    .border_1()
+                    .border_color(border)
+                    .text_base()
+                    .text_color(if prompt_src.is_some() { fg } else { muted_fg })
+                    .child(preview_label),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child("CLI syntax: /deck matrix seeds 3  •  /deck matrix workflows wf1,wf2  •  /deck matrix ar 1:1,3:2,16:9"),
+            )
+            .when_some(self.comfy.progress.as_ref(), |col, prog| {
+                col.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(primary.opacity(0.12))
+                        .border_1()
+                        .border_color(primary.opacity(0.4))
+                        .text_base()
+                        .text_color(primary)
+                        .child(format!("Rendering: {}", prog.stage)),
+                )
+            })
+    }
+}

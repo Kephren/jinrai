@@ -609,7 +609,7 @@ impl JinraiApp {
                     .outline()
                     .icon(Icon::new(IconName::Copy))
                     .label(copy_label)
-                    .tooltip("Copy selected cell, row, or full sheet as TSV (Document Panel is Copy-Only)")
+                    .tooltip("Copy selected cell, row, or full sheet as TSV (Document is Copy-Only)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.copy_doc_table_selection(false, cx);
                     })),
@@ -2120,6 +2120,43 @@ impl JinraiApp {
             .bg(bg)
             .border_l_1()
             .border_color(border)
+            .when(self.layout.collage_mode, |el| {
+                el.child(
+                    div()
+                        .id("jinrai-collage-doc-breadcrumb-bar")
+                        .test_support()
+                        .h(px(32.))
+                        .px_2()
+                        .bg(secondary)
+                        .border_b_1()
+                        .border_color(border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1p5()
+                        .child(self.render_doc_breadcrumb_indicator(cx))
+                        .when_some(self.current_focus_workspace_pin(), |row, pin| {
+                            let is_pinned = self
+                                .workspace
+                                .pinned_context
+                                .iter()
+                                .any(|p| p.same_target(&pin));
+                            let tip = if is_pinned {
+                                format!("Pinned in Context Tray: {} — click to unpin", pin.canonical_address())
+                            } else {
+                                format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
+                            };
+                            let btn = Button::new("collage-doc-breadcrumb-pin-btn")
+                                .large().h(px(28.)).px_2()
+                                .label(if is_pinned { "Pinned" } else { "Pin" })
+                                .tooltip(tip)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_workspace_pin(pin.clone(), cx);
+                                }));
+                            row.child(if is_pinned { btn.primary() } else { btn.ghost() })
+                        }),
+                )
+            })
             .child(
                 div()
                     .h(px(36.))
@@ -2454,16 +2491,18 @@ impl JinraiApp {
                                         })),
                                 )
                             })
-                            .child(
-                                Button::new("close-doc")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::X))
-                                    .tooltip("Hide Document column (Alt+D)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_doc_column(cx);
-                                    })),
-                            )
+                            .when(!self.layout.collage_mode, |row| {
+                                row.child(
+                                    Button::new("close-doc")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Hide Document (Alt+D)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_doc_column(cx);
+                                        })),
+                                )
+                            })
                     }),
             )
             .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {

@@ -366,6 +366,7 @@ pub(crate) struct PendingValidatorRepair {
 pub(crate) struct LayoutState {
     pub(crate) sidebar_open: bool,
     pub(crate) doc_col_open: bool,
+    pub(crate) collage_mode: bool,
     pub(crate) dark_mode: bool,
     pub(crate) sidebar_width: f32,
     pub(crate) doc_width: f32,
@@ -630,6 +631,56 @@ pub(crate) struct DocViewState {
     pub(crate) active_deck_load_seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeckViewMode {
+    Grid,
+    Inspect,
+    Compare,
+    Matrix,
+}
+
+impl DeckViewMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Grid => "Grid",
+            Self::Inspect => "Inspect",
+            Self::Compare => "Compare",
+            Self::Matrix => "Matrix",
+        }
+    }
+
+    pub(crate) fn from_label(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "inspect" => Self::Inspect,
+            "compare" | "ab" | "a/b" => Self::Compare,
+            "matrix" | "batch" => Self::Matrix,
+            _ => Self::Grid,
+        }
+    }
+}
+
+pub(crate) struct DeckState {
+    pub(crate) view: DeckViewMode,
+    pub(crate) scope: DeckScope,
+    pub(crate) items: Vec<DeckItem>,
+    pub(crate) trash_count: usize,
+    pub(crate) stars: std::collections::HashSet<String>,
+    pub(crate) meta_cache: HashMap<(PathBuf, u64, u64), PngComfyMeta>,
+    pub(crate) selected_idx: Option<usize>,
+    pub(crate) compare_a: Option<PathBuf>,
+    pub(crate) compare_b: Option<PathBuf>,
+    pub(crate) confirm_empty_trash: bool,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) matrix_axis: MatrixAxis,
+    pub(crate) matrix_seed_count: usize,
+    pub(crate) matrix_workflows: Vec<String>,
+    pub(crate) matrix_ars: Vec<String>,
+    pub(crate) view_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) scope_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) matrix_axis_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) selects_dirty: bool,
+}
+
 pub(crate) struct OverlaysState {
     pub(crate) active_picker: Option<PickerKind>,
     pub(crate) picker_search_input: Entity<InputState>,
@@ -677,5 +728,6 @@ pub struct JinraiApp {
     pub(crate) comfy: ComfyState,
     pub(crate) workspace: WorkspaceState,
     pub(crate) doc: DocViewState,
+    pub(crate) deck: DeckState,
     pub(crate) overlays: OverlaysState,
 }

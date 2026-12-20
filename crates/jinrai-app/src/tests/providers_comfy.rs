@@ -1205,4 +1205,194 @@ fn phase18_model_profiles_stream_guard_fork_and_compacting_note(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase20-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let out_dir = tmp_dir.join("comfy_out");
+    let sess_out = out_dir.join("Default");
+    std::fs::create_dir_all(&sess_out).unwrap();
+
+    // Helper: write a minimal valid PNG with IHDR + ComfyUI tEXt prompt chunk
+    let write_comfy_png = |path: &std::path::Path, prompt_text: &str, seed: u64, steps: u32| {
+        let mut png = vec![137u8, 80, 78, 71, 13, 10, 26, 10];
+        let push_chunk = |buf: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]| {
+            buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            buf.extend_from_slice(tag);
+            buf.extend_from_slice(data);
+            buf.extend_from_slice(&0u32.to_be_bytes());
+        };
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&1024u32.to_be_bytes());
+        ihdr.extend_from_slice(&768u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        let graph = format!(
+            r#"{{"1":{{"class_type":"CLIPTextEncode","inputs":{{"text":"{prompt_text}"}}}},"2":{{"class_type":"KSampler","inputs":{{"seed":{seed},"steps":{steps},"cfg":4.5,"sampler_name":"euler","scheduler":"simple"}}}}}}"#
+        );
+        let mut text_chunk = b"prompt\0".to_vec();
+        text_chunk.extend_from_slice(graph.as_bytes());
+        push_chunk(&mut png, b"tEXt", &text_chunk);
+        push_chunk(&mut png, b"IEND", &[]);
+        std::fs::write(path, png).unwrap();
+    };
+
+    let img_a = sess_out.join("moss_20261220_01.png");
+    let img_b = sess_out.join("moss_20261220_02.png");
+    write_comfy_png(&img_a, "Brass astrolabe in golden harbor fog", 101, 20);
+    write_comfy_png(&img_b, "Brass astrolabe in moonlit harbor mist", 202, 28);
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(760.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Starts in Conversation layout (Deck hidden)
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-pane").is_none());
+
+        // 2. Toggle Collage layout -> renders Deck header, Deck Grid, and Collage Document breadcrumb
+        app_entity.update(cx, |app, cx| {
+            app.toggle_collage_layout(cx);
+            assert!(app.layout.collage_mode);
+            assert_eq!(app.deck.items.len(), 2);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-pane").is_some());
+        assert!(window.try_find("jinrai-deck-header-bar").is_some());
+        assert!(window.try_find("jinrai-deck-grid").is_some());
+        assert!(window.try_find("jinrai-collage-doc-breadcrumb-bar").is_some());
+
+        // 3. Star first image, switch Scope -> Starred (1 item) -> Session (2 items)
+        app_entity.update(cx, |app, cx| {
+            let first_key = app.deck.items[0].rel_key.clone();
+            app.toggle_deck_star_by_key(&first_key, cx);
+            app.set_deck_scope(DeckScope::Starred, cx);
+            assert_eq!(app.deck.items.len(), 1);
+            assert!(app.deck.items[0].starred);
+
+            app.set_deck_scope(DeckScope::Session, cx);
+            assert_eq!(app.deck.items.len(), 2);
+
+            // 4. Inspect & Pull Prompt into Prompt editor
+            app.select_deck_item_inspect(0, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Inspect);
+            let inspected = app.deck.items[0].clone();
+            app.pull_deck_item_prompt(&inspected, window, cx);
+            assert!(app
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .contains("Brass astrolabe"));
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-inspect").is_some());
+
+        // 5. A/B Compare & focused metadata diff strip + Swap A <-> B
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_compare_slot(false, img_a.clone(), false, cx);
+            app.set_deck_compare_slot(true, img_b.clone(), true, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Compare);
+            let a_it = app.resolve_deck_item_by_path(&img_a).unwrap();
+            let b_it = app.resolve_deck_item_by_path(&img_b).unwrap();
+            let diffs = diff_deck_items(&a_it, &b_it);
+            assert!(diffs.iter().any(|d| d.field == "seed"));
+            assert!(diffs.iter().any(|d| d.field == "steps"));
+            assert!(diffs.iter().any(|d| d.field == "prompt"));
+            assert!(!diffs.iter().any(|d| d.field == "cfg"));
+
+            app.swap_deck_compare(cx);
+            assert_eq!(app.deck.compare_a.as_deref(), Some(img_b.as_path()));
+            assert_eq!(app.deck.compare_b.as_deref(), Some(img_a.as_path()));
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-compare").is_some());
+        assert!(window.try_find("jinrai-deck-compare-diff").is_some());
+
+        // 6. Recoverable Trash lifecycle: Trash -> `/deck trash` -> Restore -> Trash -> Empty Trash
+        app_entity.update(cx, |app, cx| {
+            app.trash_deck_item_path(&img_b, cx);
+            assert!(!img_b.exists());
+            assert_eq!(app.deck.trash_count, 1);
+            assert_eq!(app.deck.items.len(), 1);
+
+            app.handle_deck_slash_command("trash", Some(window), cx);
+            assert_eq!(app.deck.scope, DeckScope::Trash);
+            assert_eq!(app.deck.items.len(), 1);
+            assert!(app.deck.items[0].in_trash);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-trash-bar").is_some());
+
+        app_entity.update(cx, |app, cx| {
+            let trashed_path = app.deck.items[0].path.clone();
+            app.restore_deck_item_path(&trashed_path, cx);
+            assert!(img_b.exists());
+            assert_eq!(app.deck.trash_count, 0);
+
+            // Trash again and permanently empty Trash
+            app.trash_deck_item_path(&img_b, cx);
+            assert_eq!(app.deck.trash_count, 1);
+            app.empty_deck_trash_confirmed(cx);
+            assert_eq!(app.deck.trash_count, 0);
+            assert!(!img_b.exists());
+
+            // 7. `/deck matrix` view & `/collage` round-trip persistence
+            app.handle_deck_slash_command("matrix", Some(window), cx);
+            assert_eq!(app.deck.view, DeckViewMode::Matrix);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-matrix").is_some());
+
+        app_entity.update(cx, |app, cx| {
+            // Duplicating session preserves Collage mode
+            app.duplicate_active_session(window, cx);
+            assert!(app.layout.collage_mode);
+
+            // Toggling back exits Collage cleanly
+            app.toggle_collage_layout(cx);
+            assert!(!app.layout.collage_mode);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-pane").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 

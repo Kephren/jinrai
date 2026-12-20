@@ -701,6 +701,7 @@ impl JinraiApp {
                             app.turns.push(turn);
                         }
                         app.refresh_predictive_sources();
+                        app.refresh_deck_items();
                         app.sync_results_views(None, cx);
                         if !was_in_place && app.results.autoscroll {
                             app.results.scroll.scroll_to_bottom();
@@ -869,6 +870,274 @@ impl JinraiApp {
             None
         };
         self.render_in_comfy(clean_prompt, RenderOverrides::default(), in_place_uid, cx);
+    }
+
+    /// Runs a sequential 1-axis ComfyUI Matrix sweep (`Seeds`, `Workflows`, or `Aspect Ratios`)
+    /// from Deck → Matrix or `/deck matrix ...`, refreshing the Deck live after each image and
+    /// auto-loading the first two renders into Deck → Compare when finished.
+    pub(crate) fn run_deck_matrix(
+        &mut self,
+        spec: MatrixRunSpec,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy || self.comfy.progress.is_some() {
+            self.status_text = SharedString::from("Wait for current generation to finish before starting Matrix");
+            cx.notify();
+            return;
+        }
+        if !self.comfy.diffusion_enabled {
+            self.status_text =
+                SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to run a Matrix sweep");
+            cx.notify();
+            return;
+        }
+        let Some((clean_prompt, _src)) = self.deck_matrix_prompt_source(cx) else {
+            self.status_text = SharedString::from(
+                "Type an image prompt or generate a Prompt Card before running a Matrix sweep",
+            );
+            cx.notify();
+            return;
+        };
+
+        // Build sequential job list: (ComfyWorkflowSummary, ComfyPatchOptions)
+        let mut jobs: Vec<(ComfyWorkflowSummary, ComfyPatchOptions)> = Vec::new();
+        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        let base_opts = |ar_override: Option<String>, clean_cache: Option<bool>| ComfyPatchOptions {
+            prompt: clean_prompt.clone(),
+            negative_prompt: None,
+            seed: None,
+            megapixels: self.config.comfyui.megapixels.map(f64::from),
+            aspect_ratio: ar_override.or_else(|| self.config.comfyui.aspect_ratio.clone()),
+            max_mp: f64::from(self.config.comfyui.max_mp),
+            steps: self.config.comfyui.steps,
+            cfg: self.config.comfyui.cfg.map(f64::from),
+            sampler_name: self.config.comfyui.sampler_name.clone(),
+            scheduler: self.config.comfyui.scheduler.clone(),
+            clean_cache,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+        };
+
+        match spec.axis {
+            MatrixAxis::Seeds => {
+                let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
+                    self.status_text = SharedString::from(
+                        "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
+                    );
+                    cx.notify();
+                    return;
+                };
+                let n = spec.seed_count.clamp(2, 4);
+                for idx in 0..n {
+                    jobs.push((wf.clone(), base_opts(None, Some(idx + 1 == n))));
+                }
+            }
+            MatrixAxis::Workflows => {
+                for wf_name in &spec.values {
+                    if let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_name) {
+                        // Evict VRAM between different workflows so local GPUs never OOM.
+                        jobs.push((wf, base_opts(None, Some(true))));
+                    }
+                }
+                if jobs.is_empty() {
+                    self.status_text = SharedString::from(
+                        "None of the requested workflows matched ~/.config/jinrai/comfy-workflows",
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+            MatrixAxis::AspectRatios => {
+                let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
+                    self.status_text = SharedString::from(
+                        "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
+                    );
+                    cx.notify();
+                    return;
+                };
+                let total = spec.values.len().min(4);
+                for (idx, ar) in spec.values.iter().take(4).enumerate() {
+                    jobs.push((
+                        wf.clone(),
+                        base_opts(Some(ar.clone()), Some(idx + 1 == total)),
+                    ));
+                }
+            }
+        }
+
+        if !self.layout.collage_mode {
+            self.set_collage_mode(true, cx);
+        }
+
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let global_online = self.config.providers.global_online;
+
+        let summary_cmd = match spec.axis {
+            MatrixAxis::Seeds => format!("/deck matrix seeds {}", jobs.len()),
+            MatrixAxis::Workflows => format!("/deck matrix workflows {}", spec.values.join(",")),
+            MatrixAxis::AspectRatios => format!("/deck matrix ar {}", spec.values.join(",")),
+        };
+        if let Ok(turn) = self
+            .store
+            .append_turn(&session_id, "user", &summary_cmd, "", "")
+        {
+            self.turns.push(turn);
+            self.sync_results_views(window, cx);
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.llm.cancel_flag = Some(cancel.clone());
+        self.llm.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let total_jobs = jobs.len() as u8;
+        let init_prog = ComfyProgress {
+            workflow: format!("Matrix ({})", spec.axis.label()),
+            batch_index: 1,
+            batch_total: total_jobs,
+            stage: "queuing".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<(ComfyProgress, bool)>();
+        let rt = self.rt.clone();
+        let axis_label = spec.axis.label();
+
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
+            let mut all_images = Vec::new();
+            for (idx, (wf, opts)) in jobs.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let tx_inner = progress_tx.clone();
+                let wf_name = wf.stem.clone();
+                let imgs = client
+                    .run_batch(
+                        &wf.path,
+                        &wf.stem,
+                        &opts,
+                        1,
+                        &out_root,
+                        &session_name,
+                        thumb_px,
+                        &cancel,
+                        |mut prog| {
+                            prog.workflow = format!("Matrix · {wf_name}");
+                            prog.batch_index = (idx + 1) as u8;
+                            prog.batch_total = total_jobs;
+                            let _ = tx_inner.send((prog, false));
+                        },
+                    )
+                    .await?;
+                all_images.extend(imgs);
+                let _ = progress_tx.send((
+                    ComfyProgress {
+                        workflow: format!("Matrix · {wf_name}"),
+                        batch_index: (idx + 1) as u8,
+                        batch_total: total_jobs,
+                        stage: "saved".to_string(),
+                        step: None,
+                        max_steps: None,
+                        elapsed_secs: 0,
+                    },
+                    true,
+                ));
+            }
+            Ok::<_, anyhow::Error>(all_images)
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some((prog, did_save)) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        if did_save {
+                            app.refresh_deck_items();
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.llm.busy = false;
+                app.llm.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let model_tag = format!("ComfyUI Matrix ({axis_label})");
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        let count = images.len();
+                        let md = format_rendered_images_markdown(&images, &clean_prompt);
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "assistant", &md, "", &model_tag)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.refresh_predictive_sources();
+                        app.refresh_deck_items();
+                        if images.len() >= 2 {
+                            app.deck.compare_a = Some(images[0].path.clone());
+                            app.deck.compare_b = Some(images[1].path.clone());
+                            app.deck.view = DeckViewMode::Compare;
+                            app.deck.selects_dirty = true;
+                        }
+                        app.sync_results_views(None, cx);
+                        if app.results.autoscroll {
+                            app.results.scroll.scroll_to_bottom();
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Matrix ({axis_label}): rendered {count} images — loaded A/B Compare in Deck"
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text =
+                            SharedString::from("Matrix sweep cancelled or produced no images");
+                    }
+                    Ok(Err(err)) => {
+                        let err_str = err.to_string();
+                        let diag = diagnose_error(ErrorDomain::ComfyUi, &err_str);
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "error", &err_str, "", &model_tag)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        app.status_text =
+                            SharedString::from(format!("{model_tag}: {}", diag.headline));
+                    }
+                    Err(join_err) => {
+                        app.status_text =
+                            SharedString::from(format!("Matrix task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
 }

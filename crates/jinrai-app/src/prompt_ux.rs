@@ -204,10 +204,11 @@ impl JinraiApp {
 
 
     /// Rebuilds the gated predictive sources for all assets in the active session:
-    /// - Workspace docs & active document structural symbols ONLY when Document column is open
+    /// - Workspace docs & active document structural symbols ONLY when Document is visible (or Collage layout is active)
     /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
     pub(crate) fn refresh_predictive_sources(&mut self) {
-        if self.layout.doc_col_open {
+        let doc_visible = self.layout.doc_col_open || self.layout.collage_mode;
+        if doc_visible {
             let ws_dir = self.workspace.dir.clone().or_else(|| {
                 self.sessions
                     .iter()
@@ -243,7 +244,7 @@ impl JinraiApp {
         }
         self.prompt.cached_file_structures.clear();
         if let Some(active_rel) = self.workspace.active_doc.clone()
-            && self.layout.doc_col_open
+            && doc_visible
             && !self.prompt.cached_doc_structures.is_empty()
         {
             self.prompt.cached_file_structures.insert(

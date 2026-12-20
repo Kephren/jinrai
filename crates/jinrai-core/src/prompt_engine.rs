@@ -113,6 +113,16 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/collage",
+        description: "Toggle Conversation vs Collage layout (Results + Deck over Prompt + Document — Alt+Shift+D)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/deck",
+        description: "Open Deck view or run matrix (/deck [grid | inspect | compare | matrix ... | trash])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats & chapter overview",
         needs_arg: false,

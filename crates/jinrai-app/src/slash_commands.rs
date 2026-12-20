@@ -594,6 +594,14 @@ impl JinraiApp {
                             self.handle_unpin_slash_command(&arg, cx);
                             return None;
                         }
+                        "/collage" => {
+                            self.toggle_collage_layout(cx);
+                            return None;
+                        }
+                        "/deck" => {
+                            self.handle_deck_slash_command(&arg, Some(window), cx);
+                            return None;
+                        }
                         "/yank" => {
                             self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                             return None;

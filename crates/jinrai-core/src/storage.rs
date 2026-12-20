@@ -3,7 +3,7 @@ use chrono::Utc;
 use directories::ProjectDirs;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -34,6 +34,7 @@ pub struct SessionRecord {
     pub workspace_dir: Option<String>,
     pub workspace_mode: String,
     pub workspace_pane_open: bool,
+    pub collage_mode: bool,
     pub workspace_active_doc: Option<String>,
     pub pinned_context: Vec<WorkspacePin>,
     pub sidebar_open: Option<bool>,
@@ -318,6 +319,12 @@ impl JinraiStore {
                 body,
                 tokenize='unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS deck_stars (
+                rel_key TEXT PRIMARY KEY,
+                starred INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
             "#,
         )?;
         // Idempotent column migrations for existing DBs (zero data loss)
@@ -335,6 +342,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE sessions ADD COLUMN provider_models_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE sessions ADD COLUMN pinned_context_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE sessions ADD COLUMN collage_mode INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -354,7 +362,7 @@ impl JinraiStore {
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
-                    provider_id, provider_models_json, pinned_context_json
+                    provider_id, provider_models_json, pinned_context_json, collage_mode
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -382,6 +390,7 @@ impl JinraiStore {
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
+            let collage_mode = row.get::<_, Option<i64>>(27)?.unwrap_or(0) != 0;
             Ok(SessionRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -402,6 +411,7 @@ impl JinraiStore {
                 workspace_dir: row.get(14)?,
                 workspace_mode: row.get(15)?,
                 workspace_pane_open: row.get::<_, i64>(16)? != 0,
+                collage_mode,
                 workspace_active_doc: row.get(17)?,
                 pinned_context,
                 sidebar_open: row.get::<_, Option<i64>>(18)?.map(|v| v != 0),
@@ -455,6 +465,7 @@ impl JinraiStore {
             workspace_dir: None,
             workspace_mode: "approval".to_string(),
             workspace_pane_open: false,
+            collage_mode: false,
             workspace_active_doc: None,
             pinned_context: Vec::new(),
             sidebar_open: None,
@@ -809,6 +820,9 @@ impl JinraiStore {
         if !src.pinned_context.is_empty() {
             let _ = self.update_session_pinned_context(&dup.id, &src.pinned_context);
         }
+        if src.collage_mode {
+            let _ = self.update_session_collage_mode(&dup.id, true);
+        }
         if src.sidebar_open.is_some()
             || src.sidebar_width.is_some()
             || src.doc_width.is_some()
@@ -1047,6 +1061,44 @@ impl JinraiStore {
             "UPDATE sessions SET pinned_context_json = ?1, updated_at = ?2 WHERE id = ?3",
             params![json, Utc::now().to_rfc3339(), session_id],
         )?;
+        Ok(())
+    }
+
+    pub fn update_session_collage_mode(&self, session_id: &str, collage_mode: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE sessions SET collage_mode = ?1, updated_at = ?2 WHERE id = ?3",
+            params![i64::from(collage_mode), Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_deck_stars(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rel_key FROM deck_stars WHERE starred != 0")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = HashSet::new();
+        for r in rows {
+            out.insert(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_deck_star(&self, rel_key: &str, starred: bool) -> Result<()> {
+        let k = rel_key.trim();
+        if k.is_empty() {
+            return Ok(());
+        }
+        if starred {
+            self.conn.execute(
+                "INSERT INTO deck_stars (rel_key, starred, updated_at)
+                 VALUES (?1, 1, ?2)
+                 ON CONFLICT(rel_key) DO UPDATE SET starred = 1, updated_at = excluded.updated_at",
+                params![k, Utc::now().to_rfc3339()],
+            )?;
+        } else {
+            self.conn.execute("DELETE FROM deck_stars WHERE rel_key = ?1", params![k])?;
+        }
         Ok(())
     }
 
@@ -2144,5 +2196,48 @@ mod tests {
 
         let branch = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
         assert_eq!(branch.pinned_context, pins);
+    }
+
+    #[test]
+    fn collage_mode_and_deck_stars_persist_and_clone() {
+        let dir = TempDir::new().unwrap();
+        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
+
+        let s = store
+            .create_session("Visuals", DEFAULT_OLLAMA_URL, "gemma4:latest")
+            .unwrap();
+        assert!(!s.collage_mode);
+
+        store.update_session_collage_mode(&s.id, true).unwrap();
+        let reloaded = store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == s.id)
+            .unwrap();
+        assert!(reloaded.collage_mode);
+
+        let dup = store.duplicate_session(&s.id).unwrap();
+        assert!(dup.collage_mode);
+
+        let _u1 = store.append_turn(&s.id, "user", "Draw", "", "").unwrap();
+        let a1 = store
+            .append_turn(&s.id, "assistant", "Done", "", "gemma4:latest")
+            .unwrap();
+        let branch = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
+        assert!(branch.collage_mode);
+
+        // Deck stars round-trip cleanly
+        assert!(store.list_deck_stars().unwrap().is_empty());
+        store.set_deck_star("Visuals/hero_01.png", true).unwrap();
+        store.set_deck_star("Visuals/hero_02.png", true).unwrap();
+        let stars = store.list_deck_stars().unwrap();
+        assert_eq!(stars.len(), 2);
+        assert!(stars.contains("Visuals/hero_01.png"));
+
+        store.set_deck_star("Visuals/hero_01.png", false).unwrap();
+        let stars2 = store.list_deck_stars().unwrap();
+        assert_eq!(stars2.len(), 1);
+        assert!(!stars2.contains("Visuals/hero_01.png"));
     }
 }

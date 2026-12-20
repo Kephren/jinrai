@@ -100,7 +100,8 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
         (
             "Workspace, Docs & Help",
             &[
-                ("Alt + D", "Toggle Document column"),
+                ("Alt + D", "Toggle Document"),
+                ("Alt + Shift + D", "Toggle Conversation ↔ Collage layout (Results + Deck / Prompt + Document)"),
                 ("Alt + W", "Open Workspace Manager modal"),
                 ("Ctrl + P", "Open Workspace file switcher"),
                 ("Alt + E", "Edit active Workspace file or open Prompt Table Editor"),
@@ -242,6 +243,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-[", CloseOverlay, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
+        KeyBinding::new("alt-shift-d", ToggleCollageLayout, None),
         KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
         KeyBinding::new("ctrl-p", OpenWorkspaceFiles, None),
         KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),

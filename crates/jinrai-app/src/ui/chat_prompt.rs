@@ -638,11 +638,8 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_results_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().background;
-        let secondary = cx.theme().secondary;
-        let border = cx.theme().border;
-        let muted_fg = cx.theme().muted_foreground;
         let busy = self.llm.busy;
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
@@ -689,7 +686,8 @@ impl JinraiApp {
             let mut results_wrap = div().w_full().text_size(px(results_doc_px));
             let trimmed_doc_font = self.config.ui.doc_font.trim();
             if !trimmed_doc_font.is_empty() {
-                results_wrap = results_wrap.font_family(SharedString::from(trimmed_doc_font.to_string()));
+                results_wrap =
+                    results_wrap.font_family(SharedString::from(trimmed_doc_font.to_string()));
             }
             results_wrap.child(tv).into_any_element()
         };
@@ -699,7 +697,7 @@ impl JinraiApp {
         let show_scroll_to_bottom = !self.results.autoscroll
             && f32::from(self.results.scroll.max_offset().y) > 1.0;
 
-        let results_panel = div()
+        div()
             .size_full()
             .flex()
             .flex_col()
@@ -799,8 +797,55 @@ impl JinraiApp {
                                 ),
                         )
                     }),
-            );
+            )
+    }
 
+    pub(crate) fn render_prompt_resize_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        div()
+            .id("prompt-resize-bar")
+            .w_full()
+            .h(px(8.))
+            .bg(secondary)
+            .border_t_1()
+            .border_color(border)
+            .cursor_row_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        this.layout.prompt_height = 184.0;
+                        this.layout.active_resize = None;
+                        this.persist_session_layout();
+                        cx.notify();
+                        return;
+                    }
+                    this.layout.active_resize =
+                        Some((ResizeKind::Prompt, ev.position, this.layout.prompt_height));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(36.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(muted_fg.opacity(0.45)),
+            )
+            .test_support()
+    }
+
+    pub(crate) fn render_prompt_panel_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        let busy = self.llm.busy;
         let prompt_h = self.layout.prompt_height;
         let vim_bar_h = if self.prompt.vim_enabled { 24.0 } else { 0.0 };
         let ws_edit_bar_h = if self.workspace.editing_file.is_some() {
@@ -808,7 +853,12 @@ impl JinraiApp {
         } else {
             0.0
         };
-        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h).clamp(56.0, 520.0);
+        let pin_bar_h = if self.layout.collage_mode && !self.workspace.pinned_context.is_empty() {
+            32.0
+        } else {
+            0.0
+        };
+        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h).clamp(56.0, 520.0);
         let prompt_panel = div()
             .size_full()
             .p_3()
@@ -1615,8 +1665,7 @@ impl JinraiApp {
             );
 
         div()
-            .id("jinrai-chat-column")
-            .relative()
+            .id("jinrai-prompt-action-scope")
             .size_full()
             .flex()
             .flex_col()
@@ -1819,48 +1868,203 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().flex_1().min_h_0().w_full().child(results_panel))
-            .child(
-                div()
-                    .id("prompt-resize-bar")
-                    .w_full()
-                    .h(px(8.))
-                    .bg(secondary)
-                    .border_t_1()
-                    .border_color(border)
-                    .cursor_row_resize()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            if ev.click_count >= 2 {
-                                this.layout.prompt_height = 184.0;
-                                this.layout.active_resize = None;
-                                this.persist_session_layout();
-                                cx.notify();
-                                return;
-                            }
-                            this.layout.active_resize =
-                                Some((ResizeKind::Prompt, ev.position, this.layout.prompt_height));
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w(px(36.))
-                            .h(px(3.))
-                            .rounded_full()
-                            .bg(muted_fg.opacity(0.45)),
-                    )
-                    .test_support(),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(prompt_panel))
+    }
+
+    /// Standard Conversation layout left column (Results over Prompt + Pin Tray).
+    pub(crate) fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let prompt_h = self.layout.prompt_height;
+        div()
+            .id("jinrai-chat-column")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().w_full().child(self.render_results_pane(cx)))
+            .child(self.render_prompt_resize_bar(cx))
             .when(!self.workspace.pinned_context.is_empty(), |el| {
                 el.child(self.render_context_pin_tray(cx))
             })
-            .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
+            .child(div().w_full().h(px(prompt_h)).child(self.render_prompt_panel_body(cx)))
+            .when(self.lexicon.open, |el| {
+                el.child(self.render_lexicon_popover(cx))
+            })
+            .when(self.prompt.history_popup_open, |el| {
+                el.child(self.render_history_popup(cx))
+            })
+            .when(self.prompt.predictive_popup_open && !self.prompt.history_popup_open, |el| {
+                el.child(self.render_predictive_popup(cx))
+            })
+            .when(
+                !self.prompt.history_popup_open
+                    && !self.prompt.predictive_popup_open
+                    && !self.prompt.slash_matches.is_empty(),
+                |el| el.child(self.render_slash_popup(cx)),
+            )
+    }
+
+    /// Phase 20 Collage layout ("Bottom Feeds Top"):
+    /// Top row = Results (left) | Deck (right)
+    /// Bottom row = Prompt + Pin Tray (left) | Document (right)
+    /// Both rows share synchronized horizontal (`prompt_height`) & vertical (`doc_width`) splitters!
+    pub(crate) fn render_collage_workspace(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        let doc_w = self.layout.doc_width;
+        let prompt_h = self.layout.prompt_height;
+
+        let mk_v_bar = |id: &'static str, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .h_full()
+                .w(px(6.))
+                .bg(bg)
+                .border_l_1()
+                .border_color(border)
+                .cursor_col_resize()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            this.layout.doc_width = 460.0;
+                            this.layout.active_resize = None;
+                            this.persist_session_layout();
+                            cx.notify();
+                            return;
+                        }
+                        this.layout.active_resize =
+                            Some((ResizeKind::Doc, ev.position, this.layout.doc_width));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .w(px(2.))
+                        .h(px(28.))
+                        .rounded_full()
+                        .bg(muted_fg.opacity(0.35)),
+                )
+        };
+
+        let top_row = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_results_pane(cx)),
+            )
+            .child(mk_v_bar("doc-resize-bar", cx))
+            .child(
+                div()
+                    .w(px(doc_w))
+                    .h_full()
+                    .child(self.render_deck_pane(cx)),
+            );
+
+        let bottom_row = div()
+            .w_full()
+            .h(px(prompt_h))
+            .flex()
+            .flex_row()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .when(!self.workspace.pinned_context.is_empty(), |el| {
+                        el.child(self.render_context_pin_tray(cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.render_prompt_panel_body(cx)),
+                    ),
+            )
+            .child(mk_v_bar("doc-resize-bar-bottom", cx))
+            .child(
+                div()
+                    .w(px(doc_w))
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("jinrai-collage-doc-breadcrumb")
+                            .test_support()
+                            .w_full()
+                            .h(px(34.))
+                            .px_2()
+                            .bg(cx.theme().secondary)
+                            .border_b_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(self.render_doc_breadcrumb_indicator(cx))
+                            .when_some(self.current_focus_workspace_pin(), |el, pin| {
+                                let is_pinned = self
+                                    .workspace
+                                    .pinned_context
+                                    .iter()
+                                    .any(|p| p.same_target(&pin));
+                                let tip = if is_pinned {
+                                    format!(
+                                        "Pinned in Context Tray: {} — click to unpin",
+                                        pin.canonical_address()
+                                    )
+                                } else {
+                                    format!(
+                                        "Pin `{}` into Context Pin Tray (/pin)",
+                                        pin.canonical_address()
+                                    )
+                                };
+                                let btn = Button::new("doc-breadcrumb-pin-btn")
+                                    .large()
+                                    .h(px(26.))
+                                    .px_2()
+                                    .label(if is_pinned { "Pinned" } else { "Pin" })
+                                    .tooltip(tip)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_workspace_pin(pin.clone(), cx);
+                                    }));
+                                el.child(if is_pinned { btn.primary() } else { btn.ghost() })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.render_doc_column(cx)),
+                    ),
+            );
+
+        div()
+            .id("jinrai-collage-workspace")
+            .test_support()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(top_row)
+            .child(self.render_prompt_resize_bar(cx))
+            .child(bottom_row)
             .when(self.lexicon.open, |el| {
                 el.child(self.render_lexicon_popover(cx))
             })

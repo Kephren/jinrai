@@ -812,6 +812,103 @@ impl JinraiApp {
             },
         ));
 
+        let deck_stars = store.list_deck_stars().unwrap_or_default();
+        let deck_view_items: Vec<SharedString> = [
+            DeckViewMode::Grid.label(),
+            DeckViewMode::Inspect.label(),
+            DeckViewMode::Compare.label(),
+            DeckViewMode::Matrix.label(),
+        ]
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+        let deck_view_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(deck_view_items),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let deck_scope_items: Vec<SharedString> = vec![
+            SharedString::from("Session"),
+            SharedString::from("Starred"),
+            SharedString::from("All"),
+            SharedString::from("Trash"),
+        ];
+        let deck_scope_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(deck_scope_items),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let deck_matrix_axis_items: Vec<SharedString> = [
+            MatrixAxis::Seeds.label(),
+            MatrixAxis::Workflows.label(),
+            MatrixAxis::AspectRatios.label(),
+        ]
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+        let deck_matrix_axis_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(deck_matrix_axis_items),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        subs.push(cx.subscribe_in(
+            &deck_view_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let mode = DeckViewMode::from_label(chosen.as_ref());
+                    this.set_deck_view(mode, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &deck_scope_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim().to_ascii_lowercase();
+                    let scope = if s.starts_with("star") {
+                        DeckScope::Starred
+                    } else if s.starts_with("all") {
+                        DeckScope::All
+                    } else if s.starts_with("trash") {
+                        DeckScope::Trash
+                    } else {
+                        DeckScope::Session
+                    };
+                    this.set_deck_scope(scope, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &deck_matrix_axis_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim().to_ascii_lowercase();
+                    let axis = if s.starts_with("work") {
+                        MatrixAxis::Workflows
+                    } else if s.starts_with("aspect") || s.starts_with("ar") {
+                        MatrixAxis::AspectRatios
+                    } else {
+                        MatrixAxis::Seeds
+                    };
+                    this.deck.matrix_axis = axis;
+                    this.deck.selects_dirty = true;
+                    cx.notify();
+                }
+            },
+        ));
+
         let dark_mode = if config.ui.follow_omarchy_theme {
             load_omarchy_palette()
                 .map(|p| p.is_dark)
@@ -855,6 +952,7 @@ impl JinraiApp {
             layout: LayoutState {
                 sidebar_open,
                 doc_col_open: active.workspace_pane_open,
+                collage_mode: active.collage_mode,
                 dark_mode,
                 sidebar_width,
                 doc_width,
@@ -1111,6 +1209,27 @@ impl JinraiApp {
                 active_deck_loading: false,
                 active_deck_load_seq: 0,
             },
+            deck: DeckState {
+                view: DeckViewMode::Grid,
+                scope: DeckScope::Session,
+                items: Vec::new(),
+                trash_count: 0,
+                stars: deck_stars,
+                meta_cache: HashMap::new(),
+                selected_idx: None,
+                compare_a: None,
+                compare_b: None,
+                confirm_empty_trash: false,
+                scroll: ScrollHandle::new(),
+                matrix_axis: MatrixAxis::Seeds,
+                matrix_seed_count: 3,
+                matrix_workflows: Vec::new(),
+                matrix_ars: vec!["1:1".to_string(), "3:2".to_string(), "16:9".to_string()],
+                view_select: deck_view_select,
+                scope_select: deck_scope_select,
+                matrix_axis_select: deck_matrix_axis_select,
+                selects_dirty: true,
+            },
             overlays: OverlaysState {
                 active_picker: None,
                 picker_search_input,
@@ -1134,6 +1253,7 @@ impl JinraiApp {
 
         app.refresh_workspace_files();
         app.refresh_pinned_context_cache();
+        app.refresh_deck_items();
         app.trigger_workspace_index_sync(cx);
         app.start_workspace_disk_watcher(cx);
         app.ensure_lexicon_loaded();
