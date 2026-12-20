@@ -218,6 +218,7 @@ impl Render for JinraiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_model_bar_selects(window, cx);
         self.sync_deck_selects(window, cx);
+        self.sync_lexicon_selects(window, cx);
         self.sync_results_scroll_state();
         self.sync_deck_scroll_state(cx);
         self.flush_pending_doc_scrolls(window, cx);
@@ -382,6 +383,39 @@ impl Render for JinraiApp {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if let Some((edge, start_pos, start_w, start_h)) = this.lexicon.resize_drag {
+                    if !ev.dragging() {
+                        this.lexicon.resize_drag = None;
+                        this.config.ui.lexicon_width = this.lexicon.width;
+                        this.config.ui.lexicon_height = this.lexicon.height;
+                        this.persist_config();
+                        cx.notify();
+                        return;
+                    }
+                    let dx: f32 = (ev.position.x - start_pos.x).into();
+                    let dy: f32 = (ev.position.y - start_pos.y).into();
+                    match edge {
+                        LexiconResizeEdge::Right => {
+                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+                        }
+                        LexiconResizeEdge::Top => {
+                            this.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
+                        }
+                        LexiconResizeEdge::Bottom => {
+                            this.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
+                        }
+                        LexiconResizeEdge::TopRight => {
+                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+                            this.lexicon.height = (start_h - dy).clamp(320.0, 760.0);
+                        }
+                        LexiconResizeEdge::BottomRight => {
+                            this.lexicon.width = (start_w + dx).clamp(480.0, 1120.0);
+                            this.lexicon.height = (start_h + dy).clamp(320.0, 760.0);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
                     return;
                 };
@@ -411,6 +445,12 @@ impl Render for JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.lexicon.resize_drag.take().is_some() {
+                        this.config.ui.lexicon_width = this.lexicon.width;
+                        this.config.ui.lexicon_height = this.lexicon.height;
+                        this.persist_config();
+                        cx.notify();
+                    }
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -420,6 +460,12 @@ impl Render for JinraiApp {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    if this.lexicon.resize_drag.take().is_some() {
+                        this.config.ui.lexicon_width = this.lexicon.width;
+                        this.config.ui.lexicon_height = this.lexicon.height;
+                        this.persist_config();
+                        cx.notify();
+                    }
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -882,6 +928,22 @@ impl Render for JinraiApp {
             })
             .when(self.deck.matrix_menu_open, |el| {
                 el.child(self.render_deck_matrix_multiselect_overlay(cx))
+            })
+            .when_some(self.lexicon.resize_drag, |el, (edge, _, _, _)| {
+                el.child(
+                    div()
+                        .id("lexicon-resize-capture-overlay")
+                        .absolute()
+                        .inset_0()
+                        .map(|d| match edge {
+                            LexiconResizeEdge::Right => d.cursor_col_resize(),
+                            LexiconResizeEdge::Top | LexiconResizeEdge::Bottom => {
+                                d.cursor_row_resize()
+                            }
+                            LexiconResizeEdge::TopRight => d.cursor_nesw_resize(),
+                            LexiconResizeEdge::BottomRight => d.cursor_nwse_resize(),
+                        }),
+                )
             })
             .when_some(self.layout.active_resize, |el, (kind, _, _)| {
                 el.child(

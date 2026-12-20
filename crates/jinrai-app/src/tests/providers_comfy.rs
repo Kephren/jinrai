@@ -1532,13 +1532,21 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             assert_eq!(app.lexicon.history, vec!["storm".to_string()]);
             app.lexicon_go_back(window, cx);
             assert!(app.lexicon.history.is_empty());
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("lexicon-hero-header").is_some());
+        assert!(window.try_find("lexicon-definitions").is_some());
+        assert!(window.try_find("lexicon-web-trail").is_some());
+        assert!(window.try_find("lexicon-ai-fit-link").is_some());
+        assert!(window.try_find("lexicon-resize-corner-br").is_some());
 
-            // Roll inline offline Spark inside Lexicon
+        // Switch to dedicated Spark mode (`S1`) inside Lexicon -> renders Spark card cleanly
+        app_entity.update(cx, |app, cx| {
             app.roll_lexicon_spark(SparkCategory::Palette, cx);
+            assert_eq!(app.lexicon.mode, LexiconMode::Spark);
             assert!(app.lexicon.spark_card.is_some());
         });
         window.render_frame(cx);
-        assert!(window.try_find("lexicon-web-trail").is_some());
         assert!(window.try_find("lexicon-spark-card").is_some());
 
         // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)

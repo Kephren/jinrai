@@ -2564,7 +2564,7 @@ impl JinraiApp {
     /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
     /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
     pub(crate) fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_lexicon_word().is_none() {
+        if self.lexicon.mode != LexiconMode::Spark && self.active_lexicon_word().is_none() {
             self.lexicon
                 .search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
@@ -2600,9 +2600,11 @@ impl JinraiApp {
         self.lexicon.suggestions.clear();
         self.lexicon.sentence = sentence;
         self.lexicon.tab_full_def = false;
+        self.lexicon.mode = LexiconMode::Synonyms;
         self.lexicon.web_mode = false;
         self.lexicon.web_nodes.clear();
         self.lexicon.spark_card = None;
+        self.lexicon.selects_dirty = true;
         self.lexicon.ai_picks.clear();
         self.lexicon.ai_note = None;
         self.lexicon.ai_busy = false;
@@ -2797,24 +2799,103 @@ impl JinraiApp {
         self.lexicon.scroll.scroll_to_item(0);
     }
 
-    pub(crate) fn toggle_lexicon_web_mode(&mut self, cx: &mut Context<Self>) {
-        self.lexicon.web_mode = !self.lexicon.web_mode;
-        if self.lexicon.web_mode {
-            self.lexicon.tab_full_def = false;
-            self.refresh_lexicon_word_web();
-            self.status_text = SharedString::from(format!(
-                "Word-Web ON ({} texture — → walk deeper, ←/b back, t texture)",
-                self.lexicon.web_texture.label()
-            ));
-        } else {
-            self.lexicon.selected_idx = 0;
-            self.status_text = SharedString::from("Lexicon Synonyms");
+    pub(crate) fn sync_lexicon_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.lexicon.selects_dirty {
+            return;
+        }
+        self.lexicon.selects_dirty = false;
+
+        let mode_idx = match self.lexicon.mode {
+            LexiconMode::Synonyms => 0,
+            LexiconMode::WordWeb => 1,
+            LexiconMode::Spark => 2,
+        };
+        self.lexicon.mode_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(mode_idx)), window, cx);
+        });
+
+        let reg_idx = match self.lexicon.register {
+            LexiconRegister::Prose => 0,
+            LexiconRegister::Ideation => 1,
+            LexiconRegister::Literary => 2,
+            LexiconRegister::Technical => 3,
+        };
+        self.lexicon.register_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(reg_idx)), window, cx);
+        });
+
+        let tex_idx = match self.lexicon.web_texture {
+            SensoryTexture::All => 0,
+            SensoryTexture::Visual => 1,
+            SensoryTexture::Tactile => 2,
+            SensoryTexture::Atmospheric => 3,
+            SensoryTexture::Archaic => 4,
+        };
+        self.lexicon.texture_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(tex_idx)), window, cx);
+        });
+
+        let cat_idx = match self.lexicon.spark_category {
+            SparkCategory::All => 0,
+            SparkCategory::Constraint => 1,
+            SparkCategory::Visual => 2,
+            SparkCategory::Story => 3,
+            SparkCategory::Palette => 4,
+        };
+        self.lexicon.spark_cat_select.update(cx, |st, cx| {
+            st.set_selected_index(Some(IndexPath::new(cat_idx)), window, cx);
+        });
+    }
+
+    pub(crate) fn set_lexicon_mode(&mut self, mode: LexiconMode, cx: &mut Context<Self>) {
+        self.lexicon.mode = mode;
+        self.lexicon.web_mode = mode == LexiconMode::WordWeb;
+        self.lexicon.selects_dirty = true;
+        match mode {
+            LexiconMode::Synonyms => {
+                self.lexicon.selected_idx = 0;
+                self.status_text = SharedString::from("Lexicon: Synonyms");
+            }
+            LexiconMode::WordWeb => {
+                self.lexicon.tab_full_def = false;
+                self.refresh_lexicon_word_web();
+                self.status_text = SharedString::from(format!(
+                    "Lexicon: Word-Web ({} texture — → walk deeper, ← back)",
+                    self.lexicon.web_texture.label()
+                ));
+            }
+            LexiconMode::Spark => {
+                if self.lexicon.spark_card.is_none() {
+                    let seed = self.next_spark_seed();
+                    self.lexicon.spark_card = Some(roll_spark(self.lexicon.spark_category, seed));
+                }
+                self.status_text = SharedString::from("Lexicon: Creative Spark (press 's' to roll)");
+            }
         }
         cx.notify();
     }
 
-    pub(crate) fn cycle_lexicon_web_texture(&mut self, cx: &mut Context<Self>) {
-        self.lexicon.web_texture = self.lexicon.web_texture.next();
+    pub(crate) fn set_lexicon_register(&mut self, register: LexiconRegister, cx: &mut Context<Self>) {
+        self.lexicon.register = register;
+        self.lexicon.selects_dirty = true;
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
+        self.refresh_lexicon_lookup(cx);
+        self.status_text = SharedString::from(format!(
+            "Word register: {} — {}",
+            self.lexicon.register.label(),
+            self.lexicon.register.description()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn set_lexicon_web_texture(
+        &mut self,
+        texture: SensoryTexture,
+        cx: &mut Context<Self>,
+    ) {
+        self.lexicon.web_texture = texture;
+        self.lexicon.selects_dirty = true;
         if self.lexicon.web_mode {
             self.refresh_lexicon_word_web();
         }
@@ -2823,6 +2904,30 @@ impl JinraiApp {
             self.lexicon.web_texture.label()
         ));
         cx.notify();
+    }
+
+    pub(crate) fn set_lexicon_spark_category(
+        &mut self,
+        cat: SparkCategory,
+        cx: &mut Context<Self>,
+    ) {
+        self.lexicon.spark_category = cat;
+        self.lexicon.selects_dirty = true;
+        self.roll_lexicon_spark(cat, cx);
+    }
+
+    pub(crate) fn toggle_lexicon_web_mode(&mut self, cx: &mut Context<Self>) {
+        let next = if self.lexicon.web_mode {
+            LexiconMode::Synonyms
+        } else {
+            LexiconMode::WordWeb
+        };
+        self.set_lexicon_mode(next, cx);
+    }
+
+    pub(crate) fn cycle_lexicon_web_texture(&mut self, cx: &mut Context<Self>) {
+        let next = self.lexicon.web_texture.next();
+        self.set_lexicon_web_texture(next, cx);
     }
 
     pub(crate) fn next_spark_seed(&mut self) -> u64 {
@@ -2837,6 +2942,10 @@ impl JinraiApp {
     pub(crate) fn roll_lexicon_spark(&mut self, cat: SparkCategory, cx: &mut Context<Self>) {
         let seed = self.next_spark_seed();
         let spark = roll_spark(cat, seed);
+        self.lexicon.spark_category = cat;
+        self.lexicon.mode = LexiconMode::Spark;
+        self.lexicon.web_mode = false;
+        self.lexicon.selects_dirty = true;
         self.status_text = SharedString::from(format!(
             "✦ {}: {}",
             spark.category.label(),
@@ -2872,16 +2981,8 @@ impl JinraiApp {
 
 
     pub(crate) fn cycle_lexicon_register(&mut self, cx: &mut Context<Self>) {
-        self.lexicon.register = self.lexicon.register.next();
-        self.lexicon.ai_picks.clear();
-        self.lexicon.ai_note = None;
-        self.refresh_lexicon_lookup(cx);
-        self.status_text = SharedString::from(format!(
-            "Lexicon register: {} — {}",
-            self.lexicon.register.label(),
-            self.lexicon.register.description()
-        ));
-        cx.notify();
+        let next = self.lexicon.register.next();
+        self.set_lexicon_register(next, cx);
     }
 
 

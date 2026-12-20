@@ -450,14 +450,42 @@ pub(crate) struct PromptState {
     pub(crate) intent_override: IntentOverride,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LexiconMode {
+    Synonyms,
+    WordWeb,
+    Spark,
+}
+
+impl LexiconMode {
+    pub(crate) fn from_label(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "word-web" | "web" => Self::WordWeb,
+            "spark" => Self::Spark,
+            _ => Self::Synonyms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LexiconResizeEdge {
+    Right,
+    Top,
+    Bottom,
+    TopRight,
+    BottomRight,
+}
+
 pub(crate) struct LexiconState {
     pub(crate) db_path: PathBuf,
     pub(crate) store: Option<LexiconStore>,
     pub(crate) open: bool,
+    pub(crate) mode: LexiconMode,
     pub(crate) tab_full_def: bool,
     pub(crate) web_mode: bool,
     pub(crate) web_texture: SensoryTexture,
     pub(crate) web_nodes: Vec<WordWebNode>,
+    pub(crate) spark_category: SparkCategory,
     pub(crate) spark_card: Option<CreativeSpark>,
     pub(crate) spark_counter: u64,
     pub(crate) register: LexiconRegister,
@@ -466,6 +494,14 @@ pub(crate) struct LexiconState {
     pub(crate) scratch_word: Option<String>,
     pub(crate) history: Vec<String>,
     pub(crate) search_input: Entity<InputState>,
+    pub(crate) mode_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) register_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) texture_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) spark_cat_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) selects_dirty: bool,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) resize_drag: Option<(LexiconResizeEdge, Point<Pixels>, f32, f32)>,
     pub(crate) sentence: String,
     pub(crate) entry: Option<LexiconEntry>,
     pub(crate) candidates: Vec<LexiconSynonym>,

@@ -544,8 +544,8 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         );
         assert_eq!(app_entity.read(cx).lexicon.history, vec!["bright".to_string()]);
 
-        // Go back to "bright" via history button
-        window.click("lexicon-back-btn", cx);
+        // Go back to "bright" via clickable history link
+        window.click("lexicon-back-link", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).active_lexicon_word().as_deref(),
@@ -772,18 +772,18 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("alt-l", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).lexicon.open);
-        // Click buttons inside the popover (register + tab), then press Esc -> must close!
-        window.click("lexicon-register-btn", cx);
+        // Click interactive elements inside the popover (hop + back link), then press Esc -> must close!
+        window.click("lexicon-hop-0", cx);
         window.render_frame(cx);
-        window.click("lexicon-tab-btn", cx);
+        window.click("lexicon-back-link", cx);
         window.render_frame(cx);
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
             !app_entity.read(cx).lexicon.open,
-            "Esc must close Lexicon popover even after clicking popover buttons in Vim Insert mode"
+            "Esc must close Lexicon popover even after interacting in Vim Insert mode"
         );
-        // Also verify Esc closes when opened on empty prompt (search input focused) after clicking Lookup
+        // Also verify Esc closes when opened on empty prompt (search input focused) after pressing Enter
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at(String::new(), 0, true, window, cx);
         });
@@ -793,13 +793,13 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
             app.lexicon.search_input
                 .update(cx, |inp, cx| inp.set_value("bright", window, cx));
         });
-        window.click("lexicon-lookup-btn", cx);
+        window.press("enter", cx);
         window.render_frame(cx);
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
             !app_entity.read(cx).lexicon.open,
-            "Esc must close Lexicon popover after clicking Lookup button"
+            "Esc must close Lexicon popover after Enter search"
         );
     })
     .unwrap();

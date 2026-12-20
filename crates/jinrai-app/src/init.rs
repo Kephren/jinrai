@@ -915,6 +915,106 @@ impl JinraiApp {
             },
         ));
 
+        let lexicon_mode_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![
+                    SharedString::from("Synonyms"),
+                    SharedString::from("Word-Web"),
+                    SharedString::from("Spark"),
+                ]),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let lexicon_register_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![
+                    SharedString::from("Prose"),
+                    SharedString::from("Ideation"),
+                    SharedString::from("Literary"),
+                    SharedString::from("Technical"),
+                ]),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let lexicon_texture_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![
+                    SharedString::from("All"),
+                    SharedString::from("Visual"),
+                    SharedString::from("Tactile"),
+                    SharedString::from("Atmospheric"),
+                    SharedString::from("Archaic"),
+                ]),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        let lexicon_spark_cat_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(vec![
+                    SharedString::from("All"),
+                    SharedString::from("Constraint"),
+                    SharedString::from("Visual"),
+                    SharedString::from("Story"),
+                    SharedString::from("Palette"),
+                ]),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
+        subs.push(cx.subscribe_in(
+            &lexicon_mode_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.set_lexicon_mode(LexiconMode::from_label(chosen.as_ref()), cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &lexicon_register_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let reg = match chosen.as_ref().trim().to_ascii_lowercase().as_str() {
+                        "ideation" => LexiconRegister::Ideation,
+                        "literary" => LexiconRegister::Literary,
+                        "technical" => LexiconRegister::Technical,
+                        _ => LexiconRegister::Prose,
+                    };
+                    this.set_lexicon_register(reg, cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &lexicon_texture_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.set_lexicon_web_texture(SensoryTexture::from_label(chosen.as_ref()), cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &lexicon_spark_cat_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.set_lexicon_spark_category(SparkCategory::parse(chosen.as_ref()), cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }
+            },
+        ));
+
         let dark_mode = if config.ui.follow_omarchy_theme {
             load_omarchy_palette()
                 .map(|p| p.is_dark)
@@ -937,6 +1037,8 @@ impl JinraiApp {
             .prompt_height
             .unwrap_or(config.ui.prompt_height)
             .clamp(120.0, 560.0);
+        let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
+        let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
         let mut app = Self {
             rt,
@@ -1037,10 +1139,12 @@ impl JinraiApp {
                 .unwrap_or_else(|_| PathBuf::from("lexicon.db")),
                 store: None,
                 open: false,
+                mode: LexiconMode::Synonyms,
                 tab_full_def: false,
                 web_mode: false,
                 web_texture: SensoryTexture::All,
                 web_nodes: Vec::new(),
+                spark_category: SparkCategory::All,
                 spark_card: None,
                 spark_counter: 0,
                 register: LexiconRegister::Prose,
@@ -1049,6 +1153,14 @@ impl JinraiApp {
                 scratch_word: None,
                 history: Vec::new(),
                 search_input: lexicon_search_input,
+                mode_select: lexicon_mode_select,
+                register_select: lexicon_register_select,
+                texture_select: lexicon_texture_select,
+                spark_cat_select: lexicon_spark_cat_select,
+                selects_dirty: true,
+                width: lexicon_width,
+                height: lexicon_height,
+                resize_drag: None,
                 sentence: String::new(),
                 entry: None,
                 candidates: Vec::new(),
