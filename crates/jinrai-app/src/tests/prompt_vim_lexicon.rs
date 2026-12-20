@@ -395,21 +395,51 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
             expected_second
         );
 
-        // 4. Slash popup (/): REAL key presses (down / escape) work while Editor has focus!
+        // 4. Slash popup (/): REAL arrow keys (down / up / enter / escape) + fuzzy search work while Editor has focus!
         app_entity.update(cx, |app, cx| {
             app.prompt.input.update(cx, |ed, cx| {
-                ed.set_value("/c", window, cx);
+                ed.set_value("/", window, cx);
                 ed.focus(window, cx);
             });
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-slash-popup").visible());
-        assert!(app_entity.read(cx).prompt.slash_matches.len() >= 2);
+        let total_slash = app_entity.read(cx).prompt.slash_matches.len();
+        assert!(total_slash >= 20, "expected all slash commands listed for '/'");
         window.press("down", cx);
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).prompt.slash_selected_idx, 2);
+        window.press("up", cx);
         assert_eq!(app_entity.read(cx).prompt.slash_selected_idx, 1);
         window.press("escape", cx);
         assert!(app_entity.read(cx).prompt.slash_matches.is_empty());
+
+        // Fuzzy query (/gmr -> /grammar) + Enter accepts cleanly and closes popup
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/gmr", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .slash_matches
+                .first()
+                .map(|s| s.cmd),
+            Some("/grammar")
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.slash_matches.is_empty());
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "/grammar"
+        );
 
         // 5. Real Escape key press exits Vim Insert -> Normal!
         app_entity.update(cx, |app, cx| {

@@ -206,6 +206,9 @@ impl JinraiApp {
             } else {
                 (self.prompt.slash_selected_idx + len - 1) % len
             };
+            self.prompt
+                .slash_scroll
+                .scroll_to_item(self.prompt.slash_selected_idx);
             cx.notify();
             return true;
         }
@@ -479,6 +482,7 @@ impl JinraiApp {
         }
         self.prompt.slash_matches = filter_slash_commands(&prompt);
         self.prompt.slash_selected_idx = 0;
+        self.prompt.slash_scroll.scroll_to_item(0);
 
         let spell_suggs = if self.prompt.predictive_popup_open {
             self.spell_suggestions_for_cursor(&prompt, cursor, true)
@@ -1499,6 +1503,8 @@ impl JinraiApp {
             self.send_prompt(window, cx);
         } else {
             self.on_prompt_changed(cx);
+            self.prompt.slash_matches.clear();
+            cx.notify();
         }
     }
 

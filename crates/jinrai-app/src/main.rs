@@ -481,6 +481,14 @@ impl Render for JinraiApp {
                 } else if this.lexicon.open {
                     this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
+                } else if this.ai_drawer.open && !this.ai_drawer.slash_matches.is_empty() {
+                    let len = this.ai_drawer.slash_matches.len();
+                    this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % len;
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if !this.prompt.slash_matches.is_empty() {
+                    this.navigate_active_popup(true, cx);
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
@@ -503,6 +511,14 @@ impl Render for JinraiApp {
                     }
                     cx.stop_propagation();
                 } else if this.lexicon.open {
+                    this.navigate_active_popup(false, cx);
+                    cx.stop_propagation();
+                } else if this.ai_drawer.open && !this.ai_drawer.slash_matches.is_empty() {
+                    let len = this.ai_drawer.slash_matches.len();
+                    this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + len - 1) % len;
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if !this.prompt.slash_matches.is_empty() {
                     this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
                 }
@@ -530,6 +546,9 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 } else if this.renaming_session {
                     this.commit_rename_session(window, cx);
+                    cx.stop_propagation();
+                } else if !this.prompt.slash_matches.is_empty() {
+                    this.accept_slash_item(this.prompt.slash_selected_idx, false, window, cx);
                     cx.stop_propagation();
                 }
             }))
