@@ -3982,7 +3982,44 @@ impl JinraiApp {
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.insert_ai_drawer_at_cursor(window, cx);
                                                 })),
+                                        )
+                                        .child(
+                                            Button::new("ai-drawer-help-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::CircleQuestionMark))
+                                                .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.ai_drawer.open = false;
+                                                    this.show_shortcuts_doc(window, cx);
+                                                })),
                                         ),
+                                ),
+                        )
+                    })
+                    .when(!has_reply, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Enter run • / slash commands • Esc close"),
+                                )
+                                .child(
+                                    Button::new("ai-drawer-help-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::CircleQuestionMark))
+                                        .tooltip("Help & Shortcuts (F1 • Ctrl+/)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.ai_drawer.open = false;
+                                            this.show_shortcuts_doc(window, cx);
+                                        })),
                                 ),
                         )
                     }),

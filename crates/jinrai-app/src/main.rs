@@ -158,6 +158,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleDocColumn,
         ToggleCollageLayout,
+        PrevDeckView,
+        NextDeckView,
         ToggleWorkspacePanel,
         OpenWorkspaceFiles,
         DataspaceBreadthPrev,
@@ -669,6 +671,16 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
                 if !this.has_blocking_modal_overlay() {
                     this.toggle_collage_layout(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevDeckView, _, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_deck_view(-1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextDeckView, _, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_deck_view(1, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleWorkspacePanel, _, cx| {

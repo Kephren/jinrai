@@ -466,6 +466,33 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn cycle_deck_view(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if !self.layout.collage_mode {
+            self.set_collage_mode(true, cx);
+        }
+        let next = self.deck.view.cycle(delta);
+        self.set_deck_view(next, cx);
+        self.status_text = SharedString::from(format!(
+            "Deck: {} (Alt+[ / Alt+])",
+            next.label()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn show_deck_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.help_modal = Some(HelpModalKind::Lexicon);
+        self.overlays.about_modal_open = false;
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn set_deck_scope(&mut self, scope: DeckScope, cx: &mut Context<Self>) {
         self.deck.scope = scope;
         self.deck.confirm_empty_trash = false;
@@ -967,9 +994,12 @@ impl JinraiApp {
             DeckViewMode::Spark => self.render_deck_spark(cx).into_any_element(),
         };
 
+        let show_floating_help = self.deck.view != DeckViewMode::WordWeb;
+
         div()
             .id("jinrai-deck-pane")
             .test_support()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -977,6 +1007,26 @@ impl JinraiApp {
             .border_l_1()
             .border_color(border)
             .child(body)
+            .when(show_floating_help, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .bottom_2()
+                        .right_3()
+                        .rounded_md()
+                        .bg(bg)
+                        .child(
+                            Button::new("deck-help-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::CircleQuestionMark))
+                                .tooltip("Deck & Creative Views Guide (F1 • Alt+[ / Alt+])")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_deck_help_doc(window, cx);
+                                })),
+                        ),
+                )
+            })
     }
 
     fn render_deck_grid(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3229,9 +3279,25 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_base()
-                    .text_color(muted_fg)
-                    .child("Click re-center · 2× insert"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child("Click re-center · 2× insert"),
+                    )
+                    .child(
+                        Button::new("deck-help-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::CircleQuestionMark))
+                            .tooltip("Deck & Word-Web Guide (F1 • Alt+[ / Alt+])")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_deck_help_doc(window, cx);
+                            })),
+                    ),
             );
 
         root = root.child(trail_row).child(field).child(inspector);

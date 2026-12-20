@@ -734,6 +734,20 @@ impl DeckViewMode {
     pub(crate) fn is_image_view(self) -> bool {
         matches!(self, Self::Grid | Self::Inspect | Self::Compare | Self::Matrix)
     }
+
+    pub(crate) fn cycle(self, delta: i32) -> Self {
+        const ORDER: [DeckViewMode; 6] = [
+            DeckViewMode::Grid,
+            DeckViewMode::Inspect,
+            DeckViewMode::Compare,
+            DeckViewMode::Matrix,
+            DeckViewMode::WordWeb,
+            DeckViewMode::Spark,
+        ];
+        let idx = ORDER.iter().position(|&v| v == self).unwrap_or(0) as i32;
+        let next = (idx + delta).rem_euclid(ORDER.len() as i32) as usize;
+        ORDER[next]
+    }
 }
 
 pub(crate) struct DeckState {

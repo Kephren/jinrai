@@ -2937,6 +2937,7 @@ impl JinraiApp {
                 div()
                     .h(px(30.))
                     .px_3()
+                    .gap_2()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2945,8 +2946,11 @@ impl JinraiApp {
                     .border_color(border)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_base()
                             .text_color(fg.opacity(0.80))
+                            .truncate()
                             .child(stats),
                     )
                     .child(
@@ -2968,8 +2972,10 @@ impl JinraiApp {
                                 };
                                 el.child(
                                     div()
+                                        .max_w(px(210.))
                                         .text_base()
                                         .text_color(fg.opacity(0.80))
+                                        .truncate()
                                         .child(if ctx_pack {
                                             format!("Context Pack • {mode_str}")
                                         } else {

@@ -1621,6 +1621,22 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("deck-spark-card-1").is_some());
         assert!(window.try_find("deck-spark-card-2").is_some());
         assert!(window.try_find("deck-spark-card-3").is_some());
+        assert!(window.try_find("deck-help-btn").is_some());
+
+        // Alt+] / Alt+[ cycle Deck views cleanly (Spark -> Gallery -> Spark -> Word-Web)
+        app_entity.update(cx, |app, cx| {
+            app.cycle_deck_view(1, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Grid);
+            app.cycle_deck_view(-1, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Spark);
+            app.cycle_deck_view(-1, cx);
+            assert_eq!(app.deck.view, DeckViewMode::WordWeb);
+        });
+        window.render_frame(cx);
+        window.click("deck-help-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Lexicon));
+        app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
 
         // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)
         app_entity.update(cx, |app, cx| {
