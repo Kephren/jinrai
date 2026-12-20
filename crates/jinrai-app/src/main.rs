@@ -208,25 +208,25 @@ impl Render for JinraiApp {
         self.sync_model_bar_selects(window, cx);
         self.sync_results_scroll_state();
         self.flush_pending_doc_scrolls(window, cx);
-        if !self.markdown_formatted && self.doc_raw_dirty {
+        if !self.results.markdown_formatted && self.doc.raw_dirty {
             let raw_content = self.active_doc_raw_text();
-            self.doc_raw_state.update(cx, |st, cx| {
+            self.doc.raw_state.update(cx, |st, cx| {
                 st.set_value(raw_content, window, cx);
             });
-            self.doc_raw_dirty = false;
+            self.doc.raw_dirty = false;
         }
         let bg = cx.theme().background;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
-        let sidebar_w = self.sidebar_width;
-        let doc_w = self.doc_width;
+        let sidebar_w = self.layout.sidebar_width;
+        let doc_w = self.layout.doc_width;
 
         let workspace_body = div()
             .size_full()
             .flex()
             .flex_row()
             .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
-            .when(self.doc_col_open, |el| {
+            .when(self.layout.doc_col_open, |el| {
                 el.child(
                     div()
                         .id("doc-resize-bar")
@@ -243,14 +243,14 @@ impl Render for JinraiApp {
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                                 if ev.click_count >= 2 {
-                                    this.doc_width = 460.0;
-                                    this.active_resize = None;
+                                    this.layout.doc_width = 460.0;
+                                    this.layout.active_resize = None;
                                     this.persist_session_layout();
                                     cx.notify();
                                     return;
                                 }
-                                this.active_resize =
-                                    Some((ResizeKind::Doc, ev.position, this.doc_width));
+                                this.layout.active_resize =
+                                    Some((ResizeKind::Doc, ev.position, this.layout.doc_width));
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
@@ -274,7 +274,7 @@ impl Render for JinraiApp {
             .flex_col()
             .child(self.render_model_bar(cx))
             .child(self.render_response_header(cx))
-            .when(self.global_search_open, |el| {
+            .when(self.results.global_search_open, |el| {
                 el.child(self.render_global_search_panel(cx))
             })
             .child(div().flex_1().min_h_0().w_full().child(workspace_body));
@@ -283,7 +283,7 @@ impl Render for JinraiApp {
             .size_full()
             .flex()
             .flex_row()
-            .when(self.sidebar_open, |el| {
+            .when(self.layout.sidebar_open, |el| {
                 el.child(div().w(px(sidebar_w)).h_full().child(self.render_sidebar(cx)))
                     .child(
                         div()
@@ -301,16 +301,16 @@ impl Render for JinraiApp {
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                                     if ev.click_count >= 2 {
-                                        this.sidebar_width = 220.0;
-                                        this.active_resize = None;
+                                        this.layout.sidebar_width = 220.0;
+                                        this.layout.active_resize = None;
                                         this.persist_session_layout();
                                         cx.notify();
                                         return;
                                     }
-                                    this.active_resize = Some((
+                                    this.layout.active_resize = Some((
                                         ResizeKind::Sidebar,
                                         ev.position,
-                                        this.sidebar_width,
+                                        this.layout.sidebar_width,
                                     ));
                                     cx.stop_propagation();
                                     cx.notify();
@@ -336,7 +336,7 @@ impl Render for JinraiApp {
             .track_focus(&self.root_focus_handle)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                if (this.lexicon_open || this.help_modal.is_some())
+                if (this.lexicon.open || this.overlays.help_modal.is_some())
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
@@ -348,14 +348,14 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     let mut changed = false;
-                    if this.lexicon_open {
-                        this.lexicon_open = false;
-                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    if this.lexicon.open {
+                        this.lexicon.open = false;
+                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                         changed = true;
                     }
-                    if this.predictive_popup_open {
-                        this.predictive_popup_open = false;
-                        this.predictive_items.clear();
+                    if this.prompt.predictive_popup_open {
+                        this.prompt.predictive_popup_open = false;
+                        this.prompt.predictive_items.clear();
                         changed = true;
                     }
                     if changed {
@@ -364,11 +364,11 @@ impl Render for JinraiApp {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                let Some((kind, start_pos, start_size)) = this.active_resize else {
+                let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
                     return;
                 };
                 if !ev.dragging() {
-                    this.active_resize = None;
+                    this.layout.active_resize = None;
                     this.persist_session_layout();
                     cx.notify();
                     return;
@@ -377,15 +377,15 @@ impl Render for JinraiApp {
                 match kind {
                     ResizeKind::Sidebar => {
                         let dx: f32 = (cur.x - start_pos.x).into();
-                        this.sidebar_width = (start_size + dx).clamp(160.0, 380.0);
+                        this.layout.sidebar_width = (start_size + dx).clamp(160.0, 380.0);
                     }
                     ResizeKind::Doc => {
                         let dx: f32 = (start_pos.x - cur.x).into();
-                        this.doc_width = (start_size + dx).clamp(260.0, 920.0);
+                        this.layout.doc_width = (start_size + dx).clamp(260.0, 920.0);
                     }
                     ResizeKind::Prompt => {
                         let dy: f32 = (start_pos.y - cur.y).into();
-                        this.prompt_height = (start_size + dy).clamp(120.0, 560.0);
+                        this.layout.prompt_height = (start_size + dy).clamp(120.0, 560.0);
                     }
                 }
                 cx.notify();
@@ -393,7 +393,7 @@ impl Render for JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.active_resize.take().is_some() {
+                    if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
                     }
@@ -402,56 +402,56 @@ impl Render for JinraiApp {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.active_resize.take().is_some() {
+                    if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
                     }
                 }),
             )
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.active_picker.is_some() {
-                    if !this.picker_filtered.is_empty() {
-                        this.picker_selected_idx =
-                            (this.picker_selected_idx + 1) % this.picker_filtered.len();
-                        this.picker_scroll.scroll_to_item(this.picker_selected_idx);
+                if this.overlays.active_picker.is_some() {
+                    if !this.overlays.picker_filtered.is_empty() {
+                        this.overlays.picker_selected_idx =
+                            (this.overlays.picker_selected_idx + 1) % this.overlays.picker_filtered.len();
+                        this.overlays.picker_scroll.scroll_to_item(this.overlays.picker_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.global_search_open {
-                    if !this.global_search_hits.is_empty() {
-                        let len = this.global_search_hits.len();
-                        this.global_search_selected_idx =
-                            (this.global_search_selected_idx + 1) % len;
-                        this.global_search_scroll
-                            .scroll_to_item(this.global_search_selected_idx);
+                } else if this.results.global_search_open {
+                    if !this.results.global_search_hits.is_empty() {
+                        let len = this.results.global_search_hits.len();
+                        this.results.global_search_selected_idx =
+                            (this.results.global_search_selected_idx + 1) % len;
+                        this.results.global_search_scroll
+                            .scroll_to_item(this.results.global_search_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.lexicon_open {
+                } else if this.lexicon.open {
                     this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.active_picker.is_some() {
-                    if !this.picker_filtered.is_empty() {
-                        let len = this.picker_filtered.len();
-                        this.picker_selected_idx = (this.picker_selected_idx + len - 1) % len;
-                        this.picker_scroll.scroll_to_item(this.picker_selected_idx);
+                if this.overlays.active_picker.is_some() {
+                    if !this.overlays.picker_filtered.is_empty() {
+                        let len = this.overlays.picker_filtered.len();
+                        this.overlays.picker_selected_idx = (this.overlays.picker_selected_idx + len - 1) % len;
+                        this.overlays.picker_scroll.scroll_to_item(this.overlays.picker_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.global_search_open {
-                    if !this.global_search_hits.is_empty() {
-                        let len = this.global_search_hits.len();
-                        this.global_search_selected_idx =
-                            (this.global_search_selected_idx + len - 1) % len;
-                        this.global_search_scroll
-                            .scroll_to_item(this.global_search_selected_idx);
+                } else if this.results.global_search_open {
+                    if !this.results.global_search_hits.is_empty() {
+                        let len = this.results.global_search_hits.len();
+                        this.results.global_search_selected_idx =
+                            (this.results.global_search_selected_idx + len - 1) % len;
+                        this.results.global_search_scroll
+                            .scroll_to_item(this.results.global_search_selected_idx);
                         cx.notify();
                     }
                     cx.stop_propagation();
-                } else if this.lexicon_open {
+                } else if this.lexicon.open {
                     this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
                 }
@@ -460,19 +460,19 @@ impl Render for JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
-                if this.active_picker.is_some() {
+                if this.overlays.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
                     cx.stop_propagation();
-                } else if this.global_search_open {
+                } else if this.results.global_search_open {
                     this.accept_selected_global_search(window, cx);
                     cx.stop_propagation();
-                } else if this.lexicon_open {
+                } else if this.lexicon.open {
                     if this.lexicon_search_focused(window, cx) {
                         this.submit_lexicon_search(window, cx);
-                    } else if !this.lexicon_suggestions.is_empty() {
-                        this.accept_lexicon_suggestion(this.lexicon_selected_idx, window, cx);
-                    } else if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
-                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    } else if !this.lexicon.suggestions.is_empty() {
+                        this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
+                    } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
                     }
                     cx.stop_propagation();
                 } else if this.renaming_session {
@@ -481,49 +481,49 @@ impl Render for JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.lexicon_open {
-                    this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                if this.lexicon.open {
+                    this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.active_picker.is_some() {
+                } else if this.overlays.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
                     cx.stop_propagation();
-                } else if this.global_search_open {
+                } else if this.results.global_search_open {
                     this.accept_selected_global_search(window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
-                let any_overlay = this.active_picker.is_some()
-                    || this.pending_delete_turn.is_some()
-                    || this.pending_delete_session.is_some()
-                    || this.help_modal.is_some()
-                    || this.ai_drawer_busy
-                    || this.ai_drawer_open
-                    || this.comfy_modal_open
-                    || this.skills_modal_open
-                    || this.font_modal_open
-                    || this.ws_panel_open
-                    || this.lexicon_open
-                    || this.history_popup_open
-                    || this.predictive_popup_open
-                    || !this.slash_matches.is_empty()
-                    || this.global_search_open
-                    || this.find_bar_open
+                let any_overlay = this.overlays.active_picker.is_some()
+                    || this.overlays.pending_delete_turn.is_some()
+                    || this.overlays.pending_delete_session.is_some()
+                    || this.overlays.help_modal.is_some()
+                    || this.ai_drawer.busy
+                    || this.ai_drawer.open
+                    || this.comfy.modal_open
+                    || this.overlays.skills_modal_open
+                    || this.overlays.font_modal_open
+                    || this.workspace.panel_open
+                    || this.lexicon.open
+                    || this.prompt.history_popup_open
+                    || this.prompt.predictive_popup_open
+                    || !this.prompt.slash_matches.is_empty()
+                    || this.results.global_search_open
+                    || this.results.find_bar_open
                     || this.renaming_session
-                    || this.editing_turn.is_some()
-                    || this.active_table_editor.as_ref().is_some_and(|te| te.editing_cell)
-                    || (this.vim_enabled && this.vim.mode != VimMode::Normal)
-                    || this.busy;
+                    || this.prompt.editing_turn.is_some()
+                    || this.doc.active_table_editor.as_ref().is_some_and(|te| te.editing_cell)
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Normal)
+                    || this.llm.busy;
                 if any_overlay {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
-                if this.ai_drawer_open {
+                if this.ai_drawer.open {
                     this.submit_ai_drawer(window, cx);
-                } else if this.zen_mode && this.editing_ws_file.is_some() {
+                } else if this.layout.zen_mode && this.workspace.editing_file.is_some() {
                     this.save_ws_file_from_prompt(false, false, window, cx);
                 } else {
                     this.send_prompt(window, cx);
@@ -533,7 +533,7 @@ impl Render for JinraiApp {
                 this.send_direct_search_from_prompt(window, cx);
             }))
             .on_action(cx.listener(|this, _: &StopGeneration, _, cx| {
-                if this.ai_drawer_busy {
+                if this.ai_drawer.busy {
                     this.stop_ai_drawer(cx);
                 } else {
                     this.stop_generation(cx);
@@ -600,8 +600,8 @@ impl Render for JinraiApp {
                 this.toggle_sidebar(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
-                if this.zen_mode {
-                    this.zen_preview_open = !this.zen_preview_open;
+                if this.layout.zen_mode {
+                    this.layout.zen_preview_open = !this.layout.zen_preview_open;
                     cx.notify();
                 } else {
                     this.toggle_doc_column(cx);
@@ -611,12 +611,12 @@ impl Render for JinraiApp {
                 this.toggle_workspace_panel(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspaceFiles, window, cx| {
-                if this.workspace_dir.is_some() && !this.workspace_files.is_empty() {
-                    if !this.zen_mode && !this.doc_col_open {
+                if this.workspace.dir.is_some() && !this.workspace.files.is_empty() {
+                    if !this.layout.zen_mode && !this.layout.doc_col_open {
                         this.toggle_doc_column(cx);
                     }
                     this.open_picker(PickerKind::WorkspaceDoc, window, cx);
-                } else if !this.ws_panel_open {
+                } else if !this.workspace.panel_open {
                     this.toggle_workspace_panel(cx);
                 }
             }))
@@ -688,7 +688,7 @@ impl Render for JinraiApp {
                 this.toggle_online(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleComfyModal, window, cx| {
-                if this.comfy_modal_open && this.providers_modal_tab == ProvidersModalTab::ComfyUi {
+                if this.comfy.modal_open && this.llm.providers_modal_tab == ProvidersModalTab::ComfyUi {
                     this.save_comfy_settings(true, cx);
                 } else {
                     this.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx);
@@ -722,15 +722,15 @@ impl Render for JinraiApp {
                 this.open_lexicon_at_cursor(window, cx);
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
-                if this.lexicon_open {
-                    this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                if this.lexicon.open {
+                    this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                     cx.notify();
-                } else if this.active_picker.is_some() {
+                } else if this.overlays.active_picker.is_some() {
                     this.confirm_selected_picker_item(window, cx);
-                } else if this.global_search_open {
+                } else if this.results.global_search_open {
                     this.accept_selected_global_search(window, cx);
-                } else if let Some(te) = this.active_table_editor.as_ref()
-                    && !this.ai_drawer_open
+                } else if let Some(te) = this.doc.active_table_editor.as_ref()
+                    && !this.ai_drawer.open
                 {
                     let keep_edit = te.editing_cell;
                     this.table_editor_move(0, 1, true, keep_edit, window, cx);
@@ -807,7 +807,7 @@ impl Render for JinraiApp {
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();
             })
-            .child(if self.zen_mode {
+            .child(if self.layout.zen_mode {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -825,37 +825,37 @@ impl Render for JinraiApp {
                     .child(div().flex_1().min_h_0().w_full().child(main_split))
                     .into_any_element()
             })
-            .when(self.ai_drawer_open, |el| {
+            .when(self.ai_drawer.open, |el| {
                 el.child(self.render_ai_drawer(cx))
             })
-            .when(self.ws_panel_open, |el| {
+            .when(self.workspace.panel_open, |el| {
                 el.child(self.render_workspace_modal(cx))
             })
-            .when(self.comfy_modal_open, |el| {
+            .when(self.comfy.modal_open, |el| {
                 el.child(self.render_comfy_modal(cx))
             })
-            .when(self.global_online_confirm_open, |el| {
+            .when(self.overlays.global_online_confirm_open, |el| {
                 el.child(self.render_global_online_confirm_modal(cx))
             })
-            .when(self.skills_modal_open, |el| {
+            .when(self.overlays.skills_modal_open, |el| {
                 el.child(self.render_skills_modal(cx))
             })
-            .when(self.font_modal_open, |el| {
+            .when(self.overlays.font_modal_open, |el| {
                 el.child(self.render_font_modal(cx))
             })
-            .when_some(self.help_modal, |el, kind| {
+            .when_some(self.overlays.help_modal, |el, kind| {
                 el.child(self.render_help_modal(kind, cx))
             })
-            .when_some(self.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
+            .when_some(self.overlays.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
                 el.child(self.render_delete_turn_modal(*num, preview, cx))
             })
-            .when_some(self.pending_delete_session.as_ref(), |el, (_, name, count)| {
+            .when_some(self.overlays.pending_delete_session.as_ref(), |el, (_, name, count)| {
                 el.child(self.render_delete_session_modal(name, *count, cx))
             })
-            .when_some(self.active_picker, |el, kind| {
+            .when_some(self.overlays.active_picker, |el, kind| {
                 el.child(self.render_active_picker_overlay(kind, cx))
             })
-            .when_some(self.active_resize, |el, (kind, _, _)| {
+            .when_some(self.layout.active_resize, |el, (kind, _, _)| {
                 el.child(
                     div()
                         .id("resize-capture-overlay")

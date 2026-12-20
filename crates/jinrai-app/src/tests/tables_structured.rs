@@ -77,7 +77,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         assert!(window.find("jinrai-table-summary-bar").visible());
         {
             let app = app_entity.read(cx);
-            let wb = app.active_table.as_ref().unwrap();
+            let wb = app.doc.active_table.as_ref().unwrap();
             assert_eq!(wb.delimited.unwrap().delimiter, b'|');
             assert!(!wb.delimited.unwrap().has_header);
             let cols = &wb.sheets[0].columns;
@@ -93,7 +93,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         assert!(
             app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .delimited
@@ -105,7 +105,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         assert!(
             !app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .delimited
@@ -115,11 +115,11 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         window.click("table-write-quote-select", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_picker,
+            app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::TableWriteQuotes)
         );
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input
+            app.overlays.picker_search_input
                 .update(cx, |inp, cx| inp.set_value("All", window, cx));
             app.recompute_picker_matches(cx);
         });
@@ -128,7 +128,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         assert_eq!(
             app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .delimited
@@ -144,9 +144,9 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         window.render_frame(cx);
         window.click("table-delim-select", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::TableDelimiter));
+        assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::TableDelimiter));
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input
+            app.overlays.picker_search_input
                 .update(cx, |inp, cx| inp.set_value("^", window, cx));
             app.recompute_picker_matches(cx);
         });
@@ -154,7 +154,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         window.render_frame(cx);
         {
             let app = app_entity.read(cx);
-            let wb = app.active_table.as_ref().unwrap();
+            let wb = app.doc.active_table.as_ref().unwrap();
             assert_eq!(wb.delimited.unwrap().delimiter, b'^');
             assert_eq!(wb.sheets[0].columns.len(), 3);
             assert_eq!(wb.sheets[0].columns[2].key, "revenue");
@@ -192,7 +192,7 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
             "Export -> .csv button must be hidden when target .csv already exists"
         );
         assert_eq!(
-            app_entity.read(cx).active_table.as_ref().unwrap().kind,
+            app_entity.read(cx).doc.active_table.as_ref().unwrap().kind,
             TableFileKind::Xlsx
         );
 
@@ -209,18 +209,18 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
             app.propose_or_apply_table_patches(patches, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 1);
         assert!(window.find("jinrai-ws-approval-bar").visible());
-        assert!(app_entity.read(cx).doc_content.contains("```diff"));
+        assert!(app_entity.read(cx).doc.content.contains("```diff"));
 
         // Approve with Alt+Y -> writes real .xlsx with backup and reloads both sheets!
         window.press("alt-y", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert!(window.find("jinrai-table-viewer").visible());
         {
             let app = app_entity.read(cx);
-            let wb = app.active_table.as_ref().unwrap();
+            let wb = app.doc.active_table.as_ref().unwrap();
             assert_eq!(wb.sheets.len(), 2);
             assert_eq!(wb.sheets[0].rows.len(), 3);
             assert_eq!(wb.sheets[0].columns[3].key, "avg_price");
@@ -230,28 +230,28 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         window.click("table-sheet-select", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_picker,
+            app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::TableSheet)
         );
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input
+            app.overlays.picker_search_input
                 .update(cx, |inp, cx| inp.set_value("Summary", window, cx));
             app.recompute_picker_matches(cx);
         });
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_sheet, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_sheet, 1);
 
         // 4. Windowed pagination on 450-row CSV (200 rows per page)
         app_entity.update(cx, |app, cx| {
             app.open_workspace_doc("large.csv", Some(window), cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_page, 0);
+        assert_eq!(app_entity.read(cx).doc.active_table_page, 0);
         assert!(window.find("table-page-next-btn").visible());
         window.click("table-page-next-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_page, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_page, 1);
 
         // 5. `/table` slash command prints summary report to Results
         app_entity.update(cx, |app, cx| {
@@ -369,7 +369,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert!(window.find("structured-path-select").visible());
         {
             let app = app_entity.read(cx);
-            let doc = app.active_structured.as_ref().unwrap();
+            let doc = app.doc.active_structured.as_ref().unwrap();
             assert_eq!(doc.format, StructuredFormat::Json);
             assert!(doc.validation.is_valid());
             assert!(doc.find_node_by_target("pricing.tiers[1]").is_some());
@@ -379,11 +379,11 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         window.click("structured-path-select", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_picker,
+            app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::StructuredPath)
         );
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input.update(cx, |inp, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
                 inp.set_value("pricing.tiers[1]", window, cx);
             });
             app.recompute_picker_matches(cx);
@@ -392,8 +392,8 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         window.render_frame(cx);
         {
             let app = app_entity.read(cx);
-            let doc = app.active_structured.as_ref().unwrap();
-            let sel = doc.nodes[app.active_structured_node.unwrap()].path.as_str();
+            let doc = app.doc.active_structured.as_ref().unwrap();
+            let sel = doc.nodes[app.doc.active_structured_node.unwrap()].path.as_str();
             assert_eq!(sel, "pricing.tiers[1]");
         }
 
@@ -411,7 +411,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         // 3. Surgical jinrai-splice on JSON target="pricing.tiers[1]" -> Approval Queue -> Alt+Y -> auto-jumps to target!
         //    First move selection away to node 0 so we verify post-approval auto-jump!
         app_entity.update(cx, |app, cx| {
-            app.active_structured_node = Some(0);
+            app.doc.active_structured_node = Some(0);
             cx.notify();
         });
         let json_splice_reply = r#"```jinrai-splice path="model.json" target="pricing.tiers[1]"
@@ -423,16 +423,16 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
             app.propose_or_apply_structured_splices(splices, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 1);
         assert!(window.find("jinrai-ws-approval-bar").visible());
         window.press("alt-y", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert!(window.find("jinrai-structured-viewer").visible());
         {
             let app = app_entity.read(cx);
-            let doc = app.active_structured.as_ref().unwrap();
-            let sel_path = doc.nodes[app.active_structured_node.unwrap()].path.as_str();
+            let doc = app.doc.active_structured.as_ref().unwrap();
+            let sel_path = doc.nodes[app.doc.active_structured_node.unwrap()].path.as_str();
             assert_eq!(
                 sel_path, "pricing.tiers[1]",
                 "Approving a structured splice must auto-jump & highlight the updated node"
@@ -441,7 +441,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         let updated_json = std::fs::read_to_string(ws_dir.join("model.json")).unwrap();
         assert!(updated_json.contains("\"price\": 69"));
         assert!(updated_json.contains("\"Starter\""));
-        assert!(app_entity.read(cx).active_structured.as_ref().unwrap().validation.is_valid());
+        assert!(app_entity.read(cx).doc.active_structured.as_ref().unwrap().validation.is_valid());
 
         // 3b. No-op splice guard: repeating identical edit MUST NOT queue empty diff — confirms Already up to date!
         let noop_splices = extract_structured_splices(json_splice_reply, Some("model.json"));
@@ -450,7 +450,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         });
         window.render_frame(cx);
         assert!(
-            app_entity.read(cx).pending_ws_approvals.is_empty(),
+            app_entity.read(cx).workspace.pending_approvals.is_empty(),
             "No-op splice must not open an empty Approval Queue diff"
         );
         assert!(
@@ -489,7 +489,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert!(
             !app_entity
                 .read(cx)
-                .active_structured
+                .doc.active_structured
                 .as_ref()
                 .unwrap()
                 .validation
@@ -510,7 +510,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         window.render_frame(cx);
         window.click("structured-format-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 1);
         window.press("alt-y", cx);
         window.render_frame(cx);
         let formatted_json = std::fs::read_to_string(ws_dir.join("compact.json")).unwrap();
@@ -521,18 +521,18 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
             app.open_workspace_doc("large.yaml", Some(window), cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_structured_page, 0);
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 0);
         assert!(window.find("structured-page-next-btn").visible());
         window.click("structured-page-next-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_structured_page, 1);
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 1);
 
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at("/go L15".to_string(), 7, true, window, cx);
             app.send_prompt(window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_structured_page, 0);
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 0);
         assert!(app_entity.read(cx).status_text.contains("Jumped to L15"));
 
         // 8. Focus-scoped structural autopredict: English-first progressive ghost + clears on file switch & Alt+D!
@@ -543,7 +543,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert!(
             app_entity
                 .read(cx)
-                .cached_doc_structures
+                .prompt.cached_doc_structures
                 .iter()
                 .any(|s| s == "pricing.tiers[1]"),
             "Focused model.json must populate cached_doc_structures"
@@ -555,7 +555,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         });
         window.render_frame(cx);
         {
-            let ghost = app_entity.read(cx).ghost_suggestion.clone().unwrap();
+            let ghost = app_entity.read(cx).prompt.ghost_suggestion.clone().unwrap();
             assert_eq!(ghost.source, SuggestionSource::DocStructure);
             assert!(ghost.label.starts_with("pricing."));
         }
@@ -567,14 +567,14 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         {
             let app = app_entity.read(cx);
             assert!(
-                !app.cached_doc_structures
+                !app.prompt.cached_doc_structures
                     .iter()
                     .any(|s| s.starts_with("pricing.")),
                 "Switching away from model.json must purge its structural symbols"
             );
-            assert!(app.cached_doc_structures.iter().any(|s| s == "<shipping>"));
+            assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "<shipping>"));
             assert!(
-                app.ghost_suggestion.is_none(),
+                app.prompt.ghost_suggestion.is_none(),
                 "Old model.json ghost must clear immediately on file switch"
             );
         }
@@ -586,7 +586,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert_eq!(
             app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .map(|g| g.label.as_str()),
             Some("<shipping>")
@@ -594,8 +594,8 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         // Closing Document Column (Alt+D) clears all doc structures immediately
         window.press("alt-d", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).cached_doc_structures.is_empty());
-        assert!(app_entity.read(cx).ghost_suggestion.is_none());
+        assert!(app_entity.read(cx).prompt.cached_doc_structures.is_empty());
+        assert!(app_entity.read(cx).prompt.ghost_suggestion.is_none());
 
         // 9. Pluck highlighted structured snippet (`Alt+Shift+E` / `/edit <path>`) -> validate & splice back on Ctrl+Enter!
         app_entity.update(cx, |app, cx| {
@@ -610,10 +610,10 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         {
             let app = app_entity.read(cx);
             assert_eq!(
-                app.editing_ws_snippet.as_ref().and_then(|s| s.as_structured_path()),
+                app.workspace.editing_snippet.as_ref().and_then(|s| s.as_structured_path()),
                 Some("pricing.tiers[1]")
             );
-            let pval = app.prompt_input.read(cx).value().to_string();
+            let pval = app.prompt.input.read(cx).value().to_string();
             assert!(pval.contains("\"price\": 69"));
             assert!(
                 !pval.contains("\"Starter\""),
@@ -623,9 +623,9 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         // Quick-undo on second Alt+Shift+E when untouched restores saved draft
         window.press("alt-shift-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+        assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "my saved draft"
         );
 
@@ -638,7 +638,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert_eq!(
             app_entity
                 .read(cx)
-                .editing_ws_snippet
+                .workspace.editing_snippet
                 .as_ref()
                 .and_then(|s| s.as_structured_path()),
             Some("pricing.tiers[1]")
@@ -652,7 +652,7 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
         assert_eq!(
             app_entity
                 .read(cx)
-                .editing_ws_snippet
+                .workspace.editing_snippet
                 .as_ref()
                 .and_then(|s| s.as_structured_path()),
             Some("pricing.tiers[1]")
@@ -675,14 +675,14 @@ fn phase10_structured_dataspace_breadcrumb_validation_formatting_and_splicing(
             app.save_ws_file_from_prompt(true, false, window, cx);
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+        assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
         let final_json = std::fs::read_to_string(ws_dir.join("model.json")).unwrap();
         assert!(final_json.contains("\"price\": 79"));
         assert!(final_json.contains("\"Starter\""));
         assert!(
             app_entity
                 .read(cx)
-                .active_structured
+                .doc.active_structured
                 .as_ref()
                 .unwrap()
                 .validation
@@ -790,9 +790,9 @@ Launch Q3.
             assert!(window.find("md-section-select").visible());
             {
                 let app = app_entity.read(cx);
-                assert_eq!(app.active_md_sections.len(), 4);
-                assert!(app.cached_doc_structures.iter().any(|s| s == "#visual-themes"));
-                assert!(!app.cached_doc_structures.iter().any(|s| s == "#not-a-heading"));
+                assert_eq!(app.doc.active_md_sections.len(), 4);
+                assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "#visual-themes"));
+                assert!(!app.prompt.cached_doc_structures.iter().any(|s| s == "#not-a-heading"));
             }
 
             // `/go section[visual-themes]` focuses the section & shows Pluck + Show All
@@ -801,7 +801,7 @@ Launch Q3.
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+            assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
             assert!(window.find("jinrai-md-section-viewer").visible());
             assert!(window.find("md-pluck-btn").visible());
             assert!(window.find("md-show-all-btn").visible());
@@ -815,11 +815,11 @@ Launch Q3.
             {
                 let app = app_entity.read(cx);
                 assert_eq!(
-                    app.editing_ws_snippet,
+                    app.workspace.editing_snippet,
                     Some(ActiveSnippetEdit::MarkdownSection("#dark-mode".into()))
                 );
                 assert_eq!(
-                    app.prompt_input.read(cx).value().as_ref(),
+                    app.prompt.input.read(cx).value().as_ref(),
                     "### Dark Mode\n\nDeep navy surfaces."
                 );
             }
@@ -829,7 +829,7 @@ Launch Q3.
                 app.save_ws_file_from_prompt(true, false, window, cx);
             });
             window.render_frame(cx);
-            assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+            assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
             let updated_md = std::fs::read_to_string(ws_dir.join("design_concept.md")).unwrap();
             assert!(updated_md.contains("Obsidian surfaces with cyan accents.\n\n## Roadmap\n"));
             assert!(updated_md.contains("High-level vision."));
@@ -840,7 +840,7 @@ Launch Q3.
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).active_md_section, None);
+            assert_eq!(app_entity.read(cx).doc.active_md_section, None);
 
             // Now test Excel `.xlsx` unified `/go`, row selection, `Pluck`, cell/row/col snippet editing!
             app_entity.update(cx, |app, cx| {
@@ -853,9 +853,9 @@ Launch Q3.
             // Verify canonical dot-delimited worksheet structure/path symbols (`Projections`, `Projections.revenue`)!
             {
                 let app = app_entity.read(cx);
-                assert!(app.cached_doc_structures.iter().any(|s| s == "Projections"));
+                assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "Projections"));
                 assert!(
-                    app.cached_doc_structures
+                    app.prompt.cached_doc_structures
                         .iter()
                         .any(|s| s == "Projections.revenue")
                 );
@@ -867,8 +867,8 @@ Launch Q3.
                 app.send_prompt(window, cx);
             });
             window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).active_table_selected_row, Some(0));
-            assert_eq!(app_entity.read(cx).active_table_selected_col, Some(3));
+            assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(0));
+            assert_eq!(app_entity.read(cx).doc.active_table_selected_col, Some(3));
             assert!(app_entity.read(cx).status_text.contains("Projections/D2"));
             assert!(app_entity.read(cx).status_text.contains("=B2-C2"));
 
@@ -879,7 +879,7 @@ Launch Q3.
             });
             window.render_frame(cx);
             assert_eq!(
-                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
                 "=B2-C2"
             );
             app_entity.update(cx, |app, cx| {
@@ -888,25 +888,25 @@ Launch Q3.
                 app.save_ws_file_from_prompt(true, false, window, cx);
             });
             window.render_frame(cx);
-            assert!(app_entity.read(cx).editing_ws_snippet.is_none());
+            assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
             assert!(ws_dir.join(".jinrai-backups").exists());
 
             // Click row 2 `#` cell (`table-row-num-1`) -> press `Alt+Shift+E` -> plucks `row 2` as `key: value`!
             window.click("table-row-num-1", cx);
             window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).active_table_selected_row, Some(1));
+            assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(1));
             window.press("alt-shift-e", cx);
             window.render_frame(cx);
             {
                 let app = app_entity.read(cx);
-                let val = app.prompt_input.read(cx).value().to_string();
+                let val = app.prompt.input.read(cx).value().to_string();
                 assert!(val.contains("month: 2026-02"));
                 assert!(val.contains("revenue: 46500"));
                 assert!(val.contains("gross_profit: =B3-C3"));
             }
             app_entity.update(cx, |app, cx| {
                 let edited = app
-                    .prompt_input
+                    .prompt.input
                     .read(cx)
                     .value()
                     .to_string()
@@ -993,32 +993,32 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         window.render_frame(cx);
         assert!(window.find("jinrai-table-viewer").visible());
         assert!(window.find("table-copy-btn").visible());
-        let initial_prompt_h = app_entity.read(cx).prompt_height;
+        let initial_prompt_h = app_entity.read(cx).layout.prompt_height;
 
         // 2. Press Alt+E -> Prompt swaps into interactive Table Editor while Document Column stays preview!
         window.press("alt-e", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-prompt-table-editor").visible());
         assert!(window.find("jinrai-table-viewer").visible());
-        assert!(app_entity.read(cx).prompt_height >= 280.0);
+        assert!(app_entity.read(cx).layout.prompt_height >= 280.0);
 
         // 3. Enable Vim Normal mode + focus cell (row 1, col 1 = 46500):
         // verify real Backspace & Enter keystrokes edit and commit the individual cell!
         app_entity.update(cx, |app, cx| {
-            app.vim_enabled = true;
-            app.vim.mode = VimMode::Normal;
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Normal;
             app.table_editor_select_cell(Some(1), 1, true, Some(window), cx);
         });
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).table_editor_cell_input.read(cx).value().as_ref(),
+            app_entity.read(cx).doc.table_editor_cell_input.read(cx).value().as_ref(),
             "46500"
         );
         // Press Backspace inside focused cell input while Vim is in Normal mode -> deletes trailing '0' ("4650")!
         window.press("backspace", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).table_editor_cell_input.read(cx).value().as_ref(),
+            app_entity.read(cx).doc.table_editor_cell_input.read(cx).value().as_ref(),
             "4650"
         );
         // Press Enter -> commits "4650" into the live sheet!
@@ -1027,7 +1027,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         assert_eq!(
             app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .sheets[0]
@@ -1038,7 +1038,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         // Update cell value to 50000 and commit via Enter
         app_entity.update(cx, |app, cx| {
             app.table_editor_select_cell(Some(1), 1, true, Some(window), cx);
-            app.table_editor_cell_input
+            app.doc.table_editor_cell_input
                 .update(cx, |inp, cx| inp.set_value("50000", window, cx));
         });
         window.press("enter", cx);
@@ -1046,7 +1046,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         assert_eq!(
             app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .sheets[0]
@@ -1063,7 +1063,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         });
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_table.as_ref().unwrap().sheets[0].rows.len(),
+            app_entity.read(cx).doc.active_table.as_ref().unwrap().sheets[0].rows.len(),
             4
         );
         // Undo reverts the paste cleanly
@@ -1072,7 +1072,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         });
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_table.as_ref().unwrap().sheets[0].rows.len(),
+            app_entity.read(cx).doc.active_table.as_ref().unwrap().sheets[0].rows.len(),
             3
         );
         // Re-paste Markdown pipe table into row 2!
@@ -1087,7 +1087,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         assert_eq!(
             app_entity
                 .read(cx)
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .unwrap()
                 .sheets[0]
@@ -1099,13 +1099,13 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         // 5. Upgraded Ctrl+I Command & AI Popup while Table Editor stays open!
         window.press("ctrl-i", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).ai_drawer_open);
-        assert_eq!(app_entity.read(cx).ai_drawer_mode, AiDrawerMode::Session);
+        assert!(app_entity.read(cx).ai_drawer.open);
+        assert_eq!(app_entity.read(cx).ai_drawer.mode, AiDrawerMode::Session);
         assert!(window.find("jinrai-ai-drawer-panel").visible());
 
         // Live `/` slash menu inside Ctrl+I + execute `/table` into Session Results WITHOUT closing Table Editor!
         app_entity.update(cx, |app, cx| {
-            app.ai_drawer_input
+            app.ai_drawer.input
                 .update(cx, |inp, cx| inp.set_value("/tab", window, cx));
         });
         window.render_frame(cx);
@@ -1116,15 +1116,15 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         });
         window.render_frame(cx);
         // Ctrl+I closed cleanly, Table Editor stayed open, AND `/table` output landed in Session Results!
-        assert!(!app_entity.read(cx).ai_drawer_open);
-        assert!(app_entity.read(cx).active_table_editor.is_some());
-        assert!(app_entity.read(cx).cached_transcript_raw.contains("budget.csv"));
+        assert!(!app_entity.read(cx).ai_drawer.open);
+        assert!(app_entity.read(cx).doc.active_table_editor.is_some());
+        assert!(app_entity.read(cx).results.cached_transcript_raw.contains("budget.csv"));
 
         // 6. Ctrl+Enter commits live grid to disk with backup and restores prompt height!
         window.press("ctrl-enter", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).active_table_editor.is_none());
-        assert!((app_entity.read(cx).prompt_height - initial_prompt_h).abs() < 1.0);
+        assert!(app_entity.read(cx).doc.active_table_editor.is_none());
+        assert!((app_entity.read(cx).layout.prompt_height - initial_prompt_h).abs() < 1.0);
         let disk_csv = std::fs::read_to_string(ws_dir.join("budget.csv")).unwrap();
         assert!(disk_csv.contains("50000"));
         assert!(disk_csv.contains("2026-03,54000,18100"));
@@ -1150,7 +1150,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
             a.id
         });
         window.render_frame(cx);
-        let transcript = app_entity.read(cx).cached_transcript_raw.clone();
+        let transcript = app_entity.read(cx).results.cached_transcript_raw.clone();
         assert!(transcript.contains(&format!("jinrai://copy-csv/{asst_id}")));
         assert!(transcript.contains(&format!("jinrai://save-csv/{asst_id}")));
 
@@ -1161,7 +1161,7 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
         window.render_frame(cx);
         let saved_rel = app_entity
             .read(cx)
-            .workspace_active_doc
+            .workspace.active_doc
             .clone()
             .unwrap();
         assert!(saved_rel.starts_with("table-") && saved_rel.ends_with(".csv"));
@@ -1248,7 +1248,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
     cx.run_until_parked();
     cx.update_window(window_handle.into(), |_, window, cx| {
         app_entity.update(cx, |app, cx| {
-            app.workspace_dir = Some(ws_dir.clone());
+            app.workspace.dir = Some(ws_dir.clone());
             app.refresh_workspace_files();
             app.open_workspace_doc("channels.xml", Some(window), cx);
         });
@@ -1266,7 +1266,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
                 "expected canonical /go syntax in breadcrumb, got: {addr}"
             );
         }
-        let xml_max_y: f32 = app_entity.read(cx).structured_scroll.max_offset().y.into();
+        let xml_max_y: f32 = app_entity.read(cx).doc.structured_scroll.max_offset().y.into();
         assert!(
             xml_max_y > 200.0,
             "expected overflowing structured viewer, max_y={xml_max_y}"
@@ -1283,7 +1283,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         window.render_frame(cx);
         window.render_frame(cx);
 
-        let xml_off_y: f32 = app_entity.read(cx).structured_scroll.offset().y.into();
+        let xml_off_y: f32 = app_entity.read(cx).doc.structured_scroll.offset().y.into();
         assert!(
             xml_off_y < -100.0,
             "Alt+Right must autoscroll Structured XML viewer downward, got off_y={xml_off_y}"
@@ -1300,8 +1300,8 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         window.render_frame(cx);
         window.render_frame(cx);
 
-        assert_eq!(app_entity.read(cx).active_structured_page, 1);
-        let deep_xml_y_before: f32 = app_entity.read(cx).structured_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 1);
+        let deep_xml_y_before: f32 = app_entity.read(cx).doc.structured_scroll.offset().y.into();
         assert!(
             deep_xml_y_before < -100.0,
             "/yank on Page 1 must autoscroll to deep node, got y={deep_xml_y_before}"
@@ -1310,20 +1310,20 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         // Edit in place (:w) and commit (Ctrl+Enter) -> must stay on Page 1 and keep scrolled!
         app_entity.update(cx, |app, cx| {
             let updated = app
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .to_string()
                 .replace("Channel 62", "Channel 62 Edited");
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value(updated, window, cx));
             app.save_ws_file_from_prompt(false, false, window, cx);
             app.save_ws_file_from_prompt(true, false, window, cx);
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_structured_page, 1);
-        let deep_xml_y_commit: f32 = app_entity.read(cx).structured_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 1);
+        let deep_xml_y_commit: f32 = app_entity.read(cx).doc.structured_scroll.offset().y.into();
         assert!(
             deep_xml_y_commit < -100.0,
             "committing snippet on Page 1 must preserve scroll offset, got y={deep_xml_y_commit}"
@@ -1340,8 +1340,8 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_structured_page, 1);
-        let deep_xml_y_cancel: f32 = app_entity.read(cx).structured_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_structured_page, 1);
+        let deep_xml_y_cancel: f32 = app_entity.read(cx).doc.structured_scroll.offset().y.into();
         assert!(
             deep_xml_y_cancel < -100.0,
             "cancelling snippet on Page 1 must preserve scroll offset, got y={deep_xml_y_cancel}"
@@ -1354,8 +1354,8 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         window.render_frame(cx);
         window.render_frame(cx);
 
-        let tbl_max_y: f32 = app_entity.read(cx).table_scroll.max_offset().y.into();
-        let tbl_max_x: f32 = app_entity.read(cx).table_h_scroll.max_offset().x.into();
+        let tbl_max_y: f32 = app_entity.read(cx).doc.table_scroll.max_offset().y.into();
+        let tbl_max_x: f32 = app_entity.read(cx).doc.table_h_scroll.max_offset().x.into();
         assert!(
             tbl_max_y > 200.0,
             "table rows container must have bounded viewport height and overflow vertically, max_y={tbl_max_y}"
@@ -1367,16 +1367,16 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
 
         // Step down into rows (Depth 2) and Alt+Right 45 rows -> vertical autoscroll!
         app_entity.update(cx, |app, cx| {
-            app.dataspace_depth = 2;
-            app.active_table_selected_row = Some(0);
+            app.workspace.dataspace_depth = 2;
+            app.doc.active_table_selected_row = Some(0);
             for _ in 0..45 {
                 app.dataspace_step_breadth(1, window, cx);
             }
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_selected_row, Some(45));
-        let tbl_off_y: f32 = app_entity.read(cx).table_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(45));
+        let tbl_off_y: f32 = app_entity.read(cx).doc.table_scroll.offset().y.into();
         assert!(
             tbl_off_y < -100.0,
             "Alt+Right across table rows must autoscroll downward, got off_y={tbl_off_y}"
@@ -1391,7 +1391,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_selected_col, Some(14));
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_col, Some(14));
         {
             let (addr, _) = app_entity.read(cx).doc_breadcrumb_address();
             assert!(
@@ -1399,7 +1399,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
                 "expected canonical /go cell syntax in breadcrumb, got: {addr}"
             );
         }
-        let tbl_off_x: f32 = app_entity.read(cx).table_h_scroll.offset().x.into();
+        let tbl_off_x: f32 = app_entity.read(cx).doc.table_h_scroll.offset().x.into();
         assert!(
             tbl_off_x < -100.0,
             "Alt+Right across table columns at Depth 3 must autoscroll horizontally, got off_x={tbl_off_x}"
@@ -1411,9 +1411,9 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_page, 1);
-        assert_eq!(app_entity.read(cx).active_table_selected_row, Some(234));
-        let tbl_p1_y: f32 = app_entity.read(cx).table_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_table_page, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(234));
+        let tbl_p1_y: f32 = app_entity.read(cx).doc.table_scroll.offset().y.into();
         assert!(
             tbl_p1_y < -100.0,
             "/go row[235] on Page 1 must autoscroll to row 235, got y={tbl_p1_y}"
@@ -1423,21 +1423,21 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         app_entity.update(cx, |app, cx| {
             app.start_edit_ws_snippet_in_prompt(Some("row[235]"), window, cx);
             let updated = app
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .to_string()
                 .replace("r235_c01_val", "r235_EDITED");
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value(updated, window, cx));
             app.save_ws_file_from_prompt(false, false, window, cx);
             app.save_ws_file_from_prompt(true, false, window, cx);
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_page, 1);
-        assert_eq!(app_entity.read(cx).active_table_selected_row, Some(234));
-        let tbl_commit_y: f32 = app_entity.read(cx).table_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_table_page, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(234));
+        let tbl_commit_y: f32 = app_entity.read(cx).doc.table_scroll.offset().y.into();
         assert!(
             tbl_commit_y < -100.0,
             "committing table row snippet on Page 1 must preserve scroll offset, got y={tbl_commit_y}"
@@ -1450,9 +1450,9 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_table_page, 1);
-        assert_eq!(app_entity.read(cx).active_table_selected_row, Some(234));
-        let tbl_cancel_y: f32 = app_entity.read(cx).table_scroll.offset().y.into();
+        assert_eq!(app_entity.read(cx).doc.active_table_page, 1);
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(234));
+        let tbl_cancel_y: f32 = app_entity.read(cx).doc.table_scroll.offset().y.into();
         assert!(
             tbl_cancel_y < -100.0,
             "cancelling table row snippet on Page 1 must preserve scroll offset, got y={tbl_cancel_y}"
@@ -1461,24 +1461,24 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         // --- C. Long Markdown: Section switching resets scroll to top; yank/commit/cancel preserves section ---
         app_entity.update(cx, |app, cx| {
             app.open_workspace_doc("guide.md", Some(window), cx);
-            app.dataspace_depth = 1;
+            app.workspace.dataspace_depth = 1;
         });
         window.render_frame(cx);
         window.render_frame(cx);
 
         // Simulate user scrolling down in All Sections, then stepping Alt+Right to Section 1
         app_entity.update(cx, |app, cx| {
-            app.doc_md_state.update(cx, |st, _| {
+            app.doc.md_state.update(cx, |st, _| {
                 st.list_state().scroll_by(px(400.));
             });
             app.dataspace_step_breadth(1, window, cx);
         });
         window.render_frame(cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_md_section, Some(0));
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
         let md_top = app_entity
             .read(cx)
-            .doc_md_state
+            .doc.md_state
             .read(cx)
             .list_state()
             .logical_scroll_top();
@@ -1490,21 +1490,21 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
         // Yank section 4, commit, then yank + cancel -> stays focused on section 4!
         app_entity.update(cx, |app, cx| {
             app.start_edit_ws_snippet_in_prompt(Some("sec-4"), window, cx);
-            assert_eq!(app.active_md_section, Some(3));
-            let updated = format!("{}\nExtra appended line.", app.prompt_input.read(cx).value());
-            app.prompt_input
+            assert_eq!(app.doc.active_md_section, Some(3));
+            let updated = format!("{}\nExtra appended line.", app.prompt.input.read(cx).value());
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value(updated, window, cx));
             app.save_ws_file_from_prompt(true, false, window, cx);
-            assert_eq!(app.active_md_section, Some(3));
+            assert_eq!(app.doc.active_md_section, Some(3));
 
             app.start_edit_ws_snippet_in_prompt(Some("sec-4"), window, cx);
             app.cancel_edit_ws_file(window, cx);
-            assert_eq!(app.active_md_section, Some(3));
+            assert_eq!(app.doc.active_md_section, Some(3));
 
             // `/go L<line>` inside section 5 jumps straight to section 5!
-            let sec5_line = app.active_md_sections[4].line_start + 2;
+            let sec5_line = app.doc.active_md_sections[4].line_start + 2;
             assert!(app.jump_to_structured_target(&format!("L{sec5_line}"), cx));
-            assert_eq!(app.active_md_section, Some(4));
+            assert_eq!(app.doc.active_md_section, Some(4));
             let (addr, _) = app.doc_breadcrumb_address();
             assert_eq!(addr, "guide.md::section[sec-5]");
 
@@ -1545,7 +1545,7 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
                 window,
                 cx,
             );
-            assert_eq!(app.prompt_input.read(cx).value().as_ref(), long_prompt);
+            assert_eq!(app.prompt.input.read(cx).value().as_ref(), long_prompt);
 
             // Clicking toggle expands full ```prompt block in place, second click collapses it back
             app.handle_markdown_link_click(

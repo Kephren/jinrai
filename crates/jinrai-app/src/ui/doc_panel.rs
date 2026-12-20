@@ -14,7 +14,7 @@ impl JinraiApp {
         let warning = theme.warning;
         let mono_font = theme.mono_font_family.clone();
 
-        let Some(wb) = self.active_table.as_ref() else {
+        let Some(wb) = self.doc.active_table.as_ref() else {
             return div()
                 .id("jinrai-table-viewer")
                 .test_support()
@@ -25,7 +25,7 @@ impl JinraiApp {
                 .child("Loading table…")
                 .into_any_element();
         };
-        let Some(sheet) = wb.active_sheet(self.active_table_sheet) else {
+        let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet) else {
             return div()
                 .id("jinrai-table-viewer")
                 .test_support()
@@ -39,13 +39,13 @@ impl JinraiApp {
 
         let total_rows = sheet.rows.len();
         let total_pages = total_rows.div_ceil(TABLE_PAGE_SIZE).max(1);
-        let page = self.active_table_page.min(total_pages - 1);
+        let page = self.doc.active_table_page.min(total_pages - 1);
         let start_row = page * TABLE_PAGE_SIZE;
         let end_row = (start_row + TABLE_PAGE_SIZE).min(total_rows);
         let visible_rows = &sheet.rows[start_row..end_row];
 
         let selected_col_idx = self
-            .active_table_selected_col
+            .doc.active_table_selected_col
             .filter(|&c| c < sheet.columns.len())
             .or_else(|| {
                 sheet
@@ -258,7 +258,7 @@ impl JinraiApp {
             })
             .collect();
         {
-            let mut spans = self.table_col_x_spans.borrow_mut();
+            let mut spans = self.doc.table_col_x_spans.borrow_mut();
             spans.clear();
             let mut x = 42.0_f32;
             for &w in &col_widths {
@@ -268,13 +268,13 @@ impl JinraiApp {
         }
 
         // 3. Sticky Column Header Row (tight, copy-only preview + click-to-focus when Table Editor is open)
-        let editor_on_this_sheet = self.active_table_editor.as_ref().is_some_and(|te| {
-            te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet
+        let editor_on_this_sheet = self.doc.active_table_editor.as_ref().is_some_and(|te| {
+            te.rel_path == wb.rel_path && te.sheet_idx == self.doc.active_table_sheet
         });
         let editor_active_coord = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
-            .filter(|te| te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet)
+            .filter(|te| te.rel_path == wb.rel_path && te.sheet_idx == self.doc.active_table_sheet)
             .map(|te| (te.active_row, te.active_col));
 
         let mut header_row = div()
@@ -341,9 +341,9 @@ impl JinraiApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
-                            this.active_table_selected_col = Some(ci);
-                            this.active_table_selected_row = None;
-                            this.active_table_selected_cell = None;
+                            this.doc.active_table_selected_col = Some(ci);
+                            this.doc.active_table_selected_row = None;
+                            this.doc.active_table_selected_cell = None;
                             if editor_on_this_sheet {
                                 this.table_editor_select_cell(None, ci, false, Some(window), cx);
                             } else {
@@ -380,7 +380,7 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .track_scroll(&self.table_scroll);
+            .track_scroll(&self.doc.table_scroll);
 
         if visible_rows.is_empty() {
             rows_col = rows_col.child(
@@ -392,8 +392,8 @@ impl JinraiApp {
                     .child("No data rows in this sheet yet. Ask AI to populate it with `/write`."),
             );
         } else {
-            let selected_row_idx = self.active_table_selected_row;
-            let selected_cell = self.active_table_selected_cell;
+            let selected_row_idx = self.doc.active_table_selected_row;
+            let selected_cell = self.doc.active_table_selected_cell;
             for (offset, row) in visible_rows.iter().enumerate() {
                 let data_row_idx = start_row + offset;
                 let r_num = data_row_idx + 1;
@@ -441,7 +441,7 @@ impl JinraiApp {
                                 cx.listener(move |this, _, window, cx| {
                                     if editor_on_this_sheet {
                                         let cur_c = this
-                                            .active_table_editor
+                                            .doc.active_table_editor
                                             .as_ref()
                                             .map(|te| te.active_col)
                                             .unwrap_or(0);
@@ -453,13 +453,13 @@ impl JinraiApp {
                                             cx,
                                         );
                                     } else {
-                                        if this.active_table_selected_row == Some(data_row_idx)
-                                            && this.active_table_selected_cell.is_none()
+                                        if this.doc.active_table_selected_row == Some(data_row_idx)
+                                            && this.doc.active_table_selected_cell.is_none()
                                         {
-                                            this.active_table_selected_row = None;
+                                            this.doc.active_table_selected_row = None;
                                         } else {
-                                            this.active_table_selected_row = Some(data_row_idx);
-                                            this.active_table_selected_cell = None;
+                                            this.doc.active_table_selected_row = Some(data_row_idx);
+                                            this.doc.active_table_selected_cell = None;
                                         }
                                         cx.notify();
                                     }
@@ -501,9 +501,9 @@ impl JinraiApp {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, window, cx| {
-                                this.active_table_selected_row = Some(data_row_idx);
-                                this.active_table_selected_col = Some(ci);
-                                this.active_table_selected_cell = Some((data_row_idx, ci));
+                                this.doc.active_table_selected_row = Some(data_row_idx);
+                                this.doc.active_table_selected_col = Some(ci);
+                                this.doc.active_table_selected_cell = Some((data_row_idx, ci));
                                 if editor_on_this_sheet {
                                     this.table_editor_select_cell(
                                         Some(data_row_idx),
@@ -541,7 +541,7 @@ impl JinraiApp {
         }
 
         // 5. Instant Column Summary Bar + Copy-Only Action + Pluck Snippet + Pagination Controls
-        let summary_text = if let Some((r, c)) = self.active_table_selected_cell
+        let summary_text = if let Some((r, c)) = self.doc.active_table_selected_cell
             && let Some(col) = sheet.columns.get(c)
         {
             let coord = format!(
@@ -557,18 +557,18 @@ impl JinraiApp {
                 .map(|c| c.format_summary())
                 .unwrap_or_else(|| "Click any cell, column header, or row # to inspect & copy".to_string())
         };
-        let copy_label = if let Some((r, c)) = self.active_table_selected_cell {
+        let copy_label = if let Some((r, c)) = self.doc.active_table_selected_cell {
             format!(
                 "Copy {}{}",
                 excel_col_letter(c),
                 if sheet.has_header { r + 2 } else { r + 1 }
             )
-        } else if let Some(r) = self.active_table_selected_row {
+        } else if let Some(r) = self.doc.active_table_selected_row {
             format!("Copy row {}", r + 1)
         } else {
             "Copy TSV".to_string()
         };
-        let table_pluck_label = if let Some(r) = self.active_table_selected_row {
+        let table_pluck_label = if let Some(r) = self.doc.active_table_selected_row {
             format!("Pluck row {}", r + 1)
         } else if let Some(ci) = selected_col_idx
             && let Some(col) = sheet.columns.get(ci)
@@ -622,7 +622,7 @@ impl JinraiApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                     }));
-                bar.child(if self.editing_ws_snippet.is_some() {
+                bar.child(if self.workspace.editing_snippet.is_some() {
                     pluck_btn.primary()
                 } else {
                     pluck_btn.outline()
@@ -643,9 +643,9 @@ impl JinraiApp {
                                 .label("«")
                                 .tooltip("Previous 200 rows")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.active_table_page > 0 {
-                                        this.active_table_page -= 1;
-                                        this.table_scroll.scroll_to_item(0);
+                                    if this.doc.active_table_page > 0 {
+                                        this.doc.active_table_page -= 1;
+                                        this.doc.table_scroll.scroll_to_item(0);
                                         cx.notify();
                                     }
                                 })),
@@ -670,9 +670,9 @@ impl JinraiApp {
                                 .label("»")
                                 .tooltip("Next 200 rows")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.active_table_page + 1 < total_pages {
-                                        this.active_table_page += 1;
-                                        this.table_scroll.scroll_to_item(0);
+                                    if this.doc.active_table_page + 1 < total_pages {
+                                        this.doc.active_table_page += 1;
+                                        this.doc.table_scroll.scroll_to_item(0);
                                         cx.notify();
                                     }
                                 })),
@@ -697,7 +697,7 @@ impl JinraiApp {
                     .min_h_0()
                     .w_full()
                     .overflow_x_scroll()
-                    .track_scroll(&self.table_h_scroll)
+                    .track_scroll(&self.doc.table_h_scroll)
                     .child(
                         div()
                             .min_w(px(total_grid_w))
@@ -712,7 +712,7 @@ impl JinraiApp {
                                     .min_h_0()
                                     .w_full()
                                     .child(rows_col)
-                                    .child(Scrollbar::vertical(&self.table_scroll)),
+                                    .child(Scrollbar::vertical(&self.doc.table_scroll)),
                             ),
                     ),
             )
@@ -733,11 +733,11 @@ impl JinraiApp {
         let warning = theme.warning;
         let mono_font = theme.mono_font_family.clone();
 
-        let Some(te) = self.active_table_editor.as_ref() else {
+        let Some(te) = self.doc.active_table_editor.as_ref() else {
             return div().into_any_element();
         };
         let Some(sheet) = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(te.sheet_idx))
         else {
@@ -756,7 +756,7 @@ impl JinraiApp {
         let undo_count = te.undo_stack.len();
         let active_row = te.active_row;
         let active_col = te.active_col;
-        let allow_truncate = self.markdown_formatted;
+        let allow_truncate = self.results.markdown_formatted;
         let cell_px = (self.config.ui.font_size - 2.0).clamp(11.0, 14.0);
 
         // Window around active row (up to 60 rows around cursor for instant 120 fps editing)
@@ -986,10 +986,10 @@ impl JinraiApp {
                     cx.stop_propagation();
                 } else if ks.key == "escape" {
                     this.table_editor_commit_cell_input(cx);
-                    if let Some(te) = this.active_table_editor.as_mut() {
+                    if let Some(te) = this.doc.active_table_editor.as_mut() {
                         te.editing_cell = false;
                     }
-                    window.focus(&this.table_editor_focus, cx);
+                    window.focus(&this.doc.table_editor_focus, cx);
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -1008,14 +1008,14 @@ impl JinraiApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
-                            if let Some(te) = this.active_table_editor.as_mut() {
+                            if let Some(te) = this.doc.active_table_editor.as_mut() {
                                 te.editing_cell = true;
                             }
                             cx.notify();
                         }),
                     )
                     .child(
-                        Input::new(&self.table_editor_cell_input)
+                        Input::new(&self.doc.table_editor_cell_input)
                             .id("tbl-ed-cell-input")
                             .aria_label("Active table cell value")
                             .xsmall(),
@@ -1098,7 +1098,7 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .track_scroll(&self.table_editor_scroll);
+            .track_scroll(&self.doc.table_editor_scroll);
 
         for (off, row) in visible_rows.iter().enumerate() {
             let r_idx = win_start + off;
@@ -1193,7 +1193,7 @@ impl JinraiApp {
         div()
             .id("jinrai-prompt-table-editor")
             .test_support()
-            .track_focus(&self.table_editor_focus)
+            .track_focus(&self.doc.table_editor_focus)
             .w_full()
             .h(px(editor_h.max(170.0)))
             .rounded_md()
@@ -1206,7 +1206,7 @@ impl JinraiApp {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
                 // Only handle grid navigation keys when focus is on the grid (not inside the cell text input)
-                if this.active_table_editor.as_ref().is_some_and(|te| te.editing_cell) {
+                if this.doc.active_table_editor.as_ref().is_some_and(|te| te.editing_cell) {
                     return;
                 }
                 let ctrl = ks.modifiers.control || ks.modifiers.platform;
@@ -1259,10 +1259,10 @@ impl JinraiApp {
                             cx.stop_propagation();
                         }
                         "enter" | "i" | "f2" => {
-                            if let Some(te) = this.active_table_editor.as_mut() {
+                            if let Some(te) = this.doc.active_table_editor.as_mut() {
                                 te.editing_cell = true;
                             }
-                            this.table_editor_cell_input
+                            this.doc.table_editor_cell_input
                                 .update(cx, |inp, cx| inp.focus(window, cx));
                             cx.notify();
                             cx.stop_propagation();
@@ -1272,7 +1272,7 @@ impl JinraiApp {
                             cx.stop_propagation();
                         }
                         "backspace" | "delete" => {
-                            this.table_editor_cell_input
+                            this.doc.table_editor_cell_input
                                 .update(cx, |inp, cx| inp.set_value("", window, cx));
                             this.table_editor_commit_cell_input(cx);
                             cx.stop_propagation();
@@ -1285,10 +1285,10 @@ impl JinraiApp {
                                 && !ch_str.chars().next().unwrap().is_control()
                             {
                                 let initial = ch_str.to_string();
-                                if let Some(te) = this.active_table_editor.as_mut() {
+                                if let Some(te) = this.doc.active_table_editor.as_mut() {
                                     te.editing_cell = true;
                                 }
-                                this.table_editor_cell_input.update(cx, |inp, cx| {
+                                this.doc.table_editor_cell_input.update(cx, |inp, cx| {
                                     inp.set_value(initial, window, cx);
                                     inp.focus(window, cx);
                                 });
@@ -1336,7 +1336,7 @@ impl JinraiApp {
         let mono_font = theme.mono_font_family.clone();
         let code_px = (doc_px - 1.0).clamp(11.0, 26.0);
 
-        let Some(doc) = self.active_structured.as_ref() else {
+        let Some(doc) = self.doc.active_structured.as_ref() else {
             return div()
                 .id("jinrai-structured-viewer")
                 .test_support()
@@ -1355,12 +1355,12 @@ impl JinraiApp {
         };
         let total_lines = all_lines.len().max(1);
         let total_pages = total_lines.div_ceil(STRUCTURED_PAGE_SIZE).max(1);
-        let page = self.active_structured_page.min(total_pages - 1);
+        let page = self.doc.active_structured_page.min(total_pages - 1);
         let start_idx = page * STRUCTURED_PAGE_SIZE;
         let end_idx = (start_idx + STRUCTURED_PAGE_SIZE).min(total_lines);
 
         let selected_node = self
-            .active_structured_node
+            .doc.active_structured_node
             .and_then(|i| doc.nodes.get(i));
         let sel_span = selected_node.map(|n| (n.line_start, n.line_end));
         let err_line = doc.validation.error_line();
@@ -1468,9 +1468,9 @@ impl JinraiApp {
                         .label("«")
                         .tooltip("Previous 300 lines")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if this.active_structured_page > 0 {
-                                this.active_structured_page -= 1;
-                                this.structured_scroll.scroll_to_item(0);
+                            if this.doc.active_structured_page > 0 {
+                                this.doc.active_structured_page -= 1;
+                                this.doc.structured_scroll.scroll_to_item(0);
                                 cx.notify();
                             }
                         })),
@@ -1491,9 +1491,9 @@ impl JinraiApp {
                         .label("»")
                         .tooltip("Next 300 lines")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.active_structured_page + 1 < total_pages {
-                                this.active_structured_page += 1;
-                                this.structured_scroll.scroll_to_item(0);
+                            if this.doc.active_structured_page + 1 < total_pages {
+                                this.doc.active_structured_page += 1;
+                                this.doc.structured_scroll.scroll_to_item(0);
                                 cx.notify();
                             }
                         })),
@@ -1508,7 +1508,7 @@ impl JinraiApp {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                     }));
-                if self.editing_ws_snippet.is_some() {
+                if self.workspace.editing_snippet.is_some() {
                     pluck_btn.primary()
                 } else {
                     pluck_btn.outline()
@@ -1537,7 +1537,7 @@ impl JinraiApp {
             .id("jinrai-structured-lines")
             .size_full()
             .overflow_y_scroll()
-            .track_scroll(&self.structured_scroll)
+            .track_scroll(&self.doc.structured_scroll)
             .flex()
             .flex_col()
             .py_1();
@@ -1653,7 +1653,7 @@ impl JinraiApp {
                     .min_h_0()
                     .w_full()
                     .child(lines_col)
-                    .child(Scrollbar::vertical(&self.structured_scroll)),
+                    .child(Scrollbar::vertical(&self.doc.structured_scroll)),
             )
             .into_any_element()
     }
@@ -1674,7 +1674,7 @@ impl JinraiApp {
         let primary = theme.primary;
         let mono_font = theme.mono_font_family.clone();
 
-        let Some(pdf) = self.active_pdf.as_ref() else {
+        let Some(pdf) = self.doc.active_pdf.as_ref() else {
             return div()
                 .id("jinrai-pdf-viewer")
                 .test_support()
@@ -1687,14 +1687,14 @@ impl JinraiApp {
         };
 
         let total = pdf.page_count().max(1);
-        let page_idx = self.active_pdf_page.min(total - 1);
+        let page_idx = self.doc.active_pdf_page.min(total - 1);
         let page = pdf.page(page_idx);
         let page_num = page.map(|p| p.page_num).unwrap_or(1);
         let hint = page.map(|p| p.title_hint.as_str()).unwrap_or("");
         let can_image = has_pdftoppm();
-        let showing_image = self.active_pdf_image_mode && can_image;
+        let showing_image = self.doc.active_pdf_image_mode && can_image;
         let cached_png = self
-            .active_pdf_page_image
+            .doc.active_pdf_page_image
             .as_ref()
             .filter(|(idx, p)| *idx == page_idx && p.is_file())
             .map(|(_, p)| p.clone());
@@ -1768,8 +1768,8 @@ impl JinraiApp {
                                     "Switch to rendered PDF page image"
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.active_pdf_image_mode = !this.active_pdf_image_mode;
-                                    if this.active_pdf_image_mode {
+                                    this.doc.active_pdf_image_mode = !this.doc.active_pdf_image_mode;
+                                    if this.doc.active_pdf_image_mode {
                                         this.request_pdf_page_raster(cx);
                                     } else {
                                         this.sync_doc_views(Some(window), cx);
@@ -1786,8 +1786,8 @@ impl JinraiApp {
                             .label("«")
                             .tooltip("Previous PDF page (/page prev)")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if this.active_pdf_page > 0 {
-                                    this.select_pdf_page(this.active_pdf_page - 1, Some(window), cx);
+                                if this.doc.active_pdf_page > 0 {
+                                    this.select_pdf_page(this.doc.active_pdf_page - 1, Some(window), cx);
                                 }
                             })),
                     )
@@ -1807,8 +1807,8 @@ impl JinraiApp {
                             .label("»")
                             .tooltip("Next PDF page (/page next)")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.active_pdf_page + 1 < total {
-                                    this.select_pdf_page(this.active_pdf_page + 1, Some(window), cx);
+                                if this.doc.active_pdf_page + 1 < total {
+                                    this.select_pdf_page(this.doc.active_pdf_page + 1, Some(window), cx);
                                 }
                             })),
                     ),
@@ -1822,7 +1822,7 @@ impl JinraiApp {
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
-                    .track_scroll(&self.pdf_scroll)
+                    .track_scroll(&self.doc.pdf_scroll)
                     .p_3()
                     .flex()
                     .flex_col()
@@ -1887,7 +1887,7 @@ impl JinraiApp {
         let primary = theme.primary;
         let mono_font = theme.mono_font_family.clone();
 
-        let Some(deck) = self.active_deck.as_ref() else {
+        let Some(deck) = self.doc.active_deck.as_ref() else {
             return div()
                 .id("jinrai-deck-viewer")
                 .test_support()
@@ -1900,7 +1900,7 @@ impl JinraiApp {
         };
 
         let total = deck.slide_count().max(1);
-        let slide_idx = self.active_deck_slide.min(total - 1);
+        let slide_idx = self.doc.active_deck_slide.min(total - 1);
         let slide = deck.slide(slide_idx);
         let slide_num = slide.map(|s| s.slide_num).unwrap_or(1);
         let slide_title = slide
@@ -1909,7 +1909,7 @@ impl JinraiApp {
             .unwrap_or(deck.title.as_str());
         let has_notes = slide.is_some_and(|s| !s.notes.trim().is_empty());
         let media_count = slide.map(|s| s.media.len()).unwrap_or(0);
-        let show_notes = self.active_deck_show_notes;
+        let show_notes = self.doc.active_deck_show_notes;
 
         let notes_btn = Button::new("deck-toggle-notes-btn")
             .xsmall()
@@ -1999,9 +1999,9 @@ impl JinraiApp {
                             .label("«")
                             .tooltip("Previous slide (/page prev)")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if this.active_deck_slide > 0 {
+                                if this.doc.active_deck_slide > 0 {
                                     this.select_deck_slide(
-                                        this.active_deck_slide - 1,
+                                        this.doc.active_deck_slide - 1,
                                         Some(window),
                                         cx,
                                     );
@@ -2024,9 +2024,9 @@ impl JinraiApp {
                             .label("»")
                             .tooltip("Next slide (/page next)")
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.active_deck_slide + 1 < total {
+                                if this.doc.active_deck_slide + 1 < total {
                                     this.select_deck_slide(
-                                        this.active_deck_slide + 1,
+                                        this.doc.active_deck_slide + 1,
                                         Some(window),
                                         cx,
                                     );
@@ -2063,8 +2063,8 @@ impl JinraiApp {
         let stats = self.doc_stats_label();
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
-        let has_ws = self.workspace_dir.is_some();
-        let has_active_ws_doc = has_ws && self.workspace_active_doc.is_some();
+        let has_ws = self.workspace.dir.is_some();
+        let has_active_ws_doc = has_ws && self.workspace.active_doc.is_some();
 
         let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
         let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(10.0, 32.0);
@@ -2077,8 +2077,8 @@ impl JinraiApp {
             }
         };
 
-        let doc_view = if !self.markdown_formatted {
-            Textarea::new(&self.doc_raw_state)
+        let doc_view = if !self.results.markdown_formatted {
+            Textarea::new(&self.doc.raw_state)
                 .readonly(true)
                 .appearance(false)
                 .bordered(false)
@@ -2087,7 +2087,7 @@ impl JinraiApp {
         } else {
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            let tv = TextView::new(&self.doc_md_state)
+            let tv = TextView::new(&self.doc.md_state)
                 .style(compact_markdown_table_style(
                     doc_px,
                     ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
@@ -2113,7 +2113,7 @@ impl JinraiApp {
         div()
             .id("jinrai-doc-column")
             .test_support()
-            .aria_label(self.doc_title.clone())
+            .aria_label(self.doc.title.clone())
             .size_full()
             .flex()
             .flex_col()
@@ -2133,41 +2133,41 @@ impl JinraiApp {
                     .border_color(border)
                     .child({
                         let show_sheet_crumb = self
-                            .active_table
+                            .doc.active_table
                             .as_ref()
                             .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
                         let show_structured_crumb = !show_sheet_crumb
-                            && self.pending_ws_approvals.is_empty()
+                            && self.workspace.pending_approvals.is_empty()
                             && self
-                                .active_structured
+                                .doc.active_structured
                                 .as_ref()
                                 .is_some_and(|d| !d.nodes.is_empty());
                         let show_pdf_crumb = !show_sheet_crumb
                             && !show_structured_crumb
-                            && self.pending_ws_approvals.is_empty()
-                            && self.active_pdf.is_some();
+                            && self.workspace.pending_approvals.is_empty()
+                            && self.doc.active_pdf.is_some();
                         let show_html_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
-                            && self.pending_ws_approvals.is_empty()
+                            && self.workspace.pending_approvals.is_empty()
                             && self
-                                .active_html
+                                .doc.active_html
                                 .as_ref()
                                 .is_some_and(|h| !h.sections.is_empty());
                         let show_deck_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
                             && !show_html_crumb
-                            && self.pending_ws_approvals.is_empty()
-                            && self.active_deck.is_some();
+                            && self.workspace.pending_approvals.is_empty()
+                            && self.doc.active_deck.is_some();
                         let show_md_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
                             && !show_html_crumb
                             && !show_deck_crumb
-                            && self.pending_ws_approvals.is_empty()
-                            && !self.active_md_sections.is_empty();
-                        let file_crumb = if has_ws && !self.workspace_files.is_empty() {
+                            && self.workspace.pending_approvals.is_empty()
+                            && !self.doc.active_md_sections.is_empty();
+                        let file_crumb = if has_ws && !self.workspace.files.is_empty() {
                             div()
                                 .flex_1()
                                 .min_w_0()
@@ -2188,7 +2188,7 @@ impl JinraiApp {
                                 .font_semibold()
                                 .text_color(fg)
                                 .truncate()
-                                .child(self.doc_title.clone())
+                                .child(self.doc.title.clone())
                                 .into_any_element()
                         };
                         div()
@@ -2338,8 +2338,8 @@ impl JinraiApp {
                             })
                     })
                     .child({
-                        let table_export_info = self.active_table.as_ref().and_then(|wb| {
-                            if !self.pending_ws_approvals.is_empty() {
+                        let table_export_info = self.doc.active_table.as_ref().and_then(|wb| {
+                            if !self.workspace.pending_approvals.is_empty() {
                                 return None;
                             }
                             let stem = std::path::Path::new(&wb.rel_path)
@@ -2352,10 +2352,10 @@ impl JinraiApp {
                             } else {
                                 format!("{stem}.csv")
                             };
-                            let exists = self.workspace_dir.as_ref().is_some_and(|root| {
+                            let exists = self.workspace.dir.as_ref().is_some_and(|root| {
                                 root.join(&target_rel).exists()
                                     || self
-                                        .workspace_files
+                                        .workspace.files
                                         .iter()
                                         .any(|f| f.rel.eq_ignore_ascii_case(&target_rel))
                             });
@@ -2392,9 +2392,9 @@ impl JinraiApp {
                                 }
                             })
                             .when(has_active_ws_doc, |el| {
-                                let is_readonly = self.active_pdf.is_some()
-                                    || self.active_html.is_some()
-                                    || self.active_deck.is_some();
+                                let is_readonly = self.doc.active_pdf.is_some()
+                                    || self.doc.active_html.is_some()
+                                    || self.doc.active_deck.is_some();
                                 let edit_btn = Button::new("ws-doc-edit-btn")
                                     .xsmall()
                                     .icon(Icon::new(IconName::Pencil))
@@ -2403,8 +2403,8 @@ impl JinraiApp {
                                         this.start_edit_ws_file_in_prompt(None, window, cx);
                                     }));
                                 el.when(!is_readonly, |row| {
-                                    row.child(if self.editing_ws_file.is_some()
-                                        || self.active_table_editor.is_some()
+                                    row.child(if self.workspace.editing_file.is_some()
+                                        || self.doc.active_table_editor.is_some()
                                     {
                                         edit_btn.primary()
                                     } else {
@@ -2423,11 +2423,11 @@ impl JinraiApp {
                                 })
                                 .child({
                                     let bounds_cell = self
-                                        .picker_trigger_bounds
+                                        .overlays.picker_trigger_bounds
                                         .get(&PickerKind::ExportDoc)
                                         .cloned()
                                         .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
-                                    let is_open = self.active_picker == Some(PickerKind::ExportDoc);
+                                    let is_open = self.overlays.active_picker == Some(PickerKind::ExportDoc);
                                     let exp_btn = Button::new("ws-doc-export-btn")
                                         .xsmall()
                                         .icon(Icon::new(IconName::ArrowDownToLine))
@@ -2467,8 +2467,8 @@ impl JinraiApp {
                     }),
             )
             .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
-                let total = self.pending_ws_approvals.len();
-                let pos = self.pending_ws_idx + 1;
+                let total = self.workspace.pending_approvals.len();
+                let pos = self.workspace.pending_idx + 1;
                 let title_lbl = if total > 1 {
                     format!(
                         "Proposed edits ({pos} of {total}): {} (+{} / -{})",
@@ -2539,7 +2539,7 @@ impl JinraiApp {
                                     )
                                 })
                                 .when_some(
-                                    self.approval_return_doc
+                                    self.workspace.approval_return_doc
                                         .as_ref()
                                         .filter(|ret| ret.as_str() != pending.rel_path.as_str())
                                         .cloned(),
@@ -2556,7 +2556,7 @@ impl JinraiApp {
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.clear_pending_ws_approvals();
-                                                        this.approval_return_doc = None;
+                                                        this.workspace.approval_return_doc = None;
                                                         this.switch_to_edit_with_stash(
                                                             &target_rel,
                                                             window,
@@ -2611,7 +2611,7 @@ impl JinraiApp {
                 )
             })
             .child({
-                if self.active_table_loading && self.pending_ws_approvals.is_empty() {
+                if self.doc.active_table_loading && self.workspace.pending_approvals.is_empty() {
                     div()
                         .flex_1()
                         .min_h_0()
@@ -2620,7 +2620,7 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Parsing table off-thread…")
                         .into_any_element()
-                } else if self.active_pdf_loading && self.pending_ws_approvals.is_empty() {
+                } else if self.doc.active_pdf_loading && self.workspace.pending_approvals.is_empty() {
                     div()
                         .flex_1()
                         .min_h_0()
@@ -2629,7 +2629,7 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Extracting PDF pages off-thread…")
                         .into_any_element()
-                } else if self.active_deck_loading && self.pending_ws_approvals.is_empty() {
+                } else if self.doc.active_deck_loading && self.workspace.pending_approvals.is_empty() {
                     div()
                         .flex_1()
                         .min_h_0()
@@ -2638,9 +2638,9 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Parsing slide deck off-thread…")
                         .into_any_element()
-                } else if self.active_table.is_some()
-                    && self.pending_ws_approvals.is_empty()
-                    && self.markdown_formatted
+                } else if self.doc.active_table.is_some()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
                 {
                     div()
                         .flex_1()
@@ -2648,9 +2648,9 @@ impl JinraiApp {
                         .w_full()
                         .child(self.render_table_viewer(doc_px, cx))
                         .into_any_element()
-                } else if self.active_structured.is_some()
-                    && self.pending_ws_approvals.is_empty()
-                    && self.markdown_formatted
+                } else if self.doc.active_structured.is_some()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
                 {
                     div()
                         .flex_1()
@@ -2658,9 +2658,9 @@ impl JinraiApp {
                         .w_full()
                         .child(self.render_structured_viewer(doc_px, cx))
                         .into_any_element()
-                } else if self.active_pdf.is_some()
-                    && self.pending_ws_approvals.is_empty()
-                    && self.markdown_formatted
+                } else if self.doc.active_pdf.is_some()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
                 {
                     div()
                         .flex_1()
@@ -2668,9 +2668,9 @@ impl JinraiApp {
                         .w_full()
                         .child(self.render_pdf_viewer(doc_px, doc_view, cx))
                         .into_any_element()
-                } else if self.active_deck.is_some()
-                    && self.pending_ws_approvals.is_empty()
-                    && self.markdown_formatted
+                } else if self.doc.active_deck.is_some()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
                 {
                     div()
                         .flex_1()
@@ -2678,12 +2678,12 @@ impl JinraiApp {
                         .w_full()
                         .child(self.render_deck_viewer(doc_px, doc_font_override, doc_view, cx))
                         .into_any_element()
-                } else if let Some(html) = self.active_html.as_ref()
-                    && self.pending_ws_approvals.is_empty()
-                    && self.markdown_formatted
+                } else if let Some(html) = self.doc.active_html.as_ref()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
                 {
                     let title = html.title.clone();
-                    let focused_sec = self.active_html_section.is_some();
+                    let focused_sec = self.doc.active_html_section.is_some();
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
                     if let Some(fam) = doc_font_override {
                         body_wrap = body_wrap.font_family(fam);
@@ -2755,16 +2755,16 @@ impl JinraiApp {
                         .into_any_element()
                 } else {
                     let focused_md = self
-                        .active_md_section
-                        .and_then(|i| self.active_md_sections.get(i))
+                        .doc.active_md_section
+                        .and_then(|i| self.doc.active_md_sections.get(i))
                         .cloned();
                     let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
                     if let Some(fam) = doc_font_override {
                         body_wrap = body_wrap.font_family(fam);
                     }
                     if let Some(sec) = focused_md
-                        && self.pending_ws_approvals.is_empty()
-                        && self.markdown_formatted
+                        && self.workspace.pending_approvals.is_empty()
+                        && self.results.markdown_formatted
                     {
                         let pluck_btn = Button::new("md-pluck-btn")
                             .xsmall()
@@ -2813,7 +2813,7 @@ impl JinraiApp {
                                             .items_center()
                                             .gap_1()
                                             .flex_shrink_0()
-                                            .child(if self.editing_ws_snippet.is_some() {
+                                            .child(if self.workspace.editing_snippet.is_some() {
                                                 pluck_btn.primary()
                                             } else {
                                                 pluck_btn.outline()
@@ -2859,11 +2859,11 @@ impl JinraiApp {
                     )
                     .when(has_ws, |el| {
                         let ctx_pack = self
-                            .manuscript_stats
+                            .workspace.manuscript_stats
                             .as_ref()
                             .map(|m| m.is_structured)
                             .unwrap_or(false);
-                        let mode_str = match self.workspace_mode {
+                        let mode_str = match self.workspace.mode {
                             WorkspaceMode::Approval => "Approval / Diff",
                             WorkspaceMode::Yolo => "YOLO",
                         };

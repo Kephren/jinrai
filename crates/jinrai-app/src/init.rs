@@ -457,13 +457,13 @@ impl JinraiApp {
                 }
                 InputEvent::Blur => {
                     let cur = this
-                        .api_input
+                        .llm.api_input
                         .read(cx)
                         .value()
                         .trim()
                         .trim_end_matches('/')
                         .to_string();
-                    if !cur.is_empty() && cur != this.api_base {
+                    if !cur.is_empty() && cur != this.llm.api_base {
                         this.save_api_base(true, window, cx);
                     }
                 }
@@ -542,7 +542,7 @@ impl JinraiApp {
             &vim_cmd_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.vim.cmdline = this.vim_cmd_input.read(cx).value().to_string();
+                    this.prompt.vim.cmdline = this.prompt.vim_cmd_input.read(cx).value().to_string();
                     cx.notify();
                 }
             },
@@ -555,10 +555,10 @@ impl JinraiApp {
                     this.submit_ai_drawer(window, cx);
                 }
                 InputEvent::Change => {
-                    let val = this.ai_drawer_input.read(cx).value().to_string();
-                    this.ai_drawer_slash_matches = filter_slash_commands(&val);
-                    if this.ai_drawer_slash_idx >= this.ai_drawer_slash_matches.len() {
-                        this.ai_drawer_slash_idx = 0;
+                    let val = this.ai_drawer.input.read(cx).value().to_string();
+                    this.ai_drawer.slash_matches = filter_slash_commands(&val);
+                    if this.ai_drawer.slash_idx >= this.ai_drawer.slash_matches.len() {
+                        this.ai_drawer.slash_idx = 0;
                     }
                     cx.notify();
                 }
@@ -585,14 +585,14 @@ impl JinraiApp {
             },
         ));
         subs.push(cx.observe(&results_md_images, |this, _, cx| {
-            if this.results_autoscroll {
-                this.results_scroll.scroll_to_bottom();
+            if this.results.autoscroll {
+                this.results.scroll.scroll_to_bottom();
                 cx.notify();
             }
         }));
         subs.push(cx.observe(&results_md_links, |this, _, cx| {
-            if this.results_autoscroll {
-                this.results_scroll.scroll_to_bottom();
+            if this.results.autoscroll {
+                this.results.scroll.scroll_to_bottom();
                 cx.notify();
             }
         }));
@@ -601,7 +601,7 @@ impl JinraiApp {
             window,
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
-                    let url = this.comfy_url_input.read(cx).value().trim().to_string();
+                    let url = this.comfy.url_input.read(cx).value().trim().to_string();
                     if !url.is_empty() {
                         this.config.comfyui.url = url;
                         if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -616,7 +616,7 @@ impl JinraiApp {
             &comfy_max_mp_input,
             |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. })
-                    && let Ok(val) = this.comfy_max_mp_input.read(cx).value().trim().parse::<f32>()
+                    && let Ok(val) = this.comfy.max_mp_input.read(cx).value().trim().parse::<f32>()
                 {
                     this.config.comfyui.max_mp = val.clamp(0.5, 16.0);
                     this.persist_config();
@@ -706,13 +706,13 @@ impl JinraiApp {
             window,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    this.ctx_override = parse_ctx_label(chosen.as_ref());
+                    this.llm.ctx_override = parse_ctx_label(chosen.as_ref());
                     this.persist_model_params();
-                    this.status_text = SharedString::from(match this.ctx_override {
+                    this.status_text = SharedString::from(match this.llm.ctx_override {
                         Some(c) => format!("Context size: {c} — saved"),
                         None => "Context size: Auto (✦) — saved".to_string(),
                     });
-                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
@@ -722,13 +722,13 @@ impl JinraiApp {
             window,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    this.temp_override = parse_temp_label(chosen.as_ref());
+                    this.llm.temp_override = parse_temp_label(chosen.as_ref());
                     this.persist_model_params();
-                    this.status_text = SharedString::from(match this.temp_override {
+                    this.status_text = SharedString::from(match this.llm.temp_override {
                         Some(t) => format!("Temperature: {t:.1} — saved"),
                         None => "Temperature: Auto (✦) — saved".to_string(),
                     });
-                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
@@ -738,13 +738,13 @@ impl JinraiApp {
             window,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    this.repeat_penalty = parse_rep_label(chosen.as_ref());
+                    this.llm.repeat_penalty = parse_rep_label(chosen.as_ref());
                     this.persist_model_params();
-                    this.status_text = SharedString::from(match this.repeat_penalty {
+                    this.status_text = SharedString::from(match this.llm.repeat_penalty {
                         Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
                         None => "Repeat penalty: Auto (✦) — saved".to_string(),
                     });
-                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
             },
@@ -783,273 +783,293 @@ impl JinraiApp {
             session_sort_asc,
             active_session_id,
             turns,
-            models: Vec::new(),
-            selected_model: active.model.clone(),
-            api_base,
-            sidebar_open,
-            doc_col_open: active.workspace_pane_open,
-            dark_mode,
-            markdown_formatted,
-            brief_mode,
-            images_enabled: active.images,
-            thinking_enabled: active.thinking,
-            diffusion_enabled: active.comfy_enabled,
-            online_enabled: active.online,
-            ctx_override: active.ctx_override,
-            temp_override: active.temp_override,
-            repeat_penalty: active.repeat_penalty,
-            gpu_pct: None,
-            gpu_badge: SharedString::from("GPU --"),
-            gpu_tooltip: SharedString::from("No model loaded in Ollama — click to refresh (/api/ps)"),
-            running_model_ctx: None,
-            last_tok_per_sec: None,
-            last_prompt_tokens: None,
-            ctx_select,
-            temp_select,
-            rep_select,
-            param_selects_dirty: false,
-            root_focus_handle: cx.focus_handle(),
-            active_picker: None,
-            picker_search_input,
-            picker_all_items: Vec::new(),
-            picker_filtered: Vec::new(),
-            picker_selected_idx: 0,
-            picker_scroll: ScrollHandle::new(),
-            picker_trigger_bounds,
-            editing_turn: None,
-            in_place_streaming_turn_id: None,
-            pending_delete_turn: None,
-            pending_delete_session: None,
-            edit_saved_draft: String::new(),
-            last_cleared_prompt: String::new(),
-            thinking_overrides: HashMap::new(),
-            error_details_expanded: std::collections::HashSet::new(),
-            render_prompt_expanded: std::collections::HashSet::new(),
-            pending_validator_repairs: HashMap::new(),
-            find_bar_open: false,
-            find_regex: false,
-            find_case: false,
-            find_match_count: 0,
-            find_error: None,
-            global_search_open: false,
-            global_search_all: false,
-            global_search_hits: Vec::new(),
-            global_search_selected_idx: 0,
-            global_search_scroll: ScrollHandle::new(),
-            prompt_history,
-            history_cursor: None,
-            history_saved_draft: String::new(),
-            history_popup_open: false,
-            history_search_input,
-            history_matches: Vec::new(),
-            history_selected_idx: 0,
-            slash_matches: Vec::new(),
-            slash_selected_idx: 0,
-            predictive_popup_open: false,
-            predictive_items: Vec::new(),
-            predictive_selected_idx: 0,
-            ghost_suggestion: None,
-            session_vocab,
-            cached_workspace_docs: Vec::new(),
-            cached_doc_structures: Vec::new(),
-            cached_file_structures: HashMap::new(),
-            cached_comfy_images: Vec::new(),
-            spell_enabled,
-            spell_checker,
-            vim_enabled,
-            vim: VimEngine::default(),
-            vim_cmd_input,
-            vim_undo_stack: Vec::new(),
-            vim_redo_stack: Vec::new(),
-            lexicon_db_path: default_lexicon_db_path()
-                .unwrap_or_else(|_| PathBuf::from("lexicon.db")),
-            lexicon_store: None,
-            lexicon_open: false,
-            lexicon_tab_full_def: false,
-            lexicon_register: LexiconRegister::Prose,
-            lexicon_span: None,
-            lexicon_replace_span: false,
-            lexicon_scratch_word: None,
-            lexicon_history: Vec::new(),
-            lexicon_search_input,
-            lexicon_sentence: String::new(),
-            lexicon_entry: None,
-            lexicon_candidates: Vec::new(),
-            lexicon_suggestions: Vec::new(),
-            lexicon_selected_idx: 0,
-            lexicon_scroll: ScrollHandle::new(),
-            lexicon_ai_busy: false,
-            lexicon_ai_picks: Vec::new(),
-            lexicon_ai_note: None,
-            lexicon_install_progress: None,
             renaming_session: false,
-            busy: false,
-            status_text: SharedString::from("Ready — local & private"),
-            streaming_thinking: String::new(),
-            streaming_content: String::new(),
-            thinking_started_at: None,
-            thinking_finished_elapsed: None,
-            thinking_tick: 0,
-            cancel_flag: None,
-            api_input,
             rename_input,
-            find_input,
-            global_search_input,
-            prompt_input,
-            active_resize: None,
-            results_scroll: ScrollHandle::new(),
-            results_autoscroll: true,
-            results_last_metrics: Rc::new(Cell::new((0.0, 0.0))),
-            results_md_images,
-            results_md_links,
-            results_raw_state,
-            results_images_dirty: true,
-            results_links_dirty: true,
-            results_raw_dirty: true,
-            doc_md_state,
-            doc_raw_state,
-            doc_raw_dirty: true,
-            sidebar_width,
-            doc_width,
-            prompt_height,
-            workspace_dir,
-            workspace_mode,
-            workspace_files: Vec::new(),
-            workspace_active_doc,
-            ws_panel_open: false,
-            ws_dir_input,
-            ws_new_name_input,
-            pending_ws_approvals: Vec::new(),
-            pending_ws_idx: 0,
-            approval_return_doc: None,
-            draft_stash: HashMap::new(),
-            dataspace_depth: 1,
-            prompt_intent_override: IntentOverride::Auto,
-            editing_ws_file: None,
-            editing_ws_snippet: None,
-            ws_edit_saved_draft: String::new(),
-            ws_edit_original_content: String::new(),
-            manuscript_stats: None,
-            manuscript_baseline_words: None,
-            manuscript_style_register: None,
-            workspace_target_words: None,
-            active_table: None,
-            active_table_sheet: 0,
-            active_table_selected_col: None,
-            active_table_selected_row: None,
-            active_table_selected_cell: None,
-            active_table_page: 0,
-            active_table_loading: false,
-            active_table_load_seq: 0,
-            table_delim_configs: HashMap::new(),
-            table_scroll: ScrollHandle::new(),
-            table_h_scroll: ScrollHandle::new(),
-            table_col_x_spans: Rc::new(RefCell::new(Vec::new())),
-            pending_table_scroll: None,
-            pending_table_h_col: None,
-            active_table_editor: None,
-            table_editor_cell_input,
-            table_editor_focus,
-            table_editor_scroll: ScrollHandle::new(),
-            active_structured: None,
-            active_structured_node: None,
-            active_structured_page: 0,
-            structured_scroll: ScrollHandle::new(),
-            pending_structured_scroll: None,
-            active_md_sections: Vec::new(),
-            active_md_section: None,
-            active_pdf: None,
-            active_pdf_page: 0,
-            active_pdf_loading: false,
-            active_pdf_load_seq: 0,
-            active_pdf_image_mode: has_pdftoppm(),
-            active_pdf_page_image: None,
-            active_pdf_image_seq: 0,
-            pdf_scroll: ScrollHandle::new(),
-            active_html: None,
-            active_html_section: None,
-            active_deck: None,
-            active_deck_slide: 0,
-            active_deck_show_notes: true,
-            active_deck_loading: false,
-            active_deck_load_seq: 0,
-            secrets_path,
-            secrets,
-            active_provider_id: initial_provider_id,
-            session_provider_models: initial_provider_models,
-            global_online_confirm_open: false,
-            providers_modal_tab: ProvidersModalTab::Llm,
-            provider_edit_id: initial_edit_prov.id,
-            provider_name_input,
-            provider_url_input,
-            provider_key_input,
-            provider_key_revealed: false,
-            provider_oauth_client_id_input,
-            provider_oauth_client_secret_input,
-            provider_oauth_cancel: None,
-            provider_oauth_in_flight: false,
-            provider_test_status: SharedString::default(),
-            unavailable_models: std::collections::HashSet::new(),
-            comfy_edit_id,
-            comfy_name_input,
-            comfy_auth_user_input,
-            comfy_auth_token_input,
-            comfy_auth_revealed: false,
-            comfy_modal_open: false,
-            comfy_workflows_dir,
-            comfy_workflows,
-            comfy_active_workflow,
-            comfy_server_info: ComfyServerInfo::default(),
-            comfy_conn_status: SharedString::default(),
-            comfy_progress: None,
-            comfy_started_at: None,
-            comfy_is_remote: false,
-            comfy_url_input,
-            comfy_out_input,
-            comfy_max_mp_input,
-            comfy_mp_select,
-            comfy_batch_select,
-            comfy_thumb_select,
-            comfy_steps_select,
-            comfy_cfg_select,
-            comfy_params_dirty: false,
-            skills_modal_open: false,
-            font_modal_open: false,
-            installed_fonts: Vec::new(),
-            discovered_skills,
-            manual_skills,
-            help_modal: None,
-            help_search_input,
-            zen_mode: false,
-            zen_preview_open: false,
-            zen_auto_opened_doc: false,
-            ai_drawer_open: false,
-            ai_drawer_mode: AiDrawerMode::Session,
-            ai_drawer_input,
-            ai_drawer_slash_matches: Vec::new(),
-            ai_drawer_slash_idx: 0,
-            ai_drawer_reply_raw: String::new(),
-            ai_drawer_md_state,
-            ai_drawer_scroll: ScrollHandle::new(),
-            ai_drawer_busy: false,
-            ai_drawer_cancel: None,
+            root_focus_handle: cx.focus_handle(),
             thumbs_dir,
             brand_logo,
-            cached_transcript_raw: String::new(),
-            doc_title: SharedString::from("shortcuts.md"),
-            doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
+            status_text: SharedString::from("Ready — local & private"),
             _subscriptions: subs,
+            layout: LayoutState {
+                sidebar_open,
+                doc_col_open: active.workspace_pane_open,
+                dark_mode,
+                sidebar_width,
+                doc_width,
+                prompt_height,
+                active_resize: None,
+                zen_mode: false,
+                zen_preview_open: false,
+                zen_auto_opened_doc: false,
+            },
+            results: ResultsState {
+                markdown_formatted,
+                brief_mode,
+                images_enabled: active.images,
+                scroll: ScrollHandle::new(),
+                autoscroll: true,
+                last_metrics: Rc::new(Cell::new((0.0, 0.0))),
+                md_images: results_md_images,
+                md_links: results_md_links,
+                raw_state: results_raw_state,
+                images_dirty: true,
+                links_dirty: true,
+                raw_dirty: true,
+                find_bar_open: false,
+                find_regex: false,
+                find_case: false,
+                find_match_count: 0,
+                find_error: None,
+                find_input,
+                global_search_open: false,
+                global_search_all: false,
+                global_search_hits: Vec::new(),
+                global_search_selected_idx: 0,
+                global_search_scroll: ScrollHandle::new(),
+                global_search_input,
+                thinking_overrides: HashMap::new(),
+                error_details_expanded: std::collections::HashSet::new(),
+                render_prompt_expanded: std::collections::HashSet::new(),
+                pending_validator_repairs: HashMap::new(),
+                cached_transcript_raw: String::new(),
+            },
+            prompt: PromptState {
+                input: prompt_input,
+                history: prompt_history,
+                history_cursor: None,
+                history_saved_draft: String::new(),
+                history_popup_open: false,
+                history_search_input,
+                history_matches: Vec::new(),
+                history_selected_idx: 0,
+                slash_matches: Vec::new(),
+                slash_selected_idx: 0,
+                predictive_popup_open: false,
+                predictive_items: Vec::new(),
+                predictive_selected_idx: 0,
+                ghost_suggestion: None,
+                session_vocab,
+                cached_workspace_docs: Vec::new(),
+                cached_doc_structures: Vec::new(),
+                cached_file_structures: HashMap::new(),
+                cached_comfy_images: Vec::new(),
+                spell_enabled,
+                spell_checker,
+                vim_enabled,
+                vim: VimEngine::default(),
+                vim_cmd_input,
+                vim_undo_stack: Vec::new(),
+                vim_redo_stack: Vec::new(),
+                editing_turn: None,
+                in_place_streaming_turn_id: None,
+                edit_saved_draft: String::new(),
+                last_cleared_prompt: String::new(),
+                intent_override: IntentOverride::Auto,
+            },
+            lexicon: LexiconState {
+                db_path: default_lexicon_db_path()
+                .unwrap_or_else(|_| PathBuf::from("lexicon.db")),
+                store: None,
+                open: false,
+                tab_full_def: false,
+                register: LexiconRegister::Prose,
+                span: None,
+                replace_span: false,
+                scratch_word: None,
+                history: Vec::new(),
+                search_input: lexicon_search_input,
+                sentence: String::new(),
+                entry: None,
+                candidates: Vec::new(),
+                suggestions: Vec::new(),
+                selected_idx: 0,
+                scroll: ScrollHandle::new(),
+                ai_busy: false,
+                ai_picks: Vec::new(),
+                ai_note: None,
+                install_progress: None,
+            },
+            ai_drawer: AiDrawerState {
+                open: false,
+                mode: AiDrawerMode::Session,
+                input: ai_drawer_input,
+                slash_matches: Vec::new(),
+                slash_idx: 0,
+                reply_raw: String::new(),
+                md_state: ai_drawer_md_state,
+                scroll: ScrollHandle::new(),
+                busy: false,
+                cancel: None,
+            },
+            llm: LlmState {
+                models: Vec::new(),
+                selected_model: active.model.clone(),
+                api_base,
+                api_input,
+                thinking_enabled: active.thinking,
+                online_enabled: active.online,
+                ctx_override: active.ctx_override,
+                temp_override: active.temp_override,
+                repeat_penalty: active.repeat_penalty,
+                gpu_pct: None,
+                gpu_badge: SharedString::from("GPU --"),
+                gpu_tooltip: SharedString::from("No model loaded in Ollama — click to refresh (/api/ps)"),
+                running_model_ctx: None,
+                last_tok_per_sec: None,
+                last_prompt_tokens: None,
+                ctx_select,
+                temp_select,
+                rep_select,
+                param_selects_dirty: false,
+                busy: false,
+                streaming_thinking: String::new(),
+                streaming_content: String::new(),
+                thinking_started_at: None,
+                thinking_finished_elapsed: None,
+                thinking_tick: 0,
+                cancel_flag: None,
+                secrets_path,
+                secrets,
+                active_provider_id: initial_provider_id,
+                session_provider_models: initial_provider_models,
+                providers_modal_tab: ProvidersModalTab::Llm,
+                provider_edit_id: initial_edit_prov.id,
+                provider_name_input,
+                provider_url_input,
+                provider_key_input,
+                provider_key_revealed: false,
+                provider_oauth_client_id_input,
+                provider_oauth_client_secret_input,
+                provider_oauth_cancel: None,
+                provider_oauth_in_flight: false,
+                provider_test_status: SharedString::default(),
+                unavailable_models: std::collections::HashSet::new(),
+            },
+            comfy: ComfyState {
+                diffusion_enabled: active.comfy_enabled,
+                edit_id: comfy_edit_id,
+                name_input: comfy_name_input,
+                auth_user_input: comfy_auth_user_input,
+                auth_token_input: comfy_auth_token_input,
+                auth_revealed: false,
+                modal_open: false,
+                workflows_dir: comfy_workflows_dir,
+                workflows: comfy_workflows,
+                active_workflow: comfy_active_workflow,
+                server_info: ComfyServerInfo::default(),
+                conn_status: SharedString::default(),
+                progress: None,
+                started_at: None,
+                is_remote: false,
+                url_input: comfy_url_input,
+                out_input: comfy_out_input,
+                max_mp_input: comfy_max_mp_input,
+                mp_select: comfy_mp_select,
+                batch_select: comfy_batch_select,
+                thumb_select: comfy_thumb_select,
+                steps_select: comfy_steps_select,
+                cfg_select: comfy_cfg_select,
+                params_dirty: false,
+            },
+            workspace: WorkspaceState {
+                dir: workspace_dir,
+                mode: workspace_mode,
+                files: Vec::new(),
+                active_doc: workspace_active_doc,
+                panel_open: false,
+                dir_input: ws_dir_input,
+                new_name_input: ws_new_name_input,
+                pending_approvals: Vec::new(),
+                pending_idx: 0,
+                approval_return_doc: None,
+                draft_stash: HashMap::new(),
+                dataspace_depth: 1,
+                editing_file: None,
+                editing_snippet: None,
+                edit_saved_draft: String::new(),
+                edit_original_content: String::new(),
+                manuscript_stats: None,
+                manuscript_baseline_words: None,
+                manuscript_style_register: None,
+                target_words: None,
+            },
+            doc: DocViewState {
+                title: SharedString::from("shortcuts.md"),
+                content: SharedString::from(DEFAULT_WELCOME_DOC),
+                md_state: doc_md_state,
+                raw_state: doc_raw_state,
+                raw_dirty: true,
+                active_table: None,
+                active_table_sheet: 0,
+                active_table_selected_col: None,
+                active_table_selected_row: None,
+                active_table_selected_cell: None,
+                active_table_page: 0,
+                active_table_loading: false,
+                active_table_load_seq: 0,
+                table_delim_configs: HashMap::new(),
+                table_scroll: ScrollHandle::new(),
+                table_h_scroll: ScrollHandle::new(),
+                table_col_x_spans: Rc::new(RefCell::new(Vec::new())),
+                pending_table_scroll: None,
+                pending_table_h_col: None,
+                active_table_editor: None,
+                table_editor_cell_input,
+                table_editor_focus,
+                table_editor_scroll: ScrollHandle::new(),
+                active_structured: None,
+                active_structured_node: None,
+                active_structured_page: 0,
+                structured_scroll: ScrollHandle::new(),
+                pending_structured_scroll: None,
+                active_md_sections: Vec::new(),
+                active_md_section: None,
+                active_pdf: None,
+                active_pdf_page: 0,
+                active_pdf_loading: false,
+                active_pdf_load_seq: 0,
+                active_pdf_image_mode: has_pdftoppm(),
+                active_pdf_page_image: None,
+                active_pdf_image_seq: 0,
+                pdf_scroll: ScrollHandle::new(),
+                active_html: None,
+                active_html_section: None,
+                active_deck: None,
+                active_deck_slide: 0,
+                active_deck_show_notes: true,
+                active_deck_loading: false,
+                active_deck_load_seq: 0,
+            },
+            overlays: OverlaysState {
+                active_picker: None,
+                picker_search_input,
+                picker_all_items: Vec::new(),
+                picker_filtered: Vec::new(),
+                picker_selected_idx: 0,
+                picker_scroll: ScrollHandle::new(),
+                picker_trigger_bounds,
+                global_online_confirm_open: false,
+                skills_modal_open: false,
+                font_modal_open: false,
+                installed_fonts: Vec::new(),
+                discovered_skills,
+                manual_skills,
+                help_modal: None,
+                help_search_input,
+                pending_delete_turn: None,
+                pending_delete_session: None,
+            },
         };
 
         app.refresh_workspace_files();
         app.ensure_lexicon_loaded();
-        if let Some(rel) = app.workspace_active_doc.clone() {
+        if let Some(rel) = app.workspace.active_doc.clone() {
             app.restore_workspace_doc(&rel, Some(window), cx);
         }
         app.refresh_predictive_sources();
         app.sync_results_views(Some(window), cx);
-        app.results_scroll.scroll_to_bottom();
-        app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        app.results.scroll.scroll_to_bottom();
+        app.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         if auto_fetch_models {
             app.refresh_models(cx);
             app.refresh_gpu_telemetry(cx);

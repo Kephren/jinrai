@@ -30,7 +30,7 @@ impl JinraiApp {
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
         let existing_edit_reply_model: Option<String> = self
-            .editing_turn
+            .prompt.editing_turn
             .as_ref()
             .and_then(|(edit_tid, _, _)| {
                 self.turns
@@ -48,10 +48,10 @@ impl JinraiApp {
 
         if let Some((spec, arg)) = parse_slash_command(&prompt) {
             self.record_prompt_history_entry(&prompt);
-            let is_editing = self.editing_turn.is_some();
+            let is_editing = self.prompt.editing_turn.is_some();
             match spec.cmd {
                 "/comfy" => {
-                    if !self.diffusion_enabled {
+                    if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
                             "Enable Diffusion (Ctrl+Shift+G) first to use /comfy",
                         );
@@ -64,15 +64,15 @@ impl JinraiApp {
                         return None;
                     }
                     if clear_main_prompt {
-                        self.prompt_input.update(cx, |input, cx| {
+                        self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                     }
                     let session_id = self.active_session_id.clone();
                     let stored_user = format!("/comfy {arg}");
                     self.record_prompt_history_entry(&stored_user);
-                    let in_place_uid = if let Some((edit_tid, _, _)) = self.editing_turn.take() {
-                        self.edit_saved_draft.clear();
+                    let in_place_uid = if let Some((edit_tid, _, _)) = self.prompt.editing_turn.take() {
+                        self.prompt.edit_saved_draft.clear();
                         let _ = self.store.update_turn_content(&edit_tid, &stored_user);
                         self.turns = self.store.list_turns(&session_id).unwrap_or_default();
                         self.sync_results_views(Some(window), cx);
@@ -91,7 +91,7 @@ impl JinraiApp {
                     return None;
                 }
                 "/render" => {
-                    if !self.diffusion_enabled {
+                    if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
                             "Enable Diffusion (Ctrl+Shift+G) first to render in ComfyUI",
                         );
@@ -99,19 +99,19 @@ impl JinraiApp {
                         return None;
                     }
                     if clear_main_prompt {
-                        self.prompt_input.update(cx, |input, cx| {
+                        self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                     }
-                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
-                        self.edit_saved_draft.clear();
+                    let in_place_uid = self.prompt.editing_turn.take().map(|(id, _, _)| {
+                        self.prompt.edit_saved_draft.clear();
                         id
                     });
                     self.render_latest_prompt_card(&arg, in_place_uid, window, cx);
                     return None;
                 }
                 "/pic" => {
-                    if !self.online_enabled {
+                    if !self.llm.online_enabled {
                         self.status_text =
                             SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
                         cx.notify();
@@ -123,19 +123,19 @@ impl JinraiApp {
                         return None;
                     }
                     if clear_main_prompt {
-                        self.prompt_input.update(cx, |input, cx| {
+                        self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                     }
-                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
-                        self.edit_saved_draft.clear();
+                    let in_place_uid = self.prompt.editing_turn.take().map(|(id, _, _)| {
+                        self.prompt.edit_saved_draft.clear();
                         id
                     });
                     self.run_pic_lookup(arg, in_place_uid, window, cx);
                     return None;
                 }
                 "/draw" => {
-                    if !self.diffusion_enabled {
+                    if !self.comfy.diffusion_enabled {
                         self.status_text = SharedString::from(
                             "Enable Diffusion (Ctrl+Shift+G) first to use /draw",
                         );
@@ -163,7 +163,7 @@ impl JinraiApp {
                     *prompt = arg;
                 }
                 "/web" => {
-                    if !self.online_enabled {
+                    if !self.llm.online_enabled {
                         self.status_text =
                             SharedString::from("Enable Search (Ctrl+Shift+W) first to use /web");
                         cx.notify();
@@ -178,7 +178,7 @@ impl JinraiApp {
                     *prompt = arg;
                 }
                 "/write" => {
-                    if self.workspace_dir.is_none() {
+                    if self.workspace.dir.is_none() {
                         self.status_text =
                             SharedString::from("Attach a Workspace folder first (Alt+W)");
                         cx.notify();
@@ -195,7 +195,7 @@ impl JinraiApp {
                 }
                 _ if !is_editing => {
                     if clear_main_prompt {
-                        self.prompt_input.update(cx, |input, cx| {
+                        self.prompt.input.update(cx, |input, cx| {
                             input.set_value("", window, cx);
                         });
                     }
@@ -213,7 +213,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/new" => {
-                            if let Some(root) = self.workspace_dir.clone() {
+                            if let Some(root) = self.workspace.dir.clone() {
                                 match create_empty_workspace_files(&root, &arg) {
                                     Ok(created) => {
                                         self.refresh_workspace_files();
@@ -247,7 +247,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/scaffold" => {
-                            let Some(root) = self.workspace_dir.clone() else {
+                            let Some(root) = self.workspace.dir.clone() else {
                                 self.status_text = SharedString::from(
                                     "Attach a Workspace folder (Alt+W) first, then run `/scaffold story|business|novel`",
                                 );
@@ -298,8 +298,8 @@ impl JinraiApp {
                                 self.turns.push(a);
                             }
                             self.sync_results_views(Some(window), cx);
-                            if self.results_autoscroll {
-                                self.results_scroll.scroll_to_bottom();
+                            if self.results.autoscroll {
+                                self.results.scroll.scroll_to_bottom();
                             }
                             self.status_text =
                                 SharedString::from(format!("{} scaffold ready", kind.label()));
@@ -320,20 +320,20 @@ impl JinraiApp {
                                 return None;
                             }
                             let is_active_target = self
-                                .active_structured
+                                .doc.active_structured
                                 .as_ref()
                                 .is_some_and(|d| d.find_node_by_target(&arg).is_some())
-                                || self.active_table.as_ref().is_some_and(|wb| {
+                                || self.doc.active_table.as_ref().is_some_and(|wb| {
                                     wb.sheet_index_by_name(arg.trim()).is_some()
                                         || parse_table_snippet_target(
                                             wb,
-                                            self.active_table_sheet,
+                                            self.doc.active_table_sheet,
                                             &arg,
                                         )
                                         .is_some()
                                 })
-                                || (!self.active_md_sections.is_empty()
-                                    && find_markdown_section(&self.active_md_sections, &arg)
+                                || (!self.doc.active_md_sections.is_empty()
+                                    && find_markdown_section(&self.doc.active_md_sections, &arg)
                                         .is_some());
                             let looks_like_file_path = arg.contains('/')
                                 || arg.ends_with(".md")
@@ -348,12 +348,12 @@ impl JinraiApp {
                                 || arg.ends_with(".xlsx");
                             if is_active_target
                                 || (!looks_like_file_path
-                                    && (self.active_structured.is_some()
-                                        || self.active_table.is_some()
-                                        || !self.active_md_sections.is_empty()
-                                        || self.active_pdf.is_some()
-                                        || self.active_html.is_some()
-                                        || self.active_deck.is_some()))
+                                    && (self.doc.active_structured.is_some()
+                                        || self.doc.active_table.is_some()
+                                        || !self.doc.active_md_sections.is_empty()
+                                        || self.doc.active_pdf.is_some()
+                                        || self.doc.active_html.is_some()
+                                        || self.doc.active_deck.is_some()))
                             {
                                 self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                                 return None;
@@ -373,7 +373,7 @@ impl JinraiApp {
                             }
                         }
                         "/save" => {
-                            if self.workspace_dir.is_none() {
+                            if self.workspace.dir.is_none() {
                                 self.status_text =
                                     SharedString::from("Attach a Workspace folder first (Alt+W)");
                                 cx.notify();
@@ -381,7 +381,7 @@ impl JinraiApp {
                             }
                             let target = if !arg.is_empty() {
                                 arg
-                            } else if let Some(active) = self.workspace_active_doc.clone() {
+                            } else if let Some(active) = self.workspace.active_doc.clone() {
                                 active
                             } else {
                                 "notes.md".to_string()
@@ -407,7 +407,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/open" => {
-                            if let (Some(root), false) = (self.workspace_dir.clone(), arg.is_empty()) {
+                            if let (Some(root), false) = (self.workspace.dir.clone(), arg.is_empty()) {
                                 match resolve_workspace_path(&root, &arg, false) {
                                     Ok((abs, _rel)) => {
                                         open_external_target(&format!("file://{}", abs.display()));
@@ -428,7 +428,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/table" => {
-                            let Some(root) = self.workspace_dir.clone() else {
+                            let Some(root) = self.workspace.dir.clone() else {
                                 self.status_text = SharedString::from(
                                     "Attach a Workspace folder (Alt+W) and open a .csv / .tsv / .xlsx file first",
                                 );
@@ -438,12 +438,12 @@ impl JinraiApp {
                             let parts: Vec<&str> = arg.split_whitespace().collect();
                             match parts.as_slice() {
                                 [] => {
-                                    if let Some((rel, report)) = self.active_table.as_ref().map(|wb| {
+                                    if let Some((rel, report)) = self.doc.active_table.as_ref().map(|wb| {
                                         (
                                             wb.rel_path.clone(),
                                             build_table_context_for_llm(
                                                 wb,
-                                                self.active_table_sheet,
+                                                self.doc.active_table_sheet,
                                                 "",
                                                 15,
                                                 false,
@@ -458,8 +458,8 @@ impl JinraiApp {
                                             self.turns.push(a);
                                         }
                                         self.sync_results_views(Some(window), cx);
-                                        if self.results_autoscroll {
-                                            self.results_scroll.scroll_to_bottom();
+                                        if self.results.autoscroll {
+                                            self.results.scroll.scroll_to_bottom();
                                         }
                                         self.status_text = SharedString::from(format!(
                                             "Table summary generated for {rel}"
@@ -473,13 +473,13 @@ impl JinraiApp {
                                 ["sheet", name @ ..] if !name.is_empty() => {
                                     let target_name = name.join(" ");
                                     if let Some(idx) = self
-                                        .active_table
+                                        .doc.active_table
                                         .as_ref()
                                         .and_then(|wb| wb.sheet_index_by_name(&target_name))
                                     {
-                                        self.active_table_sheet = idx;
-                                        self.active_table_page = 0;
-                                        self.active_table_selected_col = None;
+                                        self.doc.active_table_sheet = idx;
+                                        self.doc.active_table_page = 0;
+                                        self.doc.active_table_selected_col = None;
                                         self.status_text = SharedString::from(format!(
                                             "Switched to sheet '{target_name}'"
                                         ));
@@ -538,12 +538,12 @@ impl JinraiApp {
                                     }
                                 }
                                 ["export", out_rel] => {
-                                    if let Some(wb) = self.active_table.as_ref().cloned() {
+                                    if let Some(wb) = self.doc.active_table.as_ref().cloned() {
                                         match export_workbook_to_path(
                                             &root,
                                             out_rel,
                                             &wb,
-                                            self.active_table_sheet,
+                                            self.doc.active_table_sheet,
                                         ) {
                                             Ok((written, bytes)) => {
                                                 self.refresh_workspace_files();
@@ -591,7 +591,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/manuscript" => {
-                            let Some(root) = self.workspace_dir.clone() else {
+                            let Some(root) = self.workspace.dir.clone() else {
                                 self.status_text = SharedString::from(
                                     "Attach a Workspace folder (Alt+W) first, then run `/manuscript init`",
                                 );
@@ -635,7 +635,7 @@ impl JinraiApp {
                                 self.refresh_workspace_files();
                                 let st = analyze_manuscript(&root);
                                 let delta_str = self
-                                    .manuscript_baseline_words
+                                    .workspace.manuscript_baseline_words
                                     .as_ref()
                                     .map(|(_, base)| {
                                         let diff = st.total_words as isize - *base as isize;
@@ -674,8 +674,8 @@ impl JinraiApp {
                                 self.turns.push(a);
                             }
                             self.sync_results_views(Some(window), cx);
-                            if self.results_autoscroll {
-                                self.results_scroll.scroll_to_bottom();
+                            if self.results.autoscroll {
+                                self.results.scroll.scroll_to_bottom();
                             }
                             self.status_text = SharedString::from("Manuscript dashboard updated");
                             cx.notify();
@@ -683,17 +683,17 @@ impl JinraiApp {
                         }
                         "/radar" => {
                             let (label, target_text) = if let (Some(root), Some(rel)) =
-                                (self.workspace_dir.as_ref(), self.workspace_active_doc.as_deref())
+                                (self.workspace.dir.as_ref(), self.workspace.active_doc.as_deref())
                             {
                                 let content = read_workspace_file(root, rel)
                                     .map(|(_, c)| c)
-                                    .unwrap_or_else(|_| self.doc_content.to_string());
+                                    .unwrap_or_else(|_| self.doc.content.to_string());
                                 (rel.to_string(), content)
                             } else {
-                                ("Document Preview".to_string(), self.doc_content.to_string())
+                                ("Document Preview".to_string(), self.doc.content.to_string())
                             };
                             let banned = self
-                                .workspace_dir
+                                .workspace.dir
                                 .as_deref()
                                 .and_then(read_style_guide)
                                 .map(|sg| parse_style_guide_banned_words(&sg))
@@ -710,8 +710,8 @@ impl JinraiApp {
                                 self.turns.push(a);
                             }
                             self.sync_results_views(Some(window), cx);
-                            if self.results_autoscroll {
-                                self.results_scroll.scroll_to_bottom();
+                            if self.results.autoscroll {
+                                self.results.scroll.scroll_to_bottom();
                             }
                             self.status_text = SharedString::from(format!(
                                 "Prose Radar ({label}): {} echoes • {} filter verbs • {} banned",
@@ -732,7 +732,7 @@ impl JinraiApp {
                             return None;
                         }
                         "/continuity" => {
-                            let Some(root) = self.workspace_dir.clone() else {
+                            let Some(root) = self.workspace.dir.clone() else {
                                 self.status_text = SharedString::from(
                                     "Attach a Workspace folder first: /continuity <term>",
                                 );
@@ -776,8 +776,8 @@ impl JinraiApp {
                                 self.turns.push(a);
                             }
                             self.sync_results_views(Some(window), cx);
-                            if self.results_autoscroll {
-                                self.results_scroll.scroll_to_bottom();
+                            if self.results.autoscroll {
+                                self.results.scroll.scroll_to_bottom();
                             }
                             self.status_text = SharedString::from(format!(
                                 "Continuity: {} mention(s) of '{arg}'",
@@ -809,12 +809,12 @@ impl JinraiApp {
                         "/workflow" => {
                             if arg.is_empty() {
                                 let names: Vec<&str> = self
-                                    .comfy_workflows
+                                    .comfy.workflows
                                     .iter()
                                     .map(|w| w.stem.as_str())
                                     .collect();
                                 let active =
-                                    self.comfy_active_workflow.as_deref().unwrap_or("(none)");
+                                    self.comfy.active_workflow.as_deref().unwrap_or("(none)");
                                 self.status_text = SharedString::from(if names.is_empty() {
                                     "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows"
                                         .to_string()
@@ -835,10 +835,10 @@ impl JinraiApp {
                 }
                 _ => {}
             }
-        } else if self.editing_turn.is_some() && was_direct_comfy {
+        } else if self.prompt.editing_turn.is_some() && was_direct_comfy {
             // Re-executing an edited ComfyUI entry (including raw-text ComfyUI entries) goes straight back
             // to ComfyUI and updates that specific render in place without touching the LLM!
-            if !self.diffusion_enabled {
+            if !self.comfy.diffusion_enabled {
                 self.status_text = SharedString::from(
                     "Enable Diffusion (Ctrl+Shift+G) first to re-render ComfyUI entry",
                 );
@@ -846,23 +846,23 @@ impl JinraiApp {
                 return None;
             }
             if clear_main_prompt {
-                self.prompt_input.update(cx, |input, cx| {
+                self.prompt.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                 });
             }
             let session_id = self.active_session_id.clone();
             let _ = self.store.push_prompt_history(&session_id, &prompt);
-            self.prompt_history.push(prompt.clone());
-            if let Some((edit_tid, _, _)) = self.editing_turn.take() {
-                self.edit_saved_draft.clear();
+            self.prompt.history.push(prompt.clone());
+            if let Some((edit_tid, _, _)) = self.prompt.editing_turn.take() {
+                self.prompt.edit_saved_draft.clear();
                 let _ = self.store.update_turn_content(&edit_tid, &prompt);
                 self.turns = self.store.list_turns(&session_id).unwrap_or_default();
                 self.sync_results_views(Some(window), cx);
                 self.render_in_comfy(prompt.clone(), RenderOverrides::default(), Some(edit_tid), cx);
             }
             return None;
-        } else if self.editing_turn.is_some() && was_wikimedia {
-            if !self.online_enabled {
+        } else if self.prompt.editing_turn.is_some() && was_wikimedia {
+            if !self.llm.online_enabled {
                 self.status_text = SharedString::from(
                     "Enable Search (Ctrl+Shift+W) first to re-run photo lookup",
                 );
@@ -870,21 +870,21 @@ impl JinraiApp {
                 return None;
             }
             if clear_main_prompt {
-                self.prompt_input.update(cx, |input, cx| {
+                self.prompt.input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                 });
             }
-            let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
-                self.edit_saved_draft.clear();
+            let in_place_uid = self.prompt.editing_turn.take().map(|(id, _, _)| {
+                self.prompt.edit_saved_draft.clear();
                 id
             });
             self.run_pic_lookup(prompt.clone(), in_place_uid, window, cx);
             return None;
-        } else if self.editing_turn.is_none() {
+        } else if self.prompt.editing_turn.is_none() {
             // Natural-language ComfyUI asset prompt update, e.g.:
             // "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds."
             let mut known_imgs = extract_session_turn_images(&self.turns, 100);
-            for img in &self.cached_comfy_images {
+            for img in &self.prompt.cached_comfy_images {
                 if !known_imgs.iter().any(|x| x.eq_ignore_ascii_case(img)) {
                     known_imgs.push(img.clone());
                 }
@@ -892,7 +892,7 @@ impl JinraiApp {
             if let Some((target_img, new_img_prompt)) =
                 parse_image_prompt_update(&prompt, &known_imgs)
             {
-                if !self.diffusion_enabled {
+                if !self.comfy.diffusion_enabled {
                     self.status_text = SharedString::from(
                         "Enable Diffusion (Ctrl+Shift+G) first to update ComfyUI image renders",
                     );
@@ -900,13 +900,13 @@ impl JinraiApp {
                     return None;
                 }
                 if clear_main_prompt {
-                    self.prompt_input.update(cx, |input, cx| {
+                    self.prompt.input.update(cx, |input, cx| {
                         input.set_value("", window, cx);
                     });
                 }
                 let session_id = self.active_session_id.clone();
                 let _ = self.store.push_prompt_history(&session_id, &prompt);
-                self.prompt_history.push(prompt.clone());
+                self.prompt.history.push(prompt.clone());
                 let target_low = target_img.to_lowercase();
                 // Locate the newest assistant render turn containing target_img and its paired preceding user turn
                 let paired_user_turn = self

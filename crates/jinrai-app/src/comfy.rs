@@ -39,14 +39,14 @@ impl JinraiApp {
 
 
     pub(crate) fn active_comfy_auth_header(&self) -> Option<(String, String)> {
-        let prof = self.config.providers.active_comfy(&self.comfy_edit_id);
-        let tok = self.secrets.resolve_comfy_profile_token(&prof.id);
+        let prof = self.config.providers.active_comfy(&self.comfy.edit_id);
+        let tok = self.llm.secrets.resolve_comfy_profile_token(&prof.id);
         prof.build_auth_header(tok.as_deref())
     }
 
 
     pub(crate) fn sync_active_comfy_into_legacy(&mut self) {
-        let prof = self.config.providers.active_comfy(&self.comfy_edit_id);
+        let prof = self.config.providers.active_comfy(&self.comfy.edit_id);
         self.config.comfyui.url = prof.url;
         self.config.comfyui.auth_mode = prof.auth_mode;
         self.config.comfyui.auth_username = prof.auth_username;
@@ -63,26 +63,26 @@ impl JinraiApp {
         let Some(prof) = self.config.providers.find_comfy_by_id(comfy_id).cloned() else {
             return;
         };
-        self.comfy_edit_id = prof.id.clone();
+        self.comfy.edit_id = prof.id.clone();
         self.config.providers.default_comfy_id = prof.id.clone();
         self.sync_active_comfy_into_legacy();
-        self.comfy_conn_status = SharedString::default();
-        self.comfy_auth_revealed = false;
-        let raw_tok = self.secrets.raw_comfy_token(&prof.id);
+        self.comfy.conn_status = SharedString::default();
+        self.comfy.auth_revealed = false;
+        let raw_tok = self.llm.secrets.raw_comfy_token(&prof.id);
         let user_or_hdr = match prof.auth_mode {
             ComfyAuthMode::Header => prof.auth_header_name.clone(),
             _ => prof.auth_username.clone(),
         };
-        self.comfy_name_input.update(cx, |inp, cx| {
+        self.comfy.name_input.update(cx, |inp, cx| {
             inp.set_value(prof.name.clone(), window, cx);
         });
-        self.comfy_url_input.update(cx, |inp, cx| {
+        self.comfy.url_input.update(cx, |inp, cx| {
             inp.set_value(prof.url.clone(), window, cx);
         });
-        self.comfy_auth_user_input.update(cx, |inp, cx| {
+        self.comfy.auth_user_input.update(cx, |inp, cx| {
             inp.set_value(user_or_hdr, window, cx);
         });
-        self.comfy_auth_token_input.update(cx, |inp, cx| {
+        self.comfy.auth_token_input.update(cx, |inp, cx| {
             inp.set_masked(true, window, cx);
             inp.set_value(raw_tok, window, cx);
         });
@@ -92,17 +92,17 @@ impl JinraiApp {
 
 
     pub(crate) fn save_current_comfy_profile_edit(&mut self, cx: &mut Context<Self>) {
-        let name = self.comfy_name_input.read(cx).value().trim().to_string();
+        let name = self.comfy.name_input.read(cx).value().trim().to_string();
         let url = self
-            .comfy_url_input
+            .comfy.url_input
             .read(cx)
             .value()
             .trim()
             .trim_end_matches('/')
             .to_string();
-        let auth_user_or_hdr = self.comfy_auth_user_input.read(cx).value().trim().to_string();
-        let token = self.comfy_auth_token_input.read(cx).value().trim().to_string();
-        let edit_id = self.comfy_edit_id.clone();
+        let auth_user_or_hdr = self.comfy.auth_user_input.read(cx).value().trim().to_string();
+        let token = self.comfy.auth_token_input.read(cx).value().trim().to_string();
+        let edit_id = self.comfy.edit_id.clone();
         if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&edit_id) {
             if !name.is_empty() {
                 prof.name = name;
@@ -120,7 +120,7 @@ impl JinraiApp {
                 _ => {}
             }
         }
-        self.secrets.set_comfy_token(&edit_id, &token);
+        self.llm.secrets.set_comfy_token(&edit_id, &token);
         self.sync_active_comfy_into_legacy();
     }
 
@@ -157,9 +157,9 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let del_id = self.comfy_edit_id.clone();
+        let del_id = self.comfy.edit_id.clone();
         self.config.providers.comfy.retain(|p| p.id != del_id);
-        self.secrets.comfy.remove(&del_id);
+        self.llm.secrets.comfy.remove(&del_id);
         self.config.providers.normalize_comfy(&self.config.comfyui);
         let next_id = self.config.providers.default_comfy_id.clone();
         self.persist_config();
@@ -176,7 +176,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             self.status_text = SharedString::from("Wait for generation to finish before retrying");
             cx.notify();
             return;
@@ -215,26 +215,26 @@ impl JinraiApp {
 
 
     pub(crate) fn reload_comfy_workflows(&mut self, cx: &mut Context<Self>) {
-        if let Some(dir) = self.comfy_workflows_dir.as_deref() {
-            self.comfy_workflows = list_comfy_workflows(dir);
+        if let Some(dir) = self.comfy.workflows_dir.as_deref() {
+            self.comfy.workflows = list_comfy_workflows(dir);
             if self
-                .comfy_active_workflow
+                .comfy.active_workflow
                 .as_deref()
-                .map(|cur| !self.comfy_workflows.iter().any(|w| w.stem == cur))
+                .map(|cur| !self.comfy.workflows.iter().any(|w| w.stem == cur))
                 .unwrap_or(true)
             {
-                self.comfy_active_workflow =
-                    resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem);
+                self.comfy.active_workflow =
+                    resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem);
             }
-            self.comfy_params_dirty = true;
+            self.comfy.params_dirty = true;
         }
         cx.notify();
     }
 
 
     pub(crate) fn set_session_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
-        let Some(found) = resolve_comfy_workflow(&self.comfy_workflows, workflow_req) else {
-            let names: Vec<&str> = self.comfy_workflows.iter().map(|w| w.stem.as_str()).collect();
+        let Some(found) = resolve_comfy_workflow(&self.comfy.workflows, workflow_req) else {
+            let names: Vec<&str> = self.comfy.workflows.iter().map(|w| w.stem.as_str()).collect();
             self.status_text = SharedString::from(if names.is_empty() {
                 "No ComfyUI workflows found in ~/.config/jinrai/comfy-workflows".to_string()
             } else {
@@ -247,8 +247,8 @@ impl JinraiApp {
             cx.notify();
             return;
         };
-        self.comfy_active_workflow = Some(found.stem.clone());
-        self.comfy_params_dirty = true;
+        self.comfy.active_workflow = Some(found.stem.clone());
+        self.comfy.params_dirty = true;
         if let Some(s) = self
             .sessions
             .iter_mut()
@@ -269,18 +269,18 @@ impl JinraiApp {
 
 
     pub(crate) fn save_comfy_settings(&mut self, close_modal: bool, cx: &mut Context<Self>) {
-        let url = self.comfy_url_input.read(cx).value().trim().to_string();
+        let url = self.comfy.url_input.read(cx).value().trim().to_string();
         if !url.is_empty() {
             self.config.comfyui.url = url;
         }
-        let out_dir = self.comfy_out_input.read(cx).value().trim().to_string();
+        let out_dir = self.comfy.out_input.read(cx).value().trim().to_string();
         if !out_dir.is_empty() {
             self.config.comfyui.output_dir = out_dir;
         }
-        if let Ok(mp_cap) = self.comfy_max_mp_input.read(cx).value().trim().parse::<f32>() {
+        if let Ok(mp_cap) = self.comfy.max_mp_input.read(cx).value().trim().parse::<f32>() {
             self.config.comfyui.max_mp = mp_cap.clamp(0.5, 16.0);
         }
-        if let Some(chosen) = self.comfy_mp_select.read(cx).selected_value() {
+        if let Some(chosen) = self.comfy.mp_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
             self.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
                 None
@@ -288,17 +288,17 @@ impl JinraiApp {
                 s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
             };
         }
-        if let Some(chosen) = self.comfy_batch_select.read(cx).selected_value()
+        if let Some(chosen) = self.comfy.batch_select.read(cx).selected_value()
             && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
         {
             self.config.comfyui.batch_count = n.clamp(1, 4);
         }
-        if let Some(chosen) = self.comfy_thumb_select.read(cx).selected_value()
+        if let Some(chosen) = self.comfy.thumb_select.read(cx).selected_value()
             && let Ok(px_v) = chosen.as_ref().trim().parse::<u32>()
         {
             self.config.comfyui.thumb_px = px_v.clamp(120, 1200);
         }
-        if let Some(chosen) = self.comfy_steps_select.read(cx).selected_value() {
+        if let Some(chosen) = self.comfy.steps_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
             self.config.comfyui.steps = if is_auto_dropdown_label(s) {
                 None
@@ -306,7 +306,7 @@ impl JinraiApp {
                 s.parse::<u32>().ok()
             };
         }
-        if let Some(chosen) = self.comfy_cfg_select.read(cx).selected_value() {
+        if let Some(chosen) = self.comfy.cfg_select.read(cx).selected_value() {
             let s = chosen.as_ref().trim();
             self.config.comfyui.cfg = if is_auto_dropdown_label(s) {
                 None
@@ -315,7 +315,7 @@ impl JinraiApp {
             };
         }
         self.save_current_comfy_profile_edit(cx);
-        if self.providers_modal_tab == ProvidersModalTab::Llm {
+        if self.llm.providers_modal_tab == ProvidersModalTab::Llm {
             self.save_current_provider_edit(cx);
         }
         self.persist_config();
@@ -323,7 +323,7 @@ impl JinraiApp {
         self.refresh_predictive_sources();
         if close_modal {
             self.cancel_provider_browser_auth(cx);
-            self.comfy_modal_open = false;
+            self.comfy.modal_open = false;
         }
         self.status_text = SharedString::from(format!(
             "Saved Providers & ComfyUI settings ({})",
@@ -349,7 +349,7 @@ impl JinraiApp {
             };
             let chosen_str = chosen.to_string_lossy().to_string();
             let _ = this.update_in(cx, |app, window, cx| {
-                app.comfy_out_input.update(cx, |inp, cx| {
+                app.comfy.out_input.update(cx, |inp, cx| {
                     inp.set_value(chosen_str.clone(), window, cx);
                 });
                 app.config.comfyui.output_dir = chosen_str;
@@ -383,7 +383,7 @@ impl JinraiApp {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        self.comfy_mp_select.update(cx, |sel, cx| {
+        self.comfy.mp_select.update(cx, |sel, cx| {
             sel.set_items(SearchableVec::new(mp_items), window, cx);
             sel.set_selected_index(Some(IndexPath::new(mp_idx)), window, cx);
         });
@@ -403,7 +403,7 @@ impl JinraiApp {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        self.comfy_steps_select.update(cx, |sel, cx| {
+        self.comfy.steps_select.update(cx, |sel, cx| {
             sel.set_items(SearchableVec::new(steps_items), window, cx);
             sel.set_selected_index(Some(IndexPath::new(steps_idx)), window, cx);
         });
@@ -423,7 +423,7 @@ impl JinraiApp {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        self.comfy_cfg_select.update(cx, |sel, cx| {
+        self.comfy.cfg_select.update(cx, |sel, cx| {
             sel.set_items(SearchableVec::new(cfg_items), window, cx);
             sel.set_selected_index(Some(IndexPath::new(cfg_idx)), window, cx);
         });
@@ -435,7 +435,7 @@ impl JinraiApp {
         self.persist_config();
         self.persist_secrets();
         let target = self.config.comfyui.url.clone();
-        self.comfy_conn_status = SharedString::from("Testing connection…");
+        self.comfy.conn_status = SharedString::from("Testing connection…");
         cx.notify();
 
         let auth_hdr = self.active_comfy_auth_header();
@@ -451,18 +451,18 @@ impl JinraiApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 match res {
                     Ok(Ok(info)) => {
-                        app.comfy_conn_status = SharedString::from(format!(
+                        app.comfy.conn_status = SharedString::from(format!(
                             "Connected • {}",
                             info.gpu_summary
                         ));
-                        app.comfy_server_info = info;
+                        app.comfy.server_info = info;
                         app.sync_comfy_param_selects(window, cx);
                     }
                     Ok(Err(err)) => {
-                        app.comfy_conn_status = SharedString::from(format!("Failed: {err}"));
+                        app.comfy.conn_status = SharedString::from(format!("Failed: {err}"));
                     }
                     Err(join_err) => {
-                        app.comfy_conn_status = SharedString::from(format!("Error: {join_err}"));
+                        app.comfy.conn_status = SharedString::from(format!("Error: {join_err}"));
                     }
                 }
                 cx.notify();
@@ -473,8 +473,8 @@ impl JinraiApp {
 
 
     pub(crate) fn active_comfy_workflow_summary(&self) -> Option<ComfyWorkflowSummary> {
-        let req = self.comfy_active_workflow.as_deref().unwrap_or("");
-        resolve_comfy_workflow(&self.comfy_workflows, req)
+        let req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        resolve_comfy_workflow(&self.comfy.workflows, req)
     }
 
 
@@ -485,7 +485,7 @@ impl JinraiApp {
         in_place_user_turn_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
         let clean_prompt = prompt_text.trim().to_string();
@@ -497,9 +497,9 @@ impl JinraiApp {
         let wf_req = overrides
             .workflow
             .as_deref()
-            .or(self.comfy_active_workflow.as_deref())
+            .or(self.comfy.active_workflow.as_deref())
             .unwrap_or("");
-        let Some(wf) = resolve_comfy_workflow(&self.comfy_workflows, wf_req) else {
+        let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_req) else {
             let err_msg =
                 "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
             let session_id = self.active_session_id.clone();
@@ -520,7 +520,7 @@ impl JinraiApp {
             return;
         };
 
-        let live_url = self.comfy_url_input.read(cx).value().trim().to_string();
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
         if !live_url.is_empty() && live_url != self.config.comfyui.url {
             self.config.comfyui.url = live_url;
             self.persist_config();
@@ -550,15 +550,15 @@ impl JinraiApp {
             sampler_name: self.config.comfyui.sampler_name.clone(),
             scheduler: self.config.comfyui.scheduler.clone(),
             clean_cache: None,
-            valid_aspect_ratios: self.comfy_server_info.aspect_ratios.clone(),
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
         };
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flag = Some(cancel.clone());
-        self.busy = true;
+        self.llm.cancel_flag = Some(cancel.clone());
+        self.llm.busy = true;
         let is_remote_comfy = !is_local_or_lan_url(&comfy_url);
-        self.comfy_started_at = Some(Instant::now());
-        self.comfy_is_remote = is_remote_comfy;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = is_remote_comfy;
         let init_progress = ComfyProgress {
             workflow: wf.stem.clone(),
             batch_index: 1,
@@ -573,10 +573,10 @@ impl JinraiApp {
             elapsed_secs: 0,
         };
         self.status_text = SharedString::from(init_progress.format_status());
-        self.comfy_progress = Some(init_progress);
+        self.comfy.progress = Some(init_progress);
         self.sync_results_views(None, cx);
-        if self.results_autoscroll {
-            self.results_scroll.scroll_to_bottom();
+        if self.results.autoscroll {
+            self.results.scroll.scroll_to_bottom();
         }
         cx.notify();
 
@@ -591,14 +591,14 @@ impl JinraiApp {
                         .await;
                     let keep_going = this
                         .update(cx, |app, cx| {
-                            let Some(ref prog) = app.comfy_progress else {
+                            let Some(ref prog) = app.comfy.progress else {
                                 return false;
                             };
-                            if !app.busy || !app.comfy_is_remote {
+                            if !app.llm.busy || !app.comfy.is_remote {
                                 return false;
                             }
                             let elapsed = app
-                                .comfy_started_at
+                                .comfy.started_at
                                 .map(|t| t.elapsed().as_secs())
                                 .unwrap_or(0);
                             if elapsed >= 3
@@ -657,7 +657,7 @@ impl JinraiApp {
                 if this
                     .update(cx, |app, cx| {
                         app.status_text = SharedString::from(prog.format_status());
-                        app.comfy_progress = Some(prog);
+                        app.comfy.progress = Some(prog);
                         cx.notify();
                     })
                     .is_err()
@@ -667,11 +667,11 @@ impl JinraiApp {
             }
             let res = handle.await;
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                app.cancel_flag = None;
-                app.comfy_progress = None;
-                app.comfy_started_at = None;
-                app.comfy_is_remote = false;
+                app.llm.busy = false;
+                app.llm.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
                 let model_tag = format!("ComfyUI ({wf_label})");
                 let mut comfy_fail_msg: Option<String> = None;
                 match res {
@@ -702,8 +702,8 @@ impl JinraiApp {
                         }
                         app.refresh_predictive_sources();
                         app.sync_results_views(None, cx);
-                        if !was_in_place && app.results_autoscroll {
-                            app.results_scroll.scroll_to_bottom();
+                        if !was_in_place && app.results.autoscroll {
+                            app.results.scroll.scroll_to_bottom();
                         }
                         app.status_text = SharedString::from(format!(
                             "ComfyUI ({wf_label}): {} {count} {}",
@@ -741,8 +741,8 @@ impl JinraiApp {
                         app.turns.push(turn);
                     }
                     app.sync_results_views(None, cx);
-                    if in_place_user_turn_id.is_none() && app.results_autoscroll {
-                        app.results_scroll.scroll_to_bottom();
+                    if in_place_user_turn_id.is_none() && app.results.autoscroll {
+                        app.results.scroll.scroll_to_bottom();
                     }
                     app.status_text = SharedString::from(format!(
                         "{}: {}",
@@ -763,18 +763,18 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.diffusion_enabled {
+        if !self.comfy.diffusion_enabled {
             self.status_text = SharedString::from(
                 "Enable Diffusion (Ctrl+Shift+G) first to render in ComfyUI",
             );
             cx.notify();
             return;
         }
-        let overrides = parse_render_overrides(arg_text, &self.comfy_workflows);
+        let overrides = parse_render_overrides(arg_text, &self.comfy.workflows);
         if !overrides.leftover_text.is_empty() && in_place_user_turn_id.is_none() {
             // Natural-language tweak instructions route through Ollama /draw
             let tweak = overrides.leftover_text.clone();
-            self.prompt_input.update(cx, |inp, cx| {
+            self.prompt.input.update(cx, |inp, cx| {
                 inp.set_value(format!("/draw {tweak}"), window, cx);
             });
             self.send_prompt(window, cx);
@@ -818,17 +818,17 @@ impl JinraiApp {
 
 
     pub(crate) fn send_direct_comfy_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
-        if !self.diffusion_enabled {
+        if !self.comfy.diffusion_enabled {
             self.status_text = SharedString::from(
                 "Enable Diffusion (Ctrl+Shift+G) first to send directly to ComfyUI (Alt+Enter)",
             );
             cx.notify();
             return;
         }
-        let raw = self.prompt_input.read(cx).value().trim().to_string();
+        let raw = self.prompt.input.read(cx).value().trim().to_string();
         if raw.is_empty() {
             return;
         }
@@ -840,20 +840,20 @@ impl JinraiApp {
                     return;
                 }
                 (format!("/comfy {arg}"), arg)
-            } else if self.editing_turn.is_some() {
+            } else if self.prompt.editing_turn.is_some() {
                 (raw.clone(), raw)
             } else {
                 (format!("/comfy {raw}"), raw)
             };
-        self.prompt_input.update(cx, |inp, cx| {
+        self.prompt.input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &clean_prompt);
-        self.prompt_history.push(clean_prompt.clone());
-        let edit_target = self.editing_turn.take();
+        self.prompt.history.push(clean_prompt.clone());
+        let edit_target = self.prompt.editing_turn.take();
         let in_place_uid = if let Some((edit_tid, _, _)) = edit_target {
-            self.edit_saved_draft.clear();
+            self.prompt.edit_saved_draft.clear();
             let _ = self.store.update_turn_content(&edit_tid, &stored_user);
             self.turns = self.store.list_turns(&session_id).unwrap_or_default();
             self.sync_results_views(Some(window), cx);

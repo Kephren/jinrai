@@ -51,7 +51,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         let view = cx.new(|cx| {
             let mut app =
                 JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
-            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.comfy.workflows_dir = Some(wf_dir.clone());
             app.reload_comfy_workflows(cx);
             app
         });
@@ -70,7 +70,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         assert_eq!(
             app_entity
                 .read(cx)
-                .comfy_mp_select
+                .comfy.mp_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -79,7 +79,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         assert_eq!(
             app_entity
                 .read(cx)
-                .comfy_steps_select
+                .comfy.steps_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -88,7 +88,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         assert_eq!(
             app_entity
                 .read(cx)
-                .comfy_cfg_select
+                .comfy.cfg_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -102,19 +102,19 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             "euler ✦"
         );
         app_entity.update(cx, |app, cx| {
-            app.comfy_url_input.update(cx, |inp, cx| {
+            app.comfy.url_input.update(cx, |inp, cx| {
                 inp.set_value("http://192.168.1.50:8188", window, cx);
             });
             // Select explicit "1.0" MP (index 3 in ["1.0 ✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
-            app.comfy_mp_select.update(cx, |sel, cx| {
+            app.comfy.mp_select.update(cx, |sel, cx| {
                 sel.set_selected_index(Some(IndexPath::new(3)), window, cx);
             });
-            app.comfy_batch_select.update(cx, |sel, cx| {
+            app.comfy.batch_select.update(cx, |sel, cx| {
                 sel.set_selected_index(Some(IndexPath::new(1)), window, cx);
             });
         });
         window.click("comfy-save-close", cx);
-        assert!(!app_entity.read(cx).comfy_modal_open);
+        assert!(!app_entity.read(cx).comfy.modal_open);
         assert_eq!(
             app_entity.read(cx).config.comfyui.url,
             "http://192.168.1.50:8188"
@@ -124,12 +124,12 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
 
         // 2. /workflow switches and persists per-session ComfyUI workflow to SQLite
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/workflow moss-quality", window, cx));
             app.send_prompt(window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).comfy_active_workflow.as_deref(),
+            app_entity.read(cx).comfy.active_workflow.as_deref(),
             Some("moss-quality")
         );
         let persisted = app_entity
@@ -144,32 +144,32 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
 
         // 3. Private-by-default gates block /web, /pic, /comfy, /render when toggles are OFF
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Search"));
-        assert!(!app_entity.read(cx).busy);
+        assert!(!app_entity.read(cx).llm.busy);
 
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/pic snow leopard", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Search"));
-        assert!(!app_entity.read(cx).busy);
+        assert!(!app_entity.read(cx).llm.busy);
 
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/render 2mp", window, cx));
             app.send_prompt(window, cx);
         });
         assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
-        assert!(!app_entity.read(cx).busy);
+        assert!(!app_entity.read(cx).llm.busy);
 
         // 4. /copy prefers latest ```prompt card
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/copy", window, cx));
             app.send_prompt(window, cx);
         });
@@ -255,7 +255,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         let view = cx.new(|cx| {
             let mut app =
                 JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
-            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.comfy.workflows_dir = Some(wf_dir.clone());
             app.reload_comfy_workflows(cx);
             app.config.comfyui.url = "http://127.0.0.1:1".into(); // unreachable fast-fail
             app
@@ -279,16 +279,16 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         });
         // Must NOT route to Ollama — Diffusion gate triggers and preserves editing_turn!
         assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
-        assert!(app_entity.read(cx).editing_turn.is_some());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_some());
         assert_eq!(app_entity.read(cx).turns.len(), 6);
 
         // 2. Enable Diffusion & re-run Entry #1 with Ctrl+Enter (send_prompt) even with empty Ollama model!
         app_entity.update(cx, |app, cx| {
-            app.diffusion_enabled = true;
+            app.comfy.diffusion_enabled = true;
             app.send_prompt(window, cx);
         });
         // User turn #1 updated IN PLACE (still 6 turns, no duplicate appended!), routed straight to ComfyUI
-        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_none());
         assert_eq!(app_entity.read(cx).turns.len(), 6);
         assert_eq!(
             app_entity.read(cx).turns[0].content,
@@ -300,7 +300,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         // Cancel busy state from unreachable test ComfyUI port so we can test Entry #2 (/comfy)
         app_entity.update(cx, |app, cx| {
             app.stop_generation(cx);
-            app.busy = false;
+            app.llm.busy = false;
         });
 
         // 3. Edit Entry #2 (/comfy ...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
@@ -314,7 +314,7 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
             );
             app.send_prompt(window, cx);
         });
-        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_none());
         assert_eq!(app_entity.read(cx).turns.len(), 6);
         assert_eq!(
             app_entity.read(cx).turns[2].content,
@@ -404,10 +404,10 @@ fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppCont
         let view = cx.new(|cx| {
             let mut app =
                 JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
-            app.workspace_dir = Some(ws_dir.clone());
-            app.doc_col_open = true;
-            app.diffusion_enabled = true;
-            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.workspace.dir = Some(ws_dir.clone());
+            app.layout.doc_col_open = true;
+            app.comfy.diffusion_enabled = true;
+            app.comfy.workflows_dir = Some(wf_dir.clone());
             app.reload_comfy_workflows(cx);
             app.refresh_workspace_files();
             app.refresh_predictive_sources();
@@ -427,30 +427,30 @@ fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppCont
             app.set_prompt_text_at_end("Update the title in ".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
-        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(app_entity.read(cx).prompt.predictive_popup_open);
         assert!(
             app_entity
                 .read(cx)
-                .predictive_items
+                .prompt.predictive_items
                 .iter()
                 .any(|i| i.source == SuggestionSource::WorkspaceDoc && i.label == "roadmap.md")
         );
         app_entity.update(cx, |app, cx| {
-            app.predictive_popup_open = false;
+            app.prompt.predictive_popup_open = false;
             app.set_prompt_text_at_end("Update the title in road".into(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         window.press("right", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Update the title in roadmap.md"
         );
         // Named workspace file detection + write intent works cleanly for "Update the title in roadmap.md to new title."
         assert_eq!(
             find_mentioned_workspace_file(
                 "Update the title in roadmap.md to new title.",
-                &app_entity.read(cx).workspace_files
+                &app_entity.read(cx).workspace.files
             )
             .as_deref(),
             Some("roadmap.md")
@@ -466,20 +466,20 @@ fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppCont
             app.set_prompt_text_at_end("Update the prompt for ".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
-        assert!(app_entity.read(cx).predictive_popup_open);
-        assert!(app_entity.read(cx).predictive_items.iter().any(|i| {
+        assert!(app_entity.read(cx).prompt.predictive_popup_open);
+        assert!(app_entity.read(cx).prompt.predictive_items.iter().any(|i| {
             i.source == SuggestionSource::ComfyImage
                 && i.label == "moss-turbo_20261217_091533_01.png"
         }));
         app_entity.update(cx, |app, cx| {
-            app.predictive_popup_open = false;
+            app.prompt.predictive_popup_open = false;
             app.set_prompt_text_at_end("Update the prompt for moss".into(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         window.press("right", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Update the prompt for moss-turbo_20261217_091533_01.png"
         );
 
@@ -565,7 +565,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         // Toggling per-session Search (Ctrl+Shift+W) works while Global Online remains OFF!
         window.press("ctrl-shift-w", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).online_enabled);
+        assert!(app_entity.read(cx).llm.online_enabled);
         assert!(!app_entity.read(cx).config.providers.global_online);
         assert!(app_entity.read(cx).status_text.contains("Search ON"));
 
@@ -573,13 +573,13 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.press("alt-a", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-comfy-panel").visible());
-        assert_eq!(app_entity.read(cx).providers_modal_tab, ProvidersModalTab::Llm);
+        assert_eq!(app_entity.read(cx).llm.providers_modal_tab, ProvidersModalTab::Llm);
         assert!(window.find("provider-profile-select").visible());
         assert!(window.find("provider-protocol-select").visible());
         window.click("provider-add-preset-select", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input.update(cx, |inp, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
                 inp.set_value("OpenAI (api".to_string(), window, cx);
             });
             app.recompute_picker_matches(cx);
@@ -587,10 +587,10 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).provider_edit_id, "openai");
+        assert_eq!(app_entity.read(cx).llm.provider_edit_id, "openai");
         assert!(window.find("provider-console-key-btn").visible());
         app_entity.update(cx, |app, cx| {
-            app.provider_key_input.update(cx, |inp, cx| {
+            app.llm.provider_key_input.update(cx, |inp, cx| {
                 inp.set_value("sk-phase16-secret".to_string(), window, cx);
             });
             app.save_current_provider_edit(cx);
@@ -601,7 +601,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.click("provider-add-preset-select", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input.update(cx, |inp, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
                 inp.set_value("OpenRouter".to_string(), window, cx);
             });
             app.recompute_picker_matches(cx);
@@ -609,11 +609,11 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).provider_edit_id, "openrouter");
+        assert_eq!(app_entity.read(cx).llm.provider_edit_id, "openrouter");
         assert!(window.find("provider-browser-signin-btn").visible());
         window.click("provider-browser-signin-btn", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).provider_test_status.contains("Global Online is OFF"));
+        assert!(app_entity.read(cx).llm.provider_test_status.contains("Global Online is OFF"));
 
         // Verify API key is stored in secrets.toml (0600) and NEVER leaked into config.toml!
         let cfg_raw = std::fs::read_to_string(&cfg_path).unwrap();
@@ -626,14 +626,14 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
             app.switch_active_session_provider("openai", cx);
         });
         window.render_frame(cx);
-        assert_ne!(app_entity.read(cx).active_provider_id, "openai");
+        assert_ne!(app_entity.read(cx).llm.active_provider_id, "openai");
         assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
 
         // Switch to ComfyUI tab inside the same unified modal -> add a Remote preset via dropdown WITHOUT losing local ComfyUI setup!
         window.click("providers-tab-comfy", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).providers_modal_tab,
+            app_entity.read(cx).llm.providers_modal_tab,
             ProvidersModalTab::ComfyUi
         );
         assert!(window.find("comfy-profile-select").visible());
@@ -642,7 +642,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.click("comfy-add-preset-select", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input.update(cx, |inp, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
                 inp.set_value("Remote HTTPS + Bearer".to_string(), window, cx);
             });
             app.recompute_picker_matches(cx);
@@ -650,7 +650,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-remote");
+        assert_eq!(app_entity.read(cx).comfy.edit_id, "comfy-remote");
         assert_eq!(
             app_entity.read(cx).config.comfyui.auth_mode,
             ComfyAuthMode::Bearer
@@ -659,7 +659,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.click("comfy-profile-select", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input.update(cx, |inp, cx| {
+            app.overlays.picker_search_input.update(cx, |inp, cx| {
                 inp.set_value("ComfyUI (Local)".to_string(), window, cx);
             });
             app.recompute_picker_matches(cx);
@@ -667,7 +667,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-local");
+        assert_eq!(app_entity.read(cx).comfy.edit_id, "comfy-local");
         assert_eq!(app_entity.read(cx).config.comfyui.url, orig_local_comfy_url);
         assert_eq!(
             app_entity.read(cx).config.comfyui.auth_mode,
@@ -675,17 +675,17 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         );
         window.click("comfy-save-close", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).comfy_modal_open);
+        assert!(!app_entity.read(cx).comfy.modal_open);
 
         // 3. Clicking the Global Online label OR switch opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
         window.click("global-online-label", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).global_online_confirm_open);
+        assert!(app_entity.read(cx).overlays.global_online_confirm_open);
         assert!(window.find("jinrai-global-online-modal").visible());
 
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).global_online_confirm_open);
+        assert!(!app_entity.read(cx).overlays.global_online_confirm_open);
         assert!(!app_entity.read(cx).config.providers.global_online);
 
         window.click("global-online-switch", cx);
@@ -701,7 +701,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
             app.switch_active_session_provider("openai", cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_provider_id, "openai");
+        assert_eq!(app_entity.read(cx).llm.active_provider_id, "openai");
         assert!(window.try_find("preload-model").is_none());
         assert!(window.try_find("ctx-auto-btn").is_none());
         assert!(window.try_find("rep-auto-btn").is_none());
@@ -711,7 +711,7 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         window.click("global-online-switch", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).config.providers.global_online);
-        assert!(app_entity.read(cx).online_enabled);
+        assert!(app_entity.read(cx).llm.online_enabled);
         assert!(window.find("provider-locked-badge").visible());
     })
     .unwrap();
@@ -780,7 +780,7 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.workspace_dir = Some(ws_dir.clone());
+            app.workspace.dir = Some(ws_dir.clone());
             app.refresh_workspace_files();
             app.open_workspace_doc("config.json", Some(window), cx);
         });
@@ -825,7 +825,7 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
         });
         let pulled = app_entity
             .read(cx)
-            .prompt_input
+            .prompt.input
             .read(cx)
             .value()
             .to_string();
@@ -836,7 +836,7 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
         // 2. Local validator failure on an External provider surfaces [↻ Retry Repair] without auto-spending
         let bad_turn_id = app_entity.update(cx, |app, cx| {
             app.switch_active_session_provider("openai", cx);
-            assert_eq!(app.active_provider_id, "openai");
+            assert_eq!(app.llm.active_provider_id, "openai");
             let sid = app.active_session_id.clone();
             let bad_reply = "```jinrai-splice path=\"config.json\" target=\"server.timeout\"\n{invalid json\n```";
             let turn = app
@@ -855,8 +855,8 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
             assert_eq!(repair.kind, ValidatorRepairKind::StructuredSplice);
 
             app.handle_turn_validator_repair(repair, Some(tid.clone()), cx);
-            assert!(!app.busy, "External provider must never auto-retry");
-            assert!(app.pending_validator_repairs.contains_key(&tid));
+            assert!(!app.llm.busy, "External provider must never auto-retry");
+            assert!(app.results.pending_validator_repairs.contains_key(&tid));
             tid
         });
 
@@ -868,45 +868,45 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
         //    and stays independent across different sessions!
         app_entity.update(cx, |app, cx| {
             // Currently on `openai` in session 1: pick gpt-4.1-mini
-            app.selected_model = "gpt-4.1-mini".to_string();
+            app.llm.selected_model = "gpt-4.1-mini".to_string();
             app.persist_active_session_model();
 
             // Switch to local Ollama -> restores initial `gemma4:latest`!
             app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
-            assert_eq!(app.selected_model, "gemma4:latest");
+            assert_eq!(app.llm.selected_model, "gemma4:latest");
 
             // Pick a different Ollama model, switch to Gemini, pick a Gemini model
-            app.selected_model = "qwen3:32b".to_string();
+            app.llm.selected_model = "qwen3:32b".to_string();
             app.persist_active_session_model();
             app.switch_active_session_provider("gemini", cx);
-            assert_eq!(app.selected_model, "");
-            app.selected_model = "gemini-2.5-pro".to_string();
+            assert_eq!(app.llm.selected_model, "");
+            app.llm.selected_model = "gemini-2.5-pro".to_string();
             app.persist_active_session_model();
 
             // Round-trip back through OpenAI -> Ollama -> Gemini: every provider recalls its model!
             app.switch_active_session_provider("openai", cx);
-            assert_eq!(app.selected_model, "gpt-4.1-mini");
+            assert_eq!(app.llm.selected_model, "gpt-4.1-mini");
             app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
-            assert_eq!(app.selected_model, "qwen3:32b");
+            assert_eq!(app.llm.selected_model, "qwen3:32b");
             app.switch_active_session_provider("gemini", cx);
-            assert_eq!(app.selected_model, "gemini-2.5-pro");
+            assert_eq!(app.llm.selected_model, "gemini-2.5-pro");
 
             // Create a second session and pick a different Gemini model; switching back to session 1
             // preserves session 1's per-provider selections independently!
             let s1_id = app.active_session_id.clone();
             app.create_new_session(window, cx);
-            app.selected_model = "gemini-2.5-flash".to_string();
+            app.llm.selected_model = "gemini-2.5-flash".to_string();
             app.persist_active_session_model();
             app.switch_active_session_provider("openai", cx);
             assert_eq!(
-                app.selected_model, "",
+                app.llm.selected_model, "",
                 "Session 2 must not inherit Session 1's openai model"
             );
             app.select_session(s1_id, window, cx);
-            assert_eq!(app.active_provider_id, "gemini");
-            assert_eq!(app.selected_model, "gemini-2.5-pro");
+            assert_eq!(app.llm.active_provider_id, "gemini");
+            assert_eq!(app.llm.selected_model, "gemini-2.5-pro");
             app.switch_active_session_provider("openai", cx);
-            assert_eq!(app.selected_model, "gpt-4.1-mini");
+            assert_eq!(app.llm.selected_model, "gpt-4.1-mini");
 
             // 4. Failed calls show an "unavailable" note in Results with [↻ Retry] while
             //    consuming ZERO LLM context tokens on subsequent turns!

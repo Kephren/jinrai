@@ -8,7 +8,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace_dir.clone() else {
+        let Some(root) = self.workspace.dir.clone() else {
             return;
         };
         let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
@@ -20,42 +20,42 @@ impl JinraiApp {
             }
         };
 
-        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
-        self.active_structured = None;
-        self.active_structured_node = None;
-        self.active_structured_page = 0;
-        self.active_md_sections.clear();
-        self.active_md_section = None;
-        self.active_pdf = None;
-        self.active_pdf_loading = false;
-        self.active_pdf_page_image = None;
-        self.active_html = None;
-        self.active_html_section = None;
-        self.active_deck = None;
-        self.active_deck_loading = false;
-        self.workspace_active_doc = Some(norm_rel.clone());
-        self.doc_title = SharedString::from(norm_rel.clone());
-        if open_column && !self.zen_mode {
-            self.doc_col_open = true;
+        let same_doc = self.workspace.active_doc.as_deref() == Some(norm_rel.as_str());
+        self.doc.active_structured = None;
+        self.doc.active_structured_node = None;
+        self.doc.active_structured_page = 0;
+        self.doc.active_md_sections.clear();
+        self.doc.active_md_section = None;
+        self.doc.active_pdf = None;
+        self.doc.active_pdf_loading = false;
+        self.doc.active_pdf_page_image = None;
+        self.doc.active_html = None;
+        self.doc.active_html_section = None;
+        self.doc.active_deck = None;
+        self.doc.active_deck_loading = false;
+        self.workspace.active_doc = Some(norm_rel.clone());
+        self.doc.title = SharedString::from(norm_rel.clone());
+        if open_column && !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
         }
         self.clear_pending_ws_approvals();
         if !same_doc {
-            self.active_table_sheet = 0;
-            self.active_table_selected_col = None;
-            self.active_table_selected_row = None;
-            self.active_table_selected_cell = None;
-            if let Some(te) = self.active_table_editor.take() {
-                self.prompt_height = te.saved_prompt_height;
+            self.doc.active_table_sheet = 0;
+            self.doc.active_table_selected_col = None;
+            self.doc.active_table_selected_row = None;
+            self.doc.active_table_selected_cell = None;
+            if let Some(te) = self.doc.active_table_editor.take() {
+                self.layout.prompt_height = te.saved_prompt_height;
             }
-            self.active_table_page = 0;
-            self.table_scroll.scroll_to_item(0);
-            self.table_h_scroll.set_offset(point(px(0.), px(0.)));
-            self.pending_table_scroll = None;
-            self.pending_table_h_col = None;
+            self.doc.active_table_page = 0;
+            self.doc.table_scroll.scroll_to_item(0);
+            self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
+            self.doc.pending_table_scroll = None;
+            self.doc.pending_table_h_col = None;
         }
         self.persist_active_workspace();
 
-        let cfg_override = self.table_delim_configs.get(&norm_rel).copied();
+        let cfg_override = self.doc.table_delim_configs.get(&norm_rel).copied();
         let file_bytes = std::fs::metadata(&canon).map(|m| m.len()).unwrap_or(0);
 
         // Compact files (<= 256 KiB) parse in <2 ms synchronously for zero-flicker opening;
@@ -66,8 +66,8 @@ impl JinraiApp {
                     self.apply_loaded_workbook(wb, &canon, window, cx);
                 }
                 Err(err) => {
-                    self.active_table = None;
-                    self.active_table_loading = false;
+                    self.doc.active_table = None;
+                    self.doc.active_table_loading = false;
                     self.status_text = SharedString::from(format!("Table parse failed: {err}"));
                     cx.notify();
                 }
@@ -75,9 +75,9 @@ impl JinraiApp {
             return;
         }
 
-        self.active_table_load_seq = self.active_table_load_seq.wrapping_add(1);
-        let my_seq = self.active_table_load_seq;
-        self.active_table_loading = true;
+        self.doc.active_table_load_seq = self.doc.active_table_load_seq.wrapping_add(1);
+        let my_seq = self.doc.active_table_load_seq;
+        self.doc.active_table_loading = true;
         self.status_text = SharedString::from(format!("Parsing {norm_rel} off-thread…"));
         cx.notify();
 
@@ -89,21 +89,21 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             let res = handle.await;
             let _ = this.update(cx, |app, cx| {
-                if app.active_table_load_seq != my_seq {
+                if app.doc.active_table_load_seq != my_seq {
                     return;
                 }
-                app.active_table_loading = false;
+                app.doc.active_table_loading = false;
                 match res {
                     Ok(Ok(wb)) => {
                         app.apply_loaded_workbook(wb, &canon, None, cx);
                     }
                     Ok(Err(err)) => {
-                        app.active_table = None;
+                        app.doc.active_table = None;
                         app.status_text =
                             SharedString::from(format!("Table parse failed: {err}"));
                     }
                     Err(e) => {
-                        app.active_table = None;
+                        app.doc.active_table = None;
                         app.status_text = SharedString::from(format!("Table worker error: {e}"));
                     }
                 }
@@ -123,65 +123,65 @@ impl JinraiApp {
     ) {
         let rel = wb.rel_path.clone();
         if let Some(cfg) = wb.delimited {
-            self.table_delim_configs.insert(rel.clone(), cfg);
+            self.doc.table_delim_configs.insert(rel.clone(), cfg);
         }
         if wb.kind.is_delimited() && wb.total_bytes <= 1_048_576 {
             if let Ok(raw) = std::fs::read_to_string(canon) {
-                self.doc_content = SharedString::from(raw);
+                self.doc.content = SharedString::from(raw);
                 self.sync_doc_views(window, cx);
             }
         } else {
             let summary = build_table_context_for_llm(&wb, 0, "", 20, false);
-            self.doc_content = SharedString::from(summary);
+            self.doc.content = SharedString::from(summary);
             self.sync_doc_views(window, cx);
         }
-        if self.active_table_sheet >= wb.sheets.len() {
-            self.active_table_sheet = 0;
+        if self.doc.active_table_sheet >= wb.sheets.len() {
+            self.doc.active_table_sheet = 0;
         }
         // Default selected column for the Column Summary Bar to first numeric col (or col 0)
-        if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
+        if let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet) {
             if self
-                .active_table_selected_col
+                .doc.active_table_selected_col
                 .is_none_or(|c| c >= sheet.columns.len())
             {
-                self.active_table_selected_col = sheet
+                self.doc.active_table_selected_col = sheet
                     .columns
                     .iter()
                     .find(|c| c.col_type.is_numeric())
                     .map(|c| c.index)
                     .or_else(|| (!sheet.columns.is_empty()).then_some(0));
             }
-            if let Some(r) = self.active_table_selected_row {
+            if let Some(r) = self.doc.active_table_selected_row {
                 if sheet.rows.is_empty() {
-                    self.active_table_selected_row = None;
-                    self.active_table_selected_cell = None;
-                    self.active_table_page = 0;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.active_table_page = 0;
                 } else {
                     let clamped_r = r.min(sheet.rows.len() - 1);
-                    self.active_table_selected_row = Some(clamped_r);
-                    if let Some((_, c)) = self.active_table_selected_cell {
-                        self.active_table_selected_cell =
+                    self.doc.active_table_selected_row = Some(clamped_r);
+                    if let Some((_, c)) = self.doc.active_table_selected_cell {
+                        self.doc.active_table_selected_cell =
                             (!sheet.columns.is_empty()).then_some((clamped_r, c.min(sheet.columns.len() - 1)));
                     }
                     self.scroll_table_row_col_into_view(
                         Some(clamped_r),
-                        self.active_table_selected_col,
+                        self.doc.active_table_selected_col,
                         false,
                     );
                 }
             }
         }
         let rows = wb
-            .active_sheet(self.active_table_sheet)
+            .active_sheet(self.doc.active_table_sheet)
             .map_or(0, |s| s.rows.len());
         let cols = wb
-            .active_sheet(self.active_table_sheet)
+            .active_sheet(self.doc.active_table_sheet)
             .map_or(0, |s| s.columns.len());
         let ms = wb.parse_ms;
-        self.active_table = Some(wb);
-        self.active_table_loading = false;
+        self.doc.active_table = Some(wb);
+        self.doc.active_table_loading = false;
         self.refresh_predictive_sources();
-        if self.editing_ws_file.is_none() {
+        if self.workspace.editing_file.is_none() {
             self.on_prompt_changed(cx);
         }
         self.status_text = SharedString::from(format!(
@@ -197,7 +197,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(wb) = self.active_table.as_ref() else {
+        let Some(wb) = self.doc.active_table.as_ref() else {
             return;
         };
         if !wb.kind.is_delimited() {
@@ -205,14 +205,14 @@ impl JinraiApp {
         }
         let rel = wb.rel_path.clone();
         let mut cfg = self
-            .table_delim_configs
+            .doc.table_delim_configs
             .get(&rel)
             .copied()
             .or(wb.delimited)
             .unwrap_or_default();
         f(&mut cfg);
-        self.table_delim_configs.insert(rel.clone(), cfg);
-        self.active_table_page = 0;
+        self.doc.table_delim_configs.insert(rel.clone(), cfg);
+        self.doc.active_table_page = 0;
         self.load_table_workspace_doc(&rel, false, window, cx);
     }
 
@@ -223,7 +223,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(wb) = self.active_table.as_ref() else {
+        let Some(wb) = self.doc.active_table.as_ref() else {
             return;
         };
         if !wb.kind.is_writable() {
@@ -236,12 +236,12 @@ impl JinraiApp {
             return;
         }
         let sheet_idx = self
-            .active_table_sheet
+            .doc.active_table_sheet
             .min(wb.sheets.len().saturating_sub(1));
         let Some(sheet) = wb.sheets.get(sheet_idx).cloned() else {
             return;
         };
-        let (init_row, init_col) = if let Some((r, c)) = self.active_table_selected_cell {
+        let (init_row, init_col) = if let Some((r, c)) = self.doc.active_table_selected_cell {
             (
                 if sheet.rows.is_empty() {
                     if sheet.has_header { None } else { Some(0) }
@@ -255,29 +255,29 @@ impl JinraiApp {
                 if sheet.has_header { None } else { Some(0) }
             } else {
                 Some(
-                    self.active_table_selected_row
+                    self.doc.active_table_selected_row
                         .unwrap_or(0)
                         .min(sheet.rows.len() - 1),
                 )
             };
             let c = self
-                .active_table_selected_col
+                .doc.active_table_selected_col
                 .unwrap_or(0)
                 .min(sheet.columns.len().saturating_sub(1));
             (r, c)
         };
 
-        let saved_prompt_height = self.prompt_height;
-        if self.prompt_height < 280.0 {
-            self.prompt_height = 280.0;
+        let saved_prompt_height = self.layout.prompt_height;
+        if self.layout.prompt_height < 280.0 {
+            self.layout.prompt_height = 280.0;
         }
 
-        self.editing_ws_file = None;
-        self.editing_ws_snippet = None;
-        self.editing_turn = None;
+        self.workspace.editing_file = None;
+        self.workspace.editing_snippet = None;
+        self.prompt.editing_turn = None;
         self.clear_pending_ws_approvals();
-        self.ws_panel_open = false;
-        self.doc_col_open = true;
+        self.workspace.panel_open = false;
+        self.layout.doc_col_open = true;
 
         let initial_val = sheet.raw_cell_text(init_row, init_col);
         let editor = PromptTableEditor {
@@ -291,18 +291,18 @@ impl JinraiApp {
             saved_prompt_height,
         };
         let coord = editor.coord_label(&sheet);
-        self.active_table_selected_col = Some(init_col);
-        self.active_table_selected_row = init_row;
-        self.active_table_selected_cell = init_row.map(|r| (r, init_col));
+        self.doc.active_table_selected_col = Some(init_col);
+        self.doc.active_table_selected_row = init_row;
+        self.doc.active_table_selected_cell = init_row.map(|r| (r, init_col));
         self.scroll_table_row_col_into_view(init_row, Some(init_col), false);
         if let Some(r) = init_row {
-            self.table_editor_scroll.scroll_to_item(r.min(20));
+            self.doc.table_editor_scroll.scroll_to_item(r.min(20));
         }
-        self.active_table_editor = Some(editor);
-        self.table_editor_cell_input.update(cx, |inp, cx| {
+        self.doc.active_table_editor = Some(editor);
+        self.doc.table_editor_cell_input.update(cx, |inp, cx| {
             inp.set_value(initial_val, window, cx);
         });
-        window.focus(&self.table_editor_focus, cx);
+        window.focus(&self.doc.table_editor_focus, cx);
         self.status_text = SharedString::from(format!(
             "Table Editor: {rel} ({coord}) — Arrows/Tab/hjkl move • Enter/i edit • Ctrl+V paste delimited • Ctrl+I AI/Cmd • Ctrl+Enter save"
         ));
@@ -311,11 +311,11 @@ impl JinraiApp {
 
 
     pub(crate) fn table_editor_is_dirty(&self, cx: &App) -> bool {
-        let Some(te) = self.active_table_editor.as_ref() else {
+        let Some(te) = self.doc.active_table_editor.as_ref() else {
             return false;
         };
         let Some(sheet) = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(te.sheet_idx))
         else {
@@ -324,7 +324,7 @@ impl JinraiApp {
         if !te.undo_stack.is_empty() {
             return true;
         }
-        let cur_input = self.table_editor_cell_input.read(cx).value().to_string();
+        let cur_input = self.doc.table_editor_cell_input.read(cx).value().to_string();
         if cur_input != sheet.raw_cell_text(te.active_row, te.active_col) {
             return true;
         }
@@ -343,17 +343,17 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(te) = self.active_table_editor.as_ref() else {
+        let Some(te) = self.doc.active_table_editor.as_ref() else {
             return;
         };
         let val = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(te.sheet_idx))
             .map(|sh| sh.raw_cell_text(te.active_row, te.active_col))
             .unwrap_or_default();
         if let Some(win) = window {
-            self.table_editor_cell_input.update(cx, |inp, cx| {
+            self.doc.table_editor_cell_input.update(cx, |inp, cx| {
                 inp.set_value(val, win, cx);
             });
         }
@@ -361,11 +361,11 @@ impl JinraiApp {
 
 
     pub(crate) fn table_editor_push_undo(&mut self) {
-        let Some(te) = self.active_table_editor.as_mut() else {
+        let Some(te) = self.doc.active_table_editor.as_mut() else {
             return;
         };
         if let Some(sheet) = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(te.sheet_idx))
             .cloned()
@@ -379,17 +379,17 @@ impl JinraiApp {
 
 
     pub(crate) fn table_editor_sync_raw_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(wb) = self.active_table.as_ref() {
+        if let Some(wb) = self.doc.active_table.as_ref() {
             let sheet_idx = self
-                .active_table_editor
+                .doc.active_table_editor
                 .as_ref()
                 .map(|te| te.sheet_idx)
-                .unwrap_or(self.active_table_sheet);
+                .unwrap_or(self.doc.active_table_sheet);
             if let Some(sh) = wb.active_sheet(sheet_idx) {
                 let cfg = wb.delimited.unwrap_or_default();
-                self.doc_content =
+                self.doc.content =
                     SharedString::from(serialize_sheet_delimited(sh, &cfg).unwrap_or_default());
-                self.doc_raw_dirty = true;
+                self.doc.raw_dirty = true;
                 cx.notify();
             }
         }
@@ -398,15 +398,15 @@ impl JinraiApp {
 
     pub(crate) fn table_editor_commit_cell_input(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((sheet_idx, active_row, active_col)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| (te.sheet_idx, te.active_row, te.active_col))
         else {
             return false;
         };
-        let new_val = self.table_editor_cell_input.read(cx).value().to_string();
+        let new_val = self.doc.table_editor_cell_input.read(cx).value().to_string();
         let cur_val = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(sheet_idx))
             .map(|sh| sh.raw_cell_text(active_row, active_col))
@@ -415,7 +415,7 @@ impl JinraiApp {
             return false;
         }
         self.table_editor_push_undo();
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             sh.set_cell_raw(active_row, active_col, &new_val);
@@ -435,8 +435,8 @@ impl JinraiApp {
     ) {
         self.table_editor_commit_cell_input(cx);
         let Some((sheet_idx, has_header, num_rows, num_cols)) =
-            self.active_table_editor.as_ref().and_then(|te| {
-                let sh = self.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
+            self.doc.active_table_editor.as_ref().and_then(|te| {
+                let sh = self.doc.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
                 Some((te.sheet_idx, sh.has_header, sh.rows.len(), sh.columns.len()))
             })
         else {
@@ -459,34 +459,34 @@ impl JinraiApp {
                 }
             }
         };
-        if let Some(te) = self.active_table_editor.as_mut() {
+        if let Some(te) = self.doc.active_table_editor.as_mut() {
             te.active_row = clamped_row;
             te.active_col = clamped_col;
             te.editing_cell = enter_edit;
         }
-        self.active_table_selected_col = Some(clamped_col);
-        self.active_table_selected_row = clamped_row;
-        self.active_table_selected_cell = clamped_row.map(|r| (r, clamped_col));
+        self.doc.active_table_selected_col = Some(clamped_col);
+        self.doc.active_table_selected_row = clamped_row;
+        self.doc.active_table_selected_cell = clamped_row.map(|r| (r, clamped_col));
         // Keep Document Column preview & Prompt Table Editor scrolled to the active cell
         self.scroll_table_row_col_into_view(clamped_row, Some(clamped_col), false);
         if let Some(r) = clamped_row {
-            self.table_editor_scroll.scroll_to_item(r.min(20));
+            self.doc.table_editor_scroll.scroll_to_item(r.min(20));
         }
         let val = self
-            .active_table
+            .doc.active_table
             .as_ref()
             .and_then(|wb| wb.sheets.get(sheet_idx))
             .map(|sh| sh.raw_cell_text(clamped_row, clamped_col))
             .unwrap_or_default();
         if let Some(win) = window {
-            self.table_editor_cell_input.update(cx, |inp, cx| {
+            self.doc.table_editor_cell_input.update(cx, |inp, cx| {
                 inp.set_value(val, win, cx);
                 if enter_edit {
                     inp.focus(win, cx);
                 }
             });
             if !enter_edit {
-                win.focus(&self.table_editor_focus, cx);
+                win.focus(&self.doc.table_editor_focus, cx);
             }
         }
         cx.notify();
@@ -504,8 +504,8 @@ impl JinraiApp {
     ) {
         self.table_editor_commit_cell_input(cx);
         let Some((cur_row, cur_col, has_header, num_rows, num_cols)) =
-            self.active_table_editor.as_ref().and_then(|te| {
-                let sh = self.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
+            self.doc.active_table_editor.as_ref().and_then(|te| {
+                let sh = self.doc.active_table.as_ref()?.sheets.get(te.sheet_idx)?;
                 Some((
                     te.active_row,
                     te.active_col,
@@ -549,7 +549,7 @@ impl JinraiApp {
 
     pub(crate) fn table_editor_undo(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some((sheet_idx, prev)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_mut()
             .and_then(|te| Some((te.sheet_idx, te.undo_stack.pop()?)))
         else {
@@ -558,12 +558,12 @@ impl JinraiApp {
             return;
         };
         let (rows_len, cols_len) = (prev.rows.len(), prev.columns.len());
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             *sh = prev;
         }
-        if let Some(te) = self.active_table_editor.as_mut() {
+        if let Some(te) = self.doc.active_table_editor.as_mut() {
             if let Some(r) = te.active_row
                 && rows_len > 0
                 && r >= rows_len
@@ -583,7 +583,7 @@ impl JinraiApp {
 
     pub(crate) fn table_editor_add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.table_editor_commit_cell_input(cx);
-        let Some((sheet_idx, insert_at, col)) = self.active_table_editor.as_ref().map(|te| {
+        let Some((sheet_idx, insert_at, col)) = self.doc.active_table_editor.as_ref().map(|te| {
             let at = match te.active_row {
                 None => 0,
                 Some(r) => r + 1,
@@ -593,7 +593,7 @@ impl JinraiApp {
             return;
         };
         self.table_editor_push_undo();
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             sh.insert_blank_row(insert_at);
@@ -608,7 +608,7 @@ impl JinraiApp {
     pub(crate) fn table_editor_delete_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.table_editor_commit_cell_input(cx);
         let Some((sheet_idx, row_opt, col)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| (te.sheet_idx, te.active_row, te.active_col))
         else {
@@ -621,7 +621,7 @@ impl JinraiApp {
         };
         self.table_editor_push_undo();
         let mut new_len = 0usize;
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             sh.delete_row(r);
@@ -642,7 +642,7 @@ impl JinraiApp {
     pub(crate) fn table_editor_add_col(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.table_editor_commit_cell_input(cx);
         let Some((sheet_idx, row)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| (te.sheet_idx, te.active_row))
         else {
@@ -650,7 +650,7 @@ impl JinraiApp {
         };
         self.table_editor_push_undo();
         let mut new_col = 0usize;
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             new_col = sh.add_column(None);
@@ -679,7 +679,7 @@ impl JinraiApp {
             return;
         }
         let Some((sheet_idx, active_row, active_col)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| (te.sheet_idx, te.active_row, te.active_col))
         else {
@@ -688,11 +688,11 @@ impl JinraiApp {
         self.table_editor_push_undo();
         let mut pasted = (0usize, 0usize);
         let mut coord = String::new();
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(sheet_idx)
         {
             pasted = sh.paste_grid_at(active_row, active_col, &grid);
-            if let Some(te) = self.active_table_editor.as_ref() {
+            if let Some(te) = self.doc.active_table_editor.as_ref() {
                 coord = te.coord_label(sh);
             }
         }
@@ -716,10 +716,10 @@ impl JinraiApp {
 
 
     pub(crate) fn table_editor_copy_selection(&mut self, whole_row: bool, cx: &mut Context<Self>) {
-        let Some(te) = self.active_table_editor.as_ref() else {
+        let Some(te) = self.doc.active_table_editor.as_ref() else {
             return;
         };
-        let Some(wb) = self.active_table.as_ref() else {
+        let Some(wb) = self.doc.active_table.as_ref() else {
             return;
         };
         let Some(sh) = wb.sheets.get(te.sheet_idx) else {
@@ -745,10 +745,10 @@ impl JinraiApp {
 
     /// Copy-Only action for the Document Column Table Preview (copies selected cell, row, or sheet as TSV).
     pub(crate) fn copy_doc_table_selection(&mut self, whole_sheet: bool, cx: &mut Context<Self>) {
-        let Some(wb) = self.active_table.as_ref() else {
+        let Some(wb) = self.doc.active_table.as_ref() else {
             return;
         };
-        let Some(sh) = wb.active_sheet(self.active_table_sheet) else {
+        let Some(sh) = wb.active_sheet(self.doc.active_table_sheet) else {
             return;
         };
         let mut tsv_cfg = wb.delimited.unwrap_or_default();
@@ -758,14 +758,14 @@ impl JinraiApp {
                 serialize_sheet_delimited(sh, &tsv_cfg).unwrap_or_default(),
                 format!("sheet '{}' ({} rows as TSV)", sh.name, sh.rows.len()),
             )
-        } else if let Some((r, c)) = self.active_table_selected_cell {
+        } else if let Some((r, c)) = self.doc.active_table_selected_cell {
             let coord = format!(
                 "{}{}",
                 excel_col_letter(c),
                 if sh.has_header { r + 2 } else { r + 1 }
             );
             (sh.raw_cell_text(Some(r), c), format!("cell {coord}"))
-        } else if let Some(r) = self.active_table_selected_row {
+        } else if let Some(r) = self.doc.active_table_selected_row {
             (
                 sh.format_row_delimited(Some(r), tsv_cfg),
                 format!("row {} (TSV)", r + 1),
@@ -790,16 +790,16 @@ impl JinraiApp {
     ) {
         self.table_editor_commit_cell_input(cx);
         let Some((rel, sheet_idx, saved_h)) = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| (te.rel_path.clone(), te.sheet_idx, te.saved_prompt_height))
         else {
             return;
         };
-        let Some(root) = self.workspace_dir.clone() else {
+        let Some(root) = self.workspace.dir.clone() else {
             return;
         };
-        let Some(wb) = self.active_table.clone() else {
+        let Some(wb) = self.doc.active_table.clone() else {
             return;
         };
         match write_workbook_file_with_backup(&root, &rel, &wb, true) {
@@ -807,16 +807,16 @@ impl JinraiApp {
                 self.refresh_workspace_files();
                 self.refresh_predictive_sources();
                 if close_after {
-                    self.active_table_editor = None;
-                    self.prompt_height = saved_h;
+                    self.doc.active_table_editor = None;
+                    self.layout.prompt_height = saved_h;
                     if let Some(win) = window {
-                        self.prompt_input.update(cx, |ed, cx| ed.focus(win, cx));
+                        self.prompt.input.update(cx, |ed, cx| ed.focus(win, cx));
                     }
                     self.status_text = SharedString::from(format!(
                         "Saved table edits to {norm_rel} (backup in .jinrai-backups/)"
                     ));
                 } else {
-                    if let Some(te) = self.active_table_editor.as_mut()
+                    if let Some(te) = self.doc.active_table_editor.as_mut()
                         && let Some(sh) = wb.sheets.get(sheet_idx).cloned()
                     {
                         te.original_sheet = sh;
@@ -838,18 +838,18 @@ impl JinraiApp {
 
 
     pub(crate) fn cancel_table_editor(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let Some(te) = self.active_table_editor.take() else {
+        let Some(te) = self.doc.active_table_editor.take() else {
             return;
         };
-        if let Some(wb) = self.active_table.as_mut()
+        if let Some(wb) = self.doc.active_table.as_mut()
             && let Some(sh) = wb.sheets.get_mut(te.sheet_idx)
         {
             *sh = te.original_sheet;
         }
-        self.prompt_height = te.saved_prompt_height;
+        self.layout.prompt_height = te.saved_prompt_height;
         self.table_editor_sync_raw_preview(cx);
         if let Some(win) = window {
-            self.prompt_input.update(cx, |ed, cx| ed.focus(win, cx));
+            self.prompt.input.update(cx, |ed, cx| ed.focus(win, cx));
         }
         self.status_text = SharedString::from(format!(
             "Closed table editor for {} (unsaved edits discarded)",

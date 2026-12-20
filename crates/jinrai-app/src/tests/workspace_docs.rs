@@ -44,39 +44,39 @@ fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext)
         window.click("workspace-btn", cx);
         assert!(window.find("jinrai-ws-panel").visible());
         app_entity.update(cx, |app, cx| {
-            app.ws_dir_input.update(cx, |inp, cx| {
+            app.workspace.dir_input.update(cx, |inp, cx| {
                 inp.set_value(ws_root.to_string_lossy().to_string(), window, cx)
             });
             app.attach_workspace_from_input(window, cx);
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).workspace_dir.is_some());
+        assert!(app_entity.read(cx).workspace.dir.is_some());
         // Selecting a workspace directory drops cleanly back to the main window
-        assert!(!app_entity.read(cx).ws_panel_open);
+        assert!(!app_entity.read(cx).workspace.panel_open);
         // Attaching an empty workspace empties and auto-closes the Document column
-        assert!(!app_entity.read(cx).doc_col_open);
-        assert!(app_entity.read(cx).doc_content.is_empty());
+        assert!(!app_entity.read(cx).layout.doc_col_open);
+        assert!(app_entity.read(cx).doc.content.is_empty());
 
         // Reopen Workspace modal to create a new file
         window.click("workspace-btn", cx);
         assert!(window.find("jinrai-ws-panel").visible());
         app_entity.update(cx, |app, cx| {
-            app.ws_new_name_input
+            app.workspace.new_name_input
                 .update(cx, |inp, cx| inp.set_value("notes/plan", window, cx));
         });
         window.click("ws-new-file-btn", cx);
         assert!(ws_root.join("notes/plan.md").is_file());
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("notes/plan.md")
         );
         // 1-click @ Tag inserts `notes/plan.md` into prompt, closes modal, and preloads in Column 2
         window.click("ws-file-tag-0", cx);
-        assert!(!app_entity.read(cx).ws_panel_open);
+        assert!(!app_entity.read(cx).workspace.panel_open);
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .contains("`notes/plan.md`")
@@ -94,9 +94,9 @@ fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext)
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-ws-approval-bar").visible());
-        assert!(app_entity.read(cx).doc_content.contains("```diff"));
+        assert!(app_entity.read(cx).doc.content.contains("```diff"));
         window.click("ws-approve-btn", cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert_eq!(
             std::fs::read_to_string(ws_root.join("notes/plan.md")).unwrap(),
             "# Plan\n- Ship Phase 4\n"
@@ -104,21 +104,21 @@ fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext)
 
         // 3. Prompt File-Editor mode: live preview, Save (:w), Commit (Ctrl+Enter), and Ctrl+L discard
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("My chat draft", window, cx));
         });
         window.click("ws-doc-edit-btn", cx);
         assert!(window.find("jinrai-ws-edit-bar").visible());
         app_entity.update(cx, |app, cx| {
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("# Plan\n- Ship Phase 4\n- Verified live\n", window, cx)
             });
             app.on_prompt_changed(cx);
         });
-        assert!(app_entity.read(cx).doc_content.contains("Verified live"));
+        assert!(app_entity.read(cx).doc.content.contains("Verified live"));
         // Save without exiting (:w)
         window.click("ws-edit-save-btn", cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_some());
+        assert!(app_entity.read(cx).workspace.editing_file.is_some());
         assert!(
             std::fs::read_to_string(ws_root.join("notes/plan.md"))
                 .unwrap()
@@ -126,24 +126,24 @@ fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext)
         );
         // Commit & exit via Commit button (restores saved chat draft!)
         window.click("send-btn", cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "My chat draft"
         );
 
         // Ctrl+L force-discards unsaved edits back to disk content
         window.click("ws-doc-edit-btn", cx);
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("GARBAGE", window, cx));
             app.clear_prompt_undoable(window, cx);
         });
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
         assert!(
             app_entity
                 .read(cx)
-                .doc_content
+                .doc.content
                 .contains("Verified live")
         );
     })
@@ -211,10 +211,10 @@ fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestApp
         assert!(ws_dir.join("outline/summaries.md").exists());
         assert!(ws_dir.join("chapters/01-opening.md").exists());
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("chapters/01-opening.md")
         );
-        assert!(app_entity.read(cx).manuscript_stats.is_some());
+        assert!(app_entity.read(cx).workspace.manuscript_stats.is_some());
         assert!(app_entity.read(cx).doc_stats_label().contains("Book:"));
 
         // 2. Style-guide Register: Literary syncs lexicon_register on workspace refresh
@@ -242,7 +242,7 @@ fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestApp
             app.open_workspace_doc("chapters/01-opening.md", Some(window), cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Literary);
+        assert_eq!(app_entity.read(cx).lexicon.register, LexiconRegister::Literary);
         let footer = app_entity.read(cx).doc_stats_label();
         assert!(footer.contains("Book:"), "footer was: {footer}");
         assert!(footer.contains("(+"), "expected positive session delta in footer: {footer}");
@@ -347,29 +347,29 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
 
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).zen_mode);
+        assert!(!app_entity.read(cx).layout.zen_mode);
 
         // 1. Ctrl+Shift+Z enters Zen Mode & auto-loads chapters/01-opening.md
         window.press("ctrl-shift-z", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).zen_mode);
+        assert!(app_entity.read(cx).layout.zen_mode);
         assert!(window.find("jinrai-zen-view").visible());
         assert_eq!(
-            app_entity.read(cx).editing_ws_file.as_deref(),
+            app_entity.read(cx).workspace.editing_file.as_deref(),
             Some("chapters/01-opening.md")
         );
         assert!(app_entity
             .read(cx)
-            .prompt_input
+            .prompt.input
             .read(cx)
             .value()
             .contains("Mara saw the lantern"));
 
         // 2. Alt+D toggles side-by-side live Markdown preview inside Zen Mode
-        assert!(!app_entity.read(cx).zen_preview_open);
+        assert!(!app_entity.read(cx).layout.zen_preview_open);
         window.press("alt-d", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).zen_preview_open);
+        assert!(app_entity.read(cx).layout.zen_preview_open);
         assert!(window.find("jinrai-zen-preview").visible());
 
         // 3. Edit prose & press Ctrl+S -> saves in place while staying in Zen Mode
@@ -385,26 +385,26 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         });
         window.press("ctrl-s", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).zen_mode);
+        assert!(app_entity.read(cx).layout.zen_mode);
         let on_disk = std::fs::read_to_string(ws_dir.join("chapters/01-opening.md")).unwrap();
         assert!(on_disk.contains("beside the lantern post in the gale"));
 
         // 4. Ctrl+I opens floating AI Command Drawer; /radar runs zero-token check right in drawer
         window.press("ctrl-i", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).ai_drawer_open);
+        assert!(app_entity.read(cx).ai_drawer.open);
         assert!(window.find("jinrai-ai-drawer-panel").visible());
 
         window.click("ai-drawer-radar-btn", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("Prose Radar"));
-        assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("lantern"));
+        assert!(app_entity.read(cx).ai_drawer.reply_raw.contains("Prose Radar"));
+        assert!(app_entity.read(cx).ai_drawer.reply_raw.contains("lantern"));
 
         // Esc closes AI Drawer WITHOUT exiting Zen Mode!
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).ai_drawer_open);
-        assert!(app_entity.read(cx).zen_mode);
+        assert!(!app_entity.read(cx).ai_drawer.open);
+        assert!(app_entity.read(cx).layout.zen_mode);
 
         // 5. Approving a proposed AI diff in Zen Mode updates the Zen editor live & writes to disk
         app_entity.update(cx, |app, cx| {
@@ -418,13 +418,13 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             );
         });
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(!app_entity.read(cx).workspace.pending_approvals.is_empty());
         window.press("alt-y", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert!(app_entity
             .read(cx)
-            .prompt_input
+            .prompt.input
             .read(cx)
             .value()
             .contains("braced against the salt wind"));
@@ -432,7 +432,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         // 6. F11 exits Zen Mode cleanly
         window.press("f11", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).zen_mode);
+        assert!(!app_entity.read(cx).layout.zen_mode);
         assert!(window.try_find("jinrai-zen-view").is_none());
     })
     .unwrap();
@@ -513,18 +513,18 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         // 1. Standalone Lexicon Popover: Alt+L on empty prompt focuses search input; Enter looks up word;
         //    clicking `→` hops to synonym and records history; clicking `← Back` returns!
         app_entity.update(cx, |app, cx| {
-            app.lexicon_db_path = lex_path.clone();
-            app.lexicon_store = None;
+            app.lexicon.db_path = lex_path.clone();
+            app.lexicon.store = None;
             app.set_prompt_text_at(String::new(), 0, true, window, cx);
         });
         window.press("alt-l", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).lexicon_open);
+        assert!(app_entity.read(cx).lexicon.open);
         assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
         assert!(window.find("lexicon-search-input").visible());
 
         app_entity.update(cx, |app, cx| {
-            app.lexicon_search_input
+            app.lexicon.search_input
                 .update(cx, |inp, cx| inp.set_value("bright", window, cx));
         });
         window.press("enter", cx);
@@ -533,16 +533,16 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
             app_entity.read(cx).active_lexicon_word().as_deref(),
             Some("bright")
         );
-        assert!(!app_entity.read(cx).lexicon_candidates.is_empty());
+        assert!(!app_entity.read(cx).lexicon.candidates.is_empty());
 
-        let hopped_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
+        let hopped_word = app_entity.read(cx).lexicon.candidates[0].word.clone();
         window.click("lexicon-hop-0", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).active_lexicon_word().as_deref(),
             Some(hopped_word.as_str())
         );
-        assert_eq!(app_entity.read(cx).lexicon_history, vec!["bright".to_string()]);
+        assert_eq!(app_entity.read(cx).lexicon.history, vec!["bright".to_string()]);
 
         // Go back to "bright" via history button
         window.click("lexicon-back-btn", cx);
@@ -551,15 +551,15 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
             app_entity.read(cx).active_lexicon_word().as_deref(),
             Some("bright")
         );
-        assert!(app_entity.read(cx).lexicon_history.is_empty());
+        assert!(app_entity.read(cx).lexicon.history.is_empty());
 
         // Pressing Enter again in scratch mode inserts selected synonym into prompt!
-        let expected_insert = app_entity.read(cx).lexicon_candidates[0].word.clone();
+        let expected_insert = app_entity.read(cx).lexicon.candidates[0].word.clone();
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).lexicon_open);
+        assert!(!app_entity.read(cx).lexicon.open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
             expected_insert.as_str()
         );
 
@@ -575,7 +575,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         assert!(ws_story.join("beats.md").is_file());
         assert!(ws_story.join("draft.md").is_file());
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("draft.md")
         );
         let footer = app_entity.read(cx).doc_stats_label();
@@ -621,27 +621,27 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
             );
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 3);
-        assert_eq!(app_entity.read(cx).pending_ws_idx, 0);
-        assert!(app_entity.read(cx).doc_title.contains("1 of 3"));
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 3);
+        assert_eq!(app_entity.read(cx).workspace.pending_idx, 0);
+        assert!(app_entity.read(cx).doc.title.contains("1 of 3"));
 
         // Navigate to 2 of 3
         window.click("ws-approval-next-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).pending_ws_idx, 1);
-        assert!(app_entity.read(cx).doc_title.contains("2 of 3"));
+        assert_eq!(app_entity.read(cx).workspace.pending_idx, 1);
+        assert!(app_entity.read(cx).doc.title.contains("2 of 3"));
 
         // Alt+Y approves b.md and advances to remaining 2
         window.press("alt-y", cx);
         window.render_frame(cx);
         assert!(ws_story.join("b.md").is_file());
         assert!(!ws_story.join("a.md").is_file());
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 2);
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 2);
 
         // Alt+Shift+Y approves all remaining (a.md and c.md)
         window.press("alt-shift-y", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert_eq!(std::fs::read_to_string(ws_story.join("a.md")).unwrap(), "# Alpha\n");
         assert_eq!(std::fs::read_to_string(ws_story.join("b.md")).unwrap(), "# Beta\n");
         assert_eq!(std::fs::read_to_string(ws_story.join("c.md")).unwrap(), "# Gamma\n");
@@ -649,7 +649,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         // 5. `/scaffold business` on a fresh workspace creates all business planning files & opens executive summary
         app_entity.update(cx, |app, cx| {
             let biz_str = ws_biz.to_string_lossy().to_string();
-            app.ws_dir_input
+            app.workspace.dir_input
                 .update(cx, |inp, cx| inp.set_value(biz_str, window, cx));
             app.attach_workspace_from_input(window, cx);
             app.set_prompt_text_at("/scaffold business".to_string(), 18, true, window, cx);
@@ -661,7 +661,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         assert!(ws_biz.join("assumptions.yaml").is_file());
         assert!(ws_biz.join("glossary.md").is_file());
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("01-executive-summary.md")
         );
 
@@ -674,17 +674,17 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.render_frame(cx);
         assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
         app_entity.update(cx, |app, cx| {
-            app.lexicon_search_input
+            app.lexicon.search_input
                 .update(cx, |inp, cx| inp.set_value("brghtx", window, cx));
         });
         window.press("backspace", cx);
         window.render_frame(cx);
         assert!(
-            app_entity.read(cx).lexicon_open,
+            app_entity.read(cx).lexicon.open,
             "Backspace inside search box must not close or accept synonym"
         );
         assert_eq!(
-            app_entity.read(cx).lexicon_search_input.read(cx).value().as_str(),
+            app_entity.read(cx).lexicon.search_input.read(cx).value().as_str(),
             "brght"
         );
         // Submit misspelled "brght" -> shows fuzzy suggestions with "bright" at index 0
@@ -693,7 +693,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         assert_eq!(
             app_entity
                 .read(cx)
-                .lexicon_suggestions
+                .lexicon.suggestions
                 .first()
                 .map(String::as_str),
             Some("bright")
@@ -702,21 +702,21 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         // Press Enter to pick "bright" -> clears suggestions and lists synonyms to navigate!
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).lexicon_suggestions.is_empty());
+        assert!(app_entity.read(cx).lexicon.suggestions.is_empty());
         assert_eq!(
             app_entity.read(cx).active_lexicon_word().as_deref(),
             Some("bright")
         );
-        assert!(app_entity.read(cx).lexicon_candidates.len() >= 2);
+        assert!(app_entity.read(cx).lexicon.candidates.len() >= 2);
         window.press("down", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
-        let picked_syn = app_entity.read(cx).lexicon_candidates[1].word.clone();
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
+        let picked_syn = app_entity.read(cx).lexicon.candidates[1].word.clone();
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).lexicon_open);
+        assert!(!app_entity.read(cx).lexicon.open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
             picked_syn.as_str()
         );
 
@@ -727,29 +727,29 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("alt-e", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).editing_ws_file.as_deref(),
+            app_entity.read(cx).workspace.editing_file.as_deref(),
             Some("01-executive-summary.md")
         );
-        assert!(!app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+        assert!(!app_entity.read(cx).prompt.input.read(cx).value().is_empty());
         // Pressing Alt+E again with NO edits clears prompt & exits editor mode cleanly
         window.press("alt-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
-        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_str(), "");
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_str(), "");
 
         // Open again with Alt+E, make an edit, then press Alt+E -> warns & suggests Ctrl+L!
         window.press("alt-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_some());
+        assert!(app_entity.read(cx).workspace.editing_file.is_some());
         app_entity.update(cx, |app, cx| {
-            let mut cur = app.prompt_input.read(cx).value().to_string();
+            let mut cur = app.prompt.input.read(cx).value().to_string();
             cur.push_str("\n- Edited line\n");
             app.set_prompt_text_at(cur, 0, true, window, cx);
         });
         window.press("alt-e", cx);
         window.render_frame(cx);
         assert!(
-            app_entity.read(cx).editing_ws_file.is_some(),
+            app_entity.read(cx).workspace.editing_file.is_some(),
             "Alt+E must NOT discard unsaved edits"
         );
         assert!(
@@ -760,18 +760,18 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         // Ctrl+L still discards cleanly
         window.press("ctrl-l", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
 
         // 8. Alt+L focus & Esc reliability: clicking buttons inside popover OR opening in Vim Insert/Normal
         //    must always close cleanly on Esc without needing the mouse!
         app_entity.update(cx, |app, cx| {
-            app.vim_enabled = true;
-            app.vim.mode = VimMode::Insert;
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Insert;
             app.set_prompt_text_at("bright".to_string(), 3, true, window, cx);
         });
         window.press("alt-l", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).lexicon_open);
+        assert!(app_entity.read(cx).lexicon.open);
         // Click buttons inside the popover (register + tab), then press Esc -> must close!
         window.click("lexicon-register-btn", cx);
         window.render_frame(cx);
@@ -780,7 +780,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
-            !app_entity.read(cx).lexicon_open,
+            !app_entity.read(cx).lexicon.open,
             "Esc must close Lexicon popover even after clicking popover buttons in Vim Insert mode"
         );
         // Also verify Esc closes when opened on empty prompt (search input focused) after clicking Lookup
@@ -790,7 +790,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("alt-l", cx);
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
-            app.lexicon_search_input
+            app.lexicon.search_input
                 .update(cx, |inp, cx| inp.set_value("bright", window, cx));
         });
         window.click("lexicon-lookup-btn", cx);
@@ -798,7 +798,7 @@ fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut Test
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(
-            !app_entity.read(cx).lexicon_open,
+            !app_entity.read(cx).lexicon.open,
             "Esc must close Lexicon popover after clicking Lookup button"
         );
     })
@@ -950,46 +950,46 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
         );
         {
             let app = app_entity.read(cx);
-            let pdf = app.active_pdf.as_ref().unwrap();
+            let pdf = app.doc.active_pdf.as_ref().unwrap();
             assert_eq!(pdf.page_count(), 3);
-            assert_eq!(app.active_pdf_page, 0);
-            assert!(app.cached_doc_structures.iter().any(|s| s == "page[2]"));
+            assert_eq!(app.doc.active_pdf_page, 0);
+            assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "page[2]"));
         }
 
         // Next page button -> Page 2; `/go page[3]` -> Page 3
         window.click("pdf-page-next-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_pdf_page, 1);
-        assert!(app_entity.read(cx).doc_content.contains("1,010,400"));
+        assert_eq!(app_entity.read(cx).doc.active_pdf_page, 1);
+        assert!(app_entity.read(cx).doc.content.contains("1,010,400"));
 
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at("/go page[3]".to_string(), 11, true, window, cx);
             app.send_prompt(window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_pdf_page, 2);
-        assert!(app_entity.read(cx).doc_content.contains("Go-to-Market"));
+        assert_eq!(app_entity.read(cx).doc.active_pdf_page, 2);
+        assert!(app_entity.read(cx).doc.content.contains("Go-to-Market"));
 
         // Dataspace Breadcrumb picker (`summary.pdf / Page 1 / 3`) jumps back to Page 1
         window.click("pdf-page-select", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_picker,
+            app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::PdfPage)
         );
         app_entity.update(cx, |app, cx| {
-            app.picker_search_input
+            app.overlays.picker_search_input
                 .update(cx, |inp, cx| inp.set_value("Page 1", window, cx));
             app.recompute_picker_matches(cx);
         });
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_pdf_page, 0);
+        assert_eq!(app_entity.read(cx).doc.active_pdf_page, 0);
 
         // Read-only guard blocks Alt+E and LLM write proposals on PDF
         window.press("alt-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
         app_entity.update(cx, |app, cx| {
             app.propose_or_apply_ws_write(
                 ProposedFileWrite {
@@ -1000,7 +1000,7 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
             );
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
         assert!(app_entity.read(cx).status_text.contains("read-only"));
 
         // 2. Open read-only HTML -> Rendered view, Dataspace Breadcrumb sections, Raw HTML flip
@@ -1013,11 +1013,11 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
         assert!(window.try_find("ws-doc-edit-btn").is_none());
         {
             let app = app_entity.read(cx);
-            let html = app.active_html.as_ref().unwrap();
+            let html = app.doc.active_html.as_ref().unwrap();
             assert_eq!(html.sections.len(), 3);
-            assert!(app.doc_content.contains("| Roaster | Price |"));
-            assert!(app.cached_doc_structures.iter().any(|s| s == "section[competitors]"));
-            assert!(!app.cached_doc_structures.iter().any(|s| s == "page[2]"));
+            assert!(app.doc.content.contains("| Roaster | Price |"));
+            assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "section[competitors]"));
+            assert!(!app.prompt.cached_doc_structures.iter().any(|s| s == "page[2]"));
         }
 
         // `/go section[competitors]` focuses just Competitor Snapshot and reveals Show All button
@@ -1026,11 +1026,11 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
             app.send_prompt(window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_html_section, Some(2));
+        assert_eq!(app_entity.read(cx).doc.active_html_section, Some(2));
         assert!(window.find("html-show-all-btn").visible());
         window.click("html-show-all-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_html_section, None);
+        assert_eq!(app_entity.read(cx).doc.active_html_section, None);
 
         // Unified Rich toggle (`Ctrl+Shift+R`) flips Rendered HTML <-> Raw HTML source!
         window.press("ctrl-shift-r", cx);
@@ -1039,7 +1039,7 @@ fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
         assert!(
             app_entity
                 .read(cx)
-                .doc_raw_state
+                .doc.raw_state
                 .read(cx)
                 .value()
                 .contains("<!DOCTYPE html>")
@@ -1140,7 +1140,7 @@ fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppCont
         assert!(window.find("ws-doc-export-btn").visible());
         window.click("ws-doc-export-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::ExportDoc));
+        assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::ExportDoc));
         window.press("escape", cx);
         window.render_frame(cx);
 
@@ -1169,7 +1169,7 @@ fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppCont
         assert!(window.find("pdf-page-select").visible());
         {
             let app = app_entity.read(cx);
-            let pdf = app.active_pdf.as_ref().unwrap();
+            let pdf = app.doc.active_pdf.as_ref().unwrap();
             assert!(pdf.page_count() >= 2);
             assert!(pdf.pages[0].text.contains("EXECUTIVE DOCUMENT"));
             assert!(pdf.pages[1].text.contains("$188,500"));
@@ -1185,7 +1185,7 @@ fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppCont
         assert!(ws_dir.join("manuscript-export.pdf").is_file());
         {
             let app = app_entity.read(cx);
-            let pdf = app.active_pdf.as_ref().unwrap();
+            let pdf = app.doc.active_pdf.as_ref().unwrap();
             assert!(pdf.page_count() >= 2);
             assert!(pdf.pages[0].text.contains("Harbor Mist"));
             assert!(pdf.pages[1].text.contains("Crossing"));
@@ -1259,7 +1259,7 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
             let v1 = app
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .to_string()
@@ -1270,7 +1270,7 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
             let v2 = app
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .to_string()
@@ -1290,7 +1290,7 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
             app.jump_to_structured_target("#details", cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
         // Flip to Raw view (`Ctrl+Shift+R`) then queue an LLM proposal (simulating stream completion with window = None)
         window.press("ctrl-shift-r", cx);
         window.render_frame(cx);
@@ -1306,11 +1306,11 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
         });
         window.render_frame(cx);
         // Approval Queue MUST be visible AND Raw view MUST flush the diff immediately on render!
-        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+        assert_eq!(app_entity.read(cx).workspace.pending_approvals.len(), 1);
         assert!(
             app_entity
                 .read(cx)
-                .doc_raw_state
+                .doc.raw_state
                 .read(cx)
                 .value()
                 .contains("Updated details via LLM")
@@ -1323,7 +1323,7 @@ fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppCo
         assert!(
             app_entity
                 .read(cx)
-                .doc_raw_state
+                .doc.raw_state
                 .read(cx)
                 .value()
                 .contains("Updated details via LLM.")
@@ -1458,65 +1458,65 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
 
         {
             let app = app_entity.read(cx);
-            let deck = app.active_deck.as_ref().unwrap();
+            let deck = app.doc.active_deck.as_ref().unwrap();
             assert_eq!(deck.slide_count(), 3);
-            assert_eq!(app.active_deck_slide, 0);
-            assert!(app.doc_content.contains("Aether Coffee Roasters"));
-            assert!(app.doc_content.contains("Open with origin story."));
-            assert!(app.doc_content.contains("hero.png"));
-            assert!(app.cached_doc_structures.iter().any(|s| s == "slide[1]"));
-            assert!(app.cached_doc_structures.iter().any(|s| s == "slide[3]"));
+            assert_eq!(app.doc.active_deck_slide, 0);
+            assert!(app.doc.content.contains("Aether Coffee Roasters"));
+            assert!(app.doc.content.contains("Open with origin story."));
+            assert!(app.doc.content.contains("hero.png"));
+            assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "slide[1]"));
+            assert!(app.prompt.cached_doc_structures.iter().any(|s| s == "slide[3]"));
         }
 
         // 2. Toggle Speaker Notes OFF then ON
         window.click("deck-toggle-notes-btn", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).active_deck_show_notes);
-        assert!(!app_entity.read(cx).doc_content.contains("Open with origin story."));
+        assert!(!app_entity.read(cx).doc.active_deck_show_notes);
+        assert!(!app_entity.read(cx).doc.content.contains("Open with origin story."));
         window.click("deck-toggle-notes-btn", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).active_deck_show_notes);
-        assert!(app_entity.read(cx).doc_content.contains("Open with origin story."));
+        assert!(app_entity.read(cx).doc.active_deck_show_notes);
+        assert!(app_entity.read(cx).doc.content.contains("Open with origin story."));
 
         // 3. Navigate slides via Next button -> Slide 2, `/path s.3` -> Slide 3, `/page prev` -> Slide 2
         window.click("deck-slide-next-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_deck_slide, 1);
-        assert!(app_entity.read(cx).doc_content.contains("Traction & Margins"));
+        assert_eq!(app_entity.read(cx).doc.active_deck_slide, 1);
+        assert!(app_entity.read(cx).doc.content.contains("Traction & Margins"));
 
         app_entity.update(cx, |app, cx| {
             app.jump_to_structured_target("s.3", cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_deck_slide, 2);
-        assert!(app_entity.read(cx).doc_content.contains("$350k seed round"));
+        assert_eq!(app_entity.read(cx).doc.active_deck_slide, 2);
+        assert!(app_entity.read(cx).doc.content.contains("$350k seed round"));
 
         app_entity.update(cx, |app, cx| {
             app.jump_to_page_or_section("prev", Some(window), cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_deck_slide, 1);
+        assert_eq!(app_entity.read(cx).doc.active_deck_slide, 1);
 
         // 4. Ctrl+Shift+R flips Formatted Slide <-> Plain Text
         window.press("ctrl-shift-r", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).markdown_formatted);
+        assert!(!app_entity.read(cx).results.markdown_formatted);
         assert!(
             app_entity
                 .read(cx)
-                .doc_raw_state
+                .doc.raw_state
                 .read(cx)
                 .value()
                 .contains("=== Slide 2 / 3 ===")
         );
         window.press("ctrl-shift-r", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).markdown_formatted);
+        assert!(app_entity.read(cx).results.markdown_formatted);
 
         // 5. Read-only guards block Alt+E and LLM write proposals on .pptx
         window.press("alt-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
         assert!(app_entity.read(cx).status_text.contains("read-only"));
 
         app_entity.update(cx, |app, cx| {
@@ -1529,7 +1529,7 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
             );
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).workspace.pending_approvals.is_empty());
 
         // 6. Open .odp deck + export deck handout to PDF!
         app_entity.update(cx, |app, cx| {
@@ -1537,11 +1537,11 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-deck-viewer").visible());
-        assert_eq!(app_entity.read(cx).active_deck.as_ref().unwrap().slide_count(), 2);
+        assert_eq!(app_entity.read(cx).doc.active_deck.as_ref().unwrap().slide_count(), 2);
         assert!(
             app_entity
                 .read(cx)
-                .doc_content
+                .doc.content
                 .contains("Highlight zero-bloat Rust parser.")
         );
 
@@ -1555,7 +1555,7 @@ fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
         assert!(out_rel.ends_with(".pdf"));
         assert!(ws_dir.join(out_rel).is_file());
         // Exported PDF automatically opens in Jinrai's PDF viewer with 2+ pages
-        let pdf = app_entity.read(cx).active_pdf.as_ref().unwrap().clone();
+        let pdf = app_entity.read(cx).doc.active_pdf.as_ref().unwrap().clone();
         assert!(pdf.page_count() >= 2);
     })
     .unwrap();

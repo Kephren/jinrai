@@ -3,16 +3,16 @@ use crate::*;
 impl JinraiApp {
     pub(crate) fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let count_text = if let Some(err) = &self.find_error {
+        let count_text = if let Some(err) = &self.results.find_error {
             err.to_string()
         } else {
-            let q = self.find_input.read(cx).value();
+            let q = self.results.find_input.read(cx).value();
             if q.trim().is_empty() {
                 String::new()
-            } else if self.find_match_count == 1 {
+            } else if self.results.find_match_count == 1 {
                 "1 match".to_string()
             } else {
-                format!("{} matches", self.find_match_count)
+                format!("{} matches", self.results.find_match_count)
             }
         };
 
@@ -21,10 +21,10 @@ impl JinraiApp {
             .label(".*")
             .tooltip("Regular expression")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.find_regex = !this.find_regex;
+                this.results.find_regex = !this.results.find_regex;
                 this.recompute_find_matches(cx);
             }));
-        let regex_btn = if self.find_regex {
+        let regex_btn = if self.results.find_regex {
             regex_btn.primary()
         } else {
             regex_btn.ghost()
@@ -35,10 +35,10 @@ impl JinraiApp {
             .label("Aa")
             .tooltip("Match case")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.find_case = !this.find_case;
+                this.results.find_case = !this.results.find_case;
                 this.recompute_find_matches(cx);
             }));
-        let case_btn = if self.find_case {
+        let case_btn = if self.results.find_case {
             case_btn.primary()
         } else {
             case_btn.ghost()
@@ -59,7 +59,7 @@ impl JinraiApp {
             .child(Icon::new(IconName::Search).xsmall().text_color(theme.muted_foreground))
             .child(
                 div().w(px(260.)).child(
-                    Input::new(&self.find_input)
+                    Input::new(&self.results.find_input)
                         .id("find-results-input")
                         .aria_label("Find in Results")
                         .xsmall(),
@@ -74,7 +74,7 @@ impl JinraiApp {
                     .aria_label(count_text.clone())
                     .flex_1()
                     .text_sm()
-                    .text_color(if self.find_error.is_some() {
+                    .text_color(if self.results.find_error.is_some() {
                         theme.danger
                     } else {
                         theme.muted_foreground
@@ -88,16 +88,16 @@ impl JinraiApp {
                     .label("All Sessions")
                     .tooltip("Search across all sessions (Ctrl+Shift+F)")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let cur = this.find_input.read(cx).value().to_string();
-                        this.find_bar_open = false;
-                        this.active_picker = None;
-                        this.history_popup_open = false;
-                        this.predictive_popup_open = false;
-                        this.slash_matches.clear();
-                        this.global_search_open = true;
-                        this.global_search_selected_idx = 0;
-                        this.global_search_scroll.scroll_to_item(0);
-                        this.global_search_input.update(cx, |inp, cx| {
+                        let cur = this.results.find_input.read(cx).value().to_string();
+                        this.results.find_bar_open = false;
+                        this.overlays.active_picker = None;
+                        this.prompt.history_popup_open = false;
+                        this.prompt.predictive_popup_open = false;
+                        this.prompt.slash_matches.clear();
+                        this.results.global_search_open = true;
+                        this.results.global_search_selected_idx = 0;
+                        this.results.global_search_scroll.scroll_to_item(0);
+                        this.results.global_search_input.update(cx, |inp, cx| {
                             if !cur.trim().is_empty() {
                                 inp.set_value(cur, window, cx);
                             }
@@ -112,7 +112,7 @@ impl JinraiApp {
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.find_bar_open = false;
+                        this.results.find_bar_open = false;
                         cx.notify();
                     })),
             )
@@ -121,16 +121,16 @@ impl JinraiApp {
 
     pub(crate) fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let query_str = self.global_search_input.read(cx).value().trim().to_string();
+        let query_str = self.results.global_search_input.read(cx).value().trim().to_string();
         let all_btn = Button::new("global-search-all")
             .xsmall()
             .label("All")
             .tooltip("Include session metadata (model, API URL, workspace)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.global_search_all = !this.global_search_all;
+                this.results.global_search_all = !this.results.global_search_all;
                 this.recompute_global_search(cx);
             }));
-        let all_btn = if self.global_search_all {
+        let all_btn = if self.results.global_search_all {
             all_btn.primary()
         } else {
             all_btn.ghost()
@@ -145,10 +145,10 @@ impl JinraiApp {
             .w_full()
             .max_h(px(340.))
             .overflow_y_scroll()
-            .track_scroll(&self.global_search_scroll)
+            .track_scroll(&self.results.global_search_scroll)
             .pr_3();
 
-        if self.global_search_hits.is_empty() {
+        if self.results.global_search_hits.is_empty() {
             let msg = if query_str.is_empty() {
                 "Type to search across every session with SQLite FTS5…"
             } else {
@@ -170,8 +170,8 @@ impl JinraiApp {
                 background_color: Some(theme.warning.opacity(0.28)),
                 ..Default::default()
             };
-            for (idx, hit) in self.global_search_hits.iter().enumerate() {
-                let selected = idx == self.global_search_selected_idx;
+            for (idx, hit) in self.results.global_search_hits.iter().enumerate() {
+                let selected = idx == self.results.global_search_selected_idx;
                 let is_current_session = hit.session_id == self.active_session_id;
                 let row_bg = if selected {
                     theme.primary.opacity(0.14)
@@ -320,7 +320,7 @@ impl JinraiApp {
             }
         }
 
-        let hits_count = self.global_search_hits.len();
+        let hits_count = self.results.global_search_hits.len();
         let count_label = if hits_count == 1 {
             "1 match • ↑↓ Enter/Tab Esc".to_string()
         } else {
@@ -347,7 +347,7 @@ impl JinraiApp {
                     .child(Icon::new(IconName::Search).xsmall().text_color(theme.primary))
                     .child(
                         div().flex_1().child(
-                            Input::new(&self.global_search_input)
+                            Input::new(&self.results.global_search_input)
                                 .id("global-search-input")
                                 .aria_label("Global search across all sessions")
                                 .xsmall(),
@@ -367,8 +367,8 @@ impl JinraiApp {
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.global_search_open = false;
-                                this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                this.results.global_search_open = false;
+                                this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                                 cx.notify();
                             })),
                     ),
@@ -384,7 +384,7 @@ impl JinraiApp {
                     .relative()
                     .w_full()
                     .child(results_col)
-                    .child(Scrollbar::vertical(&self.global_search_scroll)),
+                    .child(Scrollbar::vertical(&self.results.global_search_scroll)),
             )
     }
 
@@ -394,24 +394,24 @@ impl JinraiApp {
         let secondary = cx.theme().secondary;
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
-        let busy = self.busy;
+        let busy = self.llm.busy;
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
 
         // Zero-hitch instant view swap: cached background-parsed TextViewState (with/without images)
         // vs rope-backed read-only Textarea for Raw view (never blocks the UI thread!).
-        let results_view = if !self.markdown_formatted {
-            Textarea::new(&self.results_raw_state)
+        let results_view = if !self.results.markdown_formatted {
+            Textarea::new(&self.results.raw_state)
                 .readonly(true)
                 .appearance(false)
                 .bordered(false)
                 .h_full()
                 .into_any_element()
         } else {
-            let state = if self.images_enabled {
-                &self.results_md_images
+            let state = if self.results.images_enabled {
+                &self.results.md_images
             } else {
-                &self.results_md_links
+                &self.results.md_links
             };
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
@@ -436,17 +436,17 @@ impl JinraiApp {
                 .into_any_element()
         };
 
-        let scroll_for_track = self.results_scroll.clone();
-        let metrics_for_track = self.results_last_metrics.clone();
-        let show_scroll_to_bottom = !self.results_autoscroll
-            && f32::from(self.results_scroll.max_offset().y) > 1.0;
+        let scroll_for_track = self.results.scroll.clone();
+        let metrics_for_track = self.results.last_metrics.clone();
+        let show_scroll_to_bottom = !self.results.autoscroll
+            && f32::from(self.results.scroll.max_offset().y) > 1.0;
 
         let results_panel = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(bg)
-            .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
+            .when(self.results.find_bar_open, |el| el.child(self.render_find_bar(cx)))
             .child(
                 div()
                     .relative()
@@ -455,34 +455,34 @@ impl JinraiApp {
                     .w_full()
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
                         let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
-                        let cur_max_y: f32 = this.results_scroll.max_offset().y.into();
-                        let cur_off_y: f32 = this.results_scroll.offset().y.into();
+                        let cur_max_y: f32 = this.results.scroll.max_offset().y.into();
+                        let cur_off_y: f32 = this.results.scroll.offset().y.into();
                         if dy > 0.5 && cur_max_y > 1.0 {
-                            if this.results_autoscroll {
-                                this.results_autoscroll = false;
+                            if this.results.autoscroll {
+                                this.results.autoscroll = false;
                                 cx.notify();
                             }
-                        } else if dy < -0.5 && !this.results_autoscroll {
+                        } else if dy < -0.5 && !this.results.autoscroll {
                             let projected_off_y = (cur_off_y + dy).clamp(-cur_max_y, 0.0);
                             if cur_max_y <= 1.0 || (cur_max_y + projected_off_y) <= 16.0 {
-                                this.results_autoscroll = true;
-                                this.results_scroll.scroll_to_bottom();
+                                this.results.autoscroll = true;
+                                this.results.scroll.scroll_to_bottom();
                                 cx.notify();
                             }
                         }
                     }))
                     .child({
-                        let show_welcome_brand = self.markdown_formatted
+                        let show_welcome_brand = self.results.markdown_formatted
                             && self.turns.is_empty()
-                            && !self.busy
-                            && self.streaming_content.is_empty()
-                            && self.streaming_thinking.is_empty();
+                            && !self.llm.busy
+                            && self.llm.streaming_content.is_empty()
+                            && self.llm.streaming_thinking.is_empty();
                         let results_fg = cx.theme().foreground;
                         div()
                             .id("results-scroll")
                             .size_full()
                             .overflow_y_scroll()
-                            .track_scroll(&self.results_scroll)
+                            .track_scroll(&self.results.scroll)
                             .p_4()
                             .when(show_welcome_brand, |el| {
                                 el.child(
@@ -509,7 +509,7 @@ impl JinraiApp {
                             })
                             .child(results_view)
                     })
-                    .child(Scrollbar::vertical(&self.results_scroll))
+                    .child(Scrollbar::vertical(&self.results.scroll))
                     .child(
                         div()
                             .absolute()
@@ -543,9 +543,9 @@ impl JinraiApp {
                     }),
             );
 
-        let prompt_h = self.prompt_height;
-        let vim_bar_h = if self.vim_enabled { 24.0 } else { 0.0 };
-        let ws_edit_bar_h = if self.editing_ws_file.is_some() {
+        let prompt_h = self.layout.prompt_height;
+        let vim_bar_h = if self.prompt.vim_enabled { 24.0 } else { 0.0 };
+        let ws_edit_bar_h = if self.workspace.editing_file.is_some() {
             28.0
         } else {
             0.0
@@ -558,7 +558,7 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .bg(secondary)
-            .when_some(self.editing_ws_file.clone(), |el, rel| {
+            .when_some(self.workspace.editing_file.clone(), |el, rel| {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
                 el.child(
@@ -580,8 +580,8 @@ impl JinraiApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::ExternalLink))
-                                .label(if let Some(ref snip) = self.editing_ws_snippet {
-                                    let lbl = snip.display_label(self.active_table.as_ref());
+                                .label(if let Some(ref snip) = self.workspace.editing_snippet {
+                                    let lbl = snip.display_label(self.doc.active_table.as_ref());
                                     format!("Editing snippet: {rel} :: {lbl}")
                                 } else {
                                     format!("Editing {rel}")
@@ -662,14 +662,14 @@ impl JinraiApp {
                             .child({
                                 let caps = provider_capabilities(
                                     &self.active_llm_provider(),
-                                    &self.selected_model,
-                                    self.thinking_enabled,
+                                    &self.llm.selected_model,
+                                    self.llm.thinking_enabled,
                                 );
                                 self.render_toggle_switch(
                                     "toggle-thinking",
                                     IconName::Lightbulb,
                                     "Thinking",
-                                    self.thinking_enabled && caps.supports_thinking,
+                                    self.llm.thinking_enabled && caps.supports_thinking,
                                     !caps.supports_thinking,
                                     if caps.supports_thinking {
                                         "Enable/disable model thinking traces (Ctrl+Shift+T)"
@@ -684,7 +684,7 @@ impl JinraiApp {
                                 "toggle-diffusion",
                                 IconName::Paintbrush,
                                 "Diffusion",
-                                self.diffusion_enabled,
+                                self.comfy.diffusion_enabled,
                                 false,
                                 "Enable private LAN ComfyUI diffusion (Ctrl+Shift+G)",
                                 |this, _, _, cx| this.toggle_diffusion(cx),
@@ -694,7 +694,7 @@ impl JinraiApp {
                                 "toggle-online",
                                 IconName::Search,
                                 "Search",
-                                self.online_enabled,
+                                self.llm.online_enabled,
                                 false,
                                 "Per-session web & photo search (/web, /pic) — independent of Global Online (Ctrl+Shift+W)",
                                 |this, _, _, cx| this.toggle_online(cx),
@@ -706,7 +706,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when_some(self.editing_turn.as_ref(), |el, (_, _, num)| {
+                            .when_some(self.prompt.editing_turn.as_ref(), |el, (_, _, num)| {
                                 let primary = cx.theme().primary;
                                 el.child(
                                     div()
@@ -727,7 +727,7 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .child(if self.active_table_editor.is_some() {
+            .child(if self.doc.active_table_editor.is_some() {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -742,9 +742,9 @@ impl JinraiApp {
                     .flex_row()
                     .gap_1p5()
                     .child({
-                        let show_vim_block = self.vim_enabled && self.vim.mode == VimMode::Normal;
+                        let show_vim_block = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal;
                         let primary = cx.theme().primary;
-                        let prompt_for_block = self.prompt_input.clone();
+                        let prompt_for_block = self.prompt.input.clone();
                         let font_sz = self.config.ui.font_size;
 
                         div()
@@ -755,7 +755,7 @@ impl JinraiApp {
                             .h(px(editor_h))
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 let ks = &ev.keystroke;
-                                if this.lexicon_open
+                                if this.lexicon.open
                                     && !ks.modifiers.control
                                     && !ks.modifiers.alt
                                     && !ks.modifiers.platform
@@ -767,7 +767,7 @@ impl JinraiApp {
                                             return;
                                         }
                                         "/" => {
-                                            this.lexicon_search_input.update(cx, |inp, cx| {
+                                            this.lexicon.search_input.update(cx, |inp, cx| {
                                                 inp.focus(window, cx);
                                             });
                                             cx.stop_propagation();
@@ -788,17 +788,17 @@ impl JinraiApp {
                                             cx.stop_propagation();
                                             return;
                                         }
-                                        "b" if !this.lexicon_history.is_empty() => {
+                                        "b" if !this.lexicon.history.is_empty() => {
                                             this.lexicon_go_back(window, cx);
                                             cx.stop_propagation();
                                             return;
                                         }
-                                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                        "j" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
                                             this.navigate_active_popup(true, cx);
                                             cx.stop_propagation();
                                             return;
                                         }
-                                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                        "k" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
                                             this.navigate_active_popup(false, cx);
                                             cx.stop_propagation();
                                             return;
@@ -824,14 +824,14 @@ impl JinraiApp {
                             .on_mouse_up(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    if this.vim_enabled {
+                                    if this.prompt.vim_enabled {
                                         cx.notify();
                                     }
                                 }),
                             )
                             .child({
-                                let prompt_for_menu = self.prompt_input.clone();
-                                Editor::new(&self.prompt_input)
+                                let prompt_for_menu = self.prompt.input.clone();
+                                Editor::new(&self.prompt.input)
                                     .aria_label("Prompt input")
                                     .gutter_style(
                                         GutterStyle::default()
@@ -858,13 +858,13 @@ impl JinraiApp {
                             })
                             .when_some(
                                 (!show_vim_block
-                                    && self.editing_ws_file.is_none()
-                                    && self.slash_matches.is_empty()
-                                    && !self.predictive_popup_open
-                                    && !self.history_popup_open
+                                    && self.workspace.editing_file.is_none()
+                                    && self.prompt.slash_matches.is_empty()
+                                    && !self.prompt.predictive_popup_open
+                                    && !self.prompt.history_popup_open
                                     && self.prompt_at_end_unselected(cx))
                                     .then(|| {
-                                        self.ghost_suggestion
+                                        self.prompt.ghost_suggestion
                                             .as_ref()
                                             .map(|g| {
                                                 g.ghost_suffix
@@ -877,7 +877,7 @@ impl JinraiApp {
                                     })
                                     .flatten(),
                                 |el, ghost_txt| {
-                                    let prompt_for_ghost = self.prompt_input.clone();
+                                    let prompt_for_ghost = self.prompt.input.clone();
                                     let ghost_color = muted_fg.opacity(0.55);
                                     let mono_family = cx.theme().mono_font_family.clone();
                                     let mono_size = cx.theme().mono_font_size;
@@ -1015,7 +1015,7 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_vim_mode(window, cx);
                                     }));
-                                if self.vim_enabled {
+                                if self.prompt.vim_enabled {
                                     btn.primary()
                                 } else {
                                     btn.ghost()
@@ -1029,7 +1029,7 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_spellcheck(cx);
                                     }));
-                                if self.spell_enabled {
+                                if self.prompt.spell_enabled {
                                     btn.primary()
                                 } else {
                                     btn.ghost()
@@ -1043,7 +1043,7 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_history_search(window, cx);
                                     }));
-                                if self.history_popup_open {
+                                if self.prompt.history_popup_open {
                                     btn.primary()
                                 } else {
                                     btn.ghost()
@@ -1052,16 +1052,16 @@ impl JinraiApp {
                     )
                     .into_any_element()
             })
-            .when(self.vim_enabled && self.active_table_editor.is_none(), |el| {
+            .when(self.prompt.vim_enabled && self.doc.active_table_editor.is_none(), |el| {
                 let primary = cx.theme().primary;
                 let title_bar = cx.theme().title_bar;
-                let is_cmd = self.vim.mode == VimMode::Command;
+                let is_cmd = self.prompt.vim.mode == VimMode::Command;
                 let left_text = {
-                    let pending = self.vim.pending_display();
+                    let pending = self.prompt.vim.pending_display();
                     if pending.is_empty() {
-                        format!("-- {} --", self.vim.mode.label())
+                        format!("-- {} --", self.prompt.vim.mode.label())
                     } else {
-                        format!("-- {} --   {pending}", self.vim.mode.label())
+                        format!("-- {} --   {pending}", self.prompt.vim.mode.label())
                     }
                 };
                 el.child(
@@ -1095,7 +1095,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.vim_cmd_input)
+                                        Input::new(&self.prompt.vim_cmd_input)
                                             .id("vim-cmd-input")
                                             .aria_label("Vim Ex command")
                                             .xsmall(),
@@ -1145,11 +1145,11 @@ impl JinraiApp {
                             .items_center()
                             .gap_2()
                             .when_some(
-                                self.comfy_progress
+                                self.comfy.progress
                                     .as_ref()
                                     .map(|p| (p.fraction(), p.elapsed_secs))
                                     .or_else(|| {
-                                        self.lexicon_install_progress
+                                        self.lexicon.install_progress
                                             .as_ref()
                                             .map(|p| (p.fraction, 0u64))
                                     }),
@@ -1197,8 +1197,8 @@ impl JinraiApp {
                                     .min_w_0()
                                     .text_base()
                                     .text_color(
-                                        if self.comfy_progress.is_some()
-                                            || self.lexicon_install_progress.is_some()
+                                        if self.comfy.progress.is_some()
+                                            || self.lexicon.install_progress.is_some()
                                         {
                                             cx.theme().foreground
                                         } else {
@@ -1228,7 +1228,7 @@ impl JinraiApp {
                                         })),
                                 )
                             })
-                            .when(!busy && self.editing_turn.is_some(), |el| {
+                            .when(!busy && self.prompt.editing_turn.is_some(), |el| {
                                 el.child(
                                     Button::new("cancel-edit-btn")
                                         .outline()
@@ -1242,7 +1242,7 @@ impl JinraiApp {
                                 )
                             })
                             .when(
-                                !busy && self.editing_ws_file.is_none() && self.diffusion_enabled,
+                                !busy && self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
                                 |el| {
                                     el.child(
                                         Button::new("direct-comfy-btn")
@@ -1257,7 +1257,7 @@ impl JinraiApp {
                                 },
                             )
                             .when(
-                                !busy && self.editing_ws_file.is_none() && self.online_enabled,
+                                !busy && self.workspace.editing_file.is_none() && self.llm.online_enabled,
                                 |el| {
                                     el.child(
                                         Button::new("direct-search-btn")
@@ -1273,21 +1273,21 @@ impl JinraiApp {
                             )
                             .when(
                                 !busy
-                                    && self.editing_ws_file.is_none()
-                                    && self.active_table_editor.is_none(),
+                                    && self.workspace.editing_file.is_none()
+                                    && self.doc.active_table_editor.is_none(),
                                 |el| {
-                                    let live_prompt = self.prompt_input.read(cx).value().to_string();
+                                    let live_prompt = self.prompt.input.read(cx).value().to_string();
                                     let live_intent = classify_prompt_intent(
                                         &live_prompt,
-                                        self.prompt_intent_override,
-                                        self.doc_col_open,
-                                        self.workspace_active_doc.as_deref(),
-                                        &self.workspace_files,
-                                        self.diffusion_enabled,
-                                        self.online_enabled,
-                                        &self.cached_comfy_images,
+                                        self.prompt.intent_override,
+                                        self.layout.doc_col_open,
+                                        self.workspace.active_doc.as_deref(),
+                                        &self.workspace.files,
+                                        self.comfy.diffusion_enabled,
+                                        self.llm.online_enabled,
+                                        &self.prompt.cached_comfy_images,
                                     );
-                                    let forced = self.prompt_intent_override != IntentOverride::Auto;
+                                    let forced = self.prompt.intent_override != IntentOverride::Auto;
                                     let lbl = live_intent.pill_label(forced);
                                     let btn = Button::new("jinrai-intent-pill")
                                         .small()
@@ -1296,12 +1296,12 @@ impl JinraiApp {
                                             "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
                                         )
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.prompt_intent_override =
-                                                this.prompt_intent_override.cycle_next(
-                                                    this.workspace_dir.is_some()
-                                                        && this.workspace_active_doc.is_some(),
-                                                    this.diffusion_enabled,
-                                                    this.online_enabled,
+                                            this.prompt.intent_override =
+                                                this.prompt.intent_override.cycle_next(
+                                                    this.workspace.dir.is_some()
+                                                        && this.workspace.active_doc.is_some(),
+                                                    this.comfy.diffusion_enabled,
+                                                    this.llm.online_enabled,
                                                 );
                                             cx.notify();
                                         }));
@@ -1326,25 +1326,25 @@ impl JinraiApp {
                                     .primary()
                                     .small()
                                     .disabled(busy)
-                                    .icon(Icon::new(if self.editing_ws_file.is_some() {
+                                    .icon(Icon::new(if self.workspace.editing_file.is_some() {
                                         IconName::Save
-                                    } else if self.editing_turn.is_some() {
+                                    } else if self.prompt.editing_turn.is_some() {
                                         IconName::Check
-                                    } else if self.online_enabled {
+                                    } else if self.llm.online_enabled {
                                         IconName::Globe
                                     } else {
                                         IconName::Send
                                     }))
-                                    .label(if self.editing_ws_file.is_some() {
+                                    .label(if self.workspace.editing_file.is_some() {
                                         "Commit"
-                                    } else if self.editing_turn.is_some() {
+                                    } else if self.prompt.editing_turn.is_some() {
                                         "Update"
                                     } else {
                                         "Send"
                                     })
-                                    .tooltip(if self.editing_ws_file.is_some() {
+                                    .tooltip(if self.workspace.editing_file.is_some() {
                                         "Commit file changes to disk & return to chat (Ctrl+Enter)"
-                                    } else if self.editing_turn.is_some() {
+                                    } else if self.prompt.editing_turn.is_some() {
                                         "Update entry in place and re-run (Ctrl+Enter)"
                                     } else {
                                         "Send prompt (Ctrl+Enter)"
@@ -1365,62 +1365,62 @@ impl JinraiApp {
             // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
             // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
-                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.lexicon_open {
+                if this.lexicon.open {
                     this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
-                } else if this.history_popup_open && !this.history_matches.is_empty() {
-                    this.history_selected_idx =
-                        (this.history_selected_idx + 1) % this.history_matches.len();
+                } else if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
+                    this.prompt.history_selected_idx =
+                        (this.prompt.history_selected_idx + 1) % this.prompt.history_matches.len();
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
-                    this.predictive_selected_idx =
-                        (this.predictive_selected_idx + 1) % this.predictive_items.len();
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    this.prompt.predictive_selected_idx =
+                        (this.prompt.predictive_selected_idx + 1) % this.prompt.predictive_items.len();
                     cx.stop_propagation();
                     cx.notify();
-                } else if !this.slash_matches.is_empty() {
-                    this.slash_selected_idx =
-                        (this.slash_selected_idx + 1) % this.slash_matches.len();
+                } else if !this.prompt.slash_matches.is_empty() {
+                    this.prompt.slash_selected_idx =
+                        (this.prompt.slash_selected_idx + 1) % this.prompt.slash_matches.len();
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
+                } else if this.prompt.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
                     this.step_history(false, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
-                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.lexicon_open {
+                if this.lexicon.open {
                     this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
-                } else if this.history_popup_open && !this.history_matches.is_empty() {
-                    let len = this.history_matches.len();
-                    this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
+                } else if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
+                    let len = this.prompt.history_matches.len();
+                    this.prompt.history_selected_idx = (this.prompt.history_selected_idx + len - 1) % len;
                     cx.stop_propagation();
                     cx.notify();
-                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
-                    let len = this.predictive_items.len();
-                    this.predictive_selected_idx = (this.predictive_selected_idx + len - 1) % len;
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    let len = this.prompt.predictive_items.len();
+                    this.prompt.predictive_selected_idx = (this.prompt.predictive_selected_idx + len - 1) % len;
                     cx.stop_propagation();
                     cx.notify();
-                } else if !this.slash_matches.is_empty() {
-                    let len = this.slash_matches.len();
-                    this.slash_selected_idx = (this.slash_selected_idx + len - 1) % len;
+                } else if !this.prompt.slash_matches.is_empty() {
+                    let len = this.prompt.slash_matches.len();
+                    this.prompt.slash_selected_idx = (this.prompt.slash_selected_idx + len - 1) % len;
                     cx.stop_propagation();
                     cx.notify();
                 } else if this.can_arrow_navigate_history(cx) {
@@ -1429,133 +1429,133 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
                 {
                     return;
                 }
                 if ev.secondary || ev.shift {
                     return;
                 }
-                if this.lexicon_open {
+                if this.lexicon.open {
                     if this.lexicon_search_focused(window, cx) {
                         this.submit_lexicon_search(window, cx);
-                    } else if !this.lexicon_suggestions.is_empty() {
-                        this.accept_lexicon_suggestion(this.lexicon_selected_idx, window, cx);
-                    } else if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
-                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    } else if !this.lexicon.suggestions.is_empty() {
+                        this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
+                    } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
                     }
                     cx.stop_propagation();
                     return;
                 }
-                if this.vim_enabled && this.vim.mode == VimMode::Command {
+                if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command {
                     this.commit_vim_command(window, cx);
                     cx.stop_propagation();
                     return;
                 }
-                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                if this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Insert {
                     cx.stop_propagation();
                     return;
                 }
-                if this.history_popup_open && !this.history_matches.is_empty() {
+                if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
                     this.accept_selected_history(window, cx);
                     cx.stop_propagation();
-                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
-                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.prompt.predictive_selected_idx, window, cx);
                     cx.stop_propagation();
-                } else if !this.slash_matches.is_empty() {
-                    this.accept_slash_item(this.slash_selected_idx, true, window, cx);
+                } else if !this.prompt.slash_matches.is_empty() {
+                    this.accept_slash_item(this.prompt.slash_selected_idx, true, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
                 {
                     return;
                 }
-                if this.lexicon_open {
+                if this.lexicon.open {
                     if this.lexicon_search_focused(window, cx) {
                         // Let Backspace delete characters normally inside the Lexicon search box
                         return;
                     }
-                    if !this.lexicon_history.is_empty() {
+                    if !this.lexicon.history.is_empty() {
                         this.lexicon_go_back(window, cx);
                     }
                     cx.stop_propagation();
                     return;
                 }
-                if this.vim_enabled && this.vim.mode == VimMode::Command {
-                    if this.vim_cmd_input.read(cx).value().is_empty() {
-                        this.vim.mode = VimMode::Normal;
-                        this.vim.cmdline.clear();
-                        this.vim.reset_pending();
-                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command {
+                    if this.prompt.vim_cmd_input.read(cx).value().is_empty() {
+                        this.prompt.vim.mode = VimMode::Normal;
+                        this.prompt.vim.cmdline.clear();
+                        this.prompt.vim.reset_pending();
+                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                         this.sync_vim_cursor(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }
                     return;
                 }
-                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                if this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Insert {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
-                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
+                    || (this.lexicon.open && this.lexicon_search_focused(window, cx))
                 {
                     return;
                 }
-                if this.vim_enabled
-                    && !matches!(this.vim.mode, VimMode::Insert | VimMode::Command)
+                if this.prompt.vim_enabled
+                    && !matches!(this.prompt.vim.mode, VimMode::Insert | VimMode::Command)
                 {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || this.active_table_editor.is_some()
-                    || this.ai_drawer_open
-                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
-                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || this.doc.active_table_editor.is_some()
+                    || this.ai_drawer.open
+                    || (this.lexicon.open && this.lexicon_search_focused(window, cx))
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if !this.history_popup_open
-                    && !this.predictive_popup_open
-                    && this.slash_matches.is_empty()
-                    && (!this.vim_enabled || this.vim.mode == VimMode::Insert)
+                if !this.prompt.history_popup_open
+                    && !this.prompt.predictive_popup_open
+                    && this.prompt.slash_matches.is_empty()
+                    && (!this.prompt.vim_enabled || this.prompt.vim.mode == VimMode::Insert)
                     && this.prompt_at_end_unselected(cx)
-                    && let Some(ghost) = this.ghost_suggestion.clone()
+                    && let Some(ghost) = this.prompt.ghost_suggestion.clone()
                 {
                     this.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.active_picker.is_some()
-                    || this.global_search_open
-                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                if this.overlays.active_picker.is_some()
+                    || this.results.global_search_open
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.history_popup_open && !this.history_matches.is_empty() {
+                if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
                     this.accept_selected_history(window, cx);
                     cx.stop_propagation();
-                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
-                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.prompt.predictive_selected_idx, window, cx);
                     cx.stop_propagation();
-                } else if !this.slash_matches.is_empty() {
-                    this.accept_slash_item(this.slash_selected_idx, false, window, cx);
+                } else if !this.prompt.slash_matches.is_empty() {
+                    this.accept_slash_item(this.prompt.slash_selected_idx, false, window, cx);
                     cx.stop_propagation();
                 } else if this.accept_active_suggestion(window, cx) {
                     cx.stop_propagation();
@@ -1578,14 +1578,14 @@ impl JinraiApp {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                             if ev.click_count >= 2 {
-                                this.prompt_height = 184.0;
-                                this.active_resize = None;
+                                this.layout.prompt_height = 184.0;
+                                this.layout.active_resize = None;
                                 this.persist_session_layout();
                                 cx.notify();
                                 return;
                             }
-                            this.active_resize =
-                                Some((ResizeKind::Prompt, ev.position, this.prompt_height));
+                            this.layout.active_resize =
+                                Some((ResizeKind::Prompt, ev.position, this.layout.prompt_height));
                             cx.stop_propagation();
                             cx.notify();
                         }),
@@ -1600,19 +1600,19 @@ impl JinraiApp {
                     .test_support(),
             )
             .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
-            .when(self.lexicon_open, |el| {
+            .when(self.lexicon.open, |el| {
                 el.child(self.render_lexicon_popover(cx))
             })
-            .when(self.history_popup_open, |el| {
+            .when(self.prompt.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
             })
-            .when(self.predictive_popup_open && !self.history_popup_open, |el| {
+            .when(self.prompt.predictive_popup_open && !self.prompt.history_popup_open, |el| {
                 el.child(self.render_predictive_popup(cx))
             })
             .when(
-                !self.history_popup_open
-                    && !self.predictive_popup_open
-                    && !self.slash_matches.is_empty(),
+                !self.prompt.history_popup_open
+                    && !self.prompt.predictive_popup_open
+                    && !self.prompt.slash_matches.is_empty(),
                 |el| el.child(self.render_slash_popup(cx)),
             )
     }
@@ -1630,27 +1630,27 @@ impl JinraiApp {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
 
-        let has_ws_files = self.workspace_dir.is_some() && !self.workspace_files.is_empty();
+        let has_ws_files = self.workspace.dir.is_some() && !self.workspace.files.is_empty();
         let active_label = self
-            .editing_ws_file
+            .workspace.editing_file
             .clone()
-            .or_else(|| self.workspace_active_doc.clone())
+            .or_else(|| self.workspace.active_doc.clone())
             .unwrap_or_else(|| "Zen Scratchpad".to_string());
-        let editor_text = self.prompt_input.read(cx).value().to_string();
-        let is_dirty = self.editing_ws_file.is_some() && editor_text != self.doc_content.as_ref();
+        let editor_text = self.prompt.input.read(cx).value().to_string();
+        let is_dirty = self.workspace.editing_file.is_some() && editor_text != self.doc.content.as_ref();
 
         let live_words = editor_text.split_whitespace().count();
         let live_lines = editor_text.lines().count().max(1);
-        let stats_str = if let Some(ref ms) = self.manuscript_stats
+        let stats_str = if let Some(ref ms) = self.workspace.manuscript_stats
             && ms.is_structured
         {
-            let saved_words = self.doc_content.split_whitespace().count();
+            let saved_words = self.doc.content.split_whitespace().count();
             let live_book_words = ms
                 .total_words
                 .saturating_sub(saved_words)
                 .saturating_add(live_words);
             let delta = self
-                .manuscript_baseline_words
+                .workspace.manuscript_baseline_words
                 .as_ref()
                 .map(|(_, base)| live_book_words as isize - *base as isize)
                 .unwrap_or(0);
@@ -1677,12 +1677,12 @@ impl JinraiApp {
             }
         };
 
-        let show_vim_block = self.vim_enabled && self.vim.mode == VimMode::Normal;
-        let prompt_for_block = self.prompt_input.clone();
-        let prompt_for_menu = self.prompt_input.clone();
+        let show_vim_block = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal;
+        let prompt_for_block = self.prompt.input.clone();
+        let prompt_for_menu = self.prompt.input.clone();
 
         let editor_widget = {
-            let mut ed = Editor::new(&self.prompt_input)
+            let mut ed = Editor::new(&self.prompt.input)
                 .aria_label("Zen writing canvas")
                 .text_size(px(doc_px))
                 .gutter_style(
@@ -1717,7 +1717,7 @@ impl JinraiApp {
             .size_full()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                if this.lexicon_open
+                if this.lexicon.open
                     && !ks.modifiers.control
                     && !ks.modifiers.alt
                     && !ks.modifiers.platform
@@ -1729,7 +1729,7 @@ impl JinraiApp {
                             return;
                         }
                         "/" => {
-                            this.lexicon_search_input.update(cx, |inp, cx| {
+                            this.lexicon.search_input.update(cx, |inp, cx| {
                                 inp.focus(window, cx);
                             });
                             cx.stop_propagation();
@@ -1750,17 +1750,17 @@ impl JinraiApp {
                             cx.stop_propagation();
                             return;
                         }
-                        "b" if !this.lexicon_history.is_empty() => {
+                        "b" if !this.lexicon.history.is_empty() => {
                             this.lexicon_go_back(window, cx);
                             cx.stop_propagation();
                             return;
                         }
-                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                        "j" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
                             this.navigate_active_popup(true, cx);
                             cx.stop_propagation();
                             return;
                         }
-                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                        "k" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
                             this.navigate_active_popup(false, cx);
                             cx.stop_propagation();
                             return;
@@ -1786,7 +1786,7 @@ impl JinraiApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.vim_enabled {
+                    if this.prompt.vim_enabled {
                         cx.notify();
                     }
                 }),
@@ -1834,10 +1834,10 @@ impl JinraiApp {
             .label("Preview")
             .tooltip("Toggle live Markdown preview split (Alt+D)")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.zen_preview_open = !this.zen_preview_open;
+                this.layout.zen_preview_open = !this.layout.zen_preview_open;
                 cx.notify();
             }));
-        let preview_btn = if self.zen_preview_open {
+        let preview_btn = if self.layout.zen_preview_open {
             preview_btn.primary()
         } else {
             preview_btn.ghost()
@@ -1851,28 +1851,28 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_ai_drawer(window, cx);
             }));
-        let ai_btn = if self.ai_drawer_open {
+        let ai_btn = if self.ai_drawer.open {
             ai_btn.primary()
         } else {
             ai_btn.outline()
         };
 
-        let is_vim_cmd = self.vim_enabled && self.vim.mode == VimMode::Command;
+        let is_vim_cmd = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Command;
         let vim_badge_text = {
-            let pending = self.vim.pending_display();
+            let pending = self.prompt.vim.pending_display();
             if pending.is_empty() {
-                format!("-- {} --", self.vim.mode.label())
+                format!("-- {} --", self.prompt.vim.mode.label())
             } else {
-                format!("-- {} --  {pending}", self.vim.mode.label())
+                format!("-- {} --  {pending}", self.prompt.vim.mode.label())
             }
         };
 
-        let stage = if self.zen_preview_open {
+        let stage = if self.layout.zen_preview_open {
             let thumbs_dir = self.thumbs_dir.clone();
             let thumb_px = self.config.comfyui.thumb_px;
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            let tv = TextView::new(&self.doc_md_state)
+            let tv = TextView::new(&self.doc.md_state)
                 .style(compact_markdown_table_style(
                     doc_px,
                     ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
@@ -1999,7 +1999,7 @@ impl JinraiApp {
                                         .child("Modified"),
                                 )
                             })
-                            .when(self.editing_ws_file.is_some(), |el| {
+                            .when(self.workspace.editing_file.is_some(), |el| {
                                 el.child(
                                     Button::new("zen-save-btn")
                                         .ghost()
@@ -2041,8 +2041,8 @@ impl JinraiApp {
                     ),
             )
             .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
-                let total = self.pending_ws_approvals.len();
-                let pos = self.pending_ws_idx + 1;
+                let total = self.workspace.pending_approvals.len();
+                let pos = self.workspace.pending_idx + 1;
                 let title_lbl = if total > 1 {
                     format!(
                         "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
@@ -2144,7 +2144,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(self.vim_enabled, |el| {
+                            .when(self.prompt.vim_enabled, |el| {
                                 el.child(if is_vim_cmd {
                                     div()
                                         .w(px(260.))
@@ -2161,7 +2161,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div().flex_1().min_w_0().child(
-                                                Input::new(&self.vim_cmd_input)
+                                                Input::new(&self.prompt.vim_cmd_input)
                                                     .id("zen-vim-cmd-input")
                                                     .aria_label("Vim Ex command")
                                                     .xsmall(),
@@ -2199,16 +2199,16 @@ impl JinraiApp {
                             .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
                     ),
             )
-            .when(self.history_popup_open, |el| {
+            .when(self.prompt.history_popup_open, |el| {
                 el.child(self.render_history_popup(cx))
             })
-            .when(self.lexicon_open, |el| {
+            .when(self.lexicon.open, |el| {
                 el.child(self.render_lexicon_popover(cx))
             })
-            .when(self.predictive_popup_open && !self.predictive_items.is_empty(), |el| {
+            .when(self.prompt.predictive_popup_open && !self.prompt.predictive_items.is_empty(), |el| {
                 el.child(self.render_predictive_popup(cx))
             })
-            .when(!self.slash_matches.is_empty(), |el| {
+            .when(!self.prompt.slash_matches.is_empty(), |el| {
                 el.child(self.render_slash_popup(cx))
             })
     }

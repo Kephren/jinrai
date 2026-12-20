@@ -62,19 +62,19 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
 
         // 1. Ctrl+Up / Ctrl+Down history stepping preserves unsent draft
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |inp, cx| inp.set_value("Unsent WIP", window, cx));
             app.step_history(true, window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Draft GPU shader notes"
         );
         app_entity.update(cx, |app, cx| {
             app.step_history(true, window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Outline Rust architecture"
         );
         app_entity.update(cx, |app, cx| {
@@ -82,7 +82,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             app.step_history(false, window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Unsent WIP"
         );
 
@@ -97,16 +97,16 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
         );
         app_entity.update(cx, |app, cx| {
-            app.history_search_input
+            app.prompt.history_search_input
                 .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
             app.recompute_history_matches(cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).history_matches.len(), 1);
+        assert_eq!(app_entity.read(cx).prompt.history_matches.len(), 1);
         window.click("hist-hit-0", cx);
-        assert!(!app_entity.read(cx).history_popup_open);
+        assert!(!app_entity.read(cx).prompt.history_popup_open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Outline Rust architecture"
         );
 
@@ -117,14 +117,14 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-slash-popup").visible());
-        assert!(app_entity.read(cx).slash_matches.len() >= 3);
+        assert!(app_entity.read(cx).prompt.slash_matches.len() >= 3);
         app_entity.update(cx, |app, cx| {
             assert!(app.accept_active_suggestion(window, cx));
         });
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .starts_with("/co")
@@ -139,7 +139,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         assert_eq!(
             app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .map(|g| g.full_text.as_str()),
             Some("Check roadmap.md")
@@ -149,7 +149,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         assert_ne!(
             app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .map(|g| g.source),
             Some(SuggestionSource::WorkspaceDoc)
@@ -164,13 +164,13 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         assert_eq!(
             app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .map(|g| g.full_text.as_str()),
             Some("Compare moss_01.png")
         );
         window.click("toggle-diffusion", cx);
-        assert!(app_entity.read(cx).ghost_suggestion.is_none());
+        assert!(app_entity.read(cx).prompt.ghost_suggestion.is_none());
 
         // 5. Prompt editor is multi-line and dragging prompt-resize-bar resizes it pixel-accurately!
         let bar_bounds = window.find("prompt-resize-bar").bounds();
@@ -179,7 +179,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             wrap_h_before >= 65.0,
             "prompt editor collapsed to single line: {wrap_h_before}px"
         );
-        let h_before = app_entity.read(cx).prompt_height;
+        let h_before = app_entity.read(cx).layout.prompt_height;
         let start_pt = bar_bounds.center();
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
@@ -192,7 +192,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             cx,
         );
         window.render_frame(cx);
-        assert!(app_entity.read(cx).active_resize.is_some());
+        assert!(app_entity.read(cx).layout.active_resize.is_some());
         let dragged_pt = Point::new(start_pt.x, start_pt.y - px(100.));
         window.dispatch_event(
             gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
@@ -213,11 +213,11 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
             cx,
         );
         window.render_frame(cx);
-        assert!(app_entity.read(cx).active_resize.is_none());
+        assert!(app_entity.read(cx).layout.active_resize.is_none());
         assert!(
-            (app_entity.read(cx).prompt_height - (h_before + 100.0)).abs() < 1.0,
+            (app_entity.read(cx).layout.prompt_height - (h_before + 100.0)).abs() < 1.0,
             "prompt_height did not grow by 100px: before={h_before}, after={}",
-            app_entity.read(cx).prompt_height
+            app_entity.read(cx).layout.prompt_height
         );
         let wrap_h_after: f32 = window.find("jinrai-prompt-wrap").bounds().size.height.into();
         assert!(
@@ -228,7 +228,7 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .lsp()
                 .completion_provider
@@ -236,25 +236,25 @@ fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
         );
 
         // 6. Phase 3B: Spellcheck toggle, Modal Vim bar, 2dd + undo, and Vim Help doc
-        let spell_before = app_entity.read(cx).spell_enabled;
+        let spell_before = app_entity.read(cx).prompt.spell_enabled;
         window.click("rail-spell-btn", cx);
-        assert_eq!(app_entity.read(cx).spell_enabled, !spell_before);
+        assert_eq!(app_entity.read(cx).prompt.spell_enabled, !spell_before);
         window.click("rail-spell-btn", cx);
-        assert_eq!(app_entity.read(cx).spell_enabled, spell_before);
+        assert_eq!(app_entity.read(cx).prompt.spell_enabled, spell_before);
 
-        assert!(!app_entity.read(cx).vim_enabled);
+        assert!(!app_entity.read(cx).prompt.vim_enabled);
         window.click("rail-vim-btn", cx);
-        assert!(app_entity.read(cx).vim_enabled);
+        assert!(app_entity.read(cx).prompt.vim_enabled);
         assert!(window.find("jinrai-vim-bar").visible());
 
         // ? Vim Help opens vim-help.md in the Document Column
         window.click("vim-help-btn", cx);
-        assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Vim));
         assert!(window.find("jinrai-help-panel").visible());
         app_entity.update(cx, |app, cx| {
             app.close_overlays(window, cx);
         });
-        assert!(app_entity.read(cx).help_modal.is_none());
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
         // Floating completions trigger (Ctrl+Space) works cleanly
         app_entity.update(cx, |app, cx| {
@@ -328,7 +328,7 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
         window.click("del-session", cx);
         assert!(window.find("jinrai-del-session-panel").visible());
         window.click("del-session-cancel", cx);
-        assert!(app_entity.read(cx).pending_delete_session.is_none());
+        assert!(app_entity.read(cx).overlays.pending_delete_session.is_none());
         assert_eq!(app_entity.read(cx).sessions.len(), 2);
 
         // Switch to Beta so we keep Alpha (with turns) for popup tests, then delete Beta via modal
@@ -362,17 +362,17 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
             (wrap_top - hist_bottom).abs() <= 10.0,
             "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
         );
-        assert_eq!(app_entity.read(cx).history_selected_idx, 0);
-        assert_eq!(app_entity.read(cx).history_matches.len(), 2);
+        assert_eq!(app_entity.read(cx).prompt.history_selected_idx, 0);
+        assert_eq!(app_entity.read(cx).prompt.history_matches.len(), 2);
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).history_selected_idx, 1);
+        assert_eq!(app_entity.read(cx).prompt.history_selected_idx, 1);
         window.press("up", cx);
-        assert_eq!(app_entity.read(cx).history_selected_idx, 0);
+        assert_eq!(app_entity.read(cx).prompt.history_selected_idx, 0);
         window.press("down", cx);
         window.press("enter", cx);
-        assert!(!app_entity.read(cx).history_popup_open);
+        assert!(!app_entity.read(cx).prompt.history_popup_open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Explain Rust ownership rules"
         );
 
@@ -383,21 +383,21 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-predictive-popup").visible());
-        assert!(app_entity.read(cx).predictive_items.len() >= 2);
-        assert_eq!(app_entity.read(cx).predictive_selected_idx, 0);
+        assert!(app_entity.read(cx).prompt.predictive_items.len() >= 2);
+        assert_eq!(app_entity.read(cx).prompt.predictive_selected_idx, 0);
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).predictive_selected_idx, 1);
-        let expected_second = app_entity.read(cx).predictive_items[1].full_text.clone();
+        assert_eq!(app_entity.read(cx).prompt.predictive_selected_idx, 1);
+        let expected_second = app_entity.read(cx).prompt.predictive_items[1].full_text.clone();
         window.press("tab", cx);
-        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             expected_second
         );
 
         // 4. Slash popup (/): REAL key presses (down / escape) work while Editor has focus!
         app_entity.update(cx, |app, cx| {
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("/c", window, cx);
                 ed.focus(window, cx);
             });
@@ -405,26 +405,26 @@ fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-slash-popup").visible());
-        assert!(app_entity.read(cx).slash_matches.len() >= 2);
+        assert!(app_entity.read(cx).prompt.slash_matches.len() >= 2);
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).slash_selected_idx, 1);
+        assert_eq!(app_entity.read(cx).prompt.slash_selected_idx, 1);
         window.press("escape", cx);
-        assert!(app_entity.read(cx).slash_matches.is_empty());
+        assert!(app_entity.read(cx).prompt.slash_matches.is_empty());
 
         // 5. Real Escape key press exits Vim Insert -> Normal!
         app_entity.update(cx, |app, cx| {
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("hello", window, cx);
                 ed.focus(window, cx);
             });
             app.toggle_vim_mode(window, cx);
-            app.vim.mode = VimMode::Insert;
+            app.prompt.vim.mode = VimMode::Insert;
             app.sync_vim_cursor(cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Insert);
         window.press("escape", cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
     })
     .unwrap();
 
@@ -470,8 +470,8 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
         let view = cx.new(|cx| {
             let mut app =
                 JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
-            app.doc_col_open = true;
-            app.cached_workspace_docs = vec!["roadmap.md".into(), "notes/spec.md".into()];
+            app.layout.doc_col_open = true;
+            app.prompt.cached_workspace_docs = vec!["roadmap.md".into(), "notes/spec.md".into()];
             app
         });
         app_entity = Some(view.clone());
@@ -484,26 +484,26 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
 
         // 1. Right arrow in Insert mode completes Fish ghost text AND keeps cursor at END (never jumps to 0!)
         app_entity.update(cx, |app, cx| {
-            app.vim_enabled = true;
-            app.vim.mode = VimMode::Insert;
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Insert;
             app.set_prompt_text_at_end("Expl".into(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).ghost_suggestion.is_some());
+        assert!(app_entity.read(cx).prompt.ghost_suggestion.is_some());
         window.press("right", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Explain Rust borrowing rules"
         );
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).cursor(),
+            app_entity.read(cx).prompt.input.read(cx).cursor(),
             "Explain Rust borrowing rules".len()
         );
         // Typing right after Right-arrow completion appends at the end, NEVER at index 0!
         window.input("!", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Explain Rust borrowing rules!"
         );
 
@@ -512,23 +512,23 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
             app.set_prompt_text_at_end("".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
-        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("Hello ".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
-        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
 
         // 3. Spelling corrections appear in cursor-anchored Predictive popup & replace ONLY that word!
         let has_dict = app_entity
             .read(cx)
-            .spell_checker
+            .prompt.spell_checker
             .lock()
             .map(|c| c.has_dictionary())
             .unwrap_or(false);
         if has_dict {
             app_entity.update(cx, |app, cx| {
-                app.spell_enabled = true;
+                app.prompt.spell_enabled = true;
                 app.set_prompt_text_at(
                     "Please recieve this".into(),
                     "Please recieve".len(),
@@ -540,7 +540,7 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
             });
             window.render_frame(cx);
             assert!(window.find("jinrai-predictive-popup").visible());
-            let items = app_entity.read(cx).predictive_items.clone();
+            let items = app_entity.read(cx).prompt.predictive_items.clone();
             assert!(
                 items
                     .iter()
@@ -555,68 +555,68 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
                 app.accept_predictive_item(rec_idx, window, cx);
             });
             assert_eq!(
-                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
                 "Please receive this"
             );
             assert_eq!(
-                app_entity.read(cx).prompt_input.read(cx).cursor(),
+                app_entity.read(cx).prompt.input.read(cx).cursor(),
                 "Please receive".len()
             );
         }
 
         // 4. Blank prompt: Arrow Up & Down navigate prompt history until edited!
         app_entity.update(cx, |app, cx| {
-            app.prompt_history = vec![
+            app.prompt.history = vec![
                 "First historical prompt".into(),
                 "Second historical prompt".into(),
             ];
-            app.history_cursor = None;
+            app.prompt.history_cursor = None;
             app.set_prompt_text_at_end("".into(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         window.press("up", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt"
         );
         window.press("up", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "First historical prompt"
         );
         window.press("down", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt"
         );
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
         // Down from blank does nothing (only Up starts history navigation)
         window.press("down", cx);
-        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
-        assert!(app_entity.read(cx).history_cursor.is_none());
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
+        assert!(app_entity.read(cx).prompt.history_cursor.is_none());
         // Up starts history again; editing the recalled prompt exits history cycling mode
         window.press("up", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt"
         );
         window.input(" edited", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt edited"
         );
         assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
         window.press("up", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt edited"
         );
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(app_entity.read(cx).history_cursor.is_none());
+        assert!(app_entity.read(cx).prompt.history_cursor.is_none());
     });
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -673,7 +673,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                 window,
                 cx,
             );
-            app.models = vec![
+            app.llm.models = vec![
                 OllamaModelInfo {
                     name: "gemma4:26b".into(),
                     size_bytes: 0,
@@ -704,7 +704,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.render_frame(cx);
         app_entity.update(cx, |app, cx| {
             app.select_session(alpha.id.clone(), window, cx);
-            app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            app.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         });
         window.render_frame(cx);
     })
@@ -716,21 +716,21 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         .update_window(window_handle.into(), |_, window, cx| {
             window.press("alt-s", cx);
             window.render_frame(cx);
-            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
+            assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::Session));
             assert!(window.find("jinrai-picker-popup").visible());
-            let start_idx = app_entity.read(cx).picker_selected_idx;
+            let start_idx = app_entity.read(cx).overlays.picker_selected_idx;
             window.press("down", cx);
             assert_eq!(
-                app_entity.read(cx).picker_selected_idx,
+                app_entity.read(cx).overlays.picker_selected_idx,
                 (start_idx + 1) % 3
             );
             window.press("up", cx);
-            assert_eq!(app_entity.read(cx).picker_selected_idx, start_idx);
+            assert_eq!(app_entity.read(cx).overlays.picker_selected_idx, start_idx);
             assert!(
-                app_entity.read(cx).prompt_input.read(cx).value().is_empty(),
+                app_entity.read(cx).prompt.input.read(cx).value().is_empty(),
                 "Up/Down in Session picker must never leak into blank-prompt history!"
             );
-            assert!(app_entity.read(cx).history_cursor.is_none());
+            assert!(app_entity.read(cx).prompt.history_cursor.is_none());
             // Type filter into Session picker (focus belongs exclusively to picker_search_input!)
             window.input("mo", cx);
             start_idx
@@ -742,17 +742,17 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).picker_filtered,
+            app_entity.read(cx).overlays.picker_filtered,
             vec![SharedString::from("MOSS")]
         );
-        assert!(app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+        assert!(app_entity.read(cx).prompt.input.read(cx).value().is_empty());
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
         assert_eq!(app_entity.read(cx).active_session_id, moss.id);
         window.input("hi", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "hi",
             "Confirming Session picker must return focus straight to Prompt!"
         );
@@ -767,11 +767,11 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.press("down", cx);
         window.press("escape", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
         assert_eq!(app_entity.read(cx).active_session_id, moss.id);
         window.input("ok", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "ok"
         );
 
@@ -782,7 +782,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.render_frame(cx);
         window.press("alt-m", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Model));
+        assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::Model));
         window.input("qwen", cx);
     })
     .unwrap();
@@ -790,34 +790,34 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).picker_filtered,
+            app_entity.read(cx).overlays.picker_filtered,
             vec![SharedString::from("qwen3:32b")]
         );
         window.press("tab", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
-        assert_eq!(app_entity.read(cx).selected_model, "qwen3:32b");
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
+        assert_eq!(app_entity.read(cx).llm.selected_model, "qwen3:32b");
         window.input("go", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "go"
         );
 
         // 4. ComfyUI modal searchable picker: Esc closes ONLY picker (modal stays open); Enter saves choice
         window.press("alt-g", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).comfy_modal_open);
+        assert!(app_entity.read(cx).comfy.modal_open);
         window.click("comfy-sampler-select", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).active_picker,
+            app_entity.read(cx).overlays.active_picker,
             Some(PickerKind::ComfySampler)
         );
         window.press("escape", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
         assert!(
-            app_entity.read(cx).comfy_modal_open,
+            app_entity.read(cx).comfy.modal_open,
             "First Esc inside a ComfyUI picker should keep the ComfyUI modal open!"
         );
         window.click("comfy-sampler-select", cx);
@@ -830,8 +830,8 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.render_frame(cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
-        assert!(app_entity.read(cx).comfy_modal_open);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
+        assert!(app_entity.read(cx).comfy.modal_open);
         assert_eq!(
             app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
             Some("dpmpp_2m")
@@ -839,7 +839,7 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         // Second Esc closes ComfyUI modal and returns focus to Prompt
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).comfy_modal_open);
+        assert!(!app_entity.read(cx).comfy.modal_open);
 
         // 5. Global Search (Ctrl+Shift+F): type query
         app_entity.update(cx, |app, cx| {
@@ -848,27 +848,27 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.render_frame(cx);
         window.press("ctrl-shift-f", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).global_search_open);
+        assert!(app_entity.read(cx).results.global_search_open);
         window.input("aurora", cx);
     })
     .unwrap();
 
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).global_search_hits.len(), 2);
-        assert_eq!(app_entity.read(cx).global_search_selected_idx, 0);
+        assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 2);
+        assert_eq!(app_entity.read(cx).results.global_search_selected_idx, 0);
         window.press("down", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).global_search_selected_idx, 1);
-        let target_sid = app_entity.read(cx).global_search_hits[1].session_id.clone();
+        assert_eq!(app_entity.read(cx).results.global_search_selected_idx, 1);
+        let target_sid = app_entity.read(cx).results.global_search_hits[1].session_id.clone();
         assert!(target_sid == alpha.id || target_sid == beta.id);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).global_search_open);
+        assert!(!app_entity.read(cx).results.global_search_open);
         assert_eq!(app_entity.read(cx).active_session_id, target_sid);
         window.input("done", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "done"
         );
     })
@@ -912,7 +912,7 @@ fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContex
     let app_entity = app_entity.unwrap();
 
     let has_dict = app_entity.read_with(cx, |app, _| {
-        app.spell_checker
+        app.prompt.spell_checker
             .lock()
             .map(|c| c.has_dictionary())
             .unwrap_or(false)
@@ -933,17 +933,17 @@ fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContex
         window.render_frame(cx);
         window.press("ctrl-space", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(app_entity.read(cx).prompt.predictive_popup_open);
         assert!(window.find("jinrai-predictive-popup").visible());
         assert_eq!(
-            app_entity.read(cx).predictive_items[0].label,
+            app_entity.read(cx).prompt.predictive_items[0].label,
             "wonderful"
         );
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "This is a wonderful"
         );
 
@@ -955,15 +955,15 @@ fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContex
         window.render_frame(cx);
         window.press("ctrl-space", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(app_entity.read(cx).prompt.predictive_popup_open);
         assert_eq!(
-            app_entity.read(cx).predictive_items[0].label,
+            app_entity.read(cx).prompt.predictive_items[0].label,
             "Wonderful"
         );
         window.press("tab", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "What a (Wonderful"
         );
 
@@ -976,32 +976,32 @@ fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContex
         window.press("right", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "wonderful"
         );
 
         // 4. Mid-sentence completion & even with red-underline spellcheck toggled OFF
         app_entity.update(cx, |app, cx| {
-            app.spell_enabled = false;
+            app.prompt.spell_enabled = false;
             app.set_prompt_text_at("A wonderfu day".into(), "A wonderfu".len(), true, window, cx);
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
         window.press("ctrl-space", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(app_entity.read(cx).prompt.predictive_popup_open);
         assert_eq!(
-            app_entity.read(cx).predictive_items[0].label,
+            app_entity.read(cx).prompt.predictive_items[0].label,
             "wonderful"
         );
         window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "A wonderful day"
         );
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).cursor(),
+            app_entity.read(cx).prompt.input.read(cx).cursor(),
             "A wonderful".len()
         );
     })
@@ -1041,8 +1041,8 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         let view = cx.new(|cx| {
             let mut app =
                 JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
-            app.vim_enabled = true;
-            app.vim.mode = VimMode::Normal;
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Normal;
             app
         });
         app_entity = Some(view.clone());
@@ -1060,10 +1060,10 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         // 1. Pressing `:` in Vim Normal mode opens `vim-cmd-input` and steals focus out of prompt textarea!
         window.input(":", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Command);
         assert!(
             gpui_kit::Focusable::focus_handle(
-                app_entity.read(cx).vim_cmd_input.read(cx),
+                app_entity.read(cx).prompt.vim_cmd_input.read(cx),
                 cx
             )
             .is_focused(window),
@@ -1071,14 +1071,14 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         );
         assert!(
             !gpui_kit::Focusable::focus_handle(
-                app_entity.read(cx).prompt_input.read(cx),
+                app_entity.read(cx).prompt.input.read(cx),
                 cx
             )
             .is_focused(window),
             "Prompt textarea must NOT keep focus during Vim `:` command mode!"
         );
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "foo and foo"
         );
 
@@ -1086,23 +1086,23 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         window.input("%s/foo/bar/g", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(),
             "%s/foo/bar/g"
         );
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "foo and foo"
         );
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "bar and bar"
         );
         assert!(
             gpui_kit::Focusable::focus_handle(
-                app_entity.read(cx).prompt_input.read(cx),
+                app_entity.read(cx).prompt.input.read(cx),
                 cx
             )
             .is_focused(window)
@@ -1114,25 +1114,25 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         window.input("q", cx);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
-        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
 
         // 4. Backspace inside `:` edits the Ex command, and Backspace on empty `:` exits back to Normal!
         window.input(":", cx);
         window.render_frame(cx);
         window.input("x", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "x");
+        assert_eq!(app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(), "x");
         window.press("backspace", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
-        assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "");
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Command);
+        assert_eq!(app_entity.read(cx).prompt.vim_cmd_input.read(cx).value().as_ref(), "");
         window.press("backspace", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
         assert!(
             gpui_kit::Focusable::focus_handle(
-                app_entity.read(cx).prompt_input.read(cx),
+                app_entity.read(cx).prompt.input.read(cx),
                 cx
             )
             .is_focused(window)
@@ -1144,15 +1144,15 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         window.input("help", cx);
         window.press("escape", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
-        assert!(app_entity.read(cx).help_modal.is_none());
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
         window.input("i", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Insert);
         window.input("hello", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "hello"
         );
 
@@ -1161,7 +1161,7 @@ fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
         window.press("ctrl-shift-v", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "hello world"
         );
     })
@@ -1241,61 +1241,61 @@ fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
         window.render_frame(cx);
 
         // 1. Ctrl+B toggles sidebar; Ctrl+Shift+R toggles Rich view; Ctrl+Shift+L toggles theme
-        assert!(app_entity.read(cx).sidebar_open);
+        assert!(app_entity.read(cx).layout.sidebar_open);
         window.press("ctrl-b", cx);
-        assert!(!app_entity.read(cx).sidebar_open);
+        assert!(!app_entity.read(cx).layout.sidebar_open);
         window.press("ctrl-b", cx);
-        assert!(app_entity.read(cx).sidebar_open);
+        assert!(app_entity.read(cx).layout.sidebar_open);
 
-        assert!(app_entity.read(cx).markdown_formatted);
+        assert!(app_entity.read(cx).results.markdown_formatted);
         window.press("ctrl-shift-r", cx);
-        assert!(!app_entity.read(cx).markdown_formatted);
+        assert!(!app_entity.read(cx).results.markdown_formatted);
         window.press("ctrl-shift-r", cx);
-        assert!(app_entity.read(cx).markdown_formatted);
+        assert!(app_entity.read(cx).results.markdown_formatted);
 
-        let was_dark = app_entity.read(cx).dark_mode;
+        let was_dark = app_entity.read(cx).layout.dark_mode;
         window.press("ctrl-shift-l", cx);
-        assert_eq!(app_entity.read(cx).dark_mode, !was_dark);
+        assert_eq!(app_entity.read(cx).layout.dark_mode, !was_dark);
 
         // 2. Ctrl+P opens Workspace file switcher; Ctrl+J / Ctrl+K navigate; Ctrl+[ closes!
         window.press("ctrl-p", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::WorkspaceDoc));
+        assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::WorkspaceDoc));
         window.press("ctrl-[", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
 
         // 3. Alt+S picker navigated via Ctrl+J / Ctrl+K
         window.press("alt-s", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
-        let idx0 = app_entity.read(cx).picker_selected_idx;
+        assert_eq!(app_entity.read(cx).overlays.active_picker, Some(PickerKind::Session));
+        let idx0 = app_entity.read(cx).overlays.picker_selected_idx;
         window.press("ctrl-j", cx);
-        assert_ne!(app_entity.read(cx).picker_selected_idx, idx0);
+        assert_ne!(app_entity.read(cx).overlays.picker_selected_idx, idx0);
         window.press("ctrl-k", cx);
-        assert_eq!(app_entity.read(cx).picker_selected_idx, idx0);
+        assert_eq!(app_entity.read(cx).overlays.picker_selected_idx, idx0);
         window.press("ctrl-[", cx);
-        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
 
         // 4. Alt+E edits active Workspace file; Ctrl+Shift+E edits last user entry
         window.press("alt-e", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).editing_ws_file.as_deref(), Some("notes.md"));
+        assert_eq!(app_entity.read(cx).workspace.editing_file.as_deref(), Some("notes.md"));
         window.press("ctrl-l", cx); // discard file edit
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).workspace.editing_file.is_none());
 
         window.press("ctrl-shift-e", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_turn.is_some());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_some());
         window.press("ctrl-[", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_none());
 
         // 5. Smart Ctrl+Shift+C (copies selection when selected, else latest card) + Ctrl+Shift+Y (always yanks latest card)
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at_end("alpha beta gamma".to_string(), true, window, cx);
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_selections(vec![(6..10, false)], cx); // "beta"
             });
         });
@@ -1312,7 +1312,7 @@ fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
         );
         // With collapsed cursor (no selection), Ctrl+Shift+C also copies latest prompt card
         app_entity.update(cx, |app, cx| {
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_selections(vec![(0..0, false)], cx);
             });
         });
@@ -1329,46 +1329,46 @@ fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
         });
         window.press("ctrl-w", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "line one\nalpha beta "
         );
         window.press("ctrl-u", cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "line one\n"
         );
 
         // 7. Context-aware Ctrl+R: Vim Normal = Redo; Insert = Reverse History; Ctrl+[ leaves Insert!
         app_entity.update(cx, |app, cx| {
-            app.vim_enabled = true;
-            app.vim.mode = VimMode::Insert;
-            app.vim_undo_stack.clear();
-            app.vim_redo_stack.clear();
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Insert;
+            app.prompt.vim_undo_stack.clear();
+            app.prompt.vim_redo_stack.clear();
             app.set_prompt_text_at_end("hello world".to_string(), true, window, cx);
-            app.vim_redo_stack.push(("hello redone world".to_string(), 18));
+            app.prompt.vim_redo_stack.push(("hello redone world".to_string(), 18));
         });
         // In Insert mode, Ctrl+R opens Reverse Prompt History
         window.press("ctrl-r", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).history_popup_open);
+        assert!(app_entity.read(cx).prompt.history_popup_open);
         window.press("ctrl-[", cx);
-        assert!(!app_entity.read(cx).history_popup_open);
+        assert!(!app_entity.read(cx).prompt.history_popup_open);
         // Ctrl+[ in Vim Insert leaves Insert -> Normal!
         window.press("ctrl-[", cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
         // In Vim Normal mode, Ctrl+R performs Redo!
         window.press("ctrl-r", cx);
-        assert!(!app_entity.read(cx).history_popup_open);
+        assert!(!app_entity.read(cx).prompt.history_popup_open);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "hello redone world"
         );
 
         // 8. Esc stops active generation when no popup is open
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app_entity.update(cx, |app, cx| {
-            app.busy = true;
-            app.cancel_flag = Some(cancel_flag.clone());
+            app.llm.busy = true;
+            app.llm.cancel_flag = Some(cancel_flag.clone());
             cx.notify();
         });
         window.press("escape", cx);
@@ -1391,7 +1391,7 @@ fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
                 elapsed_secs: 4,
             };
             app.status_text = SharedString::from(p.format_status());
-            app.comfy_progress = Some(p);
+            app.comfy.progress = Some(p);
             cx.notify();
         });
         window.render_frame(cx);
@@ -1407,7 +1407,7 @@ fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
         );
 
         app_entity.update(cx, |app, cx| {
-            app.comfy_progress = None;
+            app.comfy.progress = None;
             cx.notify();
         });
         window.render_frame(cx);
@@ -1475,8 +1475,8 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
     cx.update_window(window_handle.into(), |_, window, cx| {
         // Point lexicon at nonexistent temp path first -> shows Core & Full install buttons
         app_entity.update(cx, |app, cx| {
-            app.lexicon_db_path = lex_path.clone();
-            app.lexicon_store = None;
+            app.lexicon.db_path = lex_path.clone();
+            app.lexicon.store = None;
             app.set_prompt_text_at("The Bright lantern glowed.".to_string(), 7, true, window, cx);
         });
         window.press("alt-l", cx);
@@ -1486,7 +1486,7 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
         assert!(window.find("lexicon-install-full-btn").visible());
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).lexicon_open);
+        assert!(!app_entity.read(cx).lexicon.open);
 
         // Seed a real SQLite lexicon DB (WordNet + Moby + Wiktionary)
         {
@@ -1509,14 +1509,14 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
 
         // Opening Alt+L on an empty prompt when DB IS installed must NOT show Install buttons!
         app_entity.update(cx, |app, cx| {
-            app.lexicon_store = None;
+            app.lexicon.store = None;
             app.set_prompt_text_at(String::new(), 0, true, window, cx);
         });
         window.press("alt-l", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-lexicon-popup").visible());
         assert!(window.try_find("lexicon-install-core-btn").is_none());
-        assert!(app_entity.read(cx).lexicon_store.is_some());
+        assert!(app_entity.read(cx).lexicon.store.is_some());
         window.press("escape", cx);
         window.render_frame(cx);
 
@@ -1527,38 +1527,38 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
         window.press("alt-l", cx);
         window.render_frame(cx);
         assert!(window.find("jinrai-lexicon-popup").visible());
-        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Prose);
+        assert_eq!(app_entity.read(cx).lexicon.register, LexiconRegister::Prose);
         assert_eq!(
-            app_entity.read(cx).lexicon_entry.as_ref().and_then(|e| e.glossary_note.as_deref()),
+            app_entity.read(cx).lexicon.entry.as_ref().and_then(|e| e.glossary_note.as_deref()),
             Some("The cliffside beacon above Storm Harbor.")
         );
         // In Prose mode, slang "lit" is tucked aside (not in main candidates)
-        assert!(!app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+        assert!(!app_entity.read(cx).lexicon.candidates.iter().any(|s| s.word == "lit"));
 
         // Press 'r' -> Ideation mode surfaces slang "lit"
         window.press("r", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Ideation);
-        assert!(app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+        assert_eq!(app_entity.read(cx).lexicon.register, LexiconRegister::Ideation);
+        assert!(app_entity.read(cx).lexicon.candidates.iter().any(|s| s.word == "lit"));
 
         // Tab toggles Full Def & Etymology and back
         window.press("tab", cx);
-        assert!(app_entity.read(cx).lexicon_tab_full_def);
+        assert!(app_entity.read(cx).lexicon.tab_full_def);
         window.press("tab", cx);
-        assert!(!app_entity.read(cx).lexicon_tab_full_def);
+        assert!(!app_entity.read(cx).lexicon.tab_full_def);
 
         // Ctrl+J navigates down; Enter replaces "Bright" in place with matched Title Case!
-        let first_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
-        let second_word = app_entity.read(cx).lexicon_candidates[1].word.clone();
+        let first_word = app_entity.read(cx).lexicon.candidates[0].word.clone();
+        let second_word = app_entity.read(cx).lexicon.candidates[1].word.clone();
         assert_ne!(first_word, second_word);
         window.press("ctrl-j", cx);
-        assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
+        assert_eq!(app_entity.read(cx).lexicon.selected_idx, 1);
         window.press("enter", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).lexicon_open);
+        assert!(!app_entity.read(cx).lexicon.open);
         let expected = format!("The {} lantern glowed.", match_word_case("Bright", &second_word));
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             expected.as_str()
         );
     })

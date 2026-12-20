@@ -4,47 +4,47 @@ impl JinraiApp {
     pub(crate) fn persist_model_params(&mut self) {
         let _ = self.store.update_session_model_params(
             &self.active_session_id,
-            self.ctx_override,
-            self.temp_override,
-            self.repeat_penalty,
+            self.llm.ctx_override,
+            self.llm.temp_override,
+            self.llm.repeat_penalty,
         );
         if let Some(s) = self
             .sessions
             .iter_mut()
             .find(|s| s.id == self.active_session_id)
         {
-            s.ctx_override = self.ctx_override;
-            s.temp_override = self.temp_override;
-            s.repeat_penalty = self.repeat_penalty;
+            s.ctx_override = self.llm.ctx_override;
+            s.temp_override = self.llm.temp_override;
+            s.repeat_penalty = self.llm.repeat_penalty;
         }
     }
 
 
     pub(crate) fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.param_selects_dirty {
+        if self.llm.param_selects_dirty {
             let ctx_items: Vec<SharedString> = CTX_PRESETS
                 .iter()
-                .map(|&v| ctx_to_label(v, self.running_model_ctx))
+                .map(|&v| ctx_to_label(v, self.llm.running_model_ctx))
                 .collect();
             let ctx_idx = CTX_PRESETS
                 .iter()
-                .position(|&p| p == self.ctx_override)
+                .position(|&p| p == self.llm.ctx_override)
                 .unwrap_or(0);
-            let temp_lbl = temp_to_label(self.temp_override);
-            let rep_lbl = rep_to_label(self.repeat_penalty);
-            self.ctx_select.update(cx, |sel, cx| {
+            let temp_lbl = temp_to_label(self.llm.temp_override);
+            let rep_lbl = rep_to_label(self.llm.repeat_penalty);
+            self.llm.ctx_select.update(cx, |sel, cx| {
                 sel.set_items(SearchableVec::new(ctx_items), window, cx);
                 sel.set_selected_index(Some(IndexPath::new(ctx_idx)), window, cx);
             });
-            self.temp_select
+            self.llm.temp_select
                 .update(cx, |sel, cx| sel.set_selected_value(&temp_lbl, window, cx));
-            self.rep_select
+            self.llm.rep_select
                 .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
-            self.param_selects_dirty = false;
+            self.llm.param_selects_dirty = false;
         }
-        if self.comfy_params_dirty {
+        if self.comfy.params_dirty {
             self.sync_comfy_param_selects(window, cx);
-            self.comfy_params_dirty = false;
+            self.comfy.params_dirty = false;
         }
     }
 
@@ -52,12 +52,12 @@ impl JinraiApp {
     pub(crate) fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
         let cur = CTX_PRESETS
             .iter()
-            .position(|&p| p == self.ctx_override)
+            .position(|&p| p == self.llm.ctx_override)
             .unwrap_or(0);
-        self.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
-        self.param_selects_dirty = true;
+        self.llm.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from(match self.ctx_override {
+        self.status_text = SharedString::from(match self.llm.ctx_override {
             Some(c) => format!("Context size: {c} — saved"),
             None => "Context size: Auto (✦) — saved".to_string(),
         });
@@ -66,8 +66,8 @@ impl JinraiApp {
 
 
     pub(crate) fn reset_ctx(&mut self, cx: &mut Context<Self>) {
-        self.ctx_override = None;
-        self.param_selects_dirty = true;
+        self.llm.ctx_override = None;
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Context size reset to Auto (✦)");
         cx.notify();
@@ -77,16 +77,16 @@ impl JinraiApp {
     pub(crate) fn cycle_temp(&mut self, cx: &mut Context<Self>) {
         let cur = TEMP_PRESETS
             .iter()
-            .position(|&p| match (p, self.temp_override) {
+            .position(|&p| match (p, self.llm.temp_override) {
                 (None, None) => true,
                 (Some(a), Some(b)) => (a - b).abs() < 0.01,
                 _ => false,
             })
             .unwrap_or(0);
-        self.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
-        self.param_selects_dirty = true;
+        self.llm.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from(match self.temp_override {
+        self.status_text = SharedString::from(match self.llm.temp_override {
             Some(t) => format!("Temperature: {t:.1} — saved"),
             None => "Temperature: Auto (✦) — saved".to_string(),
         });
@@ -95,8 +95,8 @@ impl JinraiApp {
 
 
     pub(crate) fn reset_temp(&mut self, cx: &mut Context<Self>) {
-        self.temp_override = None;
-        self.param_selects_dirty = true;
+        self.llm.temp_override = None;
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Temperature reset to Auto (✦)");
         cx.notify();
@@ -106,16 +106,16 @@ impl JinraiApp {
     pub(crate) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
         let cur = REP_PRESETS
             .iter()
-            .position(|&p| match (p, self.repeat_penalty) {
+            .position(|&p| match (p, self.llm.repeat_penalty) {
                 (None, None) => true,
                 (Some(a), Some(b)) => (a - b).abs() < 0.01,
                 _ => false,
             })
             .unwrap_or(0);
-        self.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
-        self.param_selects_dirty = true;
+        self.llm.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from(match self.repeat_penalty {
+        self.status_text = SharedString::from(match self.llm.repeat_penalty {
             Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
             None => "Repeat penalty: Auto (✦) — saved".to_string(),
         });
@@ -124,8 +124,8 @@ impl JinraiApp {
 
 
     pub(crate) fn reset_repeat(&mut self, cx: &mut Context<Self>) {
-        self.repeat_penalty = None;
-        self.param_selects_dirty = true;
+        self.llm.repeat_penalty = None;
+        self.llm.param_selects_dirty = true;
         self.persist_model_params();
         self.status_text = SharedString::from("Repeat penalty reset to Auto (✦)");
         cx.notify();
@@ -133,8 +133,8 @@ impl JinraiApp {
 
 
     pub(crate) fn persist_secrets(&self) {
-        if let Some(path) = &self.secrets_path {
-            let _ = self.secrets.save_to(path);
+        if let Some(path) = &self.llm.secrets_path {
+            let _ = self.llm.secrets.save_to(path);
         }
     }
 
@@ -142,22 +142,22 @@ impl JinraiApp {
     pub(crate) fn active_llm_provider(&self) -> LlmProviderConfig {
         self.config
             .providers
-            .find_by_id(&self.active_provider_id)
+            .find_by_id(&self.llm.active_provider_id)
             .cloned()
             .or_else(|| self.config.providers.llm.first().cloned())
-            .unwrap_or_else(|| LlmProviderConfig::preset_ollama(&self.api_base))
+            .unwrap_or_else(|| LlmProviderConfig::preset_ollama(&self.llm.api_base))
     }
 
 
     pub(crate) fn active_llm_api_key(&self, prov: &LlmProviderConfig) -> Option<String> {
-        self.secrets.resolve_llm_api_key(prov)
+        self.llm.secrets.resolve_llm_api_key(prov)
     }
 
 
     pub(crate) fn request_toggle_global_online(&mut self, cx: &mut Context<Self>) {
         if self.config.providers.global_online {
             self.config.providers.global_online = false;
-            self.global_online_confirm_open = false;
+            self.overlays.global_online_confirm_open = false;
             self.persist_config();
             let prov = self.active_llm_provider();
             self.status_text = SharedString::from(if !prov.is_local() {
@@ -170,15 +170,15 @@ impl JinraiApp {
             });
             cx.notify();
         } else {
-            self.global_online_confirm_open = true;
-            self.active_picker = None;
+            self.overlays.global_online_confirm_open = true;
+            self.overlays.active_picker = None;
             cx.notify();
         }
     }
 
 
     pub(crate) fn confirm_global_online(&mut self, cx: &mut Context<Self>) {
-        self.global_online_confirm_open = false;
+        self.overlays.global_online_confirm_open = false;
         self.config.providers.global_online = true;
         self.persist_config();
         self.status_text = SharedString::from(
@@ -195,22 +195,22 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.providers_modal_tab = tab;
-        self.comfy_modal_open = true;
-        self.ws_panel_open = false;
-        self.skills_modal_open = false;
-        self.font_modal_open = false;
-        self.global_online_confirm_open = false;
+        self.llm.providers_modal_tab = tab;
+        self.comfy.modal_open = true;
+        self.workspace.panel_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.global_online_confirm_open = false;
         self.reload_comfy_workflows(cx);
         let edit_id = if self
             .config
             .providers
-            .find_by_id(&self.provider_edit_id)
+            .find_by_id(&self.llm.provider_edit_id)
             .is_some()
         {
-            self.provider_edit_id.clone()
+            self.llm.provider_edit_id.clone()
         } else {
-            self.active_provider_id.clone()
+            self.llm.active_provider_id.clone()
         };
         if let Some(win) = window {
             self.load_provider_into_editor(&edit_id, win, cx);
@@ -228,30 +228,30 @@ impl JinraiApp {
         let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
             return;
         };
-        self.provider_edit_id = prov.id.clone();
-        self.provider_test_status = SharedString::default();
-        self.provider_key_revealed = false;
-        let raw_key = self.secrets.raw_llm_key(&prov.id);
+        self.llm.provider_edit_id = prov.id.clone();
+        self.llm.provider_test_status = SharedString::default();
+        self.llm.provider_key_revealed = false;
+        let raw_key = self.llm.secrets.raw_llm_key(&prov.id);
         let oauth_cid = prov.oauth_client_id.clone().unwrap_or_default();
         let oauth_csec = self
-            .secrets
+            .llm.secrets
             .oauth_record(&prov.id)
             .map(|r| r.client_secret.clone())
             .unwrap_or_default();
-        self.provider_name_input.update(cx, |inp, cx| {
+        self.llm.provider_name_input.update(cx, |inp, cx| {
             inp.set_value(prov.name.clone(), window, cx);
         });
-        self.provider_url_input.update(cx, |inp, cx| {
+        self.llm.provider_url_input.update(cx, |inp, cx| {
             inp.set_value(prov.base_url.clone(), window, cx);
         });
-        self.provider_key_input.update(cx, |inp, cx| {
+        self.llm.provider_key_input.update(cx, |inp, cx| {
             inp.set_masked(true, window, cx);
             inp.set_value(raw_key, window, cx);
         });
-        self.provider_oauth_client_id_input.update(cx, |inp, cx| {
+        self.llm.provider_oauth_client_id_input.update(cx, |inp, cx| {
             inp.set_value(oauth_cid, window, cx);
         });
-        self.provider_oauth_client_secret_input.update(cx, |inp, cx| {
+        self.llm.provider_oauth_client_secret_input.update(cx, |inp, cx| {
             inp.set_masked(true, window, cx);
             inp.set_value(oauth_csec, window, cx);
         });
@@ -260,28 +260,28 @@ impl JinraiApp {
 
 
     pub(crate) fn save_current_provider_edit(&mut self, cx: &mut Context<Self>) {
-        let name = self.provider_name_input.read(cx).value().trim().to_string();
+        let name = self.llm.provider_name_input.read(cx).value().trim().to_string();
         let url = self
-            .provider_url_input
+            .llm.provider_url_input
             .read(cx)
             .value()
             .trim()
             .trim_end_matches('/')
             .to_string();
-        let key = self.provider_key_input.read(cx).value().trim().to_string();
+        let key = self.llm.provider_key_input.read(cx).value().trim().to_string();
         let oauth_cid = self
-            .provider_oauth_client_id_input
+            .llm.provider_oauth_client_id_input
             .read(cx)
             .value()
             .trim()
             .to_string();
         let oauth_csec = self
-            .provider_oauth_client_secret_input
+            .llm.provider_oauth_client_secret_input
             .read(cx)
             .value()
             .trim()
             .to_string();
-        let edit_id = self.provider_edit_id.clone();
+        let edit_id = self.llm.provider_edit_id.clone();
         if let Some(prov) = self.config.providers.find_by_id_mut(&edit_id) {
             if !name.is_empty() {
                 prov.name = name;
@@ -298,14 +298,14 @@ impl JinraiApp {
                 Some(oauth_cid)
             };
         }
-        self.secrets.set_llm_key(&edit_id, &key);
-        self.secrets.set_oauth_client_secret(&edit_id, &oauth_csec);
-        self.unavailable_models.retain(|(pid, _)| pid != &edit_id);
+        self.llm.secrets.set_llm_key(&edit_id, &key);
+        self.llm.secrets.set_oauth_client_secret(&edit_id, &oauth_csec);
+        self.llm.unavailable_models.retain(|(pid, _)| pid != &edit_id);
         self.persist_config();
         self.persist_secrets();
-        if edit_id == self.active_provider_id {
+        if edit_id == self.llm.active_provider_id {
             let prov = self.active_llm_provider();
-            self.api_base = prov.base_url.clone();
+            self.llm.api_base = prov.base_url.clone();
             let _ = self.store.update_session_provider(
                 &self.active_session_id,
                 &prov.id,
@@ -354,15 +354,15 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let del_id = self.provider_edit_id.clone();
+        let del_id = self.llm.provider_edit_id.clone();
         self.config.providers.llm.retain(|p| p.id != del_id);
-        self.secrets.llm.remove(&del_id);
-        self.secrets.oauth.remove(&del_id);
+        self.llm.secrets.llm.remove(&del_id);
+        self.llm.secrets.oauth.remove(&del_id);
         self.config
             .providers
             .normalize(&self.config.ollama.default_url);
         let next_id = self.config.providers.default_llm_id.clone();
-        if self.active_provider_id == del_id {
+        if self.llm.active_provider_id == del_id {
             self.switch_active_session_provider(&next_id, cx);
         }
         self.persist_config();
@@ -374,12 +374,12 @@ impl JinraiApp {
 
 
     pub(crate) fn cancel_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
-        if let Some(flag) = self.provider_oauth_cancel.take() {
+        if let Some(flag) = self.llm.provider_oauth_cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
-        if self.provider_oauth_in_flight {
-            self.provider_oauth_in_flight = false;
-            self.provider_test_status = SharedString::from("Browser sign-in cancelled");
+        if self.llm.provider_oauth_in_flight {
+            self.llm.provider_oauth_in_flight = false;
+            self.llm.provider_test_status = SharedString::from("Browser sign-in cancelled");
             cx.notify();
         }
     }
@@ -390,7 +390,7 @@ impl JinraiApp {
         let Some(prov) = self
             .config
             .providers
-            .find_by_id(&self.provider_edit_id)
+            .find_by_id(&self.llm.provider_edit_id)
             .cloned()
         else {
             return;
@@ -399,23 +399,23 @@ impl JinraiApp {
             if !cfg!(test) {
                 open_external_target(url);
             }
-            self.provider_test_status = SharedString::from(format!("Opened {url} in browser"));
+            self.llm.provider_test_status = SharedString::from(format!("Opened {url} in browser"));
             cx.notify();
         }
     }
 
 
     pub(crate) fn sign_out_provider_oauth(&mut self, cx: &mut Context<Self>) {
-        let eid = self.provider_edit_id.clone();
-        self.secrets.clear_oauth_tokens(&eid);
+        let eid = self.llm.provider_edit_id.clone();
+        self.llm.secrets.clear_oauth_tokens(&eid);
         self.persist_secrets();
-        self.provider_test_status = SharedString::from("Signed out of browser OAuth session");
+        self.llm.provider_test_status = SharedString::from("Signed out of browser OAuth session");
         cx.notify();
     }
 
 
     pub(crate) fn start_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
-        if self.provider_oauth_in_flight {
+        if self.llm.provider_oauth_in_flight {
             self.cancel_provider_browser_auth(cx);
             return;
         }
@@ -423,14 +423,14 @@ impl JinraiApp {
         let Some(prov) = self
             .config
             .providers
-            .find_by_id(&self.provider_edit_id)
+            .find_by_id(&self.llm.provider_edit_id)
             .cloned()
         else {
             return;
         };
         let global_online = self.config.providers.global_online;
         if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
-            self.provider_test_status = SharedString::from(err.to_string());
+            self.llm.provider_test_status = SharedString::from(err.to_string());
             cx.notify();
             return;
         }
@@ -443,27 +443,27 @@ impl JinraiApp {
                 .unwrap_or("")
                 .is_empty()
         {
-            self.provider_test_status = SharedString::from(
+            self.llm.provider_test_status = SharedString::from(
                 "Enter a Google Cloud Desktop OAuth Client ID first, or click Get Key ↗ for an AI Studio API key",
             );
             cx.notify();
             return;
         }
         if cfg!(test) {
-            self.provider_test_status =
+            self.llm.provider_test_status =
                 SharedString::from(format!("Browser sign-in queued for {}", prov.name));
             cx.notify();
             return;
         }
 
         let client_secret = self
-            .secrets
+            .llm.secrets
             .oauth_record(&prov.id)
             .and_then(|r| jinrai_core::resolve_secret_value(&r.client_secret));
         let cancel = Arc::new(AtomicBool::new(false));
-        self.provider_oauth_cancel = Some(cancel.clone());
-        self.provider_oauth_in_flight = true;
-        self.provider_test_status =
+        self.llm.provider_oauth_cancel = Some(cancel.clone());
+        self.llm.provider_oauth_in_flight = true;
+        self.llm.provider_test_status =
             SharedString::from(format!("Starting local sign-in listener for {}…", prov.name));
         cx.notify();
 
@@ -492,7 +492,7 @@ impl JinraiApp {
 
             if let Ok(start) = ready_rx.await {
                 let _ = this.update(cx, |app, cx| {
-                    app.provider_test_status = SharedString::from(format!(
+                    app.llm.provider_test_status = SharedString::from(format!(
                         "Browser opened — waiting for {prov_name} callback on 127.0.0.1:{}…",
                         start.callback_port
                     ));
@@ -502,17 +502,17 @@ impl JinraiApp {
 
             let res = auth_handle.await;
             let _ = this.update(cx, |app, cx| {
-                app.provider_oauth_in_flight = false;
-                app.provider_oauth_cancel = None;
+                app.llm.provider_oauth_in_flight = false;
+                app.llm.provider_oauth_cancel = None;
                 match res {
                     Ok(Ok(BrowserAuthOutcome::ApiKey(key))) => {
-                        app.secrets.set_llm_key(&prov_id, &key);
+                        app.llm.secrets.set_llm_key(&prov_id, &key);
                         app.persist_secrets();
-                        app.provider_test_status = SharedString::from(format!(
+                        app.llm.provider_test_status = SharedString::from(format!(
                             "Signed in to {prov_name} ✓ — API key saved to 0600 secrets.toml"
                         ));
-                        app.status_text = app.provider_test_status.clone();
-                        if app.active_provider_id == prov_id {
+                        app.status_text = app.llm.provider_test_status.clone();
+                        if app.llm.active_provider_id == prov_id {
                             app.refresh_models(cx);
                         }
                     }
@@ -521,26 +521,26 @@ impl JinraiApp {
                         refresh_token,
                         expires_at_unix,
                     })) => {
-                        app.secrets.set_oauth_tokens(
+                        app.llm.secrets.set_oauth_tokens(
                             &prov_id,
                             access_token,
                             refresh_token,
                             expires_at_unix,
                         );
                         app.persist_secrets();
-                        app.provider_test_status = SharedString::from(format!(
+                        app.llm.provider_test_status = SharedString::from(format!(
                             "Signed in to {prov_name} (OAuth 2.0) ✓ — tokens saved to 0600 secrets.toml"
                         ));
-                        app.status_text = app.provider_test_status.clone();
-                        if app.active_provider_id == prov_id {
+                        app.status_text = app.llm.provider_test_status.clone();
+                        if app.llm.active_provider_id == prov_id {
                             app.refresh_models(cx);
                         }
                     }
                     Ok(Err(err)) => {
-                        app.provider_test_status = SharedString::from(format!("Sign-in: {err}"));
+                        app.llm.provider_test_status = SharedString::from(format!("Sign-in: {err}"));
                     }
                     Err(e) => {
-                        app.provider_test_status = SharedString::from(format!("Task error: {e}"));
+                        app.llm.provider_test_status = SharedString::from(format!("Task error: {e}"));
                     }
                 }
                 cx.notify();
@@ -555,16 +555,16 @@ impl JinraiApp {
         let Some(prov) = self
             .config
             .providers
-            .find_by_id(&self.provider_edit_id)
+            .find_by_id(&self.llm.provider_edit_id)
             .cloned()
         else {
             return;
         };
-        let secrets_snap = self.secrets.clone();
-        let secrets_path = self.secrets_path.clone();
+        let secrets_snap = self.llm.secrets.clone();
+        let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         let is_cloud_probe = prov.protocol != LlmProtocol::Ollama;
-        self.provider_test_status = SharedString::from(if is_cloud_probe {
+        self.llm.provider_test_status = SharedString::from(if is_cloud_probe {
             format!("Testing {} & verifying usable models…", prov.name)
         } else {
             format!("Testing {}…", prov.name)
@@ -615,7 +615,7 @@ impl JinraiApp {
                         let mut hidden_count = 0usize;
                         if let Some(verdicts) = probe_results {
                             let _ = app.store.clear_model_availability(&prov_id, &key_hash);
-                            app.unavailable_models.retain(|(p, _)| p != &prov_id);
+                            app.llm.unavailable_models.retain(|(p, _)| p != &prov_id);
                             for (mname, outcome, reason) in verdicts {
                                 match outcome {
                                     ModelProbeOutcome::Usable => {
@@ -627,7 +627,7 @@ impl JinraiApp {
                                         let _ = app.store.set_model_availability(
                                             &prov_id, &key_hash, &mname, false, &reason,
                                         );
-                                        app.unavailable_models
+                                        app.llm.unavailable_models
                                             .insert((prov_id.clone(), mname.clone()));
                                         models.retain(|m| m.name != mname);
                                         hidden_count += 1;
@@ -636,17 +636,17 @@ impl JinraiApp {
                                 }
                             }
                         }
-                        if app.active_provider_id == prov_id {
-                            app.models = models.clone();
-                            if !app.selected_model.is_empty()
-                                && !app.models.iter().any(|m| m.name == app.selected_model)
-                                && let Some(first) = app.models.first()
+                        if app.llm.active_provider_id == prov_id {
+                            app.llm.models = models.clone();
+                            if !app.llm.selected_model.is_empty()
+                                && !app.llm.models.iter().any(|m| m.name == app.llm.selected_model)
+                                && let Some(first) = app.llm.models.first()
                             {
-                                app.selected_model = first.name.clone();
+                                app.llm.selected_model = first.name.clone();
                                 app.persist_active_session_model();
                             }
                         }
-                        app.provider_test_status = SharedString::from(if hidden_count > 0 {
+                        app.llm.provider_test_status = SharedString::from(if hidden_count > 0 {
                             format!(
                                 "Connected • {} usable {} ({hidden_count} unavailable hidden)",
                                 models.len(),
@@ -661,10 +661,10 @@ impl JinraiApp {
                         });
                     }
                     Ok(Err(err)) => {
-                        app.provider_test_status = SharedString::from(format!("Failed: {err}"));
+                        app.llm.provider_test_status = SharedString::from(format!("Failed: {err}"));
                     }
                     Err(err) => {
-                        app.provider_test_status = SharedString::from(format!("Error: {err}"));
+                        app.llm.provider_test_status = SharedString::from(format!("Error: {err}"));
                     }
                 }
                 cx.notify();
@@ -675,10 +675,10 @@ impl JinraiApp {
 
 
     pub(crate) fn persist_active_session_model(&mut self) {
-        let pid = self.active_provider_id.trim().to_string();
-        let model = self.selected_model.trim().to_string();
+        let pid = self.llm.active_provider_id.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
         if !pid.is_empty() && !model.is_empty() {
-            self.session_provider_models
+            self.llm.session_provider_models
                 .insert(pid.clone(), model.clone());
         }
         let _ = self.store.update_session_provider_model(
@@ -712,15 +712,15 @@ impl JinraiApp {
             return;
         }
         // Persist outgoing provider's selected model for this session before switching away.
-        if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+        if !self.llm.active_provider_id.is_empty() && !self.llm.selected_model.trim().is_empty() {
             self.persist_active_session_model();
         }
-        self.active_provider_id = prov.id.clone();
-        self.api_base = prov.base_url.clone();
-        self.models.clear();
+        self.llm.active_provider_id = prov.id.clone();
+        self.llm.api_base = prov.base_url.clone();
+        self.llm.models.clear();
         // Restore this session's last selected model for the target provider (if previously used).
-        self.selected_model = self
-            .session_provider_models
+        self.llm.selected_model = self
+            .llm.session_provider_models
             .get(&prov.id)
             .cloned()
             .unwrap_or_default();
@@ -737,7 +737,7 @@ impl JinraiApp {
             s.provider_id = prov.id.clone();
             s.api_base = prov.base_url.clone();
         }
-        if !self.selected_model.is_empty() {
+        if !self.llm.selected_model.is_empty() {
             self.persist_active_session_model();
         }
         self.refresh_models(cx);
@@ -756,13 +756,13 @@ impl JinraiApp {
         }
         let prov = self.active_llm_provider();
         if prov.protocol != LlmProtocol::Ollama {
-            self.gpu_pct = None;
-            if self.running_model_ctx.is_some() {
-                self.running_model_ctx = None;
-                self.param_selects_dirty = true;
+            self.llm.gpu_pct = None;
+            if self.llm.running_model_ctx.is_some() {
+                self.llm.running_model_ctx = None;
+                self.llm.param_selects_dirty = true;
             }
-            self.gpu_badge = SharedString::from(prov.scope_badge());
-            self.gpu_tooltip = SharedString::from(format!(
+            self.llm.gpu_badge = SharedString::from(prov.scope_badge());
+            self.llm.gpu_tooltip = SharedString::from(format!(
                 "{} ({}) — GPU VRAM telemetry applies to Ollama servers",
                 prov.name,
                 prov.protocol.label()
@@ -786,34 +786,34 @@ impl JinraiApp {
                     Ok(Ok(running)) if !running.is_empty() => {
                         let m = running
                             .iter()
-                            .find(|m| m.name == app.selected_model)
+                            .find(|m| m.name == app.llm.selected_model)
                             .unwrap_or(&running[0]);
                         let pct = m.gpu_pct();
                         let vram_gb = (m.size_vram_bytes as f64) / 1_073_741_824.0;
                         let total_gb = (m.size_bytes as f64) / 1_073_741_824.0;
-                        app.gpu_pct = Some(pct);
-                        if app.running_model_ctx != m.context_length {
-                            app.running_model_ctx = m.context_length;
-                            app.param_selects_dirty = true;
+                        app.llm.gpu_pct = Some(pct);
+                        if app.llm.running_model_ctx != m.context_length {
+                            app.llm.running_model_ctx = m.context_length;
+                            app.llm.param_selects_dirty = true;
                         }
-                        app.gpu_badge = SharedString::from(format!("GPU {pct}%"));
+                        app.llm.gpu_badge = SharedString::from(format!("GPU {pct}%"));
                         let ctx_part = m
                             .context_length
                             .map(|c| format!(" • ctx {c}"))
                             .unwrap_or_default();
-                        app.gpu_tooltip = SharedString::from(format!(
+                        app.llm.gpu_tooltip = SharedString::from(format!(
                             "{} • {vram_gb:.1}G / {total_gb:.1}G VRAM ({pct}% GPU){ctx_part} — click to refresh",
                             m.name
                         ));
                     }
                     _ => {
-                        app.gpu_pct = None;
-                        if app.running_model_ctx.is_some() {
-                            app.running_model_ctx = None;
-                            app.param_selects_dirty = true;
+                        app.llm.gpu_pct = None;
+                        if app.llm.running_model_ctx.is_some() {
+                            app.llm.running_model_ctx = None;
+                            app.llm.param_selects_dirty = true;
                         }
-                        app.gpu_badge = SharedString::from("GPU --");
-                        app.gpu_tooltip = SharedString::from(
+                        app.llm.gpu_badge = SharedString::from("GPU --");
+                        app.llm.gpu_tooltip = SharedString::from(
                             "No model loaded in Ollama — click to refresh (/api/ps)",
                         );
                     }
@@ -831,7 +831,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             self.status_text = SharedString::from("Wait for generation to finish before retrying");
             cx.notify();
             return;
@@ -852,10 +852,10 @@ impl JinraiApp {
             cx.notify();
             return;
         };
-        if self.editing_turn.is_none() {
-            self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        if self.prompt.editing_turn.is_none() {
+            self.prompt.edit_saved_draft = self.prompt.input.read(cx).value().to_string();
         }
-        self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
+        self.prompt.editing_turn = Some((target.id.clone(), target.seq, entry_num));
         self.send_prompt_from_text(target.content, false, window, cx);
     }
 
@@ -866,7 +866,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             self.status_text = SharedString::from("Wait for generation to finish before retrying");
             cx.notify();
             return;
@@ -885,7 +885,7 @@ impl JinraiApp {
             return;
         };
         self.switch_active_session_provider(&local_id, cx);
-        if self.selected_model.trim().is_empty() {
+        if self.llm.selected_model.trim().is_empty() {
             self.status_text = SharedString::from(
                 "Switched to Local provider — select a model then click Retry",
             );
@@ -902,7 +902,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
         let sid = self.active_session_id.clone();
@@ -920,7 +920,7 @@ impl JinraiApp {
 
 
     pub(crate) fn compact_session(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.llm.busy {
             self.status_text = SharedString::from("Wait for generation to finish before compacting");
             cx.notify();
             return;
@@ -933,7 +933,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let model = self.selected_model.clone();
+        let model = self.llm.selected_model.clone();
         if model.is_empty() {
             self.status_text = SharedString::from("Select a model before compacting");
             cx.notify();
@@ -964,14 +964,14 @@ impl JinraiApp {
             return;
         }
         let chat_opts = ChatOptions {
-            num_ctx: self.ctx_override,
+            num_ctx: self.llm.ctx_override,
             temperature: Some(0.2),
             repeat_penalty: None,
         };
         let rt = self.rt.clone();
 
-        self.busy = true;
-        self.editing_turn = None;
+        self.llm.busy = true;
+        self.prompt.editing_turn = None;
         self.status_text = SharedString::from(format!(
             "Compacting {} earlier messages with {model}…",
             older_turns.len()
@@ -996,7 +996,7 @@ impl JinraiApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
+                app.llm.busy = false;
                 match res {
                     Ok(Ok(summary)) if !summary.trim().is_empty() => {
                         match app
@@ -1007,11 +1007,11 @@ impl JinraiApp {
                                 if app.active_session_id == session_id {
                                     app.turns =
                                         app.store.list_turns(&session_id).unwrap_or_default();
-                                    app.thinking_overrides.clear();
-                                    app.error_details_expanded.clear();
-                                    app.render_prompt_expanded.clear();
-                                    app.pending_validator_repairs.clear();
-                                    app.last_prompt_tokens = None;
+                                    app.results.thinking_overrides.clear();
+                                    app.results.error_details_expanded.clear();
+                                    app.results.render_prompt_expanded.clear();
+                                    app.results.pending_validator_repairs.clear();
+                                    app.llm.last_prompt_tokens = None;
                                     app.sync_results_views(None, cx);
                                 }
                                 app.status_text = SharedString::from(format!(
@@ -1043,7 +1043,7 @@ impl JinraiApp {
 
     pub(crate) fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self
-            .api_input
+            .llm.api_input
             .read(cx)
             .value()
             .trim()
@@ -1054,22 +1054,22 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        self.api_base = raw.clone();
-        self.api_input.update(cx, |inp, cx| {
+        self.llm.api_base = raw.clone();
+        self.llm.api_input.update(cx, |inp, cx| {
             inp.set_value(raw.clone(), window, cx);
         });
         let _ = self
             .store
-            .update_session_api_base(&self.active_session_id, &self.api_base);
+            .update_session_api_base(&self.active_session_id, &self.llm.api_base);
         if let Some(s) = self
             .sessions
             .iter_mut()
             .find(|s| s.id == self.active_session_id)
         {
-            s.api_base = self.api_base.clone();
+            s.api_base = self.llm.api_base.clone();
         }
         self.persist_config();
-        self.status_text = SharedString::from(format!("Saved API URL: {}", self.api_base));
+        self.status_text = SharedString::from(format!("Saved API URL: {}", self.llm.api_base));
         if fetch_models {
             self.refresh_models(cx);
         } else {
@@ -1079,7 +1079,7 @@ impl JinraiApp {
 
 
     pub(crate) fn preload_model(&mut self, cx: &mut Context<Self>) {
-        if self.selected_model.is_empty() {
+        if self.llm.selected_model.is_empty() {
             self.status_text = SharedString::from("Select a model before preloading");
             cx.notify();
             return;
@@ -1100,8 +1100,8 @@ impl JinraiApp {
             return;
         }
         let api_base = prov.base_url.clone();
-        let model = self.selected_model.clone();
-        let ctx_override = self.ctx_override;
+        let model = self.llm.selected_model.clone();
+        let ctx_override = self.llm.ctx_override;
         let rt = self.rt.clone();
         self.status_text = SharedString::from(format!("Preloading {model} into VRAM…"));
         cx.notify();
@@ -1162,7 +1162,7 @@ impl JinraiApp {
             let rel = repair.rel_path.clone();
             let err = repair.error_msg.clone();
             if !tid.is_empty() {
-                self.pending_validator_repairs.insert(tid, repair);
+                self.results.pending_validator_repairs.insert(tid, repair);
             }
             self.status_text = SharedString::from(format!(
                 "Validation error ({rel}): {err} — click [↻ Retry Repair] in Results"
@@ -1191,7 +1191,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let model = self.selected_model.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
             self.status_text = SharedString::from("Select a model before retrying repair");
             cx.notify();
@@ -1217,8 +1217,8 @@ impl JinraiApp {
         ];
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.busy = true;
-        self.cancel_flag = Some(cancel.clone());
+        self.llm.busy = true;
+        self.llm.cancel_flag = Some(cancel.clone());
         self.status_text = SharedString::from(if is_auto {
             format!("Repairing syntax error (1/1) for {}…", repair.rel_path)
         } else {
@@ -1227,12 +1227,12 @@ impl JinraiApp {
         cx.notify();
 
         let chat_opts = ChatOptions {
-            num_ctx: self.ctx_override,
-            temperature: self.temp_override,
-            repeat_penalty: self.repeat_penalty,
+            num_ctx: self.llm.ctx_override,
+            temperature: self.llm.temp_override,
+            repeat_penalty: self.llm.repeat_penalty,
         };
-        let secrets_snap = self.secrets.clone();
-        let secrets_path = self.secrets_path.clone();
+        let secrets_snap = self.llm.secrets.clone();
+        let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         let rt = self.rt.clone();
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
@@ -1284,11 +1284,11 @@ impl JinraiApp {
                 }
             }
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
-                app.cancel_flag = None;
+                app.llm.busy = false;
+                app.llm.cancel_flag = None;
                 if let Some(err) = err_msg {
                     if !repair.turn_id.is_empty() {
-                        app.pending_validator_repairs
+                        app.results.pending_validator_repairs
                             .insert(repair.turn_id.clone(), repair.clone());
                     }
                     app.status_text = SharedString::from(format!("Repair failed: {err}"));
@@ -1298,7 +1298,7 @@ impl JinraiApp {
                 }
                 if cancelled {
                     if !repair.turn_id.is_empty() {
-                        app.pending_validator_repairs
+                        app.results.pending_validator_repairs
                             .insert(repair.turn_id.clone(), repair.clone());
                     }
                     app.status_text = SharedString::from("Repair cancelled");
@@ -1359,7 +1359,7 @@ impl JinraiApp {
                 };
 
                 if repaired_ok {
-                    app.pending_validator_repairs.remove(&repair.turn_id);
+                    app.results.pending_validator_repairs.remove(&repair.turn_id);
                     app.status_text = SharedString::from(format!(
                         "Repaired syntax error (1/1) for {} — review diff (Alt+Y Approve • Alt+N Reject)",
                         repair.rel_path
@@ -1368,7 +1368,7 @@ impl JinraiApp {
                     next_fail.turn_id = repair.turn_id.clone();
                     let err_txt = next_fail.error_msg.clone();
                     if !repair.turn_id.is_empty() {
-                        app.pending_validator_repairs
+                        app.results.pending_validator_repairs
                             .insert(repair.turn_id.clone(), next_fail);
                     }
                     app.status_text = SharedString::from(format!(
@@ -1384,17 +1384,17 @@ impl JinraiApp {
 
 
     pub(crate) fn send_direct_search_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
-        if !self.online_enabled {
+        if !self.llm.online_enabled {
             self.status_text = SharedString::from(
                 "Enable Search (Ctrl+Shift+W) first for direct web search (Ctrl+Shift+Enter)",
             );
             cx.notify();
             return;
         }
-        let raw = self.prompt_input.read(cx).value().trim().to_string();
+        let raw = self.prompt.input.read(cx).value().trim().to_string();
         if raw.is_empty() {
             return;
         }
@@ -1403,7 +1403,7 @@ impl JinraiApp {
         } else {
             format!("/web {raw}")
         };
-        self.prompt_input.update(cx, |inp, cx| {
+        self.prompt.input.update(cx, |inp, cx| {
             inp.set_value(prefixed, window, cx);
         });
         self.send_prompt(window, cx);
@@ -1412,11 +1412,11 @@ impl JinraiApp {
 
     pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
         let prov = self.active_llm_provider();
-        let secrets_snap = self.secrets.clone();
-        let secrets_path = self.secrets_path.clone();
+        let secrets_snap = self.llm.secrets.clone();
+        let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
-            self.models.clear();
+            self.llm.models.clear();
             self.status_text = SharedString::from(err.to_string());
             cx.notify();
             return;
@@ -1453,7 +1453,7 @@ impl JinraiApp {
                 .update(cx, |app, cx| {
                     // Drop stale responses if user switched sessions or providers while connecting.
                     if app.active_session_id != expected_session_id
-                        || app.active_provider_id != prov_id_for_filter
+                        || app.llm.active_provider_id != prov_id_for_filter
                     {
                         return None;
                     }
@@ -1466,7 +1466,7 @@ impl JinraiApp {
                                 .unwrap_or_default();
                             let before_len = models.len();
                             models.retain(|m| {
-                                !app.unavailable_models
+                                !app.llm.unavailable_models
                                     .contains(&(prov_id_for_filter.clone(), m.name.clone()))
                                     && cached_avail.get(&m.name) != Some(&false)
                             });
@@ -1491,12 +1491,12 @@ impl JinraiApp {
 
                             let count = models.len();
                             let remembered = app
-                                .session_provider_models
+                                .llm.session_provider_models
                                 .get(&prov_id_for_filter)
                                 .cloned()
                                 .filter(|m| !m.is_empty());
-                            let desired = if !app.selected_model.is_empty() {
-                                Some(app.selected_model.clone())
+                            let desired = if !app.llm.selected_model.is_empty() {
+                                Some(app.llm.selected_model.clone())
                             } else {
                                 remembered
                             };
@@ -1504,15 +1504,15 @@ impl JinraiApp {
                                 .filter(|d| models.is_empty() || models.iter().any(|m| m.name == *d))
                                 .or_else(|| models.first().map(|m| m.name.clone()));
                             if let Some(chosen) = resolved {
-                                let changed = app.selected_model != chosen
-                                    || app.session_provider_models.get(&prov_id_for_filter)
+                                let changed = app.llm.selected_model != chosen
+                                    || app.llm.session_provider_models.get(&prov_id_for_filter)
                                         != Some(&chosen);
-                                app.selected_model = chosen;
+                                app.llm.selected_model = chosen;
                                 if changed {
                                     app.persist_active_session_model();
                                 }
                             }
-                            app.models = models;
+                            app.llm.models = models;
                             app.refresh_gpu_telemetry(cx);
                             if !unverified.is_empty() {
                                 app.status_text = SharedString::from(format!(
@@ -1588,7 +1588,7 @@ impl JinraiApp {
                                     false,
                                     reason,
                                 );
-                                app.unavailable_models
+                                app.llm.unavailable_models
                                     .insert((prov_id_for_filter.clone(), mname.clone()));
                                 hidden_total += 1;
                             }
@@ -1596,22 +1596,22 @@ impl JinraiApp {
                         }
                     }
                     if app.active_session_id != expected_session_id
-                        || app.active_provider_id != prov_id_for_filter
+                        || app.llm.active_provider_id != prov_id_for_filter
                     {
                         return;
                     }
-                    app.models.retain(|m| {
-                        !app.unavailable_models
+                    app.llm.models.retain(|m| {
+                        !app.llm.unavailable_models
                             .contains(&(prov_id_for_filter.clone(), m.name.clone()))
                     });
-                    if !app.selected_model.is_empty()
-                        && !app.models.iter().any(|m| m.name == app.selected_model)
-                        && let Some(first) = app.models.first()
+                    if !app.llm.selected_model.is_empty()
+                        && !app.llm.models.iter().any(|m| m.name == app.llm.selected_model)
+                        && let Some(first) = app.llm.models.first()
                     {
-                        app.selected_model = first.name.clone();
+                        app.llm.selected_model = first.name.clone();
                         app.persist_active_session_model();
                     }
-                    let count = app.models.len();
+                    let count = app.llm.models.len();
                     app.status_text = SharedString::from(if hidden_total > 0 {
                         format!(
                             "{prov_name} ready • {count} usable {} ({hidden_total} unavailable hidden)",
@@ -1632,7 +1632,7 @@ impl JinraiApp {
 
 
     pub(crate) fn stop_generation(&mut self, cx: &mut Context<Self>) {
-        if let Some(flag) = &self.cancel_flag {
+        if let Some(flag) = &self.llm.cancel_flag {
             flag.store(true, Ordering::Relaxed);
             self.status_text = SharedString::from("Stopping generation…");
             cx.notify();
@@ -1647,10 +1647,10 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
-        if !self.online_enabled {
+        if !self.llm.online_enabled {
             self.status_text =
                 SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
             cx.notify();
@@ -1676,7 +1676,7 @@ impl JinraiApp {
             self.sync_results_views(Some(window), cx);
         }
 
-        self.busy = true;
+        self.llm.busy = true;
         self.status_text = SharedString::from(format!("Searching Wikipedia/Wikimedia for '{clean}'…"));
         cx.notify();
 
@@ -1689,7 +1689,7 @@ impl JinraiApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.busy = false;
+                app.llm.busy = false;
                 match res {
                     Ok(Ok(photos)) => {
                         let count = photos.len();
@@ -1735,25 +1735,25 @@ impl JinraiApp {
 
 
     pub(crate) fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
         // In Prompt Table Editor or File-Editor mode, Ctrl+Enter commits straight to disk!
-        if self.active_table_editor.is_some() {
+        if self.doc.active_table_editor.is_some() {
             self.save_table_editor_to_disk(true, Some(window), cx);
             return;
         }
-        if self.editing_ws_file.is_some() {
+        if self.workspace.editing_file.is_some() {
             // Safety guard: never overwrite an XML/JSON/YAML/MD file with a single-line Jinrai
             // slash command (e.g. `/yank ...` or `/go ...`) typed while still in snippet/file edit mode!
-            let raw_buf = self.prompt_input.read(cx).value().to_string();
+            let raw_buf = self.prompt.input.read(cx).value().to_string();
             let trimmed_buf = raw_buf.trim();
             if !trimmed_buf.contains('\n') && parse_slash_command(trimmed_buf).is_some() {
                 let cmd_text = trimmed_buf.to_string();
-                let prev_doc = self.editing_ws_file.take();
-                self.editing_ws_snippet = None;
-                self.ws_edit_original_content.clear();
-                self.ws_edit_saved_draft.clear();
+                let prev_doc = self.workspace.editing_file.take();
+                self.workspace.editing_snippet = None;
+                self.workspace.edit_original_content.clear();
+                self.workspace.edit_saved_draft.clear();
                 if let Some(rel) = prev_doc {
                     self.open_workspace_doc(&rel, Some(window), cx);
                 }
@@ -1763,7 +1763,7 @@ impl JinraiApp {
             self.save_ws_file_from_prompt(true, false, window, cx);
             return;
         }
-        let prompt = self.prompt_input.read(cx).value().trim().to_string();
+        let prompt = self.prompt.input.read(cx).value().trim().to_string();
         self.send_prompt_from_text(prompt, true, window, cx);
     }
 
@@ -1775,19 +1775,19 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.llm.busy {
             return;
         }
         prompt = prompt.trim().to_string();
         if prompt.is_empty() {
             return;
         }
-        self.slash_matches.clear();
-        self.predictive_popup_open = false;
-        self.predictive_items.clear();
-        self.history_popup_open = false;
-        self.history_cursor = None;
-        self.ghost_suggestion = None;
+        self.prompt.slash_matches.clear();
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.history_popup_open = false;
+        self.prompt.history_cursor = None;
+        self.prompt.ghost_suggestion = None;
 
         let Some(SlashPromptPrep {
             force_ws_write,
@@ -1809,7 +1809,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let model = self.selected_model.clone();
+        let model = self.llm.selected_model.clone();
         if model.is_empty() {
             self.status_text = SharedString::from(format!(
                 "No model selected for {} — check Providers (Alt+A) and click Refresh",
@@ -1820,19 +1820,19 @@ impl JinraiApp {
         }
 
         if clear_main_prompt {
-            self.prompt_input.update(cx, |input, cx| {
+            self.prompt.input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
             });
         }
 
         let session_id = self.active_session_id.clone();
         self.record_prompt_history_entry(&prompt);
-        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
-        let edit_splice_target = self.editing_turn.take();
+        self.prompt.session_vocab = extract_session_vocab(&self.turns, &self.prompt.history, 300);
+        let edit_splice_target = self.prompt.editing_turn.take();
         let in_place_turn_id: Option<String> = if let Some((edit_tid, _edit_seq, _entry_num)) =
             edit_splice_target
         {
-            self.edit_saved_draft.clear();
+            self.prompt.edit_saved_draft.clear();
             let _ = self.store.update_turn_content(&edit_tid, &prompt);
             self.turns = self.store.list_turns(&session_id).unwrap_or_default();
             Some(edit_tid)
@@ -1842,22 +1842,22 @@ impl JinraiApp {
             }
             None
         };
-        self.in_place_streaming_turn_id = in_place_turn_id.clone();
+        self.prompt.in_place_streaming_turn_id = in_place_turn_id.clone();
 
-        let active_override = std::mem::take(&mut self.prompt_intent_override);
+        let active_override = std::mem::take(&mut self.prompt.intent_override);
         let classified = classify_prompt_intent(
             &prompt,
             active_override,
-            self.doc_col_open,
-            self.workspace_active_doc.as_deref(),
-            &self.workspace_files,
-            self.diffusion_enabled,
-            self.online_enabled,
-            &self.cached_comfy_images,
+            self.layout.doc_col_open,
+            self.workspace.active_doc.as_deref(),
+            &self.workspace.files,
+            self.comfy.diffusion_enabled,
+            self.llm.online_enabled,
+            &self.prompt.cached_comfy_images,
         );
         if matches!(classified, PromptIntent::WebSearch)
             && web_search_query.is_none()
-            && self.online_enabled
+            && self.llm.online_enabled
         {
             web_search_query = Some(prompt.clone());
         }
@@ -1867,13 +1867,13 @@ impl JinraiApp {
             .find_map(|a| a.file)
             .map(|f| self.resolve_workspace_rel_by_name(&f).unwrap_or(f));
         let target_ws_doc = addr_file
-            .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace_files))
-            .or_else(|| self.workspace_active_doc.clone());
-        let ws_write_armed = self.workspace_dir.is_some()
+            .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace.files))
+            .or_else(|| self.workspace.active_doc.clone());
+        let ws_write_armed = self.workspace.dir.is_some()
             && !auto_render_after_draw
             && (force_ws_write || matches!(classified, PromptIntent::WorkspaceEdit { .. }));
         // Natural-language ComfyUI trigger when Diffusion is ON (respecting Question Guard & Intent Pill override!)
-        if self.diffusion_enabled
+        if self.comfy.diffusion_enabled
             && !auto_render_after_draw
             && !ws_write_armed
             && !lock_online_off_for_turn
@@ -1881,16 +1881,16 @@ impl JinraiApp {
             && matches!(classified, PromptIntent::ComfyRender { target_image: None })
         {
             auto_render_after_draw = true;
-            draw_render_overrides = parse_render_overrides(&prompt, &self.comfy_workflows);
+            draw_render_overrides = parse_render_overrides(&prompt, &self.comfy.workflows);
             lock_online_off_for_turn = true;
             extra_system_prompt = Some(build_draw_system_prompt().to_string());
         }
         let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
         if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
-            &self.manual_skills,
-            self.online_enabled && !lock_online_off_for_turn,
-            self.diffusion_enabled,
-            self.workspace_dir.is_some(),
+            &self.overlays.manual_skills,
+            self.llm.online_enabled && !lock_online_off_for_turn,
+            self.comfy.diffusion_enabled,
+            self.workspace.dir.is_some(),
         ) {
             messages.push(ChatMessage {
                 role: "system".to_string(),
@@ -1898,7 +1898,7 @@ impl JinraiApp {
             });
         }
         let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
-        if let Some(root) = &self.workspace_dir {
+        if let Some(root) = &self.workspace.dir {
             let is_target_table = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_table_path(std::path::Path::new(rel)));
@@ -1925,8 +1925,8 @@ impl JinraiApp {
 
             // Structured novel / long-form / business plan project: inject KV-cache-ordered Context Pack
             let effective_ctx = self
-                .ctx_override
-                .or(self.running_model_ctx)
+                .llm.ctx_override
+                .or(self.llm.running_model_ctx)
                 .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
             let pack_budget = (effective_ctx / 2).clamp(4000, 12_000);
             if let Some(pack) = build_manuscript_context_pack(
@@ -1953,24 +1953,24 @@ impl JinraiApp {
             if is_target_table
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(wb) = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
                     .filter(|w| w.rel_path == rel)
                     .cloned()
                     .or_else(|| {
-                        let cfg = self.table_delim_configs.get(rel).copied();
+                        let cfg = self.doc.table_delim_configs.get(rel).copied();
                         resolve_workspace_path(root, rel, true)
                             .ok()
                             .and_then(|(p, r)| load_workbook_file(&p, &r, cfg).ok())
                     })
             {
-                let sheet_idx = if self.active_table.as_ref().is_some_and(|w| w.rel_path == rel) {
-                    self.active_table_sheet
+                let sheet_idx = if self.doc.active_table.as_ref().is_some_and(|w| w.rel_path == rel) {
+                    self.doc.active_table_sheet
                 } else {
                     0
                 };
                 let mut tbl_ctx = build_table_context_for_llm(&wb, sheet_idx, &prompt, 60, ws_write_armed);
-                if let Some(te) = self.active_table_editor.as_ref()
+                if let Some(te) = self.doc.active_table_editor.as_ref()
                     && te.rel_path == rel
                     && let Some(sh) = wb.sheets.get(te.sheet_idx)
                 {
@@ -1990,7 +1990,7 @@ impl JinraiApp {
             if is_target_structured
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(doc) = self
-                    .active_structured
+                    .doc.active_structured
                     .as_ref()
                     .filter(|d| d.rel_path == rel)
                     .cloned()
@@ -2002,7 +2002,7 @@ impl JinraiApp {
             {
                 // Highlight the addressed snippet right away in the Document Column so the user sees what is targeted
                 let resolved_targets = resolve_structured_targets(&doc, &prompt);
-                if self.active_structured.as_ref().is_some_and(|d| d.rel_path == rel)
+                if self.doc.active_structured.as_ref().is_some_and(|d| d.rel_path == rel)
                     && let Some(first_t) = resolved_targets.first()
                 {
                     match first_t {
@@ -2015,10 +2015,10 @@ impl JinraiApp {
                     }
                 }
                 let sel_node = self
-                    .active_structured
+                    .doc.active_structured
                     .as_ref()
                     .filter(|d| d.rel_path == rel)
-                    .and_then(|_| self.active_structured_node);
+                    .and_then(|_| self.doc.active_structured_node);
                 let struct_ctx =
                     build_structured_context_for_llm(&doc, &prompt, sel_node, ws_write_armed);
                 messages.push(ChatMessage {
@@ -2031,7 +2031,7 @@ impl JinraiApp {
             if is_target_pdf
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(pdf) = self
-                    .active_pdf
+                    .doc.active_pdf
                     .as_ref()
                     .filter(|p| p.rel_path == rel)
                     .cloned()
@@ -2041,8 +2041,8 @@ impl JinraiApp {
                             .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
                     })
             {
-                let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == rel) {
-                    self.active_pdf_page
+                let page_idx = if self.doc.active_pdf.as_ref().is_some_and(|p| p.rel_path == rel) {
+                    self.doc.active_pdf_page
                 } else {
                     0
                 };
@@ -2056,7 +2056,7 @@ impl JinraiApp {
             if is_target_html
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(html) = self
-                    .active_html
+                    .doc.active_html
                     .as_ref()
                     .filter(|h| h.rel_path == rel)
                     .cloned()
@@ -2066,10 +2066,10 @@ impl JinraiApp {
                     })
             {
                 let sec_idx = self
-                    .active_html
+                    .doc.active_html
                     .as_ref()
                     .filter(|h| h.rel_path == rel)
-                    .and_then(|_| self.active_html_section);
+                    .and_then(|_| self.doc.active_html_section);
                 messages.push(ChatMessage {
                     role: "system".to_string(),
                     content: build_html_context_for_llm(&html, &prompt, sec_idx),
@@ -2080,7 +2080,7 @@ impl JinraiApp {
             if is_target_deck
                 && let Some(rel) = target_ws_doc.as_deref()
                 && let Some(deck) = self
-                    .active_deck
+                    .doc.active_deck
                     .as_ref()
                     .filter(|d| d.rel_path == rel)
                     .cloned()
@@ -2090,8 +2090,8 @@ impl JinraiApp {
                             .and_then(|(p, r)| load_deck_file(&p, &r).ok())
                     })
             {
-                let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == rel) {
-                    self.active_deck_slide
+                let slide_idx = if self.doc.active_deck.as_ref().is_some_and(|d| d.rel_path == rel) {
+                    self.doc.active_deck_slide
                 } else {
                     0
                 };
@@ -2112,7 +2112,7 @@ impl JinraiApp {
                     } else {
                         active_content.as_deref()
                     },
-                    &self.workspace_files,
+                    &self.workspace.files,
                     ws_write_armed,
                 );
                 messages.push(ChatMessage {
@@ -2140,19 +2140,19 @@ impl JinraiApp {
         // Private-by-default Online search: ONLY runs when Online toggle is ON and not locked off by local-only slash commands
         let run_web_query = if let Some(explicit_q) = web_search_query {
             Some(explicit_q)
-        } else if self.online_enabled && !lock_online_off_for_turn && !ws_write_armed {
+        } else if self.llm.online_enabled && !lock_online_off_for_turn && !ws_write_armed {
             Some(prompt.clone())
         } else {
             None
         };
 
-        let think_flag = self.thinking_enabled;
+        let think_flag = self.llm.thinking_enabled;
         let chat_opts = ChatOptions {
-            num_ctx: self.ctx_override,
-            temperature: self.temp_override,
-            repeat_penalty: self.repeat_penalty,
+            num_ctx: self.llm.ctx_override,
+            temperature: self.llm.temp_override,
+            repeat_penalty: self.llm.repeat_penalty,
         };
-        self.busy = true;
+        self.llm.busy = true;
         if let Ok(ts) = self.store.touch_session_accessed(&session_id) {
             if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
                 s.last_accessed_at = ts;
@@ -2163,17 +2163,17 @@ impl JinraiApp {
                 self.session_sort_asc,
             );
         }
-        self.streaming_thinking.clear();
-        self.streaming_content.clear();
-        self.thinking_started_at = Some(Instant::now());
-        self.thinking_finished_elapsed = None;
-        self.thinking_tick = 0;
+        self.llm.streaming_thinking.clear();
+        self.llm.streaming_content.clear();
+        self.llm.thinking_started_at = Some(Instant::now());
+        self.llm.thinking_finished_elapsed = None;
+        self.llm.thinking_tick = 0;
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flag = Some(cancel.clone());
+        self.llm.cancel_flag = Some(cancel.clone());
         self.sync_results_views(Some(window), cx);
-        if self.in_place_streaming_turn_id.is_none() {
-            self.results_autoscroll = true;
-            self.results_scroll.scroll_to_bottom();
+        if self.prompt.in_place_streaming_turn_id.is_none() {
+            self.results.autoscroll = true;
+            self.results.scroll.scroll_to_bottom();
         }
         self.status_text = SharedString::from(if run_web_query.is_some() {
             format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
@@ -2192,10 +2192,10 @@ impl JinraiApp {
                         .await;
                     let keep_going = this
                         .update(cx, |app, cx| {
-                            if !app.busy || !app.streaming_content.is_empty() {
+                            if !app.llm.busy || !app.llm.streaming_content.is_empty() {
                                 return false;
                             }
-                            app.thinking_tick = app.thinking_tick.wrapping_add(1);
+                            app.llm.thinking_tick = app.llm.thinking_tick.wrapping_add(1);
                             app.sync_results_views(None, cx);
                             cx.notify();
                             true
@@ -2210,8 +2210,8 @@ impl JinraiApp {
         }
 
         let prov = self.active_llm_provider();
-        let secrets_snap = self.secrets.clone();
-        let secrets_path = self.secrets_path.clone();
+        let secrets_snap = self.llm.secrets.clone();
+        let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let model_for_net = model.clone();
@@ -2297,30 +2297,30 @@ impl JinraiApp {
                 let update_res = this.update(cx, |app, cx| {
                     match delta {
                         StreamDelta::Thinking(t) => {
-                            if app.thinking_started_at.is_none() {
-                                app.thinking_started_at = Some(Instant::now());
+                            if app.llm.thinking_started_at.is_none() {
+                                app.llm.thinking_started_at = Some(Instant::now());
                             }
-                            app.streaming_thinking.push_str(&t);
+                            app.llm.streaming_thinking.push_str(&t);
                         }
                         StreamDelta::Content(c) => {
-                            if app.thinking_finished_elapsed.is_none()
-                                && let Some(started) = app.thinking_started_at
+                            if app.llm.thinking_finished_elapsed.is_none()
+                                && let Some(started) = app.llm.thinking_started_at
                             {
-                                app.thinking_finished_elapsed = Some(started.elapsed());
+                                app.llm.thinking_finished_elapsed = Some(started.elapsed());
                             }
-                            app.streaming_content.push_str(&c);
+                            app.llm.streaming_content.push_str(&c);
                         }
                         StreamDelta::Done {
                             prompt_eval_count,
                             eval_count,
                             tok_per_sec,
                         } => {
-                            let raw_content = std::mem::take(&mut app.streaming_content);
-                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let raw_content = std::mem::take(&mut app.llm.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
                             let content = norm.content;
                             let thinking = norm.thinking;
-                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            let splice_tid = app.prompt.in_place_streaming_turn_id.take();
                             let mut saved_turn_id: Option<String> = None;
                             if !content.is_empty() || !thinking.is_empty() {
                                 if let Some(ref uid) = splice_tid {
@@ -2353,12 +2353,12 @@ impl JinraiApp {
                                     app.turns.push(turn);
                                 }
                             }
-                            app.busy = false;
-                            app.thinking_started_at = None;
-                            app.thinking_finished_elapsed = None;
-                            app.cancel_flag = None;
-                            app.last_tok_per_sec = tok_per_sec;
-                            app.last_prompt_tokens = prompt_eval_count;
+                            app.llm.busy = false;
+                            app.llm.thinking_started_at = None;
+                            app.llm.thinking_finished_elapsed = None;
+                            app.llm.cancel_flag = None;
+                            app.llm.last_tok_per_sec = tok_per_sec;
+                            app.llm.last_prompt_tokens = prompt_eval_count;
                             app.refresh_gpu_telemetry(cx);
                             app.status_text = match (eval_count, tok_per_sec) {
                                 (Some(n), Some(tps)) => SharedString::from(format!(
@@ -2368,10 +2368,10 @@ impl JinraiApp {
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
                             let mut validator_repair: Option<PendingValidatorRepair> = None;
-                            if app.workspace_dir.is_some() {
+                            if app.workspace.dir.is_some() {
                                 let fallback_doc = target_ws_doc
                                     .as_deref()
-                                    .or(app.workspace_active_doc.as_deref());
+                                    .or(app.workspace.active_doc.as_deref());
                                 let table_patches = extract_table_patches(&content, fallback_doc);
                                 let table_parse_errors =
                                     extract_table_patch_errors(&content, fallback_doc);
@@ -2412,7 +2412,7 @@ impl JinraiApp {
                             if let Some(repair) = validator_repair {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
-                            if auto_render_after_draw && app.diffusion_enabled {
+                            if auto_render_after_draw && app.comfy.diffusion_enabled {
                                 let render_prompt = extract_prompt_cards(&content)
                                     .into_iter()
                                     .last()
@@ -2423,8 +2423,8 @@ impl JinraiApp {
                                     .unwrap_or_else(|| prompt.clone());
                                 if !render_prompt.is_empty() {
                                     app.sync_results_views(None, cx);
-                                    if splice_tid.is_none() && app.results_autoscroll {
-                                        app.results_scroll.scroll_to_bottom();
+                                    if splice_tid.is_none() && app.results.autoscroll {
+                                        app.results.scroll.scroll_to_bottom();
                                     }
                                     // If this was an in-place edit of an LLM-assisted draw turn whose LLM reply
                                     // is followed by a ComfyUI turn, pass the LLM reply ID so replace_assistant_reply_for_user_turn
@@ -2444,11 +2444,11 @@ impl JinraiApp {
                                 }
                             }
                             if app.config.ollama.auto_compact
-                                && let Some(ctx_limit) = app.ctx_override
+                                && let Some(ctx_limit) = app.llm.ctx_override
                                 && app.turns.len() >= 6
                             {
                                 let used = prompt_eval_count.unwrap_or_else(|| {
-                                    (app.cached_transcript_raw.len() / 4) as u64
+                                    (app.results.cached_transcript_raw.len() / 4) as u64
                                 });
                                 let pct = app.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as u64;
                                 if used * 100 >= (ctx_limit as u64) * pct {
@@ -2457,12 +2457,12 @@ impl JinraiApp {
                             }
                         }
                         StreamDelta::Cancelled => {
-                            let raw_content = std::mem::take(&mut app.streaming_content);
-                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let raw_content = std::mem::take(&mut app.llm.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
                             let content = norm.content;
                             let thinking = norm.thinking;
-                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            let splice_tid = app.prompt.in_place_streaming_turn_id.take();
                             if !content.is_empty() || !thinking.is_empty() {
                                 let stopped_md = if content.is_empty() {
                                     "*(stopped)*".to_string()
@@ -2491,32 +2491,32 @@ impl JinraiApp {
                                     app.turns.push(turn);
                                 }
                             }
-                            app.busy = false;
-                            app.thinking_started_at = None;
-                            app.thinking_finished_elapsed = None;
-                            app.cancel_flag = None;
+                            app.llm.busy = false;
+                            app.llm.thinking_started_at = None;
+                            app.llm.thinking_finished_elapsed = None;
+                            app.llm.cancel_flag = None;
                             app.status_text = SharedString::from("Generation stopped");
                         }
                         StreamDelta::Error(err) => {
-                            app.streaming_thinking.clear();
-                            app.streaming_content.clear();
-                            let splice_tid = app.in_place_streaming_turn_id.take();
-                            app.busy = false;
-                            app.thinking_started_at = None;
-                            app.thinking_finished_elapsed = None;
-                            app.cancel_flag = None;
+                            app.llm.streaming_thinking.clear();
+                            app.llm.streaming_content.clear();
+                            let splice_tid = app.prompt.in_place_streaming_turn_id.take();
+                            app.llm.busy = false;
+                            app.llm.thinking_started_at = None;
+                            app.llm.thinking_finished_elapsed = None;
+                            app.llm.cancel_flag = None;
                             let failed_model = if model.trim().is_empty() {
-                                app.selected_model.clone()
+                                app.llm.selected_model.clone()
                             } else {
                                 model.clone()
                             };
                             let mut note_text = err.clone();
                             if is_unusable_model_error(&err) {
-                                let pid = app.active_provider_id.clone();
-                                let bad_model = app.selected_model.clone();
+                                let pid = app.llm.active_provider_id.clone();
+                                let bad_model = app.llm.selected_model.clone();
                                 if !bad_model.is_empty() {
                                     let prov = app.active_llm_provider();
-                                    let key_opt = app.secrets.resolve_llm_api_key(&prov);
+                                    let key_opt = app.llm.secrets.resolve_llm_api_key(&prov);
                                     let key_hash = api_key_fingerprint(key_opt.as_deref());
                                     let _ = app.store.set_model_availability(
                                         &pid,
@@ -2525,10 +2525,10 @@ impl JinraiApp {
                                         false,
                                         &err,
                                     );
-                                    app.unavailable_models.insert((pid, bad_model.clone()));
-                                    app.models.retain(|m| m.name != bad_model);
-                                    if let Some(next) = app.models.first().map(|m| m.name.clone()) {
-                                        app.selected_model = next.clone();
+                                    app.llm.unavailable_models.insert((pid, bad_model.clone()));
+                                    app.llm.models.retain(|m| m.name != bad_model);
+                                    if let Some(next) = app.llm.models.first().map(|m| m.name.clone()) {
+                                        app.llm.selected_model = next.clone();
                                         app.persist_active_session_model();
                                         note_text = format!("{err} — switched to `{next}`");
                                         app.status_text = SharedString::from(format!(
@@ -2567,8 +2567,8 @@ impl JinraiApp {
                         }
                     }
                     app.sync_results_views(None, cx);
-                    if app.in_place_streaming_turn_id.is_none() && app.results_autoscroll {
-                        app.results_scroll.scroll_to_bottom();
+                    if app.prompt.in_place_streaming_turn_id.is_none() && app.results.autoscroll {
+                        app.results.scroll.scroll_to_bottom();
                     }
                     cx.notify();
                 });

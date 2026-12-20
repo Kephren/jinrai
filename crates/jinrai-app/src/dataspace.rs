@@ -2,7 +2,7 @@ use crate::*;
 
 impl JinraiApp {
     pub(crate) fn reset_doc_md_scroll(&self, cx: &mut Context<Self>) {
-        self.doc_md_state.update(cx, |st, cx| {
+        self.doc.md_state.update(cx, |st, cx| {
             st.list_state().scroll_to(gpui_kit::gpui::ListOffset {
                 item_ix: 0,
                 offset_in_item: px(0.),
@@ -13,15 +13,15 @@ impl JinraiApp {
 
 
     pub(crate) fn scroll_table_col_into_view(&self, col_idx: usize) -> bool {
-        let vp_w = f32::from(self.table_h_scroll.bounds().size.width);
-        let spans = self.table_col_x_spans.borrow();
+        let vp_w = f32::from(self.doc.table_h_scroll.bounds().size.width);
+        let spans = self.doc.table_col_x_spans.borrow();
         let Some(&(col_left, col_right)) = spans.get(col_idx) else {
             return false;
         };
         if vp_w <= 1.0 {
             return false;
         }
-        let cur_x = -f32::from(self.table_h_scroll.offset().x);
+        let cur_x = -f32::from(self.doc.table_h_scroll.offset().x);
         let mut next_x = cur_x;
         let gutter = 42.0;
         if col_left < cur_x + gutter {
@@ -30,7 +30,7 @@ impl JinraiApp {
             next_x = (col_right - vp_w + 16.0).max(0.0);
         }
         if (next_x - cur_x).abs() > 0.5 {
-            self.table_h_scroll.set_offset(point(px(-next_x), px(0.)));
+            self.doc.table_h_scroll.set_offset(point(px(-next_x), px(0.)));
         }
         true
     }
@@ -45,28 +45,28 @@ impl JinraiApp {
         if let Some(r) = row_opt {
             let page = r / TABLE_PAGE_SIZE;
             let local_idx = r % TABLE_PAGE_SIZE;
-            let page_changed = self.active_table_page != page;
-            self.active_table_page = page;
+            let page_changed = self.doc.active_table_page != page;
+            self.doc.active_table_page = page;
             let needs_reapply =
-                page_changed || self.table_scroll.bounds_for_item(local_idx).is_none();
+                page_changed || self.doc.table_scroll.bounds_for_item(local_idx).is_none();
             let target_idx = if align_top {
                 local_idx.saturating_sub(2)
             } else {
                 local_idx
             };
             if align_top {
-                self.table_scroll.scroll_to_top_of_item(target_idx);
+                self.doc.table_scroll.scroll_to_top_of_item(target_idx);
             } else {
-                self.table_scroll.scroll_to_item(target_idx);
+                self.doc.table_scroll.scroll_to_item(target_idx);
             }
             if needs_reapply {
-                self.pending_table_scroll = Some((target_idx, align_top));
+                self.doc.pending_table_scroll = Some((target_idx, align_top));
             }
         }
         if let Some(c) = col_opt
             && !self.scroll_table_col_into_view(c)
         {
-            self.pending_table_h_col = Some(c);
+            self.doc.pending_table_h_col = Some(c);
         }
     }
 
@@ -80,20 +80,20 @@ impl JinraiApp {
         let zero_based = line_1based.saturating_sub(1);
         let page = zero_based / STRUCTURED_PAGE_SIZE;
         let local_idx = zero_based % STRUCTURED_PAGE_SIZE;
-        let page_changed = self.active_structured_page != page;
-        self.active_structured_page = page;
+        let page_changed = self.doc.active_structured_page != page;
+        self.doc.active_structured_page = page;
 
         let item_bounds = if page_changed {
             None
         } else {
-            self.structured_scroll.bounds_for_item(local_idx)
+            self.doc.structured_scroll.bounds_for_item(local_idx)
         };
 
         if align_top || item_bounds.is_none() {
             let top_idx = local_idx.saturating_sub(2);
-            self.structured_scroll.scroll_to_top_of_item(top_idx);
+            self.doc.structured_scroll.scroll_to_top_of_item(top_idx);
             if page_changed || item_bounds.is_none() {
-                self.pending_structured_scroll = Some((top_idx, true));
+                self.doc.pending_structured_scroll = Some((top_idx, true));
             }
             return;
         }
@@ -101,23 +101,23 @@ impl JinraiApp {
         // Same page with measured bounds: if stepping DOWN into a multi-line node
         // below the viewport, align near the top so its body is visible instead of
         // only its opening line at the very bottom pixel.
-        let vp = self.structured_scroll.bounds();
-        let off_y = self.structured_scroll.offset().y;
+        let vp = self.doc.structured_scroll.bounds();
+        let off_y = self.doc.structured_scroll.offset().y;
         let b = item_bounds.unwrap();
         let vis_bottom = b.bottom() + off_y;
         if span_lines > 1 && vp.size.height > px(0.) && vis_bottom > vp.bottom() {
             let top_idx = local_idx.saturating_sub(2);
-            self.structured_scroll.scroll_to_top_of_item(top_idx);
+            self.doc.structured_scroll.scroll_to_top_of_item(top_idx);
         } else {
-            self.structured_scroll.scroll_to_item(local_idx);
+            self.doc.structured_scroll.scroll_to_item(local_idx);
         }
     }
 
 
     pub(crate) fn flush_pending_doc_scrolls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tbl = self.pending_table_scroll.take();
-        let tbl_h = self.pending_table_h_col.take();
-        let st = self.pending_structured_scroll.take();
+        let tbl = self.doc.pending_table_scroll.take();
+        let tbl_h = self.doc.pending_table_h_col.take();
+        let st = self.doc.pending_structured_scroll.take();
         if tbl.is_none() && tbl_h.is_none() && st.is_none() {
             return;
         }
@@ -126,9 +126,9 @@ impl JinraiApp {
             let _ = weak.update(cx, |this, cx| {
                 if let Some((idx, align_top)) = tbl {
                     if align_top {
-                        this.table_scroll.scroll_to_top_of_item(idx);
+                        this.doc.table_scroll.scroll_to_top_of_item(idx);
                     } else {
-                        this.table_scroll.scroll_to_item(idx);
+                        this.doc.table_scroll.scroll_to_item(idx);
                     }
                 }
                 if let Some(col_idx) = tbl_h {
@@ -136,9 +136,9 @@ impl JinraiApp {
                 }
                 if let Some((idx, align_top)) = st {
                     if align_top {
-                        this.structured_scroll.scroll_to_top_of_item(idx);
+                        this.doc.structured_scroll.scroll_to_top_of_item(idx);
                     } else {
-                        this.structured_scroll.scroll_to_item(idx);
+                        this.doc.structured_scroll.scroll_to_item(idx);
                     }
                 }
                 cx.notify();
@@ -152,17 +152,17 @@ impl JinraiApp {
             || is_table_path(std::path::Path::new(rel))
             || is_readonly_doc_path(std::path::Path::new(rel))
         {
-            self.active_md_sections.clear();
-            self.active_md_section = None;
+            self.doc.active_md_sections.clear();
+            self.doc.active_md_section = None;
             return;
         }
         let prev_slug = self
-            .active_md_section
-            .and_then(|i| self.active_md_sections.get(i))
+            .doc.active_md_section
+            .and_then(|i| self.doc.active_md_sections.get(i))
             .map(|s| s.slug.clone());
-        self.active_md_sections = index_markdown_sections(content);
-        self.active_md_section = prev_slug.and_then(|slug| {
-            self.active_md_sections
+        self.doc.active_md_sections = index_markdown_sections(content);
+        self.doc.active_md_section = prev_slug.and_then(|slug| {
+            self.doc.active_md_sections
                 .iter()
                 .position(|s| s.slug == slug)
         });
@@ -175,15 +175,15 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let valid_idx = section_idx.filter(|&i| i < self.active_md_sections.len());
-        let changed = self.active_md_section != valid_idx;
-        self.active_md_section = valid_idx;
+        let valid_idx = section_idx.filter(|&i| i < self.doc.active_md_sections.len());
+        let changed = self.doc.active_md_section != valid_idx;
+        self.doc.active_md_section = valid_idx;
         self.sync_doc_views(window, cx);
         if changed {
             self.reset_doc_md_scroll(cx);
         }
         let label = valid_idx
-            .and_then(|i| self.active_md_sections.get(i))
+            .and_then(|i| self.doc.active_md_sections.get(i))
             .map(|s| {
                 format!(
                     "Section: {} ({}) — Alt+Shift+E to pluck & edit",
@@ -191,7 +191,7 @@ impl JinraiApp {
                     s.line_span_label()
                 )
             })
-            .unwrap_or_else(|| format!("All sections ({})", self.active_md_sections.len()));
+            .unwrap_or_else(|| format!("All sections ({})", self.doc.active_md_sections.len()));
         self.status_text = SharedString::from(label);
         cx.notify();
     }
@@ -199,22 +199,22 @@ impl JinraiApp {
 
     pub(crate) fn refresh_active_structured_from_doc(&mut self, rel: &str, content: &str) {
         let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(rel)) else {
-            self.active_structured = None;
-            self.active_structured_node = None;
-            self.active_structured_page = 0;
-            self.pending_structured_scroll = None;
+            self.doc.active_structured = None;
+            self.doc.active_structured_node = None;
+            self.doc.active_structured_page = 0;
+            self.doc.pending_structured_scroll = None;
             return;
         };
         let same_doc = self
-            .active_structured
+            .doc.active_structured
             .as_ref()
             .is_some_and(|d| d.rel_path == rel);
         let prev_path = self
-            .active_structured
+            .doc.active_structured
             .as_ref()
             .filter(|d| d.rel_path == rel)
             .and_then(|d| {
-                self.active_structured_node
+                self.doc.active_structured_node
                     .and_then(|idx| d.nodes.get(idx))
                     .map(|n| n.path.clone())
             });
@@ -227,18 +227,18 @@ impl JinraiApp {
             .line_count()
             .div_ceil(STRUCTURED_PAGE_SIZE)
             .max(1);
-        if !same_doc || self.active_structured_page >= total_pages {
-            self.active_structured_page = 0;
-            self.structured_scroll.scroll_to_item(0);
-            self.pending_structured_scroll = None;
+        if !same_doc || self.doc.active_structured_page >= total_pages {
+            self.doc.active_structured_page = 0;
+            self.doc.structured_scroll.scroll_to_item(0);
+            self.doc.pending_structured_scroll = None;
         }
-        self.active_structured_node = next_node;
-        self.active_structured = Some(doc);
+        self.doc.active_structured_node = next_node;
+        self.doc.active_structured = Some(doc);
     }
 
 
     pub(crate) fn jump_to_structured_line(&mut self, line_1based: usize, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_structured.as_ref() else {
+        let Some(doc) = self.doc.active_structured.as_ref() else {
             return;
         };
         let total_lines = doc.line_index.line_count().max(1);
@@ -253,7 +253,7 @@ impl JinraiApp {
                 )
             })
             .unwrap_or_else(|| (String::new(), 1));
-        self.active_structured_node = node_idx;
+        self.doc.active_structured_node = node_idx;
         self.scroll_structured_line_into_view(line, span_lines, true);
         self.status_text = SharedString::from(format!("Jumped to L{line}{node_label}"));
         cx.notify();
@@ -264,7 +264,7 @@ impl JinraiApp {
         let q = raw_query.trim();
 
         // 1. Structured Data (JSON / YAML / TOML / XML)
-        if let Some(doc) = self.active_structured.as_ref().cloned() {
+        if let Some(doc) = self.doc.active_structured.as_ref().cloned() {
             if q.is_empty() {
                 self.status_text = SharedString::from(format!(
                     "Usage: /go <key|path|L42> ({} indexed nodes in {})",
@@ -290,7 +290,7 @@ impl JinraiApp {
                         && n.line_start == node.line_start
                         && n.entry_start == node.entry_start
                 });
-                self.active_structured_node = idx;
+                self.doc.active_structured_node = idx;
                 let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
                 self.scroll_structured_line_into_view(node.line_start, span_lines, true);
                 self.status_text = SharedString::from(format!(
@@ -310,7 +310,7 @@ impl JinraiApp {
         }
 
         // 2. Tabular Data (CSV / TSV / Excel .xlsx / .xls / .ods)
-        if let Some(wb) = self.active_table.as_ref().cloned() {
+        if let Some(wb) = self.doc.active_table.as_ref().cloned() {
             if q.is_empty() {
                 self.status_text = SharedString::from(format!(
                     "Usage: /go <Sheet.cell[B2] | Sheet.row[2] | Sheet.col[revenue] | Sheet.range[A1:D4] | Sheet> in {}",
@@ -322,48 +322,48 @@ impl JinraiApp {
             let bare_sheet = q.trim_end_matches(['/', '!', '.']);
             if let Some(sheet_idx) = wb.sheet_index_by_name(bare_sheet) {
                 let name = wb.sheets[sheet_idx].name.clone();
-                self.active_table_sheet = sheet_idx;
-                self.active_table_page = 0;
-                self.active_table_selected_row = None;
-                self.active_table_selected_col = None;
-                self.active_table_selected_cell = None;
-                self.table_scroll.scroll_to_item(0);
-                self.table_h_scroll.set_offset(point(px(0.), px(0.)));
-                self.pending_table_scroll = None;
-                self.pending_table_h_col = None;
+                self.doc.active_table_sheet = sheet_idx;
+                self.doc.active_table_page = 0;
+                self.doc.active_table_selected_row = None;
+                self.doc.active_table_selected_col = None;
+                self.doc.active_table_selected_cell = None;
+                self.doc.table_scroll.scroll_to_item(0);
+                self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
+                self.doc.pending_table_scroll = None;
+                self.doc.pending_table_h_col = None;
                 self.refresh_predictive_sources();
                 self.status_text = SharedString::from(format!("Jumped to worksheet '{name}'"));
                 cx.notify();
                 return true;
             }
-            if let Some(target) = parse_table_snippet_target(&wb, self.active_table_sheet, q) {
+            if let Some(target) = parse_table_snippet_target(&wb, self.doc.active_table_sheet, q) {
                 let label = target.display_label(&wb);
-                self.active_table_sheet = target.sheet_idx();
+                self.doc.active_table_sheet = target.sheet_idx();
                 match &target {
                     TableSnippetTarget::Column { col_idx, .. } => {
-                        self.active_table_selected_col = Some(*col_idx);
-                        self.active_table_selected_row = None;
-                        self.active_table_selected_cell = None;
+                        self.doc.active_table_selected_col = Some(*col_idx);
+                        self.doc.active_table_selected_row = None;
+                        self.doc.active_table_selected_cell = None;
                         self.scroll_table_row_col_into_view(None, Some(*col_idx), false);
                     }
                     TableSnippetTarget::Row { row_idx, .. } => {
-                        self.active_table_selected_row = Some(*row_idx);
-                        self.active_table_selected_cell = None;
+                        self.doc.active_table_selected_row = Some(*row_idx);
+                        self.doc.active_table_selected_cell = None;
                         self.scroll_table_row_col_into_view(Some(*row_idx), None, true);
                     }
                     TableSnippetTarget::Cell {
                         row_idx, col_idx, ..
                     } => {
-                        self.active_table_selected_col = Some(*col_idx);
-                        self.active_table_selected_row = *row_idx;
-                        self.active_table_selected_cell = row_idx.map(|r| (r, *col_idx));
+                        self.doc.active_table_selected_col = Some(*col_idx);
+                        self.doc.active_table_selected_row = *row_idx;
+                        self.doc.active_table_selected_cell = row_idx.map(|r| (r, *col_idx));
                         self.scroll_table_row_col_into_view(*row_idx, Some(*col_idx), true);
                     }
                     TableSnippetTarget::Range { c1, .. } => {
-                        self.active_table_selected_col = Some(*c1);
+                        self.doc.active_table_selected_col = Some(*c1);
                         let focus_r = target.focus_data_row(&wb);
-                        self.active_table_selected_row = focus_r;
-                        self.active_table_selected_cell = focus_r.map(|r| (r, *c1));
+                        self.doc.active_table_selected_row = focus_r;
+                        self.doc.active_table_selected_cell = focus_r.map(|r| (r, *c1));
                         self.scroll_table_row_col_into_view(focus_r, Some(*c1), true);
                     }
                 }
@@ -397,15 +397,15 @@ impl JinraiApp {
         }
 
         // 3. Read-Only PDF, HTML & Slide Decks (unified with `/page`)
-        if self.active_pdf.is_some() || self.active_html.is_some() || self.active_deck.is_some() {
+        if self.doc.active_pdf.is_some() || self.doc.active_html.is_some() || self.doc.active_deck.is_some() {
             self.jump_to_page_or_section(q, None, cx);
             return true;
         }
 
         // 4. Markdown / Prose Documents (ATX # heading sections & L<line> jumps!)
-        if let Some(rel) = self.workspace_active_doc.clone() {
-            if self.active_md_sections.is_empty() {
-                let raw_doc = self.doc_content.clone();
+        if let Some(rel) = self.workspace.active_doc.clone() {
+            if self.doc.active_md_sections.is_empty() {
+                let raw_doc = self.doc.content.clone();
                 self.refresh_active_md_sections(&rel, raw_doc.as_ref());
             }
             let stripped_ln = q
@@ -417,7 +417,7 @@ impl JinraiApp {
                 && (q.starts_with('L') || q.starts_with('l'))
             {
                 if let Some(sec) = self
-                    .active_md_sections
+                    .doc.active_md_sections
                     .iter()
                     .find(|s| line_num >= s.line_start && line_num <= s.line_end)
                     .cloned()
@@ -432,7 +432,7 @@ impl JinraiApp {
                     return true;
                 }
             }
-            if self.active_md_sections.is_empty() {
+            if self.doc.active_md_sections.is_empty() {
                 self.status_text = SharedString::from(format!(
                     "No # headings indexed in {rel} — press Alt+E to edit full file"
                 ));
@@ -442,7 +442,7 @@ impl JinraiApp {
             if q.is_empty() {
                 self.status_text = SharedString::from(format!(
                     "Usage: /path <#heading | title | L42 | all> ({} indexed sections in {rel})",
-                    self.active_md_sections.len()
+                    self.doc.active_md_sections.len()
                 ));
                 cx.notify();
                 return false;
@@ -451,7 +451,7 @@ impl JinraiApp {
                 self.select_md_section(None, None, cx);
                 return true;
             }
-            if let Some(sec) = find_markdown_section(&self.active_md_sections, q).cloned() {
+            if let Some(sec) = find_markdown_section(&self.doc.active_md_sections, q).cloned() {
                 self.select_md_section(Some(sec.index), None, cx);
                 return true;
             }
@@ -469,7 +469,7 @@ impl JinraiApp {
 
 
     pub(crate) fn format_active_structured_doc(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_structured.as_ref().cloned() else {
+        let Some(doc) = self.doc.active_structured.as_ref().cloned() else {
             self.status_text = SharedString::from(
                 "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
             );
@@ -510,7 +510,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_structured.as_ref().cloned() else {
+        let Some(doc) = self.doc.active_structured.as_ref().cloned() else {
             self.status_text = SharedString::from(
                 "Open a .json, .yaml/.yml, .toml, or .xml file first (Ctrl+P)",
             );
@@ -565,8 +565,8 @@ impl JinraiApp {
             self.turns.push(a);
         }
         self.sync_results_views(window, cx);
-        if self.results_autoscroll {
-            self.results_scroll.scroll_to_bottom();
+        if self.results.autoscroll {
+            self.results.scroll.scroll_to_bottom();
         }
         self.status_text = SharedString::from(format!(
             "{}: {}",
@@ -584,7 +584,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace_dir.clone() else {
+        let Some(root) = self.workspace.dir.clone() else {
             return;
         };
         let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
@@ -596,29 +596,29 @@ impl JinraiApp {
             }
         };
 
-        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
-        self.active_table = None;
-        self.active_table_selected_row = None;
-        self.active_table_loading = false;
-        self.active_structured = None;
-        self.active_structured_node = None;
-        self.active_md_sections.clear();
-        self.active_md_section = None;
-        self.active_html = None;
-        self.active_html_section = None;
-        self.active_deck = None;
-        self.active_deck_loading = false;
-        self.editing_ws_file = None;
-        self.editing_ws_snippet = None;
-        self.workspace_active_doc = Some(norm_rel.clone());
-        self.doc_title = SharedString::from(norm_rel.clone());
-        if open_column && !self.zen_mode {
-            self.doc_col_open = true;
+        let same_doc = self.workspace.active_doc.as_deref() == Some(norm_rel.as_str());
+        self.doc.active_table = None;
+        self.doc.active_table_selected_row = None;
+        self.doc.active_table_loading = false;
+        self.doc.active_structured = None;
+        self.doc.active_structured_node = None;
+        self.doc.active_md_sections.clear();
+        self.doc.active_md_section = None;
+        self.doc.active_html = None;
+        self.doc.active_html_section = None;
+        self.doc.active_deck = None;
+        self.doc.active_deck_loading = false;
+        self.workspace.editing_file = None;
+        self.workspace.editing_snippet = None;
+        self.workspace.active_doc = Some(norm_rel.clone());
+        self.doc.title = SharedString::from(norm_rel.clone());
+        if open_column && !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
         }
         self.clear_pending_ws_approvals();
         if !same_doc {
-            self.active_pdf_page = 0;
-            self.active_pdf_page_image = None;
+            self.doc.active_pdf_page = 0;
+            self.doc.active_pdf_page_image = None;
         }
         self.persist_active_workspace();
 
@@ -631,8 +631,8 @@ impl JinraiApp {
                     self.apply_loaded_pdf(doc, window, cx);
                 }
                 Err(err) => {
-                    self.active_pdf = None;
-                    self.active_pdf_loading = false;
+                    self.doc.active_pdf = None;
+                    self.doc.active_pdf_loading = false;
                     self.status_text = SharedString::from(format!("PDF load failed: {err}"));
                     cx.notify();
                 }
@@ -640,9 +640,9 @@ impl JinraiApp {
             return;
         }
 
-        self.active_pdf_load_seq = self.active_pdf_load_seq.wrapping_add(1);
-        let my_seq = self.active_pdf_load_seq;
-        self.active_pdf_loading = true;
+        self.doc.active_pdf_load_seq = self.doc.active_pdf_load_seq.wrapping_add(1);
+        let my_seq = self.doc.active_pdf_load_seq;
+        self.doc.active_pdf_loading = true;
         self.status_text = SharedString::from(format!("Extracting {norm_rel} off-thread…"));
         cx.notify();
 
@@ -655,14 +655,14 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             if let Ok(res) = rx.await {
                 let _ = this.update(cx, |app, cx| {
-                    if app.active_pdf_load_seq != my_seq {
+                    if app.doc.active_pdf_load_seq != my_seq {
                         return;
                     }
-                    app.active_pdf_loading = false;
+                    app.doc.active_pdf_loading = false;
                     match res {
                         Ok(doc) => app.apply_loaded_pdf(doc, None, cx),
                         Err(err) => {
-                            app.active_pdf = None;
+                            app.doc.active_pdf = None;
                             app.status_text =
                                 SharedString::from(format!("PDF load failed: {err}"));
                             cx.notify();
@@ -682,25 +682,25 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         let total = doc.page_count().max(1);
-        if self.active_pdf_page >= total {
-            self.active_pdf_page = 0;
+        if self.doc.active_pdf_page >= total {
+            self.doc.active_pdf_page = 0;
         }
         let rel = doc.rel_path.clone();
         let words = doc.total_words;
         let ms = doc.parse_ms;
-        let md = doc.page_markdown(self.active_pdf_page);
-        self.active_pdf = Some(doc);
-        self.active_pdf_loading = false;
-        self.active_pdf_page_image = None;
-        self.doc_content = SharedString::from(md);
+        let md = doc.page_markdown(self.doc.active_pdf_page);
+        self.doc.active_pdf = Some(doc);
+        self.doc.active_pdf_loading = false;
+        self.doc.active_pdf_page_image = None;
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
-        self.pdf_scroll.scroll_to_item(0);
+        self.doc.pdf_scroll.scroll_to_item(0);
         self.reset_doc_md_scroll(cx);
         self.refresh_predictive_sources();
-        if self.editing_ws_file.is_none() {
+        if self.workspace.editing_file.is_none() {
             self.on_prompt_changed(cx);
         }
-        if self.active_pdf_image_mode && has_pdftoppm() {
+        if self.doc.active_pdf_image_mode && has_pdftoppm() {
             self.request_pdf_page_raster(cx);
         }
         self.status_text = SharedString::from(format!(
@@ -711,18 +711,18 @@ impl JinraiApp {
 
 
     pub(crate) fn request_pdf_page_raster(&mut self, cx: &mut Context<Self>) {
-        if cfg!(test) || !self.active_pdf_image_mode || !has_pdftoppm() {
+        if cfg!(test) || !self.doc.active_pdf_image_mode || !has_pdftoppm() {
             return;
         }
-        let Some(doc) = self.active_pdf.as_ref() else {
+        let Some(doc) = self.doc.active_pdf.as_ref() else {
             return;
         };
         let Some(cache_dir) = self.thumbs_dir.clone() else {
             return;
         };
-        let page_idx = self.active_pdf_page;
+        let page_idx = self.doc.active_pdf_page;
         if self
-            .active_pdf_page_image
+            .doc.active_pdf_page_image
             .as_ref()
             .is_some_and(|(idx, p)| *idx == page_idx && p.is_file())
         {
@@ -733,8 +733,8 @@ impl JinraiApp {
             .page(page_idx)
             .map(|p| p.page_num)
             .unwrap_or(page_idx + 1);
-        self.active_pdf_image_seq = self.active_pdf_image_seq.wrapping_add(1);
-        let my_seq = self.active_pdf_image_seq;
+        self.doc.active_pdf_image_seq = self.doc.active_pdf_image_seq.wrapping_add(1);
+        let my_seq = self.doc.active_pdf_image_seq;
         let rt = self.rt.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         rt.spawn_blocking(move || {
@@ -743,10 +743,10 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(png_path)) = rx.await {
                 let _ = this.update(cx, |app, cx| {
-                    if app.active_pdf_image_seq != my_seq || app.active_pdf_page != page_idx {
+                    if app.doc.active_pdf_image_seq != my_seq || app.doc.active_pdf_page != page_idx {
                         return;
                     }
-                    app.active_pdf_page_image = Some((page_idx, png_path));
+                    app.doc.active_pdf_page_image = Some((page_idx, png_path));
                     cx.notify();
                 });
             }
@@ -761,7 +761,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_pdf.as_ref() else {
+        let Some(doc) = self.doc.active_pdf.as_ref() else {
             return;
         };
         if doc.pages.is_empty() {
@@ -771,13 +771,13 @@ impl JinraiApp {
         let md = doc.page_markdown(clamped);
         let page_num = doc.pages[clamped].page_num;
         let total = doc.pages.len();
-        self.active_pdf_page = clamped;
-        self.active_pdf_page_image = None;
-        self.pdf_scroll.scroll_to_item(0);
-        self.doc_content = SharedString::from(md);
+        self.doc.active_pdf_page = clamped;
+        self.doc.active_pdf_page_image = None;
+        self.doc.pdf_scroll.scroll_to_item(0);
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         self.reset_doc_md_scroll(cx);
-        if self.active_pdf_image_mode && has_pdftoppm() {
+        if self.doc.active_pdf_image_mode && has_pdftoppm() {
             self.request_pdf_page_raster(cx);
         }
         self.refresh_predictive_sources();
@@ -793,7 +793,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace_dir.clone() else {
+        let Some(root) = self.workspace.dir.clone() else {
             return;
         };
         let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
@@ -806,38 +806,38 @@ impl JinraiApp {
         };
         match load_html_file(&canon, &norm_rel) {
             Ok(doc) => {
-                self.active_table = None;
-                self.active_table_selected_row = None;
-                self.active_table_loading = false;
-                self.active_structured = None;
-                self.active_structured_node = None;
-                self.active_md_sections.clear();
-                self.active_md_section = None;
-                self.active_pdf = None;
-                self.active_pdf_loading = false;
-                self.active_pdf_page_image = None;
-                self.active_deck = None;
-                self.active_deck_loading = false;
-                self.editing_ws_file = None;
-                self.editing_ws_snippet = None;
-                self.workspace_active_doc = Some(norm_rel.clone());
-                self.doc_title = SharedString::from(norm_rel.clone());
-                if open_column && !self.zen_mode {
-                    self.doc_col_open = true;
+                self.doc.active_table = None;
+                self.doc.active_table_selected_row = None;
+                self.doc.active_table_loading = false;
+                self.doc.active_structured = None;
+                self.doc.active_structured_node = None;
+                self.doc.active_md_sections.clear();
+                self.doc.active_md_section = None;
+                self.doc.active_pdf = None;
+                self.doc.active_pdf_loading = false;
+                self.doc.active_pdf_page_image = None;
+                self.doc.active_deck = None;
+                self.doc.active_deck_loading = false;
+                self.workspace.editing_file = None;
+                self.workspace.editing_snippet = None;
+                self.workspace.active_doc = Some(norm_rel.clone());
+                self.doc.title = SharedString::from(norm_rel.clone());
+                if open_column && !self.layout.zen_mode {
+                    self.layout.doc_col_open = true;
                 }
                 self.clear_pending_ws_approvals();
-                self.active_html_section = None;
+                self.doc.active_html_section = None;
                 let md = doc.full_markdown.clone();
                 let secs = doc.sections.len();
                 let words = doc.total_words;
                 let ms = doc.parse_ms;
-                self.active_html = Some(doc);
-                self.doc_content = SharedString::from(md);
+                self.doc.active_html = Some(doc);
+                self.doc.content = SharedString::from(md);
                 self.persist_active_workspace();
                 self.sync_doc_views(window, cx);
                 self.reset_doc_md_scroll(cx);
                 self.refresh_predictive_sources();
-                if self.editing_ws_file.is_none() {
+                if self.workspace.editing_file.is_none() {
                     self.on_prompt_changed(cx);
                 }
                 self.status_text = SharedString::from(format!(
@@ -859,7 +859,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_html.as_ref() else {
+        let Some(doc) = self.doc.active_html.as_ref() else {
             return;
         };
         let valid_idx = section_idx.filter(|&i| i < doc.sections.len());
@@ -868,9 +868,9 @@ impl JinraiApp {
             .and_then(|i| doc.sections.get(i))
             .map(|s| format!("Section: {}", s.title))
             .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
-        let changed = self.active_html_section != valid_idx;
-        self.active_html_section = valid_idx;
-        self.doc_content = SharedString::from(md);
+        let changed = self.doc.active_html_section != valid_idx;
+        self.doc.active_html_section = valid_idx;
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         if changed {
             self.reset_doc_md_scroll(cx);
@@ -888,15 +888,15 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         let q = raw_arg.trim();
-        if let Some(pdf) = self.active_pdf.as_ref() {
+        if let Some(pdf) = self.doc.active_pdf.as_ref() {
             let total = pdf.page_count();
             if total == 0 {
                 return;
             }
             let lower = q.to_ascii_lowercase();
             let target_idx = match lower.as_str() {
-                "next" | "+" => Some((self.active_pdf_page + 1).min(total - 1)),
-                "prev" | "previous" | "-" => Some(self.active_pdf_page.saturating_sub(1)),
+                "next" | "+" => Some((self.doc.active_pdf_page + 1).min(total - 1)),
+                "prev" | "previous" | "-" => Some(self.doc.active_pdf_page.saturating_sub(1)),
                 "first" => Some(0),
                 "last" => Some(total - 1),
                 _ => {
@@ -922,7 +922,7 @@ impl JinraiApp {
             }
             return;
         }
-        if let Some(html) = self.active_html.as_ref() {
+        if let Some(html) = self.doc.active_html.as_ref() {
             if q.eq_ignore_ascii_case("all") || q == "0" {
                 self.select_html_section(None, window, cx);
                 return;
@@ -938,15 +938,15 @@ impl JinraiApp {
             }
             return;
         }
-        if let Some(deck) = self.active_deck.as_ref() {
+        if let Some(deck) = self.doc.active_deck.as_ref() {
             let total = deck.slide_count();
             if total == 0 {
                 return;
             }
             let lower = q.to_ascii_lowercase();
             let target_idx = match lower.as_str() {
-                "next" | "+" => Some((self.active_deck_slide + 1).min(total - 1)),
-                "prev" | "previous" | "-" => Some(self.active_deck_slide.saturating_sub(1)),
+                "next" | "+" => Some((self.doc.active_deck_slide + 1).min(total - 1)),
+                "prev" | "previous" | "-" => Some(self.doc.active_deck_slide.saturating_sub(1)),
                 "first" => Some(0),
                 "last" => Some(total - 1),
                 _ => deck.find_slide_by_query(q),
@@ -974,7 +974,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.workspace_dir.clone() else {
+        let Some(root) = self.workspace.dir.clone() else {
             return;
         };
         let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
@@ -986,29 +986,29 @@ impl JinraiApp {
             }
         };
 
-        let same_doc = self.workspace_active_doc.as_deref() == Some(norm_rel.as_str());
-        self.active_table = None;
-        self.active_table_selected_row = None;
-        self.active_table_loading = false;
-        self.active_structured = None;
-        self.active_structured_node = None;
-        self.active_md_sections.clear();
-        self.active_md_section = None;
-        self.active_pdf = None;
-        self.active_pdf_loading = false;
-        self.active_pdf_page_image = None;
-        self.active_html = None;
-        self.active_html_section = None;
-        self.editing_ws_file = None;
-        self.editing_ws_snippet = None;
-        self.workspace_active_doc = Some(norm_rel.clone());
-        self.doc_title = SharedString::from(norm_rel.clone());
-        if open_column && !self.zen_mode {
-            self.doc_col_open = true;
+        let same_doc = self.workspace.active_doc.as_deref() == Some(norm_rel.as_str());
+        self.doc.active_table = None;
+        self.doc.active_table_selected_row = None;
+        self.doc.active_table_loading = false;
+        self.doc.active_structured = None;
+        self.doc.active_structured_node = None;
+        self.doc.active_md_sections.clear();
+        self.doc.active_md_section = None;
+        self.doc.active_pdf = None;
+        self.doc.active_pdf_loading = false;
+        self.doc.active_pdf_page_image = None;
+        self.doc.active_html = None;
+        self.doc.active_html_section = None;
+        self.workspace.editing_file = None;
+        self.workspace.editing_snippet = None;
+        self.workspace.active_doc = Some(norm_rel.clone());
+        self.doc.title = SharedString::from(norm_rel.clone());
+        if open_column && !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
         }
         self.clear_pending_ws_approvals();
         if !same_doc {
-            self.active_deck_slide = 0;
+            self.doc.active_deck_slide = 0;
         }
         self.persist_active_workspace();
 
@@ -1021,8 +1021,8 @@ impl JinraiApp {
                     self.apply_loaded_deck(doc, window, cx);
                 }
                 Err(err) => {
-                    self.active_deck = None;
-                    self.active_deck_loading = false;
+                    self.doc.active_deck = None;
+                    self.doc.active_deck_loading = false;
                     self.status_text = SharedString::from(format!("Slide deck load failed: {err}"));
                     cx.notify();
                 }
@@ -1030,9 +1030,9 @@ impl JinraiApp {
             return;
         }
 
-        self.active_deck_load_seq = self.active_deck_load_seq.wrapping_add(1);
-        let my_seq = self.active_deck_load_seq;
-        self.active_deck_loading = true;
+        self.doc.active_deck_load_seq = self.doc.active_deck_load_seq.wrapping_add(1);
+        let my_seq = self.doc.active_deck_load_seq;
+        self.doc.active_deck_loading = true;
         self.status_text = SharedString::from(format!("Parsing slide deck {norm_rel} off-thread…"));
         cx.notify();
 
@@ -1045,14 +1045,14 @@ impl JinraiApp {
         cx.spawn(async move |this, cx| {
             if let Ok(res) = rx.await {
                 let _ = this.update(cx, |app, cx| {
-                    if app.active_deck_load_seq != my_seq {
+                    if app.doc.active_deck_load_seq != my_seq {
                         return;
                     }
-                    app.active_deck_loading = false;
+                    app.doc.active_deck_loading = false;
                     match res {
                         Ok(doc) => app.apply_loaded_deck(doc, None, cx),
                         Err(err) => {
-                            app.active_deck = None;
+                            app.doc.active_deck = None;
                             app.status_text =
                                 SharedString::from(format!("Slide deck load failed: {err}"));
                             cx.notify();
@@ -1072,21 +1072,21 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) {
         let total = doc.slide_count().max(1);
-        if self.active_deck_slide >= total {
-            self.active_deck_slide = 0;
+        if self.doc.active_deck_slide >= total {
+            self.doc.active_deck_slide = 0;
         }
         let rel = doc.rel_path.clone();
         let kind_lbl = doc.kind.label();
         let words = doc.total_words;
         let ms = doc.parse_ms;
-        let md = doc.slide_markdown(self.active_deck_slide, self.active_deck_show_notes);
-        self.active_deck = Some(doc);
-        self.active_deck_loading = false;
-        self.doc_content = SharedString::from(md);
+        let md = doc.slide_markdown(self.doc.active_deck_slide, self.doc.active_deck_show_notes);
+        self.doc.active_deck = Some(doc);
+        self.doc.active_deck_loading = false;
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         self.reset_doc_md_scroll(cx);
         self.refresh_predictive_sources();
-        if self.editing_ws_file.is_none() {
+        if self.workspace.editing_file.is_none() {
             self.on_prompt_changed(cx);
         }
         self.status_text = SharedString::from(format!(
@@ -1102,7 +1102,7 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_deck.as_ref() else {
+        let Some(doc) = self.doc.active_deck.as_ref() else {
             return;
         };
         let total = doc.slide_count();
@@ -1110,14 +1110,14 @@ impl JinraiApp {
             return;
         }
         let clamped = slide_idx.min(total - 1);
-        let md = doc.slide_markdown(clamped, self.active_deck_show_notes);
+        let md = doc.slide_markdown(clamped, self.doc.active_deck_show_notes);
         let label = doc
             .slide(clamped)
             .map(|s| s.breadcrumb_label(total))
             .unwrap_or_else(|| format!("Slide {} / {total}", clamped + 1));
-        let changed = self.active_deck_slide != clamped;
-        self.active_deck_slide = clamped;
-        self.doc_content = SharedString::from(md);
+        let changed = self.doc.active_deck_slide != clamped;
+        self.doc.active_deck_slide = clamped;
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         if changed {
             self.reset_doc_md_scroll(cx);
@@ -1128,14 +1128,14 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_deck_notes(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_deck.as_ref() else {
+        let Some(doc) = self.doc.active_deck.as_ref() else {
             return;
         };
-        self.active_deck_show_notes = !self.active_deck_show_notes;
-        let md = doc.slide_markdown(self.active_deck_slide, self.active_deck_show_notes);
-        self.doc_content = SharedString::from(md);
+        self.doc.active_deck_show_notes = !self.doc.active_deck_show_notes;
+        let md = doc.slide_markdown(self.doc.active_deck_slide, self.doc.active_deck_show_notes);
+        self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
-        self.status_text = SharedString::from(if self.active_deck_show_notes {
+        self.status_text = SharedString::from(if self.doc.active_deck_show_notes {
             "Speaker notes shown"
         } else {
             "Speaker notes hidden"
@@ -1174,7 +1174,7 @@ impl JinraiApp {
             let resolved_file = self
                 .resolve_workspace_rel_by_name(raw_target_file)
                 .unwrap_or_else(|| raw_target_file.clone());
-            if self.workspace_active_doc.as_deref() != Some(resolved_file.as_str()) {
+            if self.workspace.active_doc.as_deref() != Some(resolved_file.as_str()) {
                 if pluck_into_editor {
                     let _ = self.stash_active_editor_if_dirty(cx);
                 }
@@ -1192,13 +1192,13 @@ impl JinraiApp {
 
         // 2. Translate canonical address into the active document's native target query
         let translated = if let Some(ref addr) = parsed {
-            if self.active_table.is_some() {
+            if self.doc.active_table.is_some() {
                 addr.to_table_query()
-            } else if let Some(doc) = self.active_structured.as_ref() {
+            } else if let Some(doc) = self.doc.active_structured.as_ref() {
                 addr.to_structured_query(doc.format == StructuredFormat::Xml)
-            } else if self.active_pdf.is_some() || self.active_deck.is_some() {
+            } else if self.doc.active_pdf.is_some() || self.doc.active_deck.is_some() {
                 addr.to_page_or_slide_query()
-            } else if self.active_html.is_some() || !self.active_md_sections.is_empty() {
+            } else if self.doc.active_html.is_some() || !self.doc.active_md_sections.is_empty() {
                 addr.to_section_query()
             } else {
                 q.to_string()
@@ -1214,9 +1214,9 @@ impl JinraiApp {
         };
 
         // 3. Jump Document Column to the exact target
-        let jumped = if self.active_pdf.is_some()
-            || self.active_html.is_some()
-            || self.active_deck.is_some()
+        let jumped = if self.doc.active_pdf.is_some()
+            || self.doc.active_html.is_some()
+            || self.doc.active_deck.is_some()
         {
             self.jump_to_page_or_section(&effective_q, window.as_deref_mut(), cx);
             true
@@ -1249,7 +1249,7 @@ impl JinraiApp {
             "pdf" => self.run_workspace_export(ExportFormat::Pdf, rest, window, cx),
             "html" | "htm" => self.run_workspace_export(ExportFormat::Html, rest, window, cx),
             "md" | "markdown" | "" => {
-                let Some(root) = self.workspace_dir.clone() else {
+                let Some(root) = self.workspace.dir.clone() else {
                     let msg = "Attach a Workspace folder first to export".to_string();
                     self.status_text = SharedString::from(msg.clone());
                     cx.notify();
@@ -1301,13 +1301,13 @@ impl JinraiApp {
         match self.current_document_view_state() {
             DocumentViewState::ApprovalDiff => return,
             DocumentViewState::Closed => {
-                self.dataspace_depth = 0;
+                self.workspace.dataspace_depth = 0;
                 self.cycle_workspace_doc(delta as isize, window, cx);
                 return;
             }
             DocumentViewState::Preview => {
-                if self.workspace_active_doc.is_none() || self.dataspace_depth == 0 {
-                    self.dataspace_depth = 0;
+                if self.workspace.active_doc.is_none() || self.workspace.dataspace_depth == 0 {
+                    self.workspace.dataspace_depth = 0;
                     self.cycle_workspace_doc(delta as isize, window, cx);
                     return;
                 }
@@ -1315,23 +1315,23 @@ impl JinraiApp {
         }
 
         // 1. Tables (.xlsx / .csv / .tsv): Depth 1 = Sheets, Depth 2 = Rows, Depth 3 = Cells (Cols)
-        if let Some(wb) = self.active_table.as_ref() {
+        if let Some(wb) = self.doc.active_table.as_ref() {
             let num_sheets = wb.sheets.len();
-            if self.dataspace_depth == 1 {
+            if self.workspace.dataspace_depth == 1 {
                 if num_sheets > 1 {
-                    let next = (self.active_table_sheet as i32 + delta).rem_euclid(num_sheets as i32)
+                    let next = (self.doc.active_table_sheet as i32 + delta).rem_euclid(num_sheets as i32)
                         as usize;
                     let name = wb.sheets[next].name.clone();
                     let rel = wb.rel_path.clone();
-                    self.active_table_sheet = next;
-                    self.active_table_page = 0;
-                    self.active_table_selected_col = None;
-                    self.active_table_selected_row = None;
-                    self.active_table_selected_cell = None;
-                    self.table_scroll.scroll_to_item(0);
-                    self.table_h_scroll.set_offset(point(px(0.), px(0.)));
-                    self.pending_table_scroll = None;
-                    self.pending_table_h_col = None;
+                    self.doc.active_table_sheet = next;
+                    self.doc.active_table_page = 0;
+                    self.doc.active_table_selected_col = None;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.table_scroll.scroll_to_item(0);
+                    self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
+                    self.doc.pending_table_scroll = None;
+                    self.doc.pending_table_h_col = None;
                     self.refresh_predictive_sources();
                     self.status_text = SharedString::from(format!(
                         "Worksheet: {rel}::{}",
@@ -1340,23 +1340,23 @@ impl JinraiApp {
                     cx.notify();
                 } else {
                     // Single-sheet CSV/TSV at depth 1 -> step rows smoothly!
-                    self.dataspace_depth = 2;
+                    self.workspace.dataspace_depth = 2;
                     self.dataspace_step_breadth(delta, window, cx);
                 }
                 return;
             }
-            if let Some(sh) = wb.active_sheet(self.active_table_sheet) {
+            if let Some(sh) = wb.active_sheet(self.doc.active_table_sheet) {
                 let rows = sh.rows.len();
                 let cols = sh.columns.len();
                 let rel = wb.rel_path.clone();
                 let sh_ident = format_dataspace_ident(&sh.name);
                 let has_header = sh.has_header;
-                if self.dataspace_depth == 2 && rows > 0 {
-                    let cur = self.active_table_selected_row.unwrap_or(0) as i32;
+                if self.workspace.dataspace_depth == 2 && rows > 0 {
+                    let cur = self.doc.active_table_selected_row.unwrap_or(0) as i32;
                     let next = (cur + delta).clamp(0, rows as i32 - 1) as usize;
-                    let cur_col = self.active_table_selected_col;
-                    self.active_table_selected_row = Some(next);
-                    self.active_table_selected_cell = cur_col.map(|c| (next, c));
+                    let cur_col = self.doc.active_table_selected_col;
+                    self.doc.active_table_selected_row = Some(next);
+                    self.doc.active_table_selected_cell = cur_col.map(|c| (next, c));
                     self.scroll_table_row_col_into_view(Some(next), cur_col, false);
                     self.status_text = SharedString::from(format!(
                         "{rel}::{sh_ident}.row[{}]",
@@ -1365,14 +1365,14 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
-                if self.dataspace_depth >= 3 && cols > 0 {
-                    let r = self.active_table_selected_row.unwrap_or(0).min(rows.saturating_sub(1));
-                    let cur_c = self.active_table_selected_col.unwrap_or(0) as i32;
+                if self.workspace.dataspace_depth >= 3 && cols > 0 {
+                    let r = self.doc.active_table_selected_row.unwrap_or(0).min(rows.saturating_sub(1));
+                    let cur_c = self.doc.active_table_selected_col.unwrap_or(0) as i32;
                     let next_c = (cur_c + delta).clamp(0, cols as i32 - 1) as usize;
                     let row_opt = (rows > 0).then_some(r);
-                    self.active_table_selected_row = row_opt;
-                    self.active_table_selected_col = Some(next_c);
-                    self.active_table_selected_cell = row_opt.map(|rr| (rr, next_c));
+                    self.doc.active_table_selected_row = row_opt;
+                    self.doc.active_table_selected_col = Some(next_c);
+                    self.doc.active_table_selected_cell = row_opt.map(|rr| (rr, next_c));
                     self.scroll_table_row_col_into_view(row_opt, Some(next_c), false);
                     let coord = format!(
                         "{}{}",
@@ -1389,30 +1389,30 @@ impl JinraiApp {
         }
 
         // 2. Slide Decks (.pptx / .odp): Prev / Next slide
-        if let Some(deck) = self.active_deck.as_ref() {
+        if let Some(deck) = self.doc.active_deck.as_ref() {
             let total = deck.slide_count();
             if total > 0 {
-                let next = (self.active_deck_slide as i32 + delta).clamp(0, total as i32 - 1) as usize;
+                let next = (self.doc.active_deck_slide as i32 + delta).clamp(0, total as i32 - 1) as usize;
                 self.select_deck_slide(next, Some(window), cx);
             }
             return;
         }
 
         // 3. PDF: Prev / Next page
-        if let Some(pdf) = self.active_pdf.as_ref() {
+        if let Some(pdf) = self.doc.active_pdf.as_ref() {
             let total = pdf.page_count();
             if total > 0 {
-                let next = (self.active_pdf_page as i32 + delta).clamp(0, total as i32 - 1) as usize;
+                let next = (self.doc.active_pdf_page as i32 + delta).clamp(0, total as i32 - 1) as usize;
                 self.select_pdf_page(next, Some(window), cx);
             }
             return;
         }
 
         // 4. HTML: Prev / Next section
-        if let Some(html) = self.active_html.as_ref() {
+        if let Some(html) = self.doc.active_html.as_ref() {
             let total = html.sections.len();
             if total > 0 {
-                let next = match self.active_html_section {
+                let next = match self.doc.active_html_section {
                     None => if delta >= 0 { 0 } else { total - 1 },
                     Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
                 };
@@ -1422,11 +1422,11 @@ impl JinraiApp {
         }
 
         // 5. Structured Data (JSON / YAML / TOML / XML): Prev / Next sibling node at current depth
-        if let Some(doc) = self.active_structured.as_ref()
+        if let Some(doc) = self.doc.active_structured.as_ref()
             && !doc.nodes.is_empty()
         {
             let target_depth = self
-                .active_structured_node
+                .doc.active_structured_node
                 .and_then(|i| doc.nodes.get(i))
                 .map(|n| n.depth)
                 .unwrap_or(1);
@@ -1439,7 +1439,7 @@ impl JinraiApp {
                 .collect();
             if !siblings.is_empty() {
                 let next_idx = match self
-                    .active_structured_node
+                    .doc.active_structured_node
                     .and_then(|cur| siblings.iter().position(|&i| i == cur))
                 {
                     Some(pos) => siblings[(pos as i32 + delta).rem_euclid(siblings.len() as i32) as usize],
@@ -1453,7 +1453,7 @@ impl JinraiApp {
                         n.line_end.saturating_sub(n.line_start) + 1,
                     )
                 };
-                self.active_structured_node = Some(next_idx);
+                self.doc.active_structured_node = Some(next_idx);
                 self.scroll_structured_line_into_view(line, span_lines, false);
                 self.status_text = SharedString::from(format!("Dataspace: {path} (L{line})"));
                 cx.notify();
@@ -1462,9 +1462,9 @@ impl JinraiApp {
         }
 
         // 6. Markdown: Prev / Next section
-        if !self.active_md_sections.is_empty() {
-            let total = self.active_md_sections.len();
-            let next = match self.active_md_section {
+        if !self.doc.active_md_sections.is_empty() {
+            let total = self.doc.active_md_sections.len();
+            let next = match self.doc.active_md_section {
                 None => if delta >= 0 { 0 } else { total - 1 },
                 Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
             };
@@ -1486,26 +1486,26 @@ impl JinraiApp {
         if self.current_overlay_state() != OverlayState::None {
             return;
         }
-        if !self.doc_col_open {
+        if !self.layout.doc_col_open {
             self.toggle_doc_column(cx);
             return;
         }
 
         // Tables: File(0) <-> Sheet(1) <-> Row(2) <-> Cell(3)
-        if let Some(wb) = self.active_table.as_ref() {
+        if let Some(wb) = self.doc.active_table.as_ref() {
             let rel = wb.rel_path.clone();
             let num_sheets = wb.sheets.len();
             let sh_name = wb
-                .active_sheet(self.active_table_sheet)
+                .active_sheet(self.doc.active_table_sheet)
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
             if ascend {
-                let next_d = if self.dataspace_depth == 2 && num_sheets <= 1 {
+                let next_d = if self.workspace.dataspace_depth == 2 && num_sheets <= 1 {
                     0
                 } else {
-                    self.dataspace_depth.saturating_sub(1)
+                    self.workspace.dataspace_depth.saturating_sub(1)
                 };
-                self.dataspace_depth = next_d;
+                self.workspace.dataspace_depth = next_d;
                 if next_d == 0 {
                     self.status_text = SharedString::from(format!(
                         "Depth 0 (Files): {rel} — Alt+←/→ cycles files"
@@ -1522,32 +1522,32 @@ impl JinraiApp {
                     ));
                 }
             } else {
-                let next_d = if self.dataspace_depth == 0 && num_sheets <= 1 {
+                let next_d = if self.workspace.dataspace_depth == 0 && num_sheets <= 1 {
                     2
                 } else {
-                    (self.dataspace_depth + 1).min(3)
+                    (self.workspace.dataspace_depth + 1).min(3)
                 };
-                self.dataspace_depth = next_d;
-                if next_d >= 2 && self.active_table_selected_row.is_none() {
-                    self.active_table_selected_row = Some(0);
+                self.workspace.dataspace_depth = next_d;
+                if next_d >= 2 && self.doc.active_table_selected_row.is_none() {
+                    self.doc.active_table_selected_row = Some(0);
                 }
-                if next_d >= 3 && self.active_table_selected_col.is_none() {
-                    self.active_table_selected_col = Some(0);
-                    self.active_table_selected_cell = Some((
-                        self.active_table_selected_row.unwrap_or(0),
+                if next_d >= 3 && self.doc.active_table_selected_col.is_none() {
+                    self.doc.active_table_selected_col = Some(0);
+                    self.doc.active_table_selected_cell = Some((
+                        self.doc.active_table_selected_row.unwrap_or(0),
                         0,
                     ));
                 }
                 if next_d >= 2 {
                     self.scroll_table_row_col_into_view(
-                        self.active_table_selected_row,
-                        self.active_table_selected_col,
+                        self.doc.active_table_selected_row,
+                        self.doc.active_table_selected_col,
                         false,
                     );
                 }
                 self.status_text = SharedString::from(match next_d {
                     1 => format!("Depth 1 (Sheets): {rel}::{}", format_dataspace_ident(&sh_name)),
-                    2 => format!("Depth 2 (Rows): {rel}::{}.row[{}]", format_dataspace_ident(&sh_name), self.active_table_selected_row.unwrap_or(0) + 1),
+                    2 => format!("Depth 2 (Rows): {rel}::{}.row[{}]", format_dataspace_ident(&sh_name), self.doc.active_table_selected_row.unwrap_or(0) + 1),
                     _ => format!("Depth 3 (Cells): {rel}::{}", format_dataspace_ident(&sh_name)),
                 });
             }
@@ -1556,11 +1556,11 @@ impl JinraiApp {
         }
 
         // Structured Data: ascend to parent node (or Depth 0 File), descend to first child node
-        if let Some(doc) = self.active_structured.as_ref()
+        if let Some(doc) = self.doc.active_structured.as_ref()
             && !doc.nodes.is_empty()
         {
             if ascend {
-                if let Some(cur_idx) = self.active_structured_node {
+                if let Some(cur_idx) = self.doc.active_structured_node {
                     let cur_depth = doc.nodes[cur_idx].depth;
                     if let Some(parent_idx) = (0..cur_idx)
                         .rev()
@@ -1575,29 +1575,29 @@ impl JinraiApp {
                                 n.depth,
                             )
                         };
-                        self.active_structured_node = Some(parent_idx);
-                        self.dataspace_depth = (depth as u8).max(1);
+                        self.doc.active_structured_node = Some(parent_idx);
+                        self.workspace.dataspace_depth = (depth as u8).max(1);
                         self.scroll_structured_line_into_view(line_start, span_lines, false);
                         self.status_text = SharedString::from(format!(
                             "Ascended → {path} (L{line_start})"
                         ));
                     } else {
-                        self.active_structured_node = None;
-                        self.dataspace_depth = 0;
+                        self.doc.active_structured_node = None;
+                        self.workspace.dataspace_depth = 0;
                         self.status_text = SharedString::from(format!(
                             "Depth 0 (Files): {} — Alt+←/→ cycles files",
                             doc.rel_path
                         ));
                     }
                 } else {
-                    self.dataspace_depth = 0;
+                    self.workspace.dataspace_depth = 0;
                     self.status_text = SharedString::from(format!(
                         "Depth 0 (Files): {} — Alt+←/→ cycles files",
                         doc.rel_path
                     ));
                 }
             } else {
-                let next_idx = if let Some(cur_idx) = self.active_structured_node {
+                let next_idx = if let Some(cur_idx) = self.doc.active_structured_node {
                     let cur_depth = doc.nodes[cur_idx].depth;
                     let cur_end = doc.nodes[cur_idx].line_end;
                     ((cur_idx + 1)..doc.nodes.len()).find(|&i| {
@@ -1616,8 +1616,8 @@ impl JinraiApp {
                             n.depth,
                         )
                     };
-                    self.active_structured_node = Some(ni);
-                    self.dataspace_depth = (depth as u8).max(1);
+                    self.doc.active_structured_node = Some(ni);
+                    self.workspace.dataspace_depth = (depth as u8).max(1);
                     self.scroll_structured_line_into_view(line_start, span_lines, false);
                     self.status_text = SharedString::from(format!(
                         "Descended → {path} (L{line_start})"
@@ -1632,16 +1632,16 @@ impl JinraiApp {
 
         // Markdown / HTML / PDF / Slide Deck: Depth 0 (Files) <-> Depth 1 (Sections / Pages / Slides)
         if ascend {
-            if self.active_md_section.is_some() {
+            if self.doc.active_md_section.is_some() {
                 self.select_md_section(None, Some(window), cx);
-                self.dataspace_depth = 0;
-            } else if self.active_html_section.is_some() {
+                self.workspace.dataspace_depth = 0;
+            } else if self.doc.active_html_section.is_some() {
                 self.select_html_section(None, Some(window), cx);
-                self.dataspace_depth = 0;
+                self.workspace.dataspace_depth = 0;
             } else {
-                self.dataspace_depth = 0;
+                self.workspace.dataspace_depth = 0;
                 let fname = self
-                    .workspace_active_doc
+                    .workspace.active_doc
                     .as_deref()
                     .unwrap_or("Workspace");
                 self.status_text = SharedString::from(format!(
@@ -1650,23 +1650,23 @@ impl JinraiApp {
                 cx.notify();
             }
         } else {
-            self.dataspace_depth = 1;
-            if !self.active_md_sections.is_empty() && self.active_md_section.is_none() {
+            self.workspace.dataspace_depth = 1;
+            if !self.doc.active_md_sections.is_empty() && self.doc.active_md_section.is_none() {
                 self.select_md_section(Some(0), Some(window), cx);
-            } else if self.active_html.is_some() && self.active_html_section.is_none() {
+            } else if self.doc.active_html.is_some() && self.doc.active_html_section.is_none() {
                 self.select_html_section(Some(0), Some(window), cx);
-            } else if let Some(deck) = self.active_deck.as_ref() {
+            } else if let Some(deck) = self.doc.active_deck.as_ref() {
                 self.status_text = SharedString::from(format!(
                     "Depth 1 (Slides): {}::slide[{}] — Alt+←/→ steps slides",
                     deck.rel_path,
-                    self.active_deck_slide + 1
+                    self.doc.active_deck_slide + 1
                 ));
                 cx.notify();
-            } else if let Some(pdf) = self.active_pdf.as_ref() {
+            } else if let Some(pdf) = self.doc.active_pdf.as_ref() {
                 self.status_text = SharedString::from(format!(
                     "Depth 1 (Pages): {}::page[{}] — Alt+←/→ steps pages",
                     pdf.rel_path,
-                    self.active_pdf_page + 1
+                    self.doc.active_pdf_page + 1
                 ));
                 cx.notify();
             }
@@ -1677,16 +1677,16 @@ impl JinraiApp {
     /// Computes the canonical Phase 15 dataspace address of whatever node/item is currently focused
     /// in Column 2 (across Files, Tables, JSON/YAML/TOML/XML, Markdown, HTML, PDF, and Slide Decks).
     pub(crate) fn focused_dataspace_address(&self, include_file_anchor: bool) -> Option<String> {
-        if !self.doc_col_open {
+        if !self.layout.doc_col_open {
             return None;
         }
-        let rel = self.workspace_active_doc.as_deref()?;
-        if self.dataspace_depth == 0 {
+        let rel = self.workspace.active_doc.as_deref()?;
+        if self.workspace.dataspace_depth == 0 {
             return Some(rel.to_string());
         }
 
-        let node_part: Option<String> = if let Some(wb) = self.active_table.as_ref() {
-            let sh = wb.active_sheet(self.active_table_sheet)?;
+        let node_part: Option<String> = if let Some(wb) = self.doc.active_table.as_ref() {
+            let sh = wb.active_sheet(self.doc.active_table_sheet)?;
             let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
             let sh_ident = format_dataspace_ident(&sh.name);
             let prefix = |tail: String| {
@@ -1696,15 +1696,15 @@ impl JinraiApp {
                     tail
                 }
             };
-            if self.dataspace_depth == 1 && include_sheet && self.active_table_selected_cell.is_none() {
+            if self.workspace.dataspace_depth == 1 && include_sheet && self.doc.active_table_selected_cell.is_none() {
                 Some(sh_ident)
-            } else if self.dataspace_depth == 2
-                && let Some(r) = self.active_table_selected_row
+            } else if self.workspace.dataspace_depth == 2
+                && let Some(r) = self.doc.active_table_selected_row
             {
                 Some(prefix(format!("row[{}]", r + 1)))
             } else if let (Some(r), Some(c)) = (
-                self.active_table_selected_row,
-                self.active_table_selected_col,
+                self.doc.active_table_selected_row,
+                self.doc.active_table_selected_col,
             ) {
                 let coord = format!(
                     "{}{}",
@@ -1712,9 +1712,9 @@ impl JinraiApp {
                     if sh.has_header { r + 2 } else { r + 1 }
                 );
                 Some(prefix(format!("cell[{coord}]")))
-            } else if let Some(r) = self.active_table_selected_row {
+            } else if let Some(r) = self.doc.active_table_selected_row {
                 Some(prefix(format!("row[{}]", r + 1)))
-            } else if let Some(c) = self.active_table_selected_col {
+            } else if let Some(c) = self.doc.active_table_selected_col {
                 if let Some(col) = sh.columns.get(c) {
                     Some(prefix(format!("col[{}]", col.key)))
                 } else {
@@ -1725,8 +1725,8 @@ impl JinraiApp {
             } else {
                 None
             }
-        } else if let Some(doc) = self.active_structured.as_ref() {
-            self.active_structured_node
+        } else if let Some(doc) = self.doc.active_structured.as_ref() {
+            self.doc.active_structured_node
                 .and_then(|i| doc.nodes.get(i))
                 .map(|n| {
                     if doc.format == StructuredFormat::Xml {
@@ -1738,17 +1738,17 @@ impl JinraiApp {
                         n.path.clone()
                     }
                 })
-        } else if self.active_pdf.is_some() {
-            Some(format!("page[{}]", self.active_pdf_page + 1))
-        } else if self.active_deck.is_some() {
-            Some(format!("slide[{}]", self.active_deck_slide + 1))
-        } else if let Some(html) = self.active_html.as_ref() {
-            self.active_html_section
+        } else if self.doc.active_pdf.is_some() {
+            Some(format!("page[{}]", self.doc.active_pdf_page + 1))
+        } else if self.doc.active_deck.is_some() {
+            Some(format!("slide[{}]", self.doc.active_deck_slide + 1))
+        } else if let Some(html) = self.doc.active_html.as_ref() {
+            self.doc.active_html_section
                 .and_then(|i| html.sections.get(i))
                 .map(|s| format!("section[{}]", s.slug))
-        } else if !self.active_md_sections.is_empty() {
-            self.active_md_section
-                .and_then(|i| self.active_md_sections.get(i))
+        } else if !self.doc.active_md_sections.is_empty() {
+            self.doc.active_md_section
+                .and_then(|i| self.doc.active_md_sections.get(i))
                 .map(|s| format!("section[{}]", s.slug.trim_start_matches('#')))
         } else {
             None
@@ -1810,13 +1810,13 @@ impl JinraiApp {
             (out, next_cur)
         };
 
-        if self.ai_drawer_open {
+        if self.ai_drawer.open {
             let (cur_val, cur_pos) = {
-                let inp = self.ai_drawer_input.read(cx);
+                let inp = self.ai_drawer.input.read(cx);
                 (inp.value().to_string(), inp.cursor())
             };
             let (next_val, next_cur) = splice_with_smart_spaces(&cur_val, cur_pos, &addr);
-            self.ai_drawer_input.update(cx, |inp, cx| {
+            self.ai_drawer.input.update(cx, |inp, cx| {
                 inp.set_value(next_val, window, cx);
                 inp.set_selections(vec![(next_cur..next_cur, false)], cx);
                 inp.focus(window, cx);
@@ -1827,7 +1827,7 @@ impl JinraiApp {
         }
 
         // If the Prompt is currently hosting a Document or Table Editor, copy non-destructively instead of mutating file content.
-        if self.editing_ws_file.is_some() || self.active_table_editor.is_some() {
+        if self.workspace.editing_file.is_some() || self.doc.active_table_editor.is_some() {
             cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(addr.clone()));
             self.status_text = SharedString::from(format!(
                 "Copied `{addr}` to clipboard (editor active)"
@@ -1837,7 +1837,7 @@ impl JinraiApp {
         }
 
         let (cur_val, cur_pos) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         let (next_val, next_cur) = splice_with_smart_spaces(&cur_val, cur_pos, &addr);
@@ -1855,7 +1855,7 @@ impl JinraiApp {
         line: Option<usize>,
         cx: &mut Context<Self>,
     ) {
-        let Some(doc) = self.active_structured.as_ref() else {
+        let Some(doc) = self.doc.active_structured.as_ref() else {
             return;
         };
         if let Some(tgt) = target
@@ -1868,7 +1868,7 @@ impl JinraiApp {
             });
             let line_start = node.line_start;
             let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
-            self.active_structured_node = idx;
+            self.doc.active_structured_node = idx;
             self.scroll_structured_line_into_view(line_start, span_lines, false);
             self.refresh_predictive_sources();
             cx.notify();
@@ -1881,7 +1881,7 @@ impl JinraiApp {
                 .and_then(|i| doc.nodes.get(i))
                 .map(|n| n.line_end.saturating_sub(n.line_start) + 1)
                 .unwrap_or(1);
-            self.active_structured_node = node_idx;
+            self.doc.active_structured_node = node_idx;
             self.scroll_structured_line_into_view(clamped, span_lines, false);
             self.refresh_predictive_sources();
             cx.notify();
@@ -1894,7 +1894,7 @@ impl JinraiApp {
     /// CSV/TSV/Excel sheets & column keys, Markdown headings). Purged when unfocused/closed.
     pub(crate) fn build_active_doc_structures(&self) -> Vec<String> {
         const MAX_DOC_STRUCTURES: usize = 260;
-        if !self.doc_col_open || self.workspace_active_doc.is_none() {
+        if !self.layout.doc_col_open || self.workspace.active_doc.is_none() {
             return Vec::new();
         }
         let mut out: Vec<String> = Vec::new();
@@ -1911,10 +1911,10 @@ impl JinraiApp {
             out.len() < cap
         };
 
-        if let Some(wb) = self.active_table.as_ref() {
+        if let Some(wb) = self.doc.active_table.as_ref() {
             let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
             // Active sheet first: canonical Phase 15 dot / bracket-quoted paths + axes (zero `/` inside structures!)
-            if let Some(sheet) = wb.active_sheet(self.active_table_sheet) {
+            if let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet) {
                 let sh_ident = format_dataspace_ident(&sheet.name);
                 if include_sheet {
                     push(&sh_ident, MAX_DOC_STRUCTURES);
@@ -1933,7 +1933,7 @@ impl JinraiApp {
                 }
             }
             for (idx, sheet) in wb.sheets.iter().enumerate() {
-                if idx == self.active_table_sheet {
+                if idx == self.doc.active_table_sheet {
                     continue;
                 }
                 let sh_ident = format_dataspace_ident(&sheet.name);
@@ -1949,7 +1949,7 @@ impl JinraiApp {
             return out;
         }
 
-        if let Some(doc) = self.active_structured.as_ref() {
+        if let Some(doc) = self.doc.active_structured.as_ref() {
             let fmt_node = |p: &str| -> String {
                 if doc.format == StructuredFormat::Xml {
                     p.trim_start_matches('/')
@@ -1961,7 +1961,7 @@ impl JinraiApp {
             };
             // 1. Prioritize currently selected node & its immediate children
             if let Some(sel) = self
-                .active_structured_node
+                .doc.active_structured_node
                 .and_then(|i| doc.nodes.get(i))
             {
                 push(&fmt_node(&sel.path), MAX_DOC_STRUCTURES);
@@ -2008,7 +2008,7 @@ impl JinraiApp {
             return out;
         }
 
-        if let Some(pdf) = self.active_pdf.as_ref() {
+        if let Some(pdf) = self.doc.active_pdf.as_ref() {
             for p in pdf.pages.iter().take(60) {
                 if !push(&format!("page[{}]", p.page_num), MAX_DOC_STRUCTURES) {
                     break;
@@ -2017,7 +2017,7 @@ impl JinraiApp {
             return out;
         }
 
-        if let Some(html) = self.active_html.as_ref() {
+        if let Some(html) = self.doc.active_html.as_ref() {
             for sec in html.sections.iter().take(80) {
                 if let Some(id) = sec.id.as_deref() {
                     push(&format!("section[{id}]"), MAX_DOC_STRUCTURES);
@@ -2029,7 +2029,7 @@ impl JinraiApp {
             return out;
         }
 
-        if let Some(deck) = self.active_deck.as_ref() {
+        if let Some(deck) = self.doc.active_deck.as_ref() {
             for slide in deck.slides.iter().take(60) {
                 if !push(&format!("slide[{}]", slide.slide_num), MAX_DOC_STRUCTURES) {
                     break;
@@ -2039,7 +2039,7 @@ impl JinraiApp {
         }
 
         // 3. Markdown headings (canonical `section[slug]` + `#slug` shorthand)
-        for sec in self.active_md_sections.iter().take(80) {
+        for sec in self.doc.active_md_sections.iter().take(80) {
             let bare = sec.slug.trim_start_matches('#');
             push(&format!("section[{bare}]"), MAX_DOC_STRUCTURES);
             if !push(&sec.slug, MAX_DOC_STRUCTURES) {
@@ -2056,13 +2056,13 @@ impl JinraiApp {
             return None;
         }
         if let Some(e) = self
-            .workspace_files
+            .workspace.files
             .iter()
             .find(|f| f.rel.eq_ignore_ascii_case(q))
         {
             return Some(e.rel.clone());
         }
-        self.workspace_files
+        self.workspace.files
             .iter()
             .find(|f| {
                 std::path::Path::new(&f.rel)
@@ -2080,14 +2080,14 @@ impl JinraiApp {
         let Some(rel) = self.resolve_workspace_rel_by_name(file_query) else {
             return Vec::new();
         };
-        if self.workspace_active_doc.as_deref() == Some(rel.as_str()) {
-            return self.cached_doc_structures.clone();
+        if self.workspace.active_doc.as_deref() == Some(rel.as_str()) {
+            return self.prompt.cached_doc_structures.clone();
         }
         let cache_key = rel.to_ascii_lowercase();
-        if let Some(cached) = self.cached_file_structures.get(&cache_key) {
+        if let Some(cached) = self.prompt.cached_file_structures.get(&cache_key) {
             return cached.clone();
         }
-        let Some(root) = self.workspace_dir.as_ref() else {
+        let Some(root) = self.workspace.dir.as_ref() else {
             return Vec::new();
         };
         const MAX_SYMBOLS: usize = 160;
@@ -2110,7 +2110,7 @@ impl JinraiApp {
             let file_bytes = std::fs::metadata(&abs).map(|m| m.len()).unwrap_or(u64::MAX);
             if file_bytes <= 512 * 1024 {
                 if is_table_path(p) {
-                    let cfg = self.table_delim_configs.get(&norm_rel).copied();
+                    let cfg = self.doc.table_delim_configs.get(&norm_rel).copied();
                     if let Ok(wb) = load_workbook_file(&abs, &norm_rel, cfg) {
                         let include_sheet = !wb.kind.is_delimited() || wb.sheets.len() > 1;
                         for (idx, sheet) in wb.sheets.iter().enumerate() {
@@ -2195,11 +2195,11 @@ impl JinraiApp {
                 }
             }
         }
-        self.cached_file_structures
+        self.prompt.cached_file_structures
             .insert(cache_key.clone(), out.clone());
         let query_key = file_query.trim().to_ascii_lowercase();
         if query_key != cache_key {
-            self.cached_file_structures
+            self.prompt.cached_file_structures
                 .insert(query_key, out.clone());
         }
         out
@@ -2226,8 +2226,8 @@ impl JinraiApp {
                 }
             }
         }
-        if self.doc_col_open {
-            self.cached_doc_structures.clone()
+        if self.layout.doc_col_open {
+            self.prompt.cached_doc_structures.clone()
         } else {
             Vec::new()
         }
@@ -2253,7 +2253,7 @@ impl JinraiApp {
             return (addr, tip);
         }
         (
-            self.doc_title.to_string(),
+            self.doc.title.to_string(),
             "Document preview — attach a Workspace (Alt+W) or press Ctrl+P to open files"
                 .to_string(),
         )

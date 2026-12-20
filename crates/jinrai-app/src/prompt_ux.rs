@@ -2,24 +2,24 @@ use crate::*;
 
 impl JinraiApp {
     pub(crate) fn delete_word_backward_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+        if !self.prompt.input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
-        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+        if self.prompt.vim_enabled && self.prompt.vim.mode != VimMode::Insert {
             return;
         }
-        if self.active_picker.is_some()
-            || self.global_search_open
-            || self.help_modal.is_some()
-            || self.comfy_modal_open
-            || self.skills_modal_open
-            || self.font_modal_open
-            || self.ws_panel_open
+        if self.overlays.active_picker.is_some()
+            || self.results.global_search_open
+            || self.overlays.help_modal.is_some()
+            || self.comfy.modal_open
+            || self.overlays.skills_modal_open
+            || self.overlays.font_modal_open
+            || self.workspace.panel_open
         {
             return;
         }
         let (text, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         let cur = cursor.min(text.len());
@@ -58,40 +58,40 @@ impl JinraiApp {
         if start >= cur {
             return;
         }
-        if self.vim_enabled {
-            self.vim_undo_stack.push((text.clone(), cur));
-            if self.vim_undo_stack.len() > 100 {
-                self.vim_undo_stack.remove(0);
+        if self.prompt.vim_enabled {
+            self.prompt.vim_undo_stack.push((text.clone(), cur));
+            if self.prompt.vim_undo_stack.len() > 100 {
+                self.prompt.vim_undo_stack.remove(0);
             }
-            self.vim_redo_stack.clear();
+            self.prompt.vim_redo_stack.clear();
         }
         let mut next = String::with_capacity(text.len() - (cur - start));
         next.push_str(&text[..start]);
         next.push_str(&text[cur..]);
-        self.history_cursor = None;
+        self.prompt.history_cursor = None;
         self.set_prompt_text_at(next, start, true, window, cx);
     }
 
 
     pub(crate) fn delete_line_start_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+        if !self.prompt.input.read(cx).focus_handle(cx).is_focused(window) {
             return;
         }
-        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+        if self.prompt.vim_enabled && self.prompt.vim.mode != VimMode::Insert {
             return;
         }
-        if self.active_picker.is_some()
-            || self.global_search_open
-            || self.help_modal.is_some()
-            || self.comfy_modal_open
-            || self.skills_modal_open
-            || self.font_modal_open
-            || self.ws_panel_open
+        if self.overlays.active_picker.is_some()
+            || self.results.global_search_open
+            || self.overlays.help_modal.is_some()
+            || self.comfy.modal_open
+            || self.overlays.skills_modal_open
+            || self.overlays.font_modal_open
+            || self.workspace.panel_open
         {
             return;
         }
         let (text, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         let cur = cursor.min(text.len());
@@ -102,99 +102,99 @@ impl JinraiApp {
         if line_start >= cur {
             return;
         }
-        if self.vim_enabled {
-            self.vim_undo_stack.push((text.clone(), cur));
-            if self.vim_undo_stack.len() > 100 {
-                self.vim_undo_stack.remove(0);
+        if self.prompt.vim_enabled {
+            self.prompt.vim_undo_stack.push((text.clone(), cur));
+            if self.prompt.vim_undo_stack.len() > 100 {
+                self.prompt.vim_undo_stack.remove(0);
             }
-            self.vim_redo_stack.clear();
+            self.prompt.vim_redo_stack.clear();
         }
         let mut next = String::with_capacity(text.len() - (cur - line_start));
         next.push_str(&text[..line_start]);
         next.push_str(&text[cur..]);
-        self.history_cursor = None;
+        self.prompt.history_cursor = None;
         self.set_prompt_text_at(next, line_start, true, window, cx);
     }
 
 
     /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
     pub(crate) fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
-        if self.lexicon_open {
-            let len = if !self.lexicon_suggestions.is_empty() {
-                self.lexicon_suggestions.len()
-            } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
-                self.lexicon_candidates.len()
+        if self.lexicon.open {
+            let len = if !self.lexicon.suggestions.is_empty() {
+                self.lexicon.suggestions.len()
+            } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
+                self.lexicon.candidates.len()
             } else {
                 0
             };
             if len > 0 {
-                self.lexicon_selected_idx = if down {
-                    (self.lexicon_selected_idx + 1) % len
+                self.lexicon.selected_idx = if down {
+                    (self.lexicon.selected_idx + 1) % len
                 } else {
-                    (self.lexicon_selected_idx + len - 1) % len
+                    (self.lexicon.selected_idx + len - 1) % len
                 };
-                self.lexicon_scroll.scroll_to_item(self.lexicon_selected_idx);
+                self.lexicon.scroll.scroll_to_item(self.lexicon.selected_idx);
                 cx.notify();
             }
             return true;
         }
-        if self.active_picker.is_some() {
-            if !self.picker_filtered.is_empty() {
-                let len = self.picker_filtered.len();
-                self.picker_selected_idx = if down {
-                    (self.picker_selected_idx + 1) % len
+        if self.overlays.active_picker.is_some() {
+            if !self.overlays.picker_filtered.is_empty() {
+                let len = self.overlays.picker_filtered.len();
+                self.overlays.picker_selected_idx = if down {
+                    (self.overlays.picker_selected_idx + 1) % len
                 } else {
-                    (self.picker_selected_idx + len - 1) % len
+                    (self.overlays.picker_selected_idx + len - 1) % len
                 };
-                self.picker_scroll.scroll_to_item(self.picker_selected_idx);
+                self.overlays.picker_scroll.scroll_to_item(self.overlays.picker_selected_idx);
                 cx.notify();
             }
             return true;
         }
-        if self.global_search_open {
-            if !self.global_search_hits.is_empty() {
-                let len = self.global_search_hits.len();
-                self.global_search_selected_idx = if down {
-                    (self.global_search_selected_idx + 1) % len
+        if self.results.global_search_open {
+            if !self.results.global_search_hits.is_empty() {
+                let len = self.results.global_search_hits.len();
+                self.results.global_search_selected_idx = if down {
+                    (self.results.global_search_selected_idx + 1) % len
                 } else {
-                    (self.global_search_selected_idx + len - 1) % len
+                    (self.results.global_search_selected_idx + len - 1) % len
                 };
-                self.global_search_scroll
-                    .scroll_to_item(self.global_search_selected_idx);
+                self.results.global_search_scroll
+                    .scroll_to_item(self.results.global_search_selected_idx);
                 cx.notify();
             }
             return true;
         }
-        if self.history_popup_open {
-            if !self.history_matches.is_empty() {
-                let len = self.history_matches.len();
-                self.history_selected_idx = if down {
-                    (self.history_selected_idx + 1) % len
+        if self.prompt.history_popup_open {
+            if !self.prompt.history_matches.is_empty() {
+                let len = self.prompt.history_matches.len();
+                self.prompt.history_selected_idx = if down {
+                    (self.prompt.history_selected_idx + 1) % len
                 } else {
-                    (self.history_selected_idx + len - 1) % len
-                };
-                cx.notify();
-            }
-            return true;
-        }
-        if self.predictive_popup_open {
-            if !self.predictive_items.is_empty() {
-                let len = self.predictive_items.len();
-                self.predictive_selected_idx = if down {
-                    (self.predictive_selected_idx + 1) % len
-                } else {
-                    (self.predictive_selected_idx + len - 1) % len
+                    (self.prompt.history_selected_idx + len - 1) % len
                 };
                 cx.notify();
             }
             return true;
         }
-        if !self.slash_matches.is_empty() {
-            let len = self.slash_matches.len();
-            self.slash_selected_idx = if down {
-                (self.slash_selected_idx + 1) % len
+        if self.prompt.predictive_popup_open {
+            if !self.prompt.predictive_items.is_empty() {
+                let len = self.prompt.predictive_items.len();
+                self.prompt.predictive_selected_idx = if down {
+                    (self.prompt.predictive_selected_idx + 1) % len
+                } else {
+                    (self.prompt.predictive_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if !self.prompt.slash_matches.is_empty() {
+            let len = self.prompt.slash_matches.len();
+            self.prompt.slash_selected_idx = if down {
+                (self.prompt.slash_selected_idx + 1) % len
             } else {
-                (self.slash_selected_idx + len - 1) % len
+                (self.prompt.slash_selected_idx + len - 1) % len
             };
             cx.notify();
             return true;
@@ -207,8 +207,8 @@ impl JinraiApp {
     /// - Workspace docs & active document structural symbols ONLY when Document column is open
     /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
     pub(crate) fn refresh_predictive_sources(&mut self) {
-        if self.doc_col_open {
-            let ws_dir = self.workspace_dir.clone().or_else(|| {
+        if self.layout.doc_col_open {
+            let ws_dir = self.workspace.dir.clone().or_else(|| {
                 self.sessions
                     .iter()
                     .find(|s| s.id == self.active_session_id)
@@ -217,17 +217,17 @@ impl JinraiApp {
                     .filter(|s| !s.is_empty())
                     .map(PathBuf::from)
             });
-            self.cached_workspace_docs = ws_dir
+            self.prompt.cached_workspace_docs = ws_dir
                 .and_then(|root| list_workspace_files(&root, 200).ok())
                 .map(|entries| entries.into_iter().map(|e| e.rel).collect())
                 .unwrap_or_default();
-            self.cached_doc_structures = self.build_active_doc_structures();
+            self.prompt.cached_doc_structures = self.build_active_doc_structures();
         } else {
-            self.cached_workspace_docs.clear();
-            self.cached_doc_structures.clear();
+            self.prompt.cached_workspace_docs.clear();
+            self.prompt.cached_doc_structures.clear();
         }
 
-        if self.diffusion_enabled {
+        if self.comfy.diffusion_enabled {
             let sess_name = self.active_session_name();
             let mut merged = extract_session_turn_images(&self.turns, 100);
             let mut seen: std::collections::HashSet<String> =
@@ -237,26 +237,26 @@ impl JinraiApp {
                     merged.push(img);
                 }
             }
-            self.cached_comfy_images = merged;
+            self.prompt.cached_comfy_images = merged;
         } else {
-            self.cached_comfy_images.clear();
+            self.prompt.cached_comfy_images.clear();
         }
-        self.cached_file_structures.clear();
-        if let Some(active_rel) = self.workspace_active_doc.clone()
-            && self.doc_col_open
-            && !self.cached_doc_structures.is_empty()
+        self.prompt.cached_file_structures.clear();
+        if let Some(active_rel) = self.workspace.active_doc.clone()
+            && self.layout.doc_col_open
+            && !self.prompt.cached_doc_structures.is_empty()
         {
-            self.cached_file_structures.insert(
+            self.prompt.cached_file_structures.insert(
                 active_rel.to_ascii_lowercase(),
-                self.cached_doc_structures.clone(),
+                self.prompt.cached_doc_structures.clone(),
             );
             if let Some(base) = std::path::Path::new(&active_rel)
                 .file_name()
                 .and_then(|n| n.to_str())
             {
-                self.cached_file_structures.insert(
+                self.prompt.cached_file_structures.insert(
                     base.to_ascii_lowercase(),
-                    self.cached_doc_structures.clone(),
+                    self.prompt.cached_doc_structures.clone(),
                 );
             }
         }
@@ -270,8 +270,8 @@ impl JinraiApp {
         }
         let sid = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&sid, trimmed);
-        if self.prompt_history.last().map(String::as_str) != Some(trimmed) {
-            self.prompt_history.push(trimmed.to_string());
+        if self.prompt.history.last().map(String::as_str) != Some(trimmed) {
+            self.prompt.history.push(trimmed.to_string());
         }
     }
 
@@ -281,13 +281,13 @@ impl JinraiApp {
             .store
             .list_prompt_history(&self.active_session_id, 200)
             .unwrap_or_default();
-        self.prompt_history = merge_session_prompt_history(&self.turns, &db_hist);
-        self.history_cursor = None;
-        self.history_saved_draft.clear();
-        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
+        self.prompt.history = merge_session_prompt_history(&self.turns, &db_hist);
+        self.prompt.history_cursor = None;
+        self.prompt.history_saved_draft.clear();
+        self.prompt.session_vocab = extract_session_vocab(&self.turns, &self.prompt.history, 300);
         self.refresh_predictive_sources();
-        self.slash_matches.clear();
-        self.ghost_suggestion = None;
+        self.prompt.slash_matches.clear();
+        self.prompt.ghost_suggestion = None;
     }
 
 
@@ -303,7 +303,7 @@ impl JinraiApp {
         while safe_cur > 0 && !text.is_char_boundary(safe_cur) {
             safe_cur -= 1;
         }
-        self.prompt_input.update(cx, |ed, cx| {
+        self.prompt.input.update(cx, |ed, cx| {
             ed.set_value(text, window, cx);
             ed.set_selections(vec![(safe_cur..safe_cur, false)], cx);
             if focus {
@@ -326,7 +326,7 @@ impl JinraiApp {
 
 
     pub(crate) fn prompt_at_end_unselected(&self, cx: &App) -> bool {
-        let ed = self.prompt_input.read(cx);
+        let ed = self.prompt.input.read(cx);
         let len = ed.value().len();
         len > 0 && ed.cursor() >= len && ed.selected_range().is_empty()
     }
@@ -366,7 +366,7 @@ impl JinraiApp {
         {
             return Vec::new();
         }
-        self.spell_checker
+        self.prompt.spell_checker
             .lock()
             .map(|c| c.complete_prefix(core, limit))
             .unwrap_or_default()
@@ -379,7 +379,7 @@ impl JinraiApp {
         cursor: usize,
         include_when_disabled: bool,
     ) -> Vec<String> {
-        if !self.spell_enabled && !include_when_disabled {
+        if !self.prompt.spell_enabled && !include_when_disabled {
             return Vec::new();
         }
         let (_, _, raw_tok) = token_at_cursor(prompt, cursor);
@@ -412,7 +412,7 @@ impl JinraiApp {
         if chars.any(char::is_uppercase) {
             return Vec::new();
         }
-        let Ok(checker) = self.spell_checker.lock() else {
+        let Ok(checker) = self.prompt.spell_checker.lock() else {
             return Vec::new();
         };
         if !checker.has_dictionary() || checker.is_word_correct(core) {
@@ -423,16 +423,16 @@ impl JinraiApp {
 
 
     pub(crate) fn can_arrow_navigate_history(&self, cx: &App) -> bool {
-        if self.editing_ws_file.is_some() || self.prompt_history.is_empty() {
+        if self.workspace.editing_file.is_some() || self.prompt.history.is_empty() {
             return false;
         }
-        let val = self.prompt_input.read(cx).value();
+        let val = self.prompt.input.read(cx).value();
         if val.is_empty() {
             return true;
         }
-        if let Some(cur) = self.history_cursor {
+        if let Some(cur) = self.prompt.history_cursor {
             return self
-                .prompt_history
+                .prompt.history
                 .get(cur)
                 .map(|s| s.as_str() == val.as_ref())
                 .unwrap_or(false);
@@ -443,32 +443,32 @@ impl JinraiApp {
 
     pub(crate) fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
         let (prompt, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        if let Some(cur) = self.history_cursor
+        if let Some(cur) = self.prompt.history_cursor
             && self
-                .prompt_history
+                .prompt.history
                 .get(cur)
                 .map(String::as_str)
                 != Some(prompt.as_str())
         {
-            self.history_cursor = None;
+            self.prompt.history_cursor = None;
         }
-        if self.editing_ws_file.is_some() {
-            self.slash_matches.clear();
-            self.ghost_suggestion = None;
-            if self.editing_ws_snippet.is_none() {
-                self.doc_content = SharedString::from(prompt);
+        if self.workspace.editing_file.is_some() {
+            self.prompt.slash_matches.clear();
+            self.prompt.ghost_suggestion = None;
+            if self.workspace.editing_snippet.is_none() {
+                self.doc.content = SharedString::from(prompt);
                 self.sync_doc_views(None, cx);
             }
             cx.notify();
             return;
         }
-        self.slash_matches = filter_slash_commands(&prompt);
-        self.slash_selected_idx = 0;
+        self.prompt.slash_matches = filter_slash_commands(&prompt);
+        self.prompt.slash_selected_idx = 0;
 
-        let spell_suggs = if self.predictive_popup_open {
+        let spell_suggs = if self.prompt.predictive_popup_open {
             self.spell_suggestions_for_cursor(&prompt, cursor, true)
         } else {
             Vec::new()
@@ -478,36 +478,36 @@ impl JinraiApp {
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
-            history: &self.prompt_history,
-            session_vocab: &self.session_vocab,
-            workspace_docs: if self.doc_col_open {
-                &self.cached_workspace_docs
+            history: &self.prompt.history,
+            session_vocab: &self.prompt.session_vocab,
+            workspace_docs: if self.layout.doc_col_open {
+                &self.prompt.cached_workspace_docs
             } else {
                 &[]
             },
             doc_structures: &active_doc_structs,
-            comfy_images: if self.diffusion_enabled {
-                &self.cached_comfy_images
+            comfy_images: if self.comfy.diffusion_enabled {
+                &self.prompt.cached_comfy_images
             } else {
                 &[]
             },
             spell_suggestions: &spell_suggs,
             dict_completions: &dict_suggs,
         };
-        self.ghost_suggestion = if cursor >= prompt.len() {
+        self.prompt.ghost_suggestion = if cursor >= prompt.len() {
             compute_ghost_suggestion(&pctx)
         } else {
             None
         };
-        if self.predictive_popup_open {
-            self.predictive_items = suggest_completions(&pctx, 10);
-            if self.predictive_items.is_empty() {
-                self.predictive_popup_open = false;
-                self.predictive_selected_idx = 0;
+        if self.prompt.predictive_popup_open {
+            self.prompt.predictive_items = suggest_completions(&pctx, 10);
+            if self.prompt.predictive_items.is_empty() {
+                self.prompt.predictive_popup_open = false;
+                self.prompt.predictive_selected_idx = 0;
             } else {
-                self.predictive_selected_idx = self
-                    .predictive_selected_idx
-                    .min(self.predictive_items.len() - 1);
+                self.prompt.predictive_selected_idx = self
+                    .prompt.predictive_selected_idx
+                    .min(self.prompt.predictive_items.len() - 1);
             }
         }
         cx.notify();
@@ -516,33 +516,33 @@ impl JinraiApp {
 
     pub(crate) fn open_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Context-aware Ctrl+R: in Vim Normal mode with Prompt focused, perform Vim Redo!
-        if !self.history_popup_open
-            && self.vim_enabled
-            && self.vim.mode == VimMode::Normal
-            && self.prompt_input.read(cx).focus_handle(cx).is_focused(window)
+        if !self.prompt.history_popup_open
+            && self.prompt.vim_enabled
+            && self.prompt.vim.mode == VimMode::Normal
+            && self.prompt.input.read(cx).focus_handle(cx).is_focused(window)
         {
             self.perform_vim_redo(window, cx);
             return;
         }
         // Pressing Ctrl+R while already open advances to the next older match (bash/fish style)
-        if self.history_popup_open {
-            if !self.history_matches.is_empty() {
-                self.history_selected_idx =
-                    (self.history_selected_idx + 1) % self.history_matches.len();
+        if self.prompt.history_popup_open {
+            if !self.prompt.history_matches.is_empty() {
+                self.prompt.history_selected_idx =
+                    (self.prompt.history_selected_idx + 1) % self.prompt.history_matches.len();
                 cx.notify();
             }
             return;
         }
-        self.slash_matches.clear();
+        self.prompt.slash_matches.clear();
         self.reload_session_prompt_intelligence();
-        if self.prompt_history.is_empty() {
+        if self.prompt.history.is_empty() {
             self.status_text = SharedString::from("No prompt history yet in this session");
             cx.notify();
             return;
         }
-        self.history_popup_open = true;
-        self.history_selected_idx = 0;
-        self.history_search_input.update(cx, |inp, cx| {
+        self.prompt.history_popup_open = true;
+        self.prompt.history_selected_idx = 0;
+        self.prompt.history_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
         });
@@ -556,22 +556,22 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.history_popup_open {
+        if !self.prompt.history_popup_open {
             return;
         }
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
         if key == "down" || (ctrl && (key == "n" || key == "r")) {
-            if !self.history_matches.is_empty() {
-                self.history_selected_idx =
-                    (self.history_selected_idx + 1) % self.history_matches.len();
+            if !self.prompt.history_matches.is_empty() {
+                self.prompt.history_selected_idx =
+                    (self.prompt.history_selected_idx + 1) % self.prompt.history_matches.len();
                 cx.notify();
             }
             cx.stop_propagation();
         } else if key == "up" || (ctrl && key == "p") {
-            if !self.history_matches.is_empty() {
-                let len = self.history_matches.len();
-                self.history_selected_idx = (self.history_selected_idx + len - 1) % len;
+            if !self.prompt.history_matches.is_empty() {
+                let len = self.prompt.history_matches.len();
+                self.prompt.history_selected_idx = (self.prompt.history_selected_idx + len - 1) % len;
                 cx.notify();
             }
             cx.stop_propagation();
@@ -579,8 +579,8 @@ impl JinraiApp {
             self.accept_selected_history(window, cx);
             cx.stop_propagation();
         } else if key == "escape" {
-            self.history_popup_open = false;
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.history_popup_open = false;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             cx.notify();
             cx.stop_propagation();
         }
@@ -588,17 +588,17 @@ impl JinraiApp {
 
 
     pub(crate) fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
-        let q = self.history_search_input.read(cx).value().to_string();
-        self.history_matches = search_prompt_history(&self.prompt_history, &q, 10);
-        self.history_selected_idx = 0;
+        let q = self.prompt.history_search_input.read(cx).value().to_string();
+        self.prompt.history_matches = search_prompt_history(&self.prompt.history, &q, 10);
+        self.prompt.history_selected_idx = 0;
         cx.notify();
     }
 
 
     pub(crate) fn accept_history_item(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(chosen) = self.history_matches.get(idx).cloned() {
-            self.history_popup_open = false;
-            self.history_cursor = None;
+        if let Some(chosen) = self.prompt.history_matches.get(idx).cloned() {
+            self.prompt.history_popup_open = false;
+            self.prompt.history_cursor = None;
             self.set_prompt_text_at_end(chosen, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
@@ -609,39 +609,39 @@ impl JinraiApp {
 
 
     pub(crate) fn accept_selected_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_popup_open && !self.history_matches.is_empty() {
-            self.accept_history_item(self.history_selected_idx, window, cx);
+        if self.prompt.history_popup_open && !self.prompt.history_matches.is_empty() {
+            self.accept_history_item(self.prompt.history_selected_idx, window, cx);
         }
     }
 
 
     pub(crate) fn step_history(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompt_history.is_empty() {
+        if self.prompt.history.is_empty() {
             return;
         }
-        let len = self.prompt_history.len();
+        let len = self.prompt.history.len();
         if older {
-            let next_idx = match self.history_cursor {
+            let next_idx = match self.prompt.history_cursor {
                 None => {
-                    self.history_saved_draft = self.prompt_input.read(cx).value().to_string();
+                    self.prompt.history_saved_draft = self.prompt.input.read(cx).value().to_string();
                     len - 1
                 }
                 Some(0) => 0,
                 Some(i) => i - 1,
             };
-            self.history_cursor = Some(next_idx);
-            let text = self.prompt_history[next_idx].clone();
+            self.prompt.history_cursor = Some(next_idx);
+            let text = self.prompt.history[next_idx].clone();
             self.set_prompt_text_at_end(text, false, window, cx);
             self.on_prompt_changed(cx);
-        } else if let Some(cur) = self.history_cursor {
+        } else if let Some(cur) = self.prompt.history_cursor {
             if cur + 1 < len {
                 let next_idx = cur + 1;
-                self.history_cursor = Some(next_idx);
-                let text = self.prompt_history[next_idx].clone();
+                self.prompt.history_cursor = Some(next_idx);
+                let text = self.prompt.history[next_idx].clone();
                 self.set_prompt_text_at_end(text, false, window, cx);
             } else {
-                self.history_cursor = None;
-                let restored = std::mem::take(&mut self.history_saved_draft);
+                self.prompt.history_cursor = None;
+                let restored = std::mem::take(&mut self.prompt.history_saved_draft);
                 self.set_prompt_text_at_end(restored, false, window, cx);
             }
             self.on_prompt_changed(cx);
@@ -650,11 +650,11 @@ impl JinraiApp {
 
 
     pub(crate) fn open_floating_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.history_popup_open = false;
-        self.slash_matches.clear();
+        self.prompt.history_popup_open = false;
+        self.prompt.slash_matches.clear();
         self.refresh_predictive_sources();
         let (prompt, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor, true);
@@ -663,16 +663,16 @@ impl JinraiApp {
         let pctx = PredictiveContext {
             prompt: &prompt,
             cursor: Some(cursor),
-            history: &self.prompt_history,
-            session_vocab: &self.session_vocab,
-            workspace_docs: if self.doc_col_open {
-                &self.cached_workspace_docs
+            history: &self.prompt.history,
+            session_vocab: &self.prompt.session_vocab,
+            workspace_docs: if self.layout.doc_col_open {
+                &self.prompt.cached_workspace_docs
             } else {
                 &[]
             },
             doc_structures: &active_doc_structs,
-            comfy_images: if self.diffusion_enabled {
-                &self.cached_comfy_images
+            comfy_images: if self.comfy.diffusion_enabled {
+                &self.prompt.cached_comfy_images
             } else {
                 &[]
             },
@@ -681,24 +681,24 @@ impl JinraiApp {
         };
         let items = suggest_completions(&pctx, 10);
         if items.is_empty() {
-            self.predictive_popup_open = false;
-            self.predictive_items.clear();
+            self.prompt.predictive_popup_open = false;
+            self.prompt.predictive_items.clear();
             self.status_text = SharedString::from("No predictive completions for current input");
         } else {
-            self.predictive_items = items;
-            self.predictive_selected_idx = 0;
-            self.predictive_popup_open = true;
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.predictive_items = items;
+            self.prompt.predictive_selected_idx = 0;
+            self.prompt.predictive_popup_open = true;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
         cx.notify();
     }
 
 
     pub(crate) fn accept_predictive_item(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.predictive_items.get(idx).cloned() {
-            self.predictive_popup_open = false;
-            self.predictive_items.clear();
-            self.predictive_selected_idx = 0;
+        if let Some(item) = self.prompt.predictive_items.get(idx).cloned() {
+            self.prompt.predictive_popup_open = false;
+            self.prompt.predictive_items.clear();
+            self.prompt.predictive_selected_idx = 0;
             self.set_prompt_text_at(item.full_text, item.cursor_after, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
@@ -713,15 +713,15 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.predictive_popup_open {
+        if !self.prompt.predictive_popup_open {
             return false;
         }
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
-        let len = self.predictive_items.len();
+        let len = self.prompt.predictive_items.len();
         if key == "down" || (ctrl && key == "n") {
             if len > 0 {
-                self.predictive_selected_idx = (self.predictive_selected_idx + 1) % len;
+                self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + 1) % len;
                 cx.notify();
             }
             cx.stop_propagation();
@@ -729,7 +729,7 @@ impl JinraiApp {
         }
         if key == "up" || (ctrl && key == "p") {
             if len > 0 {
-                self.predictive_selected_idx = (self.predictive_selected_idx + len - 1) % len;
+                self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + len - 1) % len;
                 cx.notify();
             }
             cx.stop_propagation();
@@ -737,18 +737,18 @@ impl JinraiApp {
         }
         if key == "enter" || key == "tab" {
             if len > 0 {
-                self.accept_predictive_item(self.predictive_selected_idx, window, cx);
+                self.accept_predictive_item(self.prompt.predictive_selected_idx, window, cx);
             } else {
-                self.predictive_popup_open = false;
+                self.prompt.predictive_popup_open = false;
                 cx.notify();
             }
             cx.stop_propagation();
             return true;
         }
         if key == "escape" {
-            self.predictive_popup_open = false;
-            self.predictive_items.clear();
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.predictive_popup_open = false;
+            self.prompt.predictive_items.clear();
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             cx.notify();
             cx.stop_propagation();
             return true;
@@ -758,15 +758,15 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_spellcheck(&mut self, cx: &mut Context<Self>) {
-        self.spell_enabled = !self.spell_enabled;
-        let checker = if self.spell_enabled {
+        self.prompt.spell_enabled = !self.prompt.spell_enabled;
+        let checker = if self.prompt.spell_enabled {
             Some(GpuSpellChecker {
-                inner: self.spell_checker.clone(),
+                inner: self.prompt.spell_checker.clone(),
             })
         } else {
             None
         };
-        self.prompt_input.update(cx, |ed, cx| {
+        self.prompt.input.update(cx, |ed, cx| {
             if let Some(c) = checker {
                 ed.set_spell_checker(Some(Rc::new(c)), cx);
             } else {
@@ -775,11 +775,11 @@ impl JinraiApp {
         });
         self.persist_config();
         let has_dict = self
-            .spell_checker
+            .prompt.spell_checker
             .lock()
             .map(|c| c.has_dictionary())
             .unwrap_or(false);
-        self.status_text = SharedString::from(if self.spell_enabled {
+        self.status_text = SharedString::from(if self.prompt.spell_enabled {
             if has_dict {
                 "Spellcheck ON (Hunspell + ~/.config/jinrai/dictionary.txt)"
             } else {
@@ -796,8 +796,8 @@ impl JinraiApp {
     /// paints a real pixel-exact solid accent block cursor at `EditorState::cursor_layout()`
     /// in Vim Normal mode (so Normal = solid block, Insert = crisp thin I-beam bar!).
     pub(crate) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
-        if !self.vim_enabled || matches!(self.vim.mode, VimMode::Normal | VimMode::Insert) {
-            self.prompt_input.update(cx, |ed, cx| {
+        if !self.prompt.vim_enabled || matches!(self.prompt.vim.mode, VimMode::Normal | VimMode::Insert) {
+            self.prompt.input.update(cx, |ed, cx| {
                 let pos = ed.selected_range().start;
                 ed.set_selections(vec![(pos..pos, false)], cx);
             });
@@ -806,17 +806,17 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_vim_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.vim_enabled = !self.vim_enabled;
-        self.vim.reset_pending();
-        self.vim.cmdline.clear();
-        self.vim.mode = VimMode::Normal;
-        let show_lines = self.vim_enabled;
-        self.prompt_input.update(cx, |ed, cx| {
+        self.prompt.vim_enabled = !self.prompt.vim_enabled;
+        self.prompt.vim.reset_pending();
+        self.prompt.vim.cmdline.clear();
+        self.prompt.vim.mode = VimMode::Normal;
+        let show_lines = self.prompt.vim_enabled;
+        self.prompt.input.update(cx, |ed, cx| {
             ed.set_line_number(show_lines, window, cx);
         });
         self.sync_vim_cursor(cx);
         self.persist_config();
-        self.status_text = SharedString::from(if self.vim_enabled {
+        self.status_text = SharedString::from(if self.prompt.vim_enabled {
             "Prompt Vim mode ON (Esc=Normal block, i=Insert bar, ?=Help)"
         } else {
             "Prompt Vim mode OFF"
@@ -826,12 +826,12 @@ impl JinraiApp {
 
 
     pub(crate) fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.help_modal = Some(HelpModalKind::Vim);
-        self.ws_panel_open = false;
-        self.comfy_modal_open = false;
-        self.skills_modal_open = false;
-        self.font_modal_open = false;
-        self.help_search_input.update(cx, |inp, cx| {
+        self.overlays.help_modal = Some(HelpModalKind::Vim);
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.help_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
         });
@@ -840,22 +840,22 @@ impl JinraiApp {
 
 
     pub(crate) fn commit_vim_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cmd = self.vim_cmd_input.read(cx).value().to_string();
-        self.vim.mode = VimMode::Normal;
-        self.vim.cmdline.clear();
-        self.vim.reset_pending();
-        self.vim_cmd_input.update(cx, |inp, cx| {
+        let cmd = self.prompt.vim_cmd_input.read(cx).value().to_string();
+        self.prompt.vim.mode = VimMode::Normal;
+        self.prompt.vim.cmdline.clear();
+        self.prompt.vim.reset_pending();
+        self.prompt.vim_cmd_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
         let (text, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.selected_range().start)
         };
-        let effects = self.vim.execute_ex_command(&cmd, &text, cursor);
+        let effects = self.prompt.vim.execute_ex_command(&cmd, &text, cursor);
         self.apply_vim_effects(effects, &text, cursor, window, cx);
         // Return focus straight back to the Prompt editor (unless `:help` opened a modal).
-        if self.help_modal.is_none() {
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        if self.overlays.help_modal.is_none() {
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
         cx.notify();
     }
@@ -877,20 +877,20 @@ impl JinraiApp {
                     cursor: new_cur,
                 } => {
                     if new_text != text {
-                        self.vim_undo_stack.push((text.to_string(), cursor));
-                        if self.vim_undo_stack.len() > 64 {
-                            self.vim_undo_stack.remove(0);
+                        self.prompt.vim_undo_stack.push((text.to_string(), cursor));
+                        if self.prompt.vim_undo_stack.len() > 64 {
+                            self.prompt.vim_undo_stack.remove(0);
                         }
-                        self.vim_redo_stack.clear();
+                        self.prompt.vim_redo_stack.clear();
                     }
-                    self.prompt_input.update(cx, |ed, cx| {
+                    self.prompt.input.update(cx, |ed, cx| {
                         ed.set_value(new_text, window, cx);
                         ed.set_selections(vec![(new_cur..new_cur, false)], cx);
                     });
                     self.on_prompt_changed(cx);
                 }
                 VimEffect::MoveCursor(pos) => {
-                    self.prompt_input.update(cx, |ed, cx| {
+                    self.prompt.input.update(cx, |ed, cx| {
                         ed.set_selections(vec![(pos..pos, false)], cx);
                     });
                 }
@@ -900,7 +900,7 @@ impl JinraiApp {
                     } else {
                         (head, anchor, true)
                     };
-                    self.prompt_input.update(cx, |ed, cx| {
+                    self.prompt.input.update(cx, |ed, cx| {
                         ed.set_selections(vec![(start..end, reversed)], cx);
                     });
                 }
@@ -908,9 +908,9 @@ impl JinraiApp {
                     cx.write_to_clipboard(ClipboardItem::new_string(yanked));
                 }
                 VimEffect::Undo => {
-                    if let Some((prev_text, prev_cur)) = self.vim_undo_stack.pop() {
-                        self.vim_redo_stack.push((text.to_string(), cursor));
-                        self.prompt_input.update(cx, |ed, cx| {
+                    if let Some((prev_text, prev_cur)) = self.prompt.vim_undo_stack.pop() {
+                        self.prompt.vim_redo_stack.push((text.to_string(), cursor));
+                        self.prompt.input.update(cx, |ed, cx| {
                             ed.set_value(prev_text, window, cx);
                             ed.set_selections(vec![(prev_cur..prev_cur, false)], cx);
                         });
@@ -928,26 +928,26 @@ impl JinraiApp {
                 }
                 VimEffect::ExAction(act) => match act {
                     VimExAction::SendOrSave { close_after } => {
-                        if self.editing_ws_file.is_some() {
+                        if self.workspace.editing_file.is_some() {
                             self.save_ws_file_from_prompt(close_after, false, window, cx);
                         } else {
                             self.send_prompt(window, cx);
                         }
                     }
                     VimExAction::ClearOrQuit { .. } => {
-                        if self.editing_ws_file.is_some() {
+                        if self.workspace.editing_file.is_some() {
                             self.cancel_edit_ws_file(window, cx);
                         } else {
                             self.clear_prompt_undoable(window, cx);
                         }
                     }
                     VimExAction::SetSpell(on) => {
-                        if self.spell_enabled != on {
+                        if self.prompt.spell_enabled != on {
                             self.toggle_spellcheck(cx);
                         }
                     }
                     VimExAction::DisableVim => {
-                        if self.vim_enabled {
+                        if self.prompt.vim_enabled {
                             self.toggle_vim_mode(window, cx);
                         }
                     }
@@ -957,7 +957,7 @@ impl JinraiApp {
                         } else {
                             format!("{cmd} {arg}")
                         };
-                        self.prompt_input.update(cx, |ed, cx| {
+                        self.prompt.input.update(cx, |ed, cx| {
                             ed.set_value(full, window, cx);
                         });
                         self.send_prompt(window, cx);
@@ -965,8 +965,8 @@ impl JinraiApp {
                 },
             }
         }
-        if !self.vim.status_msg.is_empty() {
-            self.status_text = SharedString::from(self.vim.status_msg.clone());
+        if !self.prompt.vim.status_msg.is_empty() {
+            self.status_text = SharedString::from(self.prompt.vim.status_msg.clone());
         }
         self.sync_vim_cursor(cx);
     }
@@ -974,12 +974,12 @@ impl JinraiApp {
 
     pub(crate) fn perform_vim_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (text, cursor) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.selected_range().start)
         };
-        if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
-            self.vim_undo_stack.push((text, cursor));
-            self.prompt_input.update(cx, |ed, cx| {
+        if let Some((next_text, next_cur)) = self.prompt.vim_redo_stack.pop() {
+            self.prompt.vim_undo_stack.push((text, cursor));
+            self.prompt.input.update(cx, |ed, cx| {
                 ed.set_value(next_text, window, cx);
                 ed.set_selections(vec![(next_cur..next_cur, false)], cx);
             });
@@ -995,7 +995,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.vim_enabled || self.vim.mode == VimMode::Command {
+        if !self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Command {
             return;
         }
         // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
@@ -1009,40 +1009,40 @@ impl JinraiApp {
         let key_char = ev.keystroke.key_char.as_deref();
         // Never let Vim swallow Esc when Lexicon or another transient popover is open!
         if key == "escape"
-            && (self.lexicon_open
-                || self.history_popup_open
-                || self.predictive_popup_open
-                || !self.slash_matches.is_empty())
+            && (self.lexicon.open
+                || self.prompt.history_popup_open
+                || self.prompt.predictive_popup_open
+                || !self.prompt.slash_matches.is_empty())
         {
             return;
         }
-        if self.vim.mode == VimMode::Insert && key != "escape" {
+        if self.prompt.vim.mode == VimMode::Insert && key != "escape" {
             return;
         }
 
-        let was_mode = self.vim.mode;
-        let text = self.prompt_input.read(cx).value().to_string();
-        let cursor = if self.vim.mode == VimMode::Normal {
-            self.prompt_input.read(cx).selected_range().start
+        let was_mode = self.prompt.vim.mode;
+        let text = self.prompt.input.read(cx).value().to_string();
+        let cursor = if self.prompt.vim.mode == VimMode::Normal {
+            self.prompt.input.read(cx).selected_range().start
         } else {
-            self.prompt_input.read(cx).cursor()
+            self.prompt.input.read(cx).cursor()
         };
         let clip = cx.read_from_clipboard().and_then(|c| c.text());
         let (consumed, effects) =
-            self.vim
+            self.prompt.vim
                 .handle_key(key, key_char, &text, cursor, clip.as_deref());
         if !consumed {
             return;
         }
         cx.stop_propagation();
 
-        if was_mode != VimMode::Command && self.vim.mode == VimMode::Command {
-            self.history_popup_open = false;
-            self.predictive_popup_open = false;
-            self.predictive_items.clear();
-            self.slash_matches.clear();
-            self.vim.cmdline.clear();
-            self.vim_cmd_input.update(cx, |inp, cx| {
+        if was_mode != VimMode::Command && self.prompt.vim.mode == VimMode::Command {
+            self.prompt.history_popup_open = false;
+            self.prompt.predictive_popup_open = false;
+            self.prompt.predictive_items.clear();
+            self.prompt.slash_matches.clear();
+            self.prompt.vim.cmdline.clear();
+            self.prompt.vim_cmd_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
                 inp.focus(window, cx);
             });
@@ -1062,8 +1062,8 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.slash_matches.clear();
-        self.ghost_suggestion = None;
+        self.prompt.slash_matches.clear();
+        self.prompt.ghost_suggestion = None;
         self.set_prompt_text_at(full_text, cursor_after, true, window, cx);
         self.on_prompt_changed(cx);
     }
@@ -1076,10 +1076,10 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(spec) = self.slash_matches.get(idx).copied() else {
+        let Some(spec) = self.prompt.slash_matches.get(idx).copied() else {
             return;
         };
-        self.slash_matches.clear();
+        self.prompt.slash_matches.clear();
         let text = if spec.needs_arg {
             format!("{} ", spec.cmd)
         } else {
@@ -1095,20 +1095,20 @@ impl JinraiApp {
 
 
     pub(crate) fn accept_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.predictive_popup_open && !self.predictive_items.is_empty() {
-            self.accept_predictive_item(self.predictive_selected_idx, window, cx);
+        if self.prompt.predictive_popup_open && !self.prompt.predictive_items.is_empty() {
+            self.accept_predictive_item(self.prompt.predictive_selected_idx, window, cx);
             return true;
         }
-        if self.history_popup_open && !self.history_matches.is_empty() {
-            self.accept_history_item(self.history_selected_idx, window, cx);
+        if self.prompt.history_popup_open && !self.prompt.history_matches.is_empty() {
+            self.accept_history_item(self.prompt.history_selected_idx, window, cx);
             return true;
         }
-        if !self.slash_matches.is_empty() {
-            self.accept_slash_item(self.slash_selected_idx, false, window, cx);
+        if !self.prompt.slash_matches.is_empty() {
+            self.accept_slash_item(self.prompt.slash_selected_idx, false, window, cx);
             return true;
         }
         if self.prompt_at_end_unselected(cx)
-            && let Some(ghost) = self.ghost_suggestion.clone()
+            && let Some(ghost) = self.prompt.ghost_suggestion.clone()
         {
             self.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
             return true;
@@ -1129,7 +1129,7 @@ impl JinraiApp {
                 }
             }
             PickerKind::ComfyBar => {
-                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                let p = self.config.providers.active_comfy(&self.comfy.edit_id);
                 if !p.is_local() && !self.config.providers.global_online {
                     SharedString::from(format!("{} (Locked)", p.name))
                 } else {
@@ -1140,7 +1140,7 @@ impl JinraiApp {
                 let p = self
                     .config
                     .providers
-                    .find_by_id(&self.provider_edit_id)
+                    .find_by_id(&self.llm.provider_edit_id)
                     .cloned()
                     .unwrap_or_default();
                 let is_def = p.id == self.config.providers.default_llm_id;
@@ -1159,13 +1159,13 @@ impl JinraiApp {
                 let p = self
                     .config
                     .providers
-                    .find_by_id(&self.provider_edit_id)
+                    .find_by_id(&self.llm.provider_edit_id)
                     .cloned()
                     .unwrap_or_default();
                 SharedString::from(p.protocol.label())
             }
             PickerKind::ComfyEditProfile => {
-                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                let p = self.config.providers.active_comfy(&self.comfy.edit_id);
                 let locked = !p.is_local() && !self.config.providers.global_online;
                 let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
                 if locked {
@@ -1175,15 +1175,15 @@ impl JinraiApp {
             }
             PickerKind::ComfyAddPreset => SharedString::from("+ Add Preset…"),
             PickerKind::ComfyAuthMode => {
-                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                let p = self.config.providers.active_comfy(&self.comfy.edit_id);
                 SharedString::from(p.auth_mode.label())
             }
-            PickerKind::Model => SharedString::from(self.selected_model.clone()),
+            PickerKind::Model => SharedString::from(self.llm.selected_model.clone()),
             PickerKind::WorkspaceDoc => {
-                SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
+                SharedString::from(self.workspace.active_doc.clone().unwrap_or_default())
             }
             PickerKind::ComfyWorkflow => {
-                SharedString::from(self.comfy_active_workflow.clone().unwrap_or_default())
+                SharedString::from(self.comfy.active_workflow.clone().unwrap_or_default())
             }
             PickerKind::ComfyAspect => self
                 .config
@@ -1250,7 +1250,7 @@ impl JinraiApp {
             }
             PickerKind::TableDelimiter => {
                 let lbl = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
                     .and_then(|wb| wb.delimited)
                     .map(|c| c.delimiter_label())
@@ -1259,7 +1259,7 @@ impl JinraiApp {
             }
             PickerKind::TableWriteQuotes => {
                 let lbl = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
                     .and_then(|wb| wb.delimited)
                     .map(|c| c.quote_on_write.label())
@@ -1268,20 +1268,20 @@ impl JinraiApp {
             }
             PickerKind::TableSheet => {
                 let lbl = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
-                    .and_then(|wb| wb.active_sheet(self.active_table_sheet))
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
                     .map(|s| format!("{} ({})", s.name, s.rows.len()))
                     .unwrap_or_else(|| "Sheet1".to_string());
                 SharedString::from(lbl)
             }
             PickerKind::StructuredPath => {
                 let lbl = self
-                    .active_structured
+                    .doc.active_structured
                     .as_ref()
                     .map(|doc| {
                         let sel = self
-                            .active_structured_node
+                            .doc.active_structured_node
                             .and_then(|i| doc.nodes.get(i))
                             .or_else(|| doc.nodes.first());
                         if let Some(n) = sel {
@@ -1295,11 +1295,11 @@ impl JinraiApp {
             }
             PickerKind::PdfPage => {
                 let lbl = self
-                    .active_pdf
+                    .doc.active_pdf
                     .as_ref()
                     .map(|doc| {
                         let cur = doc
-                            .page(self.active_pdf_page)
+                            .page(self.doc.active_pdf_page)
                             .map(|p| p.page_num)
                             .unwrap_or(1);
                         format!("Page {} / {}", cur, doc.page_count().max(1))
@@ -1309,11 +1309,11 @@ impl JinraiApp {
             }
             PickerKind::HtmlSection => {
                 let lbl = self
-                    .active_html
+                    .doc.active_html
                     .as_ref()
                     .map(|doc| {
                         if let Some(sec) = self
-                            .active_html_section
+                            .doc.active_html_section
                             .and_then(|i| doc.sections.get(i))
                         {
                             sec.breadcrumb_label()
@@ -1326,11 +1326,11 @@ impl JinraiApp {
             }
             PickerKind::DeckSlide => {
                 let lbl = self
-                    .active_deck
+                    .doc.active_deck
                     .as_ref()
                     .map(|doc| {
                         let cur = doc
-                            .slide(self.active_deck_slide)
+                            .slide(self.doc.active_deck_slide)
                             .map(|s| s.slide_num)
                             .unwrap_or(1);
                         format!("Slide {} / {}", cur, doc.slide_count().max(1))
@@ -1340,12 +1340,12 @@ impl JinraiApp {
             }
             PickerKind::MarkdownSection => {
                 let lbl = if let Some(sec) = self
-                    .active_md_section
-                    .and_then(|i| self.active_md_sections.get(i))
+                    .doc.active_md_section
+                    .and_then(|i| self.doc.active_md_sections.get(i))
                 {
                     sec.picker_label()
                 } else {
-                    format!("All sections ({})", self.active_md_sections.len())
+                    format!("All sections ({})", self.doc.active_md_sections.len())
                 };
                 SharedString::from(lbl)
             }
@@ -1391,7 +1391,7 @@ impl JinraiApp {
                     .llm
                     .iter()
                     .filter(|p| p.enabled)
-                    .position(|p| p.id == self.active_provider_id)
+                    .position(|p| p.id == self.llm.active_provider_id)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -1420,7 +1420,7 @@ impl JinraiApp {
                     .providers
                     .llm
                     .iter()
-                    .position(|p| p.id == self.provider_edit_id)
+                    .position(|p| p.id == self.llm.provider_edit_id)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -1436,7 +1436,7 @@ impl JinraiApp {
                 let cur = self
                     .config
                     .providers
-                    .find_by_id(&self.provider_edit_id)
+                    .find_by_id(&self.llm.provider_edit_id)
                     .map(|p| p.protocol)
                     .unwrap_or(LlmProtocol::Ollama);
                 let items: Vec<SharedString> = LlmProtocol::ALL
@@ -1470,7 +1470,7 @@ impl JinraiApp {
                     .providers
                     .comfy
                     .iter()
-                    .position(|p| p.id == self.comfy_edit_id)
+                    .position(|p| p.id == self.comfy.edit_id)
                     .unwrap_or(0);
                 (items, idx)
             }
@@ -1486,7 +1486,7 @@ impl JinraiApp {
                 let cur = self
                     .config
                     .providers
-                    .active_comfy(&self.comfy_edit_id)
+                    .active_comfy(&self.comfy.edit_id)
                     .auth_mode;
                 let items: Vec<SharedString> = ComfyAuthMode::ALL
                     .iter()
@@ -1500,34 +1500,34 @@ impl JinraiApp {
             }
             PickerKind::Model => {
                 let mut items: Vec<SharedString> = self
-                    .models
+                    .llm.models
                     .iter()
                     .map(|m| SharedString::from(m.name.clone()))
                     .collect();
-                if !self.selected_model.is_empty()
-                    && !items.iter().any(|n| n.as_ref() == self.selected_model)
+                if !self.llm.selected_model.is_empty()
+                    && !items.iter().any(|n| n.as_ref() == self.llm.selected_model)
                 {
-                    items.insert(0, SharedString::from(self.selected_model.clone()));
+                    items.insert(0, SharedString::from(self.llm.selected_model.clone()));
                 }
                 let idx = items
                     .iter()
-                    .position(|n| n.as_ref() == self.selected_model)
+                    .position(|n| n.as_ref() == self.llm.selected_model)
                     .unwrap_or(0);
                 (items, idx)
             }
             PickerKind::WorkspaceDoc => {
                 let items: Vec<SharedString> = self
-                    .workspace_files
+                    .workspace.files
                     .iter()
                     .map(|f| {
-                        if self.draft_stash.contains_key(&f.rel) {
+                        if self.workspace.draft_stash.contains_key(&f.rel) {
                             SharedString::from(format!("{} ●", f.rel))
                         } else {
                             SharedString::from(f.rel.clone())
                         }
                     })
                     .collect();
-                let cur = self.workspace_active_doc.as_deref().unwrap_or("");
+                let cur = self.workspace.active_doc.as_deref().unwrap_or("");
                 let idx = items
                     .iter()
                     .position(|n| n.as_ref().trim_end_matches(" ●") == cur)
@@ -1536,20 +1536,20 @@ impl JinraiApp {
             }
             PickerKind::ComfyWorkflow => {
                 let items: Vec<SharedString> = self
-                    .comfy_workflows
+                    .comfy.workflows
                     .iter()
                     .map(|w| SharedString::from(w.stem.clone()))
                     .collect();
-                let cur = self.comfy_active_workflow.as_deref().unwrap_or("");
+                let cur = self.comfy.active_workflow.as_deref().unwrap_or("");
                 let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
                 (items, idx)
             }
             PickerKind::ComfyAspect => {
                 let wf = self.active_comfy_workflow_summary();
                 let mut items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
-                if !self.comfy_server_info.aspect_ratios.is_empty() {
+                if !self.comfy.server_info.aspect_ratios.is_empty() {
                     items.extend(
-                        self.comfy_server_info
+                        self.comfy.server_info
                             .aspect_ratios
                             .iter()
                             .cloned()
@@ -1584,9 +1584,9 @@ impl JinraiApp {
                     wf.as_ref()
                         .and_then(|w| w.info.defaults.sampler_name.as_deref()),
                 )];
-                if !self.comfy_server_info.samplers.is_empty() {
+                if !self.comfy.server_info.samplers.is_empty() {
                     items.extend(
-                        self.comfy_server_info
+                        self.comfy.server_info
                             .samplers
                             .iter()
                             .cloned()
@@ -1621,9 +1621,9 @@ impl JinraiApp {
                     wf.as_ref()
                         .and_then(|w| w.info.defaults.scheduler.as_deref()),
                 )];
-                if !self.comfy_server_info.schedulers.is_empty() {
+                if !self.comfy.server_info.schedulers.is_empty() {
                     items.extend(
-                        self.comfy_server_info
+                        self.comfy.server_info
                             .schedulers
                             .iter()
                             .cloned()
@@ -1654,7 +1654,7 @@ impl JinraiApp {
             }
             PickerKind::UiFont => {
                 let items = build_curated_font_choices(
-                    &self.installed_fonts,
+                    &self.overlays.installed_fonts,
                     "System Default",
                     &[
                         "Adwaita Sans",
@@ -1686,7 +1686,7 @@ impl JinraiApp {
             }
             PickerKind::MonoFont => {
                 let items = build_curated_font_choices(
-                    &self.installed_fonts,
+                    &self.overlays.installed_fonts,
                     "System Mono",
                     &[
                         "JetBrainsMono Nerd Font",
@@ -1722,7 +1722,7 @@ impl JinraiApp {
             }
             PickerKind::DocFont => {
                 let items = build_curated_font_choices(
-                    &self.installed_fonts,
+                    &self.overlays.installed_fonts,
                     "Match UI",
                     &[
                         "iA Writer Quattro S",
@@ -1754,7 +1754,7 @@ impl JinraiApp {
             }
             PickerKind::TableDelimiter => {
                 let cur_byte = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
                     .and_then(|wb| wb.delimited)
                     .map(|c| c.delimiter)
@@ -1783,7 +1783,7 @@ impl JinraiApp {
             }
             PickerKind::TableWriteQuotes => {
                 let cur = self
-                    .active_table
+                    .doc.active_table
                     .as_ref()
                     .and_then(|wb| wb.delimited)
                     .map(|c| c.quote_on_write)
@@ -1801,14 +1801,14 @@ impl JinraiApp {
                 (items, idx)
             }
             PickerKind::TableSheet => {
-                if let Some(wb) = self.active_table.as_ref() {
+                if let Some(wb) = self.doc.active_table.as_ref() {
                     let items: Vec<SharedString> = wb
                         .sheets
                         .iter()
                         .map(|s| SharedString::from(format!("{} ({})", s.name, s.rows.len())))
                         .collect();
                     let idx = self
-                        .active_table_sheet
+                        .doc.active_table_sheet
                         .min(items.len().saturating_sub(1));
                     (items, idx)
                 } else {
@@ -1816,14 +1816,14 @@ impl JinraiApp {
                 }
             }
             PickerKind::StructuredPath => {
-                if let Some(doc) = self.active_structured.as_ref() {
+                if let Some(doc) = self.doc.active_structured.as_ref() {
                     let items: Vec<SharedString> = doc
                         .nodes
                         .iter()
                         .map(|n| SharedString::from(n.picker_label()))
                         .collect();
                     let idx = self
-                        .active_structured_node
+                        .doc.active_structured_node
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
                     (items, idx)
@@ -1832,21 +1832,21 @@ impl JinraiApp {
                 }
             }
             PickerKind::PdfPage => {
-                if let Some(doc) = self.active_pdf.as_ref() {
+                if let Some(doc) = self.doc.active_pdf.as_ref() {
                     let total = doc.page_count();
                     let items: Vec<SharedString> = doc
                         .pages
                         .iter()
                         .map(|p| SharedString::from(p.breadcrumb_label(total)))
                         .collect();
-                    let idx = self.active_pdf_page.min(items.len().saturating_sub(1));
+                    let idx = self.doc.active_pdf_page.min(items.len().saturating_sub(1));
                     (items, idx)
                 } else {
                     (Vec::new(), 0)
                 }
             }
             PickerKind::HtmlSection => {
-                if let Some(doc) = self.active_html.as_ref() {
+                if let Some(doc) = self.doc.active_html.as_ref() {
                     let mut items = vec![SharedString::from(format!(
                         "All sections ({})",
                         doc.sections.len()
@@ -1857,7 +1857,7 @@ impl JinraiApp {
                             .map(|s| SharedString::from(s.breadcrumb_label())),
                     );
                     let idx = self
-                        .active_html_section
+                        .doc.active_html_section
                         .map(|i| i + 1)
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
@@ -1867,32 +1867,32 @@ impl JinraiApp {
                 }
             }
             PickerKind::DeckSlide => {
-                if let Some(doc) = self.active_deck.as_ref() {
+                if let Some(doc) = self.doc.active_deck.as_ref() {
                     let total = doc.slide_count();
                     let items: Vec<SharedString> = doc
                         .slides
                         .iter()
                         .map(|s| SharedString::from(s.breadcrumb_label(total)))
                         .collect();
-                    let idx = self.active_deck_slide.min(items.len().saturating_sub(1));
+                    let idx = self.doc.active_deck_slide.min(items.len().saturating_sub(1));
                     (items, idx)
                 } else {
                     (Vec::new(), 0)
                 }
             }
             PickerKind::MarkdownSection => {
-                if !self.active_md_sections.is_empty() {
+                if !self.doc.active_md_sections.is_empty() {
                     let mut items = vec![SharedString::from(format!(
                         "All sections ({})",
-                        self.active_md_sections.len()
+                        self.doc.active_md_sections.len()
                     ))];
                     items.extend(
-                        self.active_md_sections
+                        self.doc.active_md_sections
                             .iter()
                             .map(|s| SharedString::from(s.picker_label())),
                     );
                     let idx = self
-                        .active_md_section
+                        .doc.active_md_section
                         .map(|i| i + 1)
                         .unwrap_or(0)
                         .min(items.len().saturating_sub(1));
@@ -1921,23 +1921,23 @@ impl JinraiApp {
 
     pub(crate) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
         // Close competing transient popups so focus & arrows belong exclusively to this picker.
-        self.history_popup_open = false;
-        self.predictive_popup_open = false;
-        self.predictive_items.clear();
-        self.slash_matches.clear();
+        self.prompt.history_popup_open = false;
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.slash_matches.clear();
         if !kind.is_modal_picker() {
-            self.global_search_open = false;
+            self.results.global_search_open = false;
         }
-        if kind.is_font_modal() && self.installed_fonts.is_empty() {
-            self.installed_fonts = cx.text_system().all_font_names();
+        if kind.is_font_modal() && self.overlays.installed_fonts.is_empty() {
+            self.overlays.installed_fonts = cx.text_system().all_font_names();
         }
         let (items, cur_idx) = self.picker_items_and_current(kind);
-        self.active_picker = Some(kind);
-        self.picker_all_items = items.clone();
-        self.picker_filtered = items;
-        self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
-        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
-        self.picker_search_input.update(cx, |inp, cx| {
+        self.overlays.active_picker = Some(kind);
+        self.overlays.picker_all_items = items.clone();
+        self.overlays.picker_filtered = items;
+        self.overlays.picker_selected_idx = cur_idx.min(self.overlays.picker_filtered.len().saturating_sub(1));
+        self.overlays.picker_scroll.scroll_to_item(self.overlays.picker_selected_idx);
+        self.overlays.picker_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
         });
@@ -1946,7 +1946,7 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_picker == Some(kind) {
+        if self.overlays.active_picker == Some(kind) {
             self.close_picker(window, cx);
         } else {
             self.open_picker(kind, window, cx);
@@ -1955,15 +1955,15 @@ impl JinraiApp {
 
 
     pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prev = self.active_picker.take();
-        self.picker_all_items.clear();
-        self.picker_filtered.clear();
-        self.picker_selected_idx = 0;
+        let prev = self.overlays.active_picker.take();
+        self.overlays.picker_all_items.clear();
+        self.overlays.picker_filtered.clear();
+        self.overlays.picker_selected_idx = 0;
         if let Some(kind) = prev {
             if kind.is_modal_picker() {
                 self.root_focus_handle.focus(window, cx);
             } else {
-                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             }
         }
         cx.notify();
@@ -1971,25 +1971,25 @@ impl JinraiApp {
 
 
     pub(crate) fn recompute_picker_matches(&mut self, cx: &mut Context<Self>) {
-        let Some(kind) = self.active_picker else {
+        let Some(kind) = self.overlays.active_picker else {
             return;
         };
         let q = self
-            .picker_search_input
+            .overlays.picker_search_input
             .read(cx)
             .value()
             .trim()
             .to_lowercase();
         if q.is_empty() {
             let (items, cur_idx) = self.picker_items_and_current(kind);
-            self.picker_all_items = items.clone();
-            self.picker_filtered = items;
-            self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
-        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
+            self.overlays.picker_all_items = items.clone();
+            self.overlays.picker_filtered = items;
+            self.overlays.picker_selected_idx = cur_idx.min(self.overlays.picker_filtered.len().saturating_sub(1));
+        self.overlays.picker_scroll.scroll_to_item(self.overlays.picker_selected_idx);
         } else {
             let mut prefix_hits = Vec::new();
             let mut sub_hits = Vec::new();
-            for item in &self.picker_all_items {
+            for item in &self.overlays.picker_all_items {
                 let low = item.to_lowercase();
                 if low.starts_with(&q) {
                     prefix_hits.push(item.clone());
@@ -1999,7 +1999,7 @@ impl JinraiApp {
             }
             prefix_hits.extend(sub_hits);
             if kind == PickerKind::TableDelimiter {
-                let raw_q = self.picker_search_input.read(cx).value().to_string();
+                let raw_q = self.overlays.picker_search_input.read(cx).value().to_string();
                 if let Some(ch_byte) = DelimitedConfig::parse_delimiter(&raw_q) {
                     let custom_lbl = SharedString::from(format!("Custom ({})", ch_byte as char));
                     if !prefix_hits
@@ -2010,19 +2010,19 @@ impl JinraiApp {
                     }
                 }
             }
-            self.picker_filtered = prefix_hits;
-            self.picker_selected_idx = 0;
-            self.picker_scroll.scroll_to_item(0);
+            self.overlays.picker_filtered = prefix_hits;
+            self.overlays.picker_selected_idx = 0;
+            self.overlays.picker_scroll.scroll_to_item(0);
         }
         cx.notify();
     }
 
 
     pub(crate) fn confirm_selected_picker_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(kind) = self.active_picker else {
+        let Some(kind) = self.overlays.active_picker else {
             return;
         };
-        let Some(chosen) = self.picker_filtered.get(self.picker_selected_idx).cloned() else {
+        let Some(chosen) = self.overlays.picker_filtered.get(self.overlays.picker_selected_idx).cloned() else {
             self.close_picker(window, cx);
             return;
         };
@@ -2037,10 +2037,10 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_picker = None;
-        self.picker_all_items.clear();
-        self.picker_filtered.clear();
-        self.picker_selected_idx = 0;
+        self.overlays.active_picker = None;
+        self.overlays.picker_all_items.clear();
+        self.overlays.picker_filtered.clear();
+        self.overlays.picker_selected_idx = 0;
 
         match kind {
             PickerKind::Session => {
@@ -2104,10 +2104,10 @@ impl JinraiApp {
                     .iter()
                     .find(|pr| pr.label() == chosen.as_ref())
                 {
-                    let eid = self.provider_edit_id.clone();
+                    let eid = self.llm.provider_edit_id.clone();
                     if let Some(p) = self.config.providers.find_by_id_mut(&eid) {
                         p.protocol = proto;
-                        let cur_u = self.provider_url_input.read(cx).value().trim().to_string();
+                        let cur_u = self.llm.provider_url_input.read(cx).value().trim().to_string();
                         if cur_u.is_empty()
                             || LlmProtocol::ALL
                                 .iter()
@@ -2115,7 +2115,7 @@ impl JinraiApp {
                         {
                             let def_u = proto.default_base_url().to_string();
                             p.base_url = def_u.clone();
-                            self.provider_url_input.update(cx, |inp, cx| {
+                            self.llm.provider_url_input.update(cx, |inp, cx| {
                                 inp.set_value(def_u, window, cx);
                             });
                         }
@@ -2186,7 +2186,7 @@ impl JinraiApp {
                     .iter()
                     .find(|m| m.label() == chosen.as_ref())
                 {
-                    let eid = self.comfy_edit_id.clone();
+                    let eid = self.comfy.edit_id.clone();
                     if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&eid) {
                         prof.auth_mode = mode;
                     }
@@ -2196,21 +2196,21 @@ impl JinraiApp {
                         ComfyAuthMode::Header => prof.auth_header_name,
                         _ => prof.auth_username,
                     };
-                    self.comfy_auth_user_input.update(cx, |inp, cx| {
+                    self.comfy.auth_user_input.update(cx, |inp, cx| {
                         inp.set_value(field_val, window, cx);
                     });
                     self.persist_config();
                 }
             }
             PickerKind::Model => {
-                self.selected_model = chosen.to_string();
+                self.llm.selected_model = chosen.to_string();
                 self.persist_active_session_model();
                 self.refresh_gpu_telemetry(cx);
-                self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
+                self.status_text = SharedString::from(format!("Model: {}", self.llm.selected_model));
             }
             PickerKind::WorkspaceDoc => {
                 let clean = chosen.as_ref().trim_end_matches(" ●").to_string();
-                if self.draft_stash.contains_key(&clean) {
+                if self.workspace.draft_stash.contains_key(&clean) {
                     self.restore_stashed_draft(&clean, window, cx);
                 } else {
                     self.open_workspace_doc(&clean, Some(window), cx);
@@ -2318,28 +2318,28 @@ impl JinraiApp {
                 }
             }
             PickerKind::TableSheet => {
-                if let Some(wb) = self.active_table.as_ref()
+                if let Some(wb) = self.doc.active_table.as_ref()
                     && let Some(idx) = wb.sheets.iter().position(|s| {
                         format!("{} ({})", s.name, s.rows.len()) == chosen.as_ref()
                             || s.name.eq_ignore_ascii_case(chosen.as_ref())
                     })
                 {
                     let name = wb.sheets[idx].name.clone();
-                    self.active_table_sheet = idx;
-                    self.active_table_page = 0;
-                    self.active_table_selected_col = None;
-                    self.active_table_selected_row = None;
-                    self.active_table_selected_cell = None;
-                    self.table_scroll.scroll_to_item(0);
-                    self.table_h_scroll.set_offset(point(px(0.), px(0.)));
-                    self.pending_table_scroll = None;
-                    self.pending_table_h_col = None;
+                    self.doc.active_table_sheet = idx;
+                    self.doc.active_table_page = 0;
+                    self.doc.active_table_selected_col = None;
+                    self.doc.active_table_selected_row = None;
+                    self.doc.active_table_selected_cell = None;
+                    self.doc.table_scroll.scroll_to_item(0);
+                    self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
+                    self.doc.pending_table_scroll = None;
+                    self.doc.pending_table_h_col = None;
                     self.refresh_predictive_sources();
                     self.status_text = SharedString::from(format!("Worksheet: {name}"));
                 }
             }
             PickerKind::StructuredPath => {
-                if let Some(doc) = self.active_structured.as_ref() {
+                if let Some(doc) = self.doc.active_structured.as_ref() {
                     let found_idx = doc
                         .nodes
                         .iter()
@@ -2360,7 +2360,7 @@ impl JinraiApp {
                         let span = node.line_span_label();
                         let line_start = node.line_start;
                         let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
-                        self.active_structured_node = Some(idx);
+                        self.doc.active_structured_node = Some(idx);
                         self.scroll_structured_line_into_view(line_start, span_lines, true);
                         self.refresh_predictive_sources();
                         self.status_text =
@@ -2369,7 +2369,7 @@ impl JinraiApp {
                 }
             }
             PickerKind::PdfPage => {
-                if let Some(doc) = self.active_pdf.as_ref() {
+                if let Some(doc) = self.doc.active_pdf.as_ref() {
                     let total = doc.page_count();
                     let found_idx = doc
                         .pages
@@ -2390,7 +2390,7 @@ impl JinraiApp {
                 }
             }
             PickerKind::HtmlSection => {
-                if let Some(doc) = self.active_html.as_ref() {
+                if let Some(doc) = self.doc.active_html.as_ref() {
                     if chosen.as_ref().starts_with("All sections") {
                         self.select_html_section(None, Some(window), cx);
                     } else if let Some(idx) = doc
@@ -2404,7 +2404,7 @@ impl JinraiApp {
                 }
             }
             PickerKind::DeckSlide => {
-                if let Some(doc) = self.active_deck.as_ref() {
+                if let Some(doc) = self.doc.active_deck.as_ref() {
                     let total = doc.slide_count();
                     let found_idx = doc
                         .slides
@@ -2428,11 +2428,11 @@ impl JinraiApp {
                 if chosen.as_ref().starts_with("All sections") {
                     self.select_md_section(None, Some(window), cx);
                 } else if let Some(idx) = self
-                    .active_md_sections
+                    .doc.active_md_sections
                     .iter()
                     .position(|s| s.picker_label() == chosen.as_ref())
                     .or_else(|| {
-                        find_markdown_section(&self.active_md_sections, chosen.as_ref())
+                        find_markdown_section(&self.doc.active_md_sections, chosen.as_ref())
                             .map(|s| s.index)
                     })
                 {
@@ -2459,57 +2459,57 @@ impl JinraiApp {
         if kind.is_modal_picker() {
             self.root_focus_handle.focus(window, cx);
         } else {
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
         cx.notify();
     }
 
 
     pub(crate) fn ensure_lexicon_loaded(&mut self) -> bool {
-        if self.lexicon_store.is_none()
-            && let Ok(store) = LexiconStore::open_readonly(&self.lexicon_db_path)
+        if self.lexicon.store.is_none()
+            && let Ok(store) = LexiconStore::open_readonly(&self.lexicon.db_path)
             && store.is_installed()
         {
-            self.lexicon_store = Some(store);
+            self.lexicon.store = Some(store);
         }
-        self.lexicon_store.is_some()
+        self.lexicon.store.is_some()
     }
 
 
     pub(crate) fn active_lexicon_word(&self) -> Option<String> {
-        self.lexicon_scratch_word
+        self.lexicon.scratch_word
             .clone()
-            .or_else(|| self.lexicon_span.as_ref().map(|(_, _, w)| w.clone()))
+            .or_else(|| self.lexicon.span.as_ref().map(|(_, _, w)| w.clone()))
     }
 
 
     pub(crate) fn lexicon_search_focused(&self, window: &Window, cx: &App) -> bool {
-        self.lexicon_search_input.focus_handle(cx).is_focused(window)
+        self.lexicon.search_input.focus_handle(cx).is_focused(window)
     }
 
 
     /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
     /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
     pub(crate) fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.lexicon_replace_span || self.lexicon_span.is_none() {
-            self.lexicon_search_input
+        if !self.lexicon.replace_span || self.lexicon.span.is_none() {
+            self.lexicon.search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
         } else {
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
     }
 
 
     pub(crate) fn open_lexicon_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Close competing transient prompt popups so keys belong cleanly to Lexicon
-        self.history_popup_open = false;
-        self.predictive_popup_open = false;
-        self.predictive_items.clear();
-        self.slash_matches.clear();
+        self.prompt.history_popup_open = false;
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.slash_matches.clear();
 
         let (text, cursor) = {
-            let ed = self.prompt_input.read(cx);
-            let pos = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+            let ed = self.prompt.input.read(cx);
+            let pos = if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal {
                 ed.selected_range().start
             } else {
                 ed.cursor()
@@ -2519,29 +2519,29 @@ impl JinraiApp {
         let span = word_span_at_cursor(&text, cursor);
         let sentence = extract_sentence_at_cursor(&text, cursor);
 
-        self.lexicon_span = span.clone();
-        self.lexicon_replace_span = span.is_some();
-        self.lexicon_scratch_word = None;
-        self.lexicon_history.clear();
-        self.lexicon_suggestions.clear();
-        self.lexicon_sentence = sentence;
-        self.lexicon_tab_full_def = false;
-        self.lexicon_ai_picks.clear();
-        self.lexicon_ai_note = None;
-        self.lexicon_ai_busy = false;
-        self.lexicon_selected_idx = 0;
-        self.lexicon_scroll.scroll_to_item(0);
-        self.lexicon_open = true;
+        self.lexicon.span = span.clone();
+        self.lexicon.replace_span = span.is_some();
+        self.lexicon.scratch_word = None;
+        self.lexicon.history.clear();
+        self.lexicon.suggestions.clear();
+        self.lexicon.sentence = sentence;
+        self.lexicon.tab_full_def = false;
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
+        self.lexicon.ai_busy = false;
+        self.lexicon.selected_idx = 0;
+        self.lexicon.scroll.scroll_to_item(0);
+        self.lexicon.open = true;
 
         if let Some((_, _, ref w)) = span {
             let w_val = w.clone();
-            self.lexicon_search_input.update(cx, |inp, cx| {
+            self.lexicon.search_input.update(cx, |inp, cx| {
                 inp.set_value(w_val, window, cx);
             });
             self.refresh_lexicon_lookup(cx);
-            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         } else {
-            self.lexicon_search_input.update(cx, |inp, cx| {
+            self.lexicon.search_input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
                 inp.focus(window, cx);
             });
@@ -2566,18 +2566,18 @@ impl JinraiApp {
             && let Some(prev) = self.active_lexicon_word()
             && !prev.eq_ignore_ascii_case(&trimmed)
         {
-            self.lexicon_history.push(prev);
-            if self.lexicon_history.len() > 32 {
-                self.lexicon_history.remove(0);
+            self.lexicon.history.push(prev);
+            if self.lexicon.history.len() > 32 {
+                self.lexicon.history.remove(0);
             }
         }
-        self.lexicon_scratch_word = Some(trimmed.clone());
-        self.lexicon_ai_picks.clear();
-        self.lexicon_ai_note = None;
-        self.lexicon_suggestions.clear();
-        self.lexicon_selected_idx = 0;
-        self.lexicon_scroll.scroll_to_item(0);
-        self.lexicon_search_input.update(cx, |inp, cx| {
+        self.lexicon.scratch_word = Some(trimmed.clone());
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
+        self.lexicon.suggestions.clear();
+        self.lexicon.selected_idx = 0;
+        self.lexicon.scroll.scroll_to_item(0);
+        self.lexicon.search_input.update(cx, |inp, cx| {
             inp.set_value(trimmed, window, cx);
         });
         self.refresh_lexicon_lookup(cx);
@@ -2591,7 +2591,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(picked) = self.lexicon_suggestions.get(idx).cloned() else {
+        let Some(picked) = self.lexicon.suggestions.get(idx).cloned() else {
             return;
         };
         // Pick the corrected spelling and immediately load its full definition + synonyms
@@ -2600,24 +2600,24 @@ impl JinraiApp {
 
 
     pub(crate) fn lexicon_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prev) = self.lexicon_history.pop() else {
+        let Some(prev) = self.lexicon.history.pop() else {
             return;
         };
         let matches_span = self
-            .lexicon_span
+            .lexicon.span
             .as_ref()
-            .is_some_and(|(_, _, w)| w.eq_ignore_ascii_case(&prev) && self.lexicon_history.is_empty());
-        self.lexicon_scratch_word = if matches_span {
+            .is_some_and(|(_, _, w)| w.eq_ignore_ascii_case(&prev) && self.lexicon.history.is_empty());
+        self.lexicon.scratch_word = if matches_span {
             None
         } else {
             Some(prev.clone())
         };
-        self.lexicon_ai_picks.clear();
-        self.lexicon_ai_note = None;
-        self.lexicon_suggestions.clear();
-        self.lexicon_selected_idx = 0;
-        self.lexicon_scroll.scroll_to_item(0);
-        self.lexicon_search_input.update(cx, |inp, cx| {
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
+        self.lexicon.suggestions.clear();
+        self.lexicon.selected_idx = 0;
+        self.lexicon.scroll.scroll_to_item(0);
+        self.lexicon.search_input.update(cx, |inp, cx| {
             inp.set_value(prev, window, cx);
         });
         self.refresh_lexicon_lookup(cx);
@@ -2626,27 +2626,27 @@ impl JinraiApp {
 
 
     pub(crate) fn submit_lexicon_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = self.lexicon_search_input.read(cx).value().trim().to_string();
+        let typed = self.lexicon.search_input.read(cx).value().trim().to_string();
         if typed.is_empty() {
             return;
         }
         let active = self.active_lexicon_word().unwrap_or_default();
-        if !typed.eq_ignore_ascii_case(&active) || self.lexicon_entry.is_none() {
+        if !typed.eq_ignore_ascii_case(&active) || self.lexicon.entry.is_none() {
             // Explicit fresh search: scratch mode (does not overwrite an unrelated cursor word)
-            self.lexicon_replace_span = false;
+            self.lexicon.replace_span = false;
             self.lookup_lexicon_word_scratch(typed, true, window, cx);
-        } else if !self.lexicon_suggestions.is_empty() {
-            self.accept_lexicon_suggestion(self.lexicon_selected_idx, window, cx);
-        } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
-            self.accept_lexicon_synonym(self.lexicon_selected_idx, window, cx);
+        } else if !self.lexicon.suggestions.is_empty() {
+            self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
+        } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
+            self.accept_lexicon_synonym(self.lexicon.selected_idx, window, cx);
         }
     }
 
 
     pub(crate) fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
-        self.lexicon_candidates.clear();
-        self.lexicon_suggestions.clear();
-        self.lexicon_entry = None;
+        self.lexicon.candidates.clear();
+        self.lexicon.suggestions.clear();
+        self.lexicon.entry = None;
         if !self.ensure_lexicon_loaded() {
             cx.notify();
             return;
@@ -2655,28 +2655,28 @@ impl JinraiApp {
             cx.notify();
             return;
         };
-        let ws = self.workspace_dir.clone();
+        let ws = self.workspace.dir.clone();
         let entry = self
-            .lexicon_store
+            .lexicon.store
             .as_ref()
-            .map(|st| st.lookup(&word, self.lexicon_register, ws.as_deref()));
+            .map(|st| st.lookup(&word, self.lexicon.register, ws.as_deref()));
         if let Some(entry) = entry {
             if entry.is_empty() {
                 let mut spell_hints: Vec<String> = Vec::new();
-                if let Ok(sc) = self.spell_checker.lock() {
+                if let Ok(sc) = self.prompt.spell_checker.lock() {
                     spell_hints.extend(sc.suggest(&word, 16));
                     spell_hints.extend(sc.complete_prefix(&word, 8));
                 }
-                if let Some(st) = self.lexicon_store.as_ref() {
-                    self.lexicon_suggestions = st.suggest_words(&word, &spell_hints, 10);
+                if let Some(st) = self.lexicon.store.as_ref() {
+                    self.lexicon.suggestions = st.suggest_words(&word, &spell_hints, 10);
                 }
-                self.lexicon_entry = Some(entry);
-                self.lexicon_selected_idx = 0;
-                self.lexicon_scroll.scroll_to_item(0);
+                self.lexicon.entry = Some(entry);
+                self.lexicon.selected_idx = 0;
+                self.lexicon.scroll.scroll_to_item(0);
             } else {
                 let mut candidates = Vec::new();
                 let mut seen = std::collections::HashSet::new();
-                for (ai_word, ai_note) in &self.lexicon_ai_picks {
+                for (ai_word, ai_note) in &self.lexicon.ai_picks {
                     if seen.insert(ai_word.to_lowercase()) {
                         candidates.push(LexiconSynonym {
                             word: ai_word.clone(),
@@ -2692,10 +2692,10 @@ impl JinraiApp {
                         candidates.push(syn);
                     }
                 }
-                self.lexicon_candidates = candidates;
-                self.lexicon_entry = Some(entry);
-                self.lexicon_selected_idx = 0;
-                self.lexicon_scroll.scroll_to_item(0);
+                self.lexicon.candidates = candidates;
+                self.lexicon.entry = Some(entry);
+                self.lexicon.selected_idx = 0;
+                self.lexicon.scroll.scroll_to_item(0);
             }
         }
         cx.notify();
@@ -2703,21 +2703,21 @@ impl JinraiApp {
 
 
     pub(crate) fn cycle_lexicon_register(&mut self, cx: &mut Context<Self>) {
-        self.lexicon_register = self.lexicon_register.next();
-        self.lexicon_ai_picks.clear();
-        self.lexicon_ai_note = None;
+        self.lexicon.register = self.lexicon.register.next();
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
         self.refresh_lexicon_lookup(cx);
         self.status_text = SharedString::from(format!(
             "Lexicon register: {} — {}",
-            self.lexicon_register.label(),
-            self.lexicon_register.description()
+            self.lexicon.register.label(),
+            self.lexicon.register.description()
         ));
         cx.notify();
     }
 
 
     pub(crate) fn accept_lexicon_synonym(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(syn) = self.lexicon_candidates.get(idx).cloned() else {
+        let Some(syn) = self.lexicon.candidates.get(idx).cloned() else {
             return;
         };
         self.apply_lexicon_word(&syn.word, window, cx);
@@ -2726,34 +2726,34 @@ impl JinraiApp {
 
     pub(crate) fn apply_lexicon_word(&mut self, chosen: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (text, cur) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        if self.lexicon_replace_span
-            && let Some((start, end, orig_word)) = self.lexicon_span.clone()
+        if self.lexicon.replace_span
+            && let Some((start, end, orig_word)) = self.lexicon.span.clone()
             && start <= end
             && end <= text.len()
             && text.is_char_boundary(start)
             && text.is_char_boundary(end)
         {
             let replacement = match_word_case(&orig_word, chosen);
-            if self.vim_enabled {
-                self.vim_undo_stack.push((text.clone(), cur));
-                if self.vim_undo_stack.len() > 100 {
-                    self.vim_undo_stack.remove(0);
+            if self.prompt.vim_enabled {
+                self.prompt.vim_undo_stack.push((text.clone(), cur));
+                if self.prompt.vim_undo_stack.len() > 100 {
+                    self.prompt.vim_undo_stack.remove(0);
                 }
-                self.vim_redo_stack.clear();
+                self.prompt.vim_redo_stack.clear();
             }
             let mut next = String::with_capacity(text.len() + replacement.len());
             next.push_str(&text[..start]);
             next.push_str(&replacement);
-            let new_cur = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+            let new_cur = if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal {
                 start
             } else {
                 start + replacement.len()
             };
             next.push_str(&text[end..]);
-            self.lexicon_open = false;
+            self.lexicon.open = false;
             self.set_prompt_text_at(next, new_cur, true, window, cx);
             self.status_text =
                 SharedString::from(format!("Replaced '{orig_word}' → '{replacement}'"));
@@ -2764,37 +2764,37 @@ impl JinraiApp {
         // Scratch / blank-space mode: insert chosen word at the prompt cursor
         let ins_pos = cur.min(text.len());
         if text.is_char_boundary(ins_pos) {
-            if self.vim_enabled {
-                self.vim_undo_stack.push((text.clone(), cur));
-                if self.vim_undo_stack.len() > 100 {
-                    self.vim_undo_stack.remove(0);
+            if self.prompt.vim_enabled {
+                self.prompt.vim_undo_stack.push((text.clone(), cur));
+                if self.prompt.vim_undo_stack.len() > 100 {
+                    self.prompt.vim_undo_stack.remove(0);
                 }
-                self.vim_redo_stack.clear();
+                self.prompt.vim_redo_stack.clear();
             }
             let mut next = String::with_capacity(text.len() + chosen.len());
             next.push_str(&text[..ins_pos]);
             next.push_str(chosen);
             let new_cur = ins_pos + chosen.len();
             next.push_str(&text[ins_pos..]);
-            self.lexicon_open = false;
+            self.lexicon.open = false;
             self.set_prompt_text_at(next, new_cur, true, window, cx);
             self.status_text = SharedString::from(format!("Inserted '{chosen}'"));
             cx.notify();
         } else {
-            self.lexicon_open = false;
+            self.lexicon.open = false;
             cx.notify();
         }
     }
 
 
     pub(crate) fn run_lexicon_ai_fit(&mut self, cx: &mut Context<Self>) {
-        if self.lexicon_ai_busy {
+        if self.lexicon.ai_busy {
             return;
         }
         let Some(word) = self.active_lexicon_word() else {
             return;
         };
-        let Some(entry) = self.lexicon_entry.as_ref() else {
+        let Some(entry) = self.lexicon.entry.as_ref() else {
             return;
         };
         let allowed: Vec<String> = entry
@@ -2807,7 +2807,7 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let model = self.selected_model.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
             self.status_text = SharedString::from("Select a model first for AI Fit");
             cx.notify();
@@ -2822,10 +2822,10 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let msgs = build_ai_fit_prompt(&word, &self.lexicon_sentence, &allowed, self.lexicon_register);
-        let ctx_override = self.ctx_override;
+        let msgs = build_ai_fit_prompt(&word, &self.lexicon.sentence, &allowed, self.lexicon.register);
+        let ctx_override = self.llm.ctx_override;
         let rt = self.rt.clone();
-        self.lexicon_ai_busy = true;
+        self.lexicon.ai_busy = true;
         self.status_text = SharedString::from(format!("AI Fit ({model}): ranking synonyms for '{word}'…"));
         cx.notify();
 
@@ -2867,7 +2867,7 @@ impl JinraiApp {
                 }
             }
             let _ = this.update(cx, |app, cx| {
-                app.lexicon_ai_busy = false;
+                app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
                     app.status_text = SharedString::from(format!("AI Fit error: {err}"));
                 } else {
@@ -2877,8 +2877,8 @@ impl JinraiApp {
                             SharedString::from("AI Fit returned no matching candidates");
                     } else {
                         let count = picks.len();
-                        app.lexicon_ai_picks = picks;
-                        app.lexicon_tab_full_def = false;
+                        app.lexicon.ai_picks = picks;
+                        app.lexicon.tab_full_def = false;
                         app.refresh_lexicon_lookup(cx);
                         app.status_text = SharedString::from(format!(
                             "AI Fit ranked top {count} synonyms for '{word}'"
@@ -2893,15 +2893,15 @@ impl JinraiApp {
 
 
     pub(crate) fn run_lexicon_ask_ai(&mut self, cx: &mut Context<Self>) {
-        if self.lexicon_ai_busy {
+        if self.lexicon.ai_busy {
             return;
         }
-        let Some(entry) = self.lexicon_entry.as_ref().cloned() else {
+        let Some(entry) = self.lexicon.entry.as_ref().cloned() else {
             self.status_text = SharedString::from("Look up a word first to Ask AI");
             cx.notify();
             return;
         };
-        let model = self.selected_model.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
             self.status_text = SharedString::from("Select a model first for Ask AI");
             cx.notify();
@@ -2917,11 +2917,11 @@ impl JinraiApp {
             return;
         }
         let word = entry.word.clone();
-        let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon_register);
-        let ctx_override = self.ctx_override;
+        let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon.register);
+        let ctx_override = self.llm.ctx_override;
         let rt = self.rt.clone();
-        self.lexicon_ai_busy = true;
-        self.lexicon_ai_note = Some(format!("Asking {model} about '{word}'…"));
+        self.lexicon.ai_busy = true;
+        self.lexicon.ai_note = Some(format!("Asking {model} about '{word}'…"));
         self.status_text = SharedString::from(format!("Lexicon Ask AI ({model}): '{word}'…"));
         cx.notify();
 
@@ -2957,7 +2957,7 @@ impl JinraiApp {
                         acc.push_str(&s);
                         let snap = acc.trim().to_string();
                         let _ = this.update(cx, |app, cx| {
-                            app.lexicon_ai_note = Some(snap);
+                            app.lexicon.ai_note = Some(snap);
                             cx.notify();
                         });
                     }
@@ -2970,13 +2970,13 @@ impl JinraiApp {
                 }
             }
             let _ = this.update(cx, |app, cx| {
-                app.lexicon_ai_busy = false;
+                app.lexicon.ai_busy = false;
                 if let Some(err) = err_msg {
-                    app.lexicon_ai_note = Some(format!("Ask AI error: {err}"));
+                    app.lexicon.ai_note = Some(format!("Ask AI error: {err}"));
                     app.status_text = SharedString::from(format!("Ask AI error: {err}"));
                 } else {
                     let final_note = acc.trim().to_string();
-                    app.lexicon_ai_note = if final_note.is_empty() {
+                    app.lexicon.ai_note = if final_note.is_empty() {
                         Some("Model returned no nuance note.".to_string())
                     } else {
                         Some(final_note)
@@ -2992,19 +2992,19 @@ impl JinraiApp {
 
 
     pub(crate) fn start_lexicon_install(&mut self, pack: LexiconPack, cx: &mut Context<Self>) {
-        if self.lexicon_install_progress.is_some() {
+        if self.lexicon.install_progress.is_some() {
             return;
         }
-        let db_path = self.lexicon_db_path.clone();
+        let db_path = self.lexicon.db_path.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel_flag = Some(cancel.clone());
+        self.llm.cancel_flag = Some(cancel.clone());
         let init = LexiconProgress {
             stage: "Starting".to_string(),
             detail: format!("Preparing {} lexicon pack…", pack.as_str()),
             fraction: Some(0.0),
         };
         self.status_text = SharedString::from(init.format_status());
-        self.lexicon_install_progress = Some(init);
+        self.lexicon.install_progress = Some(init);
         cx.notify();
 
         let (tx, mut rx) = mpsc::unbounded_channel::<LexiconProgress>();
@@ -3021,7 +3021,7 @@ impl JinraiApp {
                 if this
                     .update(cx, |app, cx| {
                         app.status_text = SharedString::from(prog.format_status());
-                        app.lexicon_install_progress = Some(prog);
+                        app.lexicon.install_progress = Some(prog);
                         cx.notify();
                     })
                     .is_err()
@@ -3031,17 +3031,17 @@ impl JinraiApp {
             }
             let res = handle.await;
             let _ = this.update(cx, |app, cx| {
-                app.lexicon_install_progress = None;
-                app.cancel_flag = None;
+                app.lexicon.install_progress = None;
+                app.llm.cancel_flag = None;
                 match res {
                     Ok(Ok(status)) => {
-                        app.lexicon_store = None;
+                        app.lexicon.store = None;
                         app.ensure_lexicon_loaded();
                         app.status_text = SharedString::from(format!(
                             "Lexicon ready ({} senses, {} thesaurus roots)",
                             status.sense_count, status.moby_count
                         ));
-                        if app.lexicon_open {
+                        if app.lexicon.open {
                             app.refresh_lexicon_lookup(cx);
                         }
                     }
@@ -3060,43 +3060,43 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ai_drawer_open {
-            self.ai_drawer_open = false;
-            self.ai_drawer_slash_matches.clear();
+        if self.ai_drawer.open {
+            self.ai_drawer.open = false;
+            self.ai_drawer.slash_matches.clear();
             self.focus_after_overlay(window, cx);
             cx.notify();
             return;
         }
-        self.history_popup_open = false;
-        self.predictive_popup_open = false;
-        self.predictive_items.clear();
-        self.slash_matches.clear();
-        self.lexicon_open = false;
-        self.active_picker = None;
-        self.ai_drawer_mode = if self.zen_mode {
+        self.prompt.history_popup_open = false;
+        self.prompt.predictive_popup_open = false;
+        self.prompt.predictive_items.clear();
+        self.prompt.slash_matches.clear();
+        self.lexicon.open = false;
+        self.overlays.active_picker = None;
+        self.ai_drawer.mode = if self.layout.zen_mode {
             AiDrawerMode::Scratchpad
         } else {
             AiDrawerMode::Session
         };
-        self.ai_drawer_open = true;
-        self.ai_drawer_input.update(cx, |inp, cx| inp.focus(window, cx));
+        self.ai_drawer.open = true;
+        self.ai_drawer.input.update(cx, |inp, cx| inp.focus(window, cx));
         cx.notify();
     }
 
 
     pub(crate) fn stop_ai_drawer(&mut self, cx: &mut Context<Self>) {
-        if let Some(flag) = self.ai_drawer_cancel.take() {
+        if let Some(flag) = self.ai_drawer.cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
-        self.ai_drawer_busy = false;
+        self.ai_drawer.busy = false;
         self.status_text = SharedString::from("Stopped AI Drawer generation");
         cx.notify();
     }
 
 
     pub(crate) fn set_ai_drawer_reply(&mut self, md: String, cx: &mut Context<Self>) {
-        self.ai_drawer_reply_raw = md.clone();
-        self.ai_drawer_md_state.update(cx, |st, cx| {
+        self.ai_drawer.reply_raw = md.clone();
+        self.ai_drawer.md_state.update(cx, |st, cx| {
             st.set_text(&md, cx);
         });
         cx.notify();
@@ -3104,20 +3104,20 @@ impl JinraiApp {
 
 
     pub(crate) fn insert_ai_drawer_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.ai_drawer_reply_raw.trim().to_string();
+        let text = self.ai_drawer.reply_raw.trim().to_string();
         if text.is_empty() {
             return;
         }
-        if self.active_table_editor.is_some() {
+        if self.doc.active_table_editor.is_some() {
             self.table_editor_paste_text(&text, Some(window), cx);
-            self.ai_drawer_open = false;
-            self.ai_drawer_slash_matches.clear();
+            self.ai_drawer.open = false;
+            self.ai_drawer.slash_matches.clear();
             self.focus_after_overlay(window, cx);
             cx.notify();
             return;
         }
         let (cur_val, pos) = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor().min(ed.value().len()))
         };
         let mut next = String::with_capacity(cur_val.len() + text.len() + 4);
@@ -3134,20 +3134,20 @@ impl JinraiApp {
         }
         next.push_str(suffix);
 
-        self.prompt_input.update(cx, |ed, cx| {
+        self.prompt.input.update(cx, |ed, cx| {
             ed.set_value(next.clone(), window, cx);
             ed.set_selections(vec![(new_pos..new_pos, false)], cx);
             ed.focus(window, cx);
         });
         self.on_prompt_changed(cx);
-        self.ai_drawer_open = false;
+        self.ai_drawer.open = false;
         self.status_text = SharedString::from("Inserted AI Drawer reply at cursor");
         cx.notify();
     }
 
 
     pub(crate) fn copy_ai_drawer_reply(&mut self, cx: &mut Context<Self>) {
-        let text = self.ai_drawer_reply_raw.trim().to_string();
+        let text = self.ai_drawer.reply_raw.trim().to_string();
         if text.is_empty() {
             return;
         }
@@ -3162,52 +3162,52 @@ impl JinraiApp {
         if raw.is_empty() {
             return;
         }
-        self.ai_drawer_slash_matches.clear();
-        self.ai_drawer_slash_idx = 0;
+        self.ai_drawer.slash_matches.clear();
+        self.ai_drawer.slash_idx = 0;
 
         // Commit any in-flight active cell edit before sending live table context to Ollama or a command
-        if self.active_table_editor.is_some() {
+        if self.doc.active_table_editor.is_some() {
             self.table_editor_commit_cell_input(cx);
         }
 
         // Session mode: full command & multi-turn chat parity straight into Results without touching
         // the Prompt Table Editor or Markdown Editor underneath!
-        if self.ai_drawer_mode == AiDrawerMode::Session {
-            self.ai_drawer_input.update(cx, |inp, cx| {
+        if self.ai_drawer.mode == AiDrawerMode::Session {
+            self.ai_drawer.input.update(cx, |inp, cx| {
                 inp.set_value("", window, cx);
             });
-            self.ai_drawer_open = false;
+            self.ai_drawer.open = false;
             self.focus_after_overlay(window, cx);
             self.send_prompt_from_text(raw, false, window, cx);
             return;
         }
 
-        if self.ai_drawer_busy {
+        if self.ai_drawer.busy {
             return;
         }
-        self.ai_drawer_input.update(cx, |inp, cx| {
+        self.ai_drawer.input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
 
-        let live_prose = self.prompt_input.read(cx).value().to_string();
+        let live_prose = self.prompt.input.read(cx).value().to_string();
         let active_rel = self
-            .editing_ws_file
+            .workspace.editing_file
             .clone()
-            .or_else(|| self.workspace_active_doc.clone());
+            .or_else(|| self.workspace.active_doc.clone());
 
         // Instant zero-token local slash commands inside the AI Drawer
         if let Some((cmd, arg)) = parse_slash_command(&raw) {
             self.record_prompt_history_entry(&raw);
             match cmd.cmd {
                 "/radar" => {
-                    let target_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
+                    let target_text = if self.workspace.editing_file.is_some() || !live_prose.trim().is_empty() {
                         live_prose
                     } else {
-                        self.doc_content.to_string()
+                        self.doc.content.to_string()
                     };
                     let label = active_rel.unwrap_or_else(|| "Draft".to_string());
                     let banned = self
-                        .workspace_dir
+                        .workspace.dir
                         .as_deref()
                         .and_then(read_style_guide)
                         .map(|sg| parse_style_guide_banned_words(&sg))
@@ -3223,7 +3223,7 @@ impl JinraiApp {
                     return;
                 }
                 "/continuity" => {
-                    let Some(root) = self.workspace_dir.clone() else {
+                    let Some(root) = self.workspace.dir.clone() else {
                         self.set_ai_drawer_reply(
                             "*Attach a Workspace folder (`Alt+W`) to run `/continuity`.*".to_string(),
                             cx,
@@ -3261,7 +3261,7 @@ impl JinraiApp {
                     return;
                 }
                 "/manuscript" => {
-                    let Some(root) = self.workspace_dir.clone() else {
+                    let Some(root) = self.workspace.dir.clone() else {
                         self.set_ai_drawer_reply(
                             "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
                             cx,
@@ -3289,7 +3289,7 @@ impl JinraiApp {
                     return;
                 }
                 "/validate" => {
-                    let Some(doc) = self.active_structured.as_ref().cloned() else {
+                    let Some(doc) = self.doc.active_structured.as_ref().cloned() else {
                         self.set_ai_drawer_reply(
                             "*Open a `.json`, `.yaml`/`.yml`, `.toml`, or `.xml` file first (`Ctrl+P`).*".to_string(),
                             cx,
@@ -3330,7 +3330,7 @@ impl JinraiApp {
                     return;
                 }
                 "/yank" => {
-                    self.ai_drawer_open = false;
+                    self.ai_drawer.open = false;
                     self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                     return;
                 }
@@ -3342,7 +3342,7 @@ impl JinraiApp {
                     return;
                 }
                 "/scaffold" => {
-                    let Some(root) = self.workspace_dir.clone() else {
+                    let Some(root) = self.workspace.dir.clone() else {
                         self.set_ai_drawer_reply(
                             "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
                             cx,
@@ -3385,7 +3385,7 @@ impl JinraiApp {
                     return;
                 }
                 "/summarize" => {
-                    self.ai_drawer_open = false;
+                    self.ai_drawer.open = false;
                     self.summarize_active_chapter(cx);
                     return;
                 }
@@ -3393,7 +3393,7 @@ impl JinraiApp {
             }
         }
 
-        let model = self.selected_model.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
         if model.is_empty() {
             self.set_ai_drawer_reply(
                 "*Select a model (`Alt+M`) first to run AI commands.*".to_string(),
@@ -3429,17 +3429,17 @@ impl JinraiApp {
         };
 
         let mut msgs = Vec::new();
-        let active_doc_text = if self.editing_ws_file.is_some() && self.editing_ws_snippet.is_none()
+        let active_doc_text = if self.workspace.editing_file.is_some() && self.workspace.editing_snippet.is_none()
         {
             Some(live_prose.clone())
-        } else if let (Some(root), Some(rel)) = (&self.workspace_dir, active_rel.as_deref())
+        } else if let (Some(root), Some(rel)) = (&self.workspace.dir, active_rel.as_deref())
             && !is_table_path(std::path::Path::new(rel))
             && !is_pdf_path(std::path::Path::new(rel))
             && let Ok((_, disk_txt)) = read_workspace_file(root, rel)
         {
             Some(disk_txt)
-        } else if !self.doc_content.trim().is_empty() {
-            Some(self.doc_content.to_string())
+        } else if !self.doc.content.trim().is_empty() {
+            Some(self.doc.content.to_string())
         } else if !live_prose.trim().is_empty() {
             Some(live_prose.clone())
         } else {
@@ -3448,11 +3448,11 @@ impl JinraiApp {
 
         // 1. KV-cache-ordered Context Pack when inside a structured manuscript workspace
         let mut sys_parts = Vec::new();
-        if let Some(ref root) = self.workspace_dir {
+        if let Some(ref root) = self.workspace.dir {
             if is_manuscript_workspace(root) {
                 let effective_ctx = self
-                    .ctx_override
-                    .or(self.running_model_ctx)
+                    .llm.ctx_override
+                    .or(self.llm.running_model_ctx)
                     .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
                 if let Some(pack) = build_manuscript_context_pack(
                     root,
@@ -3478,7 +3478,7 @@ impl JinraiApp {
                 let files = list_workspace_files(root, 40).unwrap_or_default();
                 if is_table_path(std::path::Path::new(rel))
                     && let Some(wb) = self
-                        .active_table
+                        .doc.active_table
                         .as_ref()
                         .filter(|w| w.rel_path == *rel)
                         .cloned()
@@ -3490,12 +3490,12 @@ impl JinraiApp {
                 {
                     let mut tbl_ctx = build_table_context_for_llm(
                         &wb,
-                        self.active_table_sheet,
+                        self.doc.active_table_sheet,
                         &raw_cmd,
                         60,
                         is_write_cmd,
                     );
-                    if let Some(te) = self.active_table_editor.as_ref()
+                    if let Some(te) = self.doc.active_table_editor.as_ref()
                         && te.rel_path == *rel
                         && let Some(sh) = wb.sheets.get(te.sheet_idx)
                     {
@@ -3508,7 +3508,7 @@ impl JinraiApp {
                     sys_parts.push(tbl_ctx);
                 } else if is_structured_path(std::path::Path::new(rel))
                     && let Some(doc) = self
-                        .active_structured
+                        .doc.active_structured
                         .as_ref()
                         .filter(|d| d.rel_path == *rel)
                         .cloned()
@@ -3519,16 +3519,16 @@ impl JinraiApp {
                         })
                 {
                     let sel_node = self
-                        .active_structured
+                        .doc.active_structured
                         .as_ref()
                         .filter(|d| d.rel_path == *rel)
-                        .and_then(|_| self.active_structured_node);
+                        .and_then(|_| self.doc.active_structured_node);
                     let struct_ctx =
                         build_structured_context_for_llm(&doc, &raw_cmd, sel_node, is_write_cmd);
                     sys_parts.push(struct_ctx);
                 } else if is_pdf_path(std::path::Path::new(rel))
                     && let Some(pdf) = self
-                        .active_pdf
+                        .doc.active_pdf
                         .as_ref()
                         .filter(|p| p.rel_path == *rel)
                         .cloned()
@@ -3538,15 +3538,15 @@ impl JinraiApp {
                                 .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
                         })
                 {
-                    let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == *rel) {
-                        self.active_pdf_page
+                    let page_idx = if self.doc.active_pdf.as_ref().is_some_and(|p| p.rel_path == *rel) {
+                        self.doc.active_pdf_page
                     } else {
                         0
                     };
                     sys_parts.push(build_pdf_context_for_llm(&pdf, &raw_cmd, page_idx));
                 } else if is_html_path(std::path::Path::new(rel))
                     && let Some(html) = self
-                        .active_html
+                        .doc.active_html
                         .as_ref()
                         .filter(|h| h.rel_path == *rel)
                         .cloned()
@@ -3557,14 +3557,14 @@ impl JinraiApp {
                         })
                 {
                     let sec_idx = self
-                        .active_html
+                        .doc.active_html
                         .as_ref()
                         .filter(|h| h.rel_path == *rel)
-                        .and_then(|_| self.active_html_section);
+                        .and_then(|_| self.doc.active_html_section);
                     sys_parts.push(build_html_context_for_llm(&html, &raw_cmd, sec_idx));
                 } else if is_deck_path(std::path::Path::new(rel))
                     && let Some(deck) = self
-                        .active_deck
+                        .doc.active_deck
                         .as_ref()
                         .filter(|d| d.rel_path == *rel)
                         .cloned()
@@ -3574,9 +3574,9 @@ impl JinraiApp {
                                 .and_then(|(p, r)| load_deck_file(&p, &r).ok())
                         })
                 {
-                    let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == *rel)
+                    let slide_idx = if self.doc.active_deck.as_ref().is_some_and(|d| d.rel_path == *rel)
                     {
-                        self.active_deck_slide
+                        self.doc.active_deck_slide
                     } else {
                         0
                     };
@@ -3623,10 +3623,10 @@ impl JinraiApp {
             content: user_instruction,
         });
 
-        let api_base = self.api_base.clone();
-        let ctx_override = self.ctx_override;
-        let temp_override = self.temp_override;
-        let repeat_penalty = self.repeat_penalty;
+        let api_base = self.llm.api_base.clone();
+        let ctx_override = self.llm.ctx_override;
+        let temp_override = self.llm.temp_override;
+        let repeat_penalty = self.llm.repeat_penalty;
         let prov = self.active_llm_provider();
         let api_key = self.active_llm_api_key(&prov);
         let global_online = self.config.providers.global_online;
@@ -3637,11 +3637,11 @@ impl JinraiApp {
             return;
         }
         let _ = api_base;
-        let thinking = self.thinking_enabled;
+        let thinking = self.llm.thinking_enabled;
         let rt = self.rt.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.ai_drawer_cancel = Some(cancel.clone());
-        self.ai_drawer_busy = true;
+        self.ai_drawer.cancel = Some(cancel.clone());
+        self.ai_drawer.busy = true;
         self.set_ai_drawer_reply("*Thinking…*".to_string(), cx);
         self.status_text = SharedString::from(format!("AI Drawer ({model}) streaming…"));
 
@@ -3697,8 +3697,8 @@ impl JinraiApp {
                 }
             }
             let _ = this.update(cx, |app, cx| {
-                app.ai_drawer_busy = false;
-                app.ai_drawer_cancel = None;
+                app.ai_drawer.busy = false;
+                app.ai_drawer.cancel = None;
                 if let Some(err) = err_msg {
                     app.set_ai_drawer_reply(format!("**Error:** {err}"), cx);
                     app.status_text = SharedString::from(format!("AI Drawer error: {err}"));
@@ -3756,7 +3756,7 @@ impl JinraiApp {
 
 
     pub(crate) fn submit_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.ai_drawer_input.read(cx).value().to_string();
+        let raw = self.ai_drawer.input.read(cx).value().to_string();
         self.run_ai_drawer_command(raw, window, cx);
     }
 

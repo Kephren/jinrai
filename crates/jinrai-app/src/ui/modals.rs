@@ -13,7 +13,7 @@ impl JinraiApp {
         let theme = cx.theme();
         let current_label = self.picker_display_label(kind);
         let bounds = self
-            .picker_trigger_bounds
+            .overlays.picker_trigger_bounds
             .get(&kind)
             .map(|c| c.get())
             .unwrap_or_default();
@@ -40,7 +40,7 @@ impl JinraiApp {
             (point(px(140.), px(96.)), Anchor::TopLeft)
         };
 
-        let total = self.picker_filtered.len();
+        let total = self.overlays.picker_filtered.len();
 
         let mut rows = div()
             .id("jinrai-picker-list")
@@ -50,7 +50,7 @@ impl JinraiApp {
             .gap_0p5()
             .max_h(px(280.))
             .overflow_y_scroll()
-            .track_scroll(&self.picker_scroll)
+            .track_scroll(&self.overlays.picker_scroll)
             .pr_3();
 
         if total == 0 {
@@ -64,10 +64,10 @@ impl JinraiApp {
                     .child("No matching items"),
             );
         } else {
-            for (idx, item) in self.picker_filtered.iter().enumerate() {
+            for (idx, item) in self.overlays.picker_filtered.iter().enumerate() {
                 let item = item.clone();
                 let item_click = item.clone();
-                let selected = idx == self.picker_selected_idx;
+                let selected = idx == self.overlays.picker_selected_idx;
                 let is_current = !current_label.is_empty() && item == current_label;
                 let row_bg = if selected {
                     theme.primary
@@ -124,10 +124,10 @@ impl JinraiApp {
             }
         }
 
-        let count_hint = if total == self.picker_all_items.len() {
+        let count_hint = if total == self.overlays.picker_all_items.len() {
             format!("{total} • ↑↓ Enter/Tab Esc")
         } else {
-            format!("{total}/{} • ↑↓ Enter/Tab Esc", self.picker_all_items.len())
+            format!("{total}/{} • ↑↓ Enter/Tab Esc", self.overlays.picker_all_items.len())
         };
 
         let popup_card = div()
@@ -170,7 +170,7 @@ impl JinraiApp {
                     ),
             )
             .child(
-                Input::new(&self.picker_search_input)
+                Input::new(&self.overlays.picker_search_input)
                     .id("picker-search-input")
                     .aria_label(kind.search_placeholder())
                     .xsmall(),
@@ -180,7 +180,7 @@ impl JinraiApp {
                     .relative()
                     .w_full()
                     .child(rows)
-                    .child(Scrollbar::vertical(&self.picker_scroll)),
+                    .child(Scrollbar::vertical(&self.overlays.picker_scroll)),
             );
 
         div()
@@ -218,7 +218,7 @@ impl JinraiApp {
             .gap_0p5()
             .max_h(px(230.))
             .overflow_y_scroll();
-        if self.history_matches.is_empty() {
+        if self.prompt.history_matches.is_empty() {
             list = list.child(
                 div()
                     .px_2()
@@ -228,8 +228,8 @@ impl JinraiApp {
                     .child("No matching prompts in this session's history"),
             );
         } else {
-            for (idx, item) in self.history_matches.iter().enumerate() {
-                let selected = idx == self.history_selected_idx;
+            for (idx, item) in self.prompt.history_matches.iter().enumerate() {
+                let selected = idx == self.prompt.history_selected_idx;
                 let row_bg = if selected {
                     theme.primary
                 } else {
@@ -289,7 +289,7 @@ impl JinraiApp {
             }
         }
 
-        let ib = self.prompt_input.read(cx).input_bounds();
+        let ib = self.prompt.input.read(cx).input_bounds();
         let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
         let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
 
@@ -328,7 +328,7 @@ impl JinraiApp {
                     )
                     .child(
                         div().flex_1().child(
-                            Input::new(&self.history_search_input)
+                            Input::new(&self.prompt.history_search_input)
                                 .id("history-search-input")
                                 .aria_label("Reverse prompt history search")
                                 .xsmall(),
@@ -340,7 +340,7 @@ impl JinraiApp {
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "{} matches • ↑/↓ • Enter",
-                                self.history_matches.len()
+                                self.prompt.history_matches.len()
                             )),
                     )
                     .child(
@@ -350,8 +350,8 @@ impl JinraiApp {
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.history_popup_open = false;
-                                this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                this.prompt.history_popup_open = false;
+                                this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                                 cx.notify();
                             })),
                     ),
@@ -378,8 +378,8 @@ impl JinraiApp {
             .gap_0p5()
             .max_h(px(300.))
             .overflow_y_scroll();
-        for (idx, item) in self.predictive_items.iter().enumerate() {
-            let selected = idx == self.predictive_selected_idx;
+        for (idx, item) in self.prompt.predictive_items.iter().enumerate() {
+            let selected = idx == self.prompt.predictive_selected_idx;
             let row_bg = if selected {
                 theme.primary
             } else {
@@ -455,7 +455,7 @@ impl JinraiApp {
 
         // Anchor directly at the live caret position in window coordinates (directly above the caret line)
         let anchor_pos = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
                 ed.prepaint_caret_geometry()
                     .map(|g| (g.cursor_bounds(), g.line_height()))
@@ -494,7 +494,7 @@ impl JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                        && !this.prompt.input.focus_handle(cx).is_focused(window)
                     {
                         this.refocus_lexicon_popover(window, cx);
                     }
@@ -518,7 +518,7 @@ impl JinraiApp {
                                     .text_sm()
                                     .font_semibold()
                                     .text_color(theme.primary)
-                                    .child(format!("Suggestions ({})", self.predictive_items.len())),
+                                    .child(format!("Suggestions ({})", self.prompt.predictive_items.len())),
                             ),
                     )
                     .child(
@@ -538,9 +538,9 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.predictive_popup_open = false;
-                                        this.predictive_items.clear();
-                                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                        this.prompt.predictive_popup_open = false;
+                                        this.prompt.predictive_items.clear();
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                                         cx.notify();
                                     })),
                             ),
@@ -563,7 +563,7 @@ impl JinraiApp {
     pub(crate) fn render_lexicon_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let anchor_pos = {
-            let ed = self.prompt_input.read(cx);
+            let ed = self.prompt.input.read(cx);
             if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
                 ed.prepaint_caret_geometry()
                     .map(|g| (g.cursor_bounds(), g.line_height()))
@@ -574,19 +574,19 @@ impl JinraiApp {
                 point(ib.origin.x + px(8.0), (ib.origin.y - px(4.0)).max(px(8.0)))
             }
         };
-        let has_store = self.lexicon_store.is_some();
-        let installing = self.lexicon_install_progress.is_some();
+        let has_store = self.lexicon.store.is_some();
+        let installing = self.lexicon.install_progress.is_some();
         let query_word = self.active_lexicon_word().unwrap_or_default();
-        let has_history = !self.lexicon_history.is_empty();
-        let has_entry = self.lexicon_entry.as_ref().is_some_and(|e| !e.is_empty());
+        let has_history = !self.lexicon.history.is_empty();
+        let has_entry = self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty());
 
         let register_btn = Button::new("lexicon-register-btn")
             .xsmall()
             .outline()
-            .label(self.lexicon_register.label())
+            .label(self.lexicon.register.label())
             .tooltip(format!(
                 "Register lens: {} — press 'r' to cycle",
-                self.lexicon_register.description()
+                self.lexicon.register.description()
             ))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.cycle_lexicon_register(cx);
@@ -596,14 +596,14 @@ impl JinraiApp {
         let tab_btn = Button::new("lexicon-tab-btn")
             .xsmall()
             .outline()
-            .label(if self.lexicon_tab_full_def {
+            .label(if self.lexicon.tab_full_def {
                 "Synonyms"
             } else {
                 "Full Def"
             })
             .tooltip("Toggle Sense-Glossed Thesaurus / Full Definitions & Etymology (Tab)")
             .on_click(cx.listener(|this, _, window, cx| {
-                this.lexicon_tab_full_def = !this.lexicon_tab_full_def;
+                this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                 this.refocus_lexicon_popover(window, cx);
                 cx.notify();
             }));
@@ -611,7 +611,7 @@ impl JinraiApp {
         let ask_ai_btn = Button::new("lexicon-ask-ai-btn")
             .xsmall()
             .outline()
-            .disabled(self.lexicon_ai_busy || !has_store || !has_entry)
+            .disabled(self.lexicon.ai_busy || !has_store || !has_entry)
             .label("Ask AI")
             .tooltip("Ask AI for tone, connotation & example usage (press 'n')")
             .on_click(cx.listener(|this, _, window, cx| {
@@ -622,8 +622,8 @@ impl JinraiApp {
         let ai_btn = Button::new("lexicon-ai-fit-btn")
             .xsmall()
             .primary()
-            .disabled(self.lexicon_ai_busy || !has_store || self.lexicon_candidates.is_empty())
-            .label(if self.lexicon_ai_busy {
+            .disabled(self.lexicon.ai_busy || !has_store || self.lexicon.candidates.is_empty())
+            .label(if self.lexicon.ai_busy {
                 "AI…"
             } else {
                 "AI Fit"
@@ -643,7 +643,7 @@ impl JinraiApp {
             .w_full()
             .max_h(px(320.))
             .overflow_y_scroll()
-            .track_scroll(&self.lexicon_scroll)
+            .track_scroll(&self.lexicon.scroll)
             .pr_3();
 
         if !has_store {
@@ -706,9 +706,9 @@ impl JinraiApp {
                     .text_color(theme.muted_foreground)
                     .child("Type any word above and press Enter to test meanings & synonyms, or open Alt+L / K on a prompt word."),
             );
-        } else if let Some(entry) = self.lexicon_entry.as_ref() {
+        } else if let Some(entry) = self.lexicon.entry.as_ref() {
             // Optional in-popover AI nuance note (never written to disk)
-            if let Some(ref note) = self.lexicon_ai_note {
+            if let Some(ref note) = self.lexicon.ai_note {
                 body = body.child(
                     div()
                         .id("lexicon-ai-note")
@@ -771,7 +771,7 @@ impl JinraiApp {
             }
 
             if entry.is_empty() {
-                if self.lexicon_suggestions.is_empty() {
+                if self.lexicon.suggestions.is_empty() {
                     body = body.child(
                         div()
                             .flex_shrink_0()
@@ -796,8 +796,8 @@ impl JinraiApp {
                                 "No exact match for '{query_word}' — did you mean? (↑↓ select • Enter to look up)"
                             )),
                     );
-                    for (idx, sugg) in self.lexicon_suggestions.iter().enumerate() {
-                        let selected = idx == self.lexicon_selected_idx;
+                    for (idx, sugg) in self.lexicon.suggestions.iter().enumerate() {
+                        let selected = idx == self.lexicon.selected_idx;
                         let row_bg = if selected {
                             theme.primary.opacity(0.18)
                         } else {
@@ -856,7 +856,7 @@ impl JinraiApp {
                         );
                     }
                 }
-            } else if !self.lexicon_tab_full_def {
+            } else if !self.lexicon.tab_full_def {
                 // Default view: 1-line primary definition header + selectable synonyms
                 if let Some(first) = entry.senses.first() {
                     body = body.child(
@@ -873,7 +873,7 @@ impl JinraiApp {
                     );
                 }
 
-                if self.lexicon_candidates.is_empty() {
+                if self.lexicon.candidates.is_empty() {
                     body = body.child(
                         div()
                             .flex_shrink_0()
@@ -884,8 +884,8 @@ impl JinraiApp {
                             .child("No synonyms listed for this word — press Tab for Full Def."),
                     );
                 } else {
-                    for (idx, syn) in self.lexicon_candidates.iter().enumerate() {
-                        let selected = idx == self.lexicon_selected_idx;
+                    for (idx, syn) in self.lexicon.candidates.iter().enumerate() {
+                        let selected = idx == self.lexicon.selected_idx;
                         let is_ai = syn.source == "ai";
                         let row_bg = if selected {
                             theme.primary.opacity(0.18)
@@ -1036,7 +1036,7 @@ impl JinraiApp {
                             .child(format!(
                                 "{} colloquial/slang term(s) tucked aside in {} mode — press 'r' for Ideation",
                                 entry.tucked_colloquial.len(),
-                                self.lexicon_register.label()
+                                self.lexicon.register.label()
                             )),
                     );
                 }
@@ -1125,7 +1125,7 @@ impl JinraiApp {
         }
 
         let header_word = self
-            .lexicon_entry
+            .lexicon.entry
             .as_ref()
             .map(|e| {
                 if let Some(ref ipa) = e.ipa {
@@ -1163,7 +1163,7 @@ impl JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                        && !this.prompt.input.focus_handle(cx).is_focused(window)
                     {
                         this.refocus_lexicon_popover(window, cx);
                     }
@@ -1195,13 +1195,13 @@ impl JinraiApp {
                                     .truncate()
                                     .child(header_word),
                             )
-                            .when(has_entry && self.lexicon_scratch_word.is_some(), |row| {
+                            .when(has_entry && self.lexicon.scratch_word.is_some(), |row| {
                                 let hw = self
-                                    .lexicon_entry
+                                    .lexicon.entry
                                     .as_ref()
                                     .map(|e| e.word.clone())
                                     .unwrap_or_else(|| query_word.clone());
-                                let lbl = if self.lexicon_replace_span {
+                                let lbl = if self.lexicon.replace_span {
                                     "Replace"
                                 } else {
                                     "Insert"
@@ -1236,8 +1236,8 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.lexicon_open = false;
-                                        this.prompt_input
+                                        this.lexicon.open = false;
+                                        this.prompt.input
                                             .update(cx, |ed, cx| ed.focus(window, cx));
                                         cx.notify();
                                     })),
@@ -1270,7 +1270,7 @@ impl JinraiApp {
                                 .test_support()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&self.lexicon_search_input).xsmall()),
+                                .child(Input::new(&self.lexicon.search_input).xsmall()),
                         )
                         .child(
                             Button::new("lexicon-lookup-btn")
@@ -1280,13 +1280,13 @@ impl JinraiApp {
                                 .tooltip("Look up the typed word (Enter)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let val = this
-                                        .lexicon_search_input
+                                        .lexicon.search_input
                                         .read(cx)
                                         .value()
                                         .trim()
                                         .to_string();
                                     if !val.is_empty() {
-                                        this.lexicon_replace_span = false;
+                                        this.lexicon.replace_span = false;
                                         this.lookup_lexicon_word_scratch(val, true, window, cx);
                                     }
                                     this.refocus_lexicon_popover(window, cx);
@@ -1299,7 +1299,7 @@ impl JinraiApp {
                     .relative()
                     .w_full()
                     .child(body)
-                    .child(Scrollbar::vertical(&self.lexicon_scroll)),
+                    .child(Scrollbar::vertical(&self.lexicon.scroll)),
             )
             .child(
                 div()
@@ -1309,9 +1309,9 @@ impl JinraiApp {
                     .border_color(theme.border.opacity(0.6))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(if !self.lexicon_suggestions.is_empty() {
+                    .child(if !self.lexicon.suggestions.is_empty() {
                         "↑↓ / Ctrl+J/K select spelling • Enter look up & list synonyms • Esc close"
-                    } else if !self.lexicon_replace_span {
+                    } else if !self.lexicon.replace_span {
                         "↑↓ / Ctrl+J/K select • Enter insert • → hop • / search • b back • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
                     } else {
                         "↑↓ / Ctrl+J/K select • Enter replace • → hop • / search • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
@@ -1338,8 +1338,8 @@ impl JinraiApp {
             .gap_0p5()
             .max_h(px(230.))
             .overflow_y_scroll();
-        for (idx, spec) in self.slash_matches.iter().enumerate() {
-            let selected = idx == self.slash_selected_idx;
+        for (idx, spec) in self.prompt.slash_matches.iter().enumerate() {
+            let selected = idx == self.prompt.slash_selected_idx;
             let row_bg = if selected {
                 theme.primary
             } else {
@@ -1402,7 +1402,7 @@ impl JinraiApp {
             );
         }
 
-        let ib = self.prompt_input.read(cx).input_bounds();
+        let ib = self.prompt.input.read(cx).input_bounds();
         let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
         let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
 
@@ -1433,7 +1433,7 @@ impl JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt_input.focus_handle(cx).is_focused(window)
+                        && !this.prompt.input.focus_handle(cx).is_focused(window)
                     {
                         this.refocus_lexicon_popover(window, cx);
                     }
@@ -1453,7 +1453,7 @@ impl JinraiApp {
                             .text_color(theme.primary)
                             .child(format!(
                                 "Slash Commands ({} matching — ↑/↓ • Tab/Enter)",
-                                self.slash_matches.len()
+                                self.prompt.slash_matches.len()
                             )),
                     )
                     .child(
@@ -1462,7 +1462,7 @@ impl JinraiApp {
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.slash_matches.clear();
+                                this.prompt.slash_matches.clear();
                                 cx.notify();
                             })),
                     ),
@@ -1491,7 +1491,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.set_workspace_mode(WorkspaceMode::Approval, cx);
             }));
-        let approval_btn = if self.workspace_mode == WorkspaceMode::Approval {
+        let approval_btn = if self.workspace.mode == WorkspaceMode::Approval {
             approval_btn.primary()
         } else {
             approval_btn.outline()
@@ -1505,7 +1505,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.set_workspace_mode(WorkspaceMode::Yolo, cx);
             }));
-        let yolo_btn = if self.workspace_mode == WorkspaceMode::Yolo {
+        let yolo_btn = if self.workspace.mode == WorkspaceMode::Yolo {
             yolo_btn.primary()
         } else {
             yolo_btn.outline()
@@ -1518,7 +1518,7 @@ impl JinraiApp {
             .gap_0p5()
             .max_h(px(240.))
             .overflow_y_scroll();
-        if self.workspace_dir.is_none() {
+        if self.workspace.dir.is_none() {
             file_rows = file_rows.child(
                 div()
                     .px_2()
@@ -1527,7 +1527,7 @@ impl JinraiApp {
                     .text_color(theme.muted_foreground)
                     .child("Click Browse… to pick a local folder (Markdown, text, JSON, YAML, TOML, CSV) for this session."),
             );
-        } else if self.workspace_files.is_empty() {
+        } else if self.workspace.files.is_empty() {
             file_rows = file_rows.child(
                 div()
                     .px_2()
@@ -1537,8 +1537,8 @@ impl JinraiApp {
                     .child("Empty workspace — create a file below or via /new <file.md>."),
             );
         } else {
-            let active_rel = self.workspace_active_doc.as_deref().unwrap_or("");
-            for (idx, entry) in self.workspace_files.iter().take(24).enumerate() {
+            let active_rel = self.workspace.active_doc.as_deref().unwrap_or("");
+            for (idx, entry) in self.workspace.files.iter().take(24).enumerate() {
                 let rel_open = entry.rel.clone();
                 let rel_tag = entry.rel.clone();
                 let rel_edit = entry.rel.clone();
@@ -1548,7 +1548,7 @@ impl JinraiApp {
                     .w_full()
                     .label(format!("{} (~{} tok)", entry.rel, entry.est_tokens))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ws_panel_open = false;
+                        this.workspace.panel_open = false;
                         this.open_workspace_doc(&rel_open, Some(window), cx);
                     }));
                 let open_btn = if is_active {
@@ -1569,7 +1569,7 @@ impl JinraiApp {
                                 .icon(Icon::new(IconName::AtSign))
                                 .tooltip("Tag file into Prompt & preload for LLM edit")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ws_panel_open = false;
+                                    this.workspace.panel_open = false;
                                     this.tag_workspace_file_into_prompt(&rel_tag, window, cx);
                                 })),
                         )
@@ -1580,7 +1580,7 @@ impl JinraiApp {
                                 .icon(Icon::new(IconName::Pencil))
                                 .tooltip("Edit in Prompt (Alt+E)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ws_panel_open = false;
+                                    this.workspace.panel_open = false;
                                     this.start_edit_ws_file_in_prompt(
                                         Some(rel_edit.clone()),
                                         window,
@@ -1603,7 +1603,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.ws_panel_open = false;
+                    this.workspace.panel_open = false;
                     cx.notify();
                 }),
             )
@@ -1657,7 +1657,7 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ws_panel_open = false;
+                                        this.workspace.panel_open = false;
                                         cx.notify();
                                     })),
                             ),
@@ -1669,7 +1669,7 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Input::new(&self.ws_dir_input)
+                                    Input::new(&self.workspace.dir_input)
                                         .id("ws-dir-input")
                                         .aria_label("Workspace folder path")
                                         .small(),
@@ -1684,13 +1684,13 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.browse_workspace_folder(window, cx);
                                     }));
-                                if self.workspace_dir.is_none() {
+                                if self.workspace.dir.is_none() {
                                     btn.primary()
                                 } else {
                                     btn.outline()
                                 }
                             })
-                            .when(self.workspace_dir.is_some(), |el| {
+                            .when(self.workspace.dir.is_some(), |el| {
                                 el.child(
                                     Button::new("ws-detach-btn")
                                         .ghost()
@@ -1721,10 +1721,10 @@ impl JinraiApp {
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("{} files", self.workspace_files.len())),
+                                    .child(format!("{} files", self.workspace.files.len())),
                             ),
                     )
-                    .when(self.workspace_dir.is_some(), |el| {
+                    .when(self.workspace.dir.is_some(), |el| {
                         el.child(
                             div()
                                 .flex()
@@ -1732,7 +1732,7 @@ impl JinraiApp {
                                 .gap_1p5()
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.ws_new_name_input)
+                                        Input::new(&self.workspace.new_name_input)
                                             .id("ws-new-name-input")
                                             .aria_label("New empty file name")
                                             .xsmall(),
@@ -1782,7 +1782,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.global_online_confirm_open = false;
+                    this.overlays.global_online_confirm_open = false;
                     cx.notify();
                 }),
             )
@@ -1857,7 +1857,7 @@ impl JinraiApp {
                                     .small()
                                     .label("Stay Local (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.global_online_confirm_open = false;
+                                        this.overlays.global_online_confirm_open = false;
                                         this.status_text = SharedString::from(
                                             "Stayed Local-Only (Global Online remains OFF)",
                                         );
@@ -1955,7 +1955,7 @@ impl JinraiApp {
         let theme = cx.theme();
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
-        let is_llm_tab = self.providers_modal_tab == ProvidersModalTab::Llm;
+        let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
 
         let wf_summary = self
             .active_comfy_workflow_summary()
@@ -1964,7 +1964,7 @@ impl JinraiApp {
                 "No API workflow JSON found in ~/.config/jinrai/comfy-workflows/".to_string()
             });
         let wf_dir_label = self
-            .comfy_workflows_dir
+            .comfy.workflows_dir
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/comfy-workflows".to_string());
@@ -1973,10 +1973,10 @@ impl JinraiApp {
             let mut p = self
                 .config
                 .providers
-                .find_by_id(&self.provider_edit_id)
+                .find_by_id(&self.llm.provider_edit_id)
                 .cloned()
                 .unwrap_or_default();
-            let u = self.provider_url_input.read(cx).value().trim().to_string();
+            let u = self.llm.provider_url_input.read(cx).value().trim().to_string();
             if !u.is_empty() {
                 p.base_url = u;
             }
@@ -1985,14 +1985,14 @@ impl JinraiApp {
         let edited_auth_kind = provider_browser_auth_kind(&edited_prov_live);
         let edited_console_url = provider_console_key_url(&edited_prov_live);
         let edited_oauth_connected = self
-            .secrets
-            .oauth_record(&self.provider_edit_id)
+            .llm.secrets
+            .oauth_record(&self.llm.provider_edit_id)
             .map(|r| r.is_connected())
             .unwrap_or(false);
         let edited_is_local = is_local_or_lan_url(&edited_prov_live.base_url);
-        let comfy_url_is_local = is_local_or_lan_url(self.comfy_url_input.read(cx).value().trim());
+        let comfy_url_is_local = is_local_or_lan_url(self.comfy.url_input.read(cx).value().trim());
         let secrets_hint = self
-            .secrets_path
+            .llm.secrets_path
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/.config/jinrai/secrets.toml".to_string());
@@ -2100,8 +2100,8 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::Server))
                                     .label("LLM Providers")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.providers_modal_tab = ProvidersModalTab::Llm;
-                                        let eid = this.provider_edit_id.clone();
+                                        this.llm.providers_modal_tab = ProvidersModalTab::Llm;
+                                        let eid = this.llm.provider_edit_id.clone();
                                         this.load_provider_into_editor(&eid, window, cx);
                                     }));
                                 if is_llm_tab { b.primary() } else { b.outline() }
@@ -2113,7 +2113,7 @@ impl JinraiApp {
                                     .label("ComfyUI / Diffusion")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
-                                        this.providers_modal_tab = ProvidersModalTab::ComfyUi;
+                                        this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
                                         this.reload_comfy_workflows(cx);
                                     }));
                                 if !is_llm_tab { b.primary() } else { b.outline() }
@@ -2157,7 +2157,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.provider_name_input)
+                                        Input::new(&self.llm.provider_name_input)
                                             .id("provider-name-input")
                                             .aria_label("Provider display name")
                                             .small(),
@@ -2192,7 +2192,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.provider_url_input)
+                                        Input::new(&self.llm.provider_url_input)
                                             .id("provider-url-input")
                                             .aria_label("Provider Base URL")
                                             .small(),
@@ -2231,7 +2231,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.provider_key_input)
+                                        Input::new(&self.llm.provider_key_input)
                                             .id("provider-key-input")
                                             .aria_label("Provider API Key or env:VAR_NAME")
                                             .small(),
@@ -2241,16 +2241,16 @@ impl JinraiApp {
                                     Button::new("provider-key-reveal")
                                         .outline()
                                         .small()
-                                        .label(if self.provider_key_revealed {
+                                        .label(if self.llm.provider_key_revealed {
                                             "Hide"
                                         } else {
                                             "Show"
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.provider_key_revealed =
-                                                !this.provider_key_revealed;
-                                            let masked = !this.provider_key_revealed;
-                                            this.provider_key_input.update(cx, |inp, cx| {
+                                            this.llm.provider_key_revealed =
+                                                !this.llm.provider_key_revealed;
+                                            let masked = !this.llm.provider_key_revealed;
+                                            this.llm.provider_key_input.update(cx, |inp, cx| {
                                                 inp.set_masked(masked, window, cx);
                                             });
                                             cx.notify();
@@ -2293,7 +2293,7 @@ impl JinraiApp {
                                             )
                                             .child(
                                                 div().flex_1().min_w_0().child(
-                                                    Input::new(&self.provider_oauth_client_id_input)
+                                                    Input::new(&self.llm.provider_oauth_client_id_input)
                                                         .id("provider-oauth-cid-input")
                                                         .aria_label("Google Desktop OAuth Client ID")
                                                         .small(),
@@ -2315,7 +2315,7 @@ impl JinraiApp {
                                             .child(
                                                 div().flex_1().min_w_0().child(
                                                     Input::new(
-                                                        &self.provider_oauth_client_secret_input,
+                                                        &self.llm.provider_oauth_client_secret_input,
                                                     )
                                                     .id("provider-oauth-csec-input")
                                                     .aria_label(
@@ -2342,12 +2342,12 @@ impl JinraiApp {
                                             Button::new("provider-browser-signin-btn")
                                                 .outline()
                                                 .small()
-                                                .icon(Icon::new(if self.provider_oauth_in_flight {
+                                                .icon(Icon::new(if self.llm.provider_oauth_in_flight {
                                                     IconName::X
                                                 } else {
                                                     IconName::Globe
                                                 }))
-                                                .label(if self.provider_oauth_in_flight {
+                                                .label(if self.llm.provider_oauth_in_flight {
                                                     "Cancel Sign-In"
                                                 } else if is_google && edited_oauth_connected {
                                                     "Re-authenticate"
@@ -2396,7 +2396,7 @@ impl JinraiApp {
                                 )
                             },
                         )
-                        .when(!self.provider_test_status.is_empty(), |el2| {
+                        .when(!self.llm.provider_test_status.is_empty(), |el2| {
                             el2.child(
                                 div()
                                     .px_2()
@@ -2405,7 +2405,7 @@ impl JinraiApp {
                                     .bg(theme.secondary)
                                     .text_sm()
                                     .text_color(theme.foreground)
-                                    .child(self.provider_test_status.clone()),
+                                    .child(self.llm.provider_test_status.clone()),
                             )
                         })
                         .child(
@@ -2436,7 +2436,7 @@ impl JinraiApp {
                                                 .label("Use in Session")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_current_provider_edit(cx);
-                                                    let eid = this.provider_edit_id.clone();
+                                                    let eid = this.llm.provider_edit_id.clone();
                                                     this.switch_active_session_provider(&eid, cx);
                                                 })),
                                         )
@@ -2448,11 +2448,11 @@ impl JinraiApp {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_current_provider_edit(cx);
                                                     this.config.providers.default_llm_id =
-                                                        this.provider_edit_id.clone();
+                                                        this.llm.provider_edit_id.clone();
                                                     this.persist_config();
                                                     this.status_text = SharedString::from(format!(
                                                         "Default LLM provider: {}",
-                                                        this.provider_edit_id
+                                                        this.llm.provider_edit_id
                                                     ));
                                                     cx.notify();
                                                 })),
@@ -2526,7 +2526,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy_name_input)
+                                        Input::new(&self.comfy.name_input)
                                             .id("comfy-name-input")
                                             .aria_label("ComfyUI server display name")
                                             .small(),
@@ -2547,7 +2547,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy_url_input)
+                                        Input::new(&self.comfy.url_input)
                                             .id("comfy-url-input")
                                             .aria_label("ComfyUI Server URL")
                                             .small(),
@@ -2627,7 +2627,7 @@ impl JinraiApp {
                                             )
                                             .child(
                                                 div().flex_1().min_w_0().child(
-                                                    Input::new(&self.comfy_auth_user_input)
+                                                    Input::new(&self.comfy.auth_user_input)
                                                         .id("comfy-auth-user-input")
                                                         .aria_label("ComfyUI auth username or header name")
                                                         .small(),
@@ -2650,7 +2650,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div().flex_1().min_w_0().child(
-                                            Input::new(&self.comfy_auth_token_input)
+                                            Input::new(&self.comfy.auth_token_input)
                                                 .id("comfy-auth-token-input")
                                                 .aria_label("ComfyUI auth secret token")
                                                 .small(),
@@ -2660,16 +2660,16 @@ impl JinraiApp {
                                         Button::new("comfy-auth-reveal")
                                             .outline()
                                             .small()
-                                            .label(if self.comfy_auth_revealed {
+                                            .label(if self.comfy.auth_revealed {
                                                 "Hide"
                                             } else {
                                                 "Show"
                                             })
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.comfy_auth_revealed =
-                                                    !this.comfy_auth_revealed;
-                                                let masked = !this.comfy_auth_revealed;
-                                                this.comfy_auth_token_input.update(
+                                                this.comfy.auth_revealed =
+                                                    !this.comfy.auth_revealed;
+                                                let masked = !this.comfy.auth_revealed;
+                                                this.comfy.auth_token_input.update(
                                                     cx,
                                                     |inp, cx| {
                                                         inp.set_masked(masked, window, cx);
@@ -2680,7 +2680,7 @@ impl JinraiApp {
                                     ),
                             )
                         })
-                        .when(!self.comfy_conn_status.is_empty(), |el2| {
+                        .when(!self.comfy.conn_status.is_empty(), |el2| {
                             el2.child(
                                 div()
                                     .px_2()
@@ -2689,7 +2689,7 @@ impl JinraiApp {
                                     .bg(theme.secondary)
                                     .text_sm()
                                     .text_color(theme.foreground)
-                                    .child(self.comfy_conn_status.clone()),
+                                    .child(self.comfy.conn_status.clone()),
                             )
                         })
                         .child(
@@ -2742,7 +2742,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().w(px(140.)).child(
-                                        Select::new(&self.comfy_mp_select)
+                                        Select::new(&self.comfy.mp_select)
                                             .small()
                                             .w_full()
                                             .placeholder(AUTO_SYMBOL),
@@ -2757,7 +2757,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().w(px(86.)).child(
-                                        Input::new(&self.comfy_max_mp_input)
+                                        Input::new(&self.comfy.max_mp_input)
                                             .id("comfy-max-mp-input")
                                             .aria_label("Max MP cap")
                                             .small(),
@@ -2792,7 +2792,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().w(px(140.)).child(
-                                        Select::new(&self.comfy_batch_select)
+                                        Select::new(&self.comfy.batch_select)
                                             .small()
                                             .w_full(),
                                     ),
@@ -2806,7 +2806,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Select::new(&self.comfy_thumb_select)
+                                        Select::new(&self.comfy.thumb_select)
                                             .small()
                                             .w_full(),
                                     ),
@@ -2826,7 +2826,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().w(px(140.)).child(
-                                        Select::new(&self.comfy_steps_select)
+                                        Select::new(&self.comfy.steps_select)
                                             .small()
                                             .w_full()
                                             .placeholder(AUTO_SYMBOL),
@@ -2841,7 +2841,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Select::new(&self.comfy_cfg_select)
+                                        Select::new(&self.comfy.cfg_select)
                                             .small()
                                             .w_full()
                                             .placeholder(AUTO_SYMBOL),
@@ -2883,7 +2883,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
-                                        Input::new(&self.comfy_out_input)
+                                        Input::new(&self.comfy.out_input)
                                             .id("comfy-out-input")
                                             .aria_label("ComfyUI Output Folder")
                                             .small(),
@@ -2927,9 +2927,9 @@ impl JinraiApp {
     pub(crate) fn render_skills_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let auto_skills = auto_feature_skills(
-            self.online_enabled,
-            self.diffusion_enabled,
-            self.workspace_dir.is_some(),
+            self.llm.online_enabled,
+            self.comfy.diffusion_enabled,
+            self.workspace.dir.is_some(),
         );
 
         let mut auto_list = div().flex().flex_col().gap_1();
@@ -2976,7 +2976,7 @@ impl JinraiApp {
             .gap_1()
             .max_h(px(240.))
             .overflow_y_scroll();
-        if self.discovered_skills.is_empty() {
+        if self.overlays.discovered_skills.is_empty() {
             user_list = user_list.child(
                 div()
                     .text_sm()
@@ -2984,9 +2984,9 @@ impl JinraiApp {
                     .child("Drop SKILL.md files into ~/.config/jinrai/skills/ or ~/.agents/skills/ to attach per session."),
             );
         } else {
-            for (idx, skill) in self.discovered_skills.iter().take(24).enumerate() {
+            for (idx, skill) in self.overlays.discovered_skills.iter().take(24).enumerate() {
                 let path_str = skill.path.to_string_lossy().to_string();
-                let is_on = self.manual_skills.iter().any(|p| p == &path_str);
+                let is_on = self.overlays.manual_skills.iter().any(|p| p == &path_str);
                 let path_for_click = path_str.clone();
                 let btn = Button::new(SharedString::from(format!("skill-toggle-{idx}")))
                     .xsmall()
@@ -3016,7 +3016,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.skills_modal_open = false;
+                    this.overlays.skills_modal_open = false;
                     cx.notify();
                 }),
             )
@@ -3070,7 +3070,7 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.skills_modal_open = false;
+                                        this.overlays.skills_modal_open = false;
                                         cx.notify();
                                     })),
                             ),
@@ -3144,7 +3144,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.font_modal_open = false;
+                    this.overlays.font_modal_open = false;
                     cx.notify();
                 }),
             )
@@ -3195,7 +3195,7 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.font_modal_open = false;
+                                        this.overlays.font_modal_open = false;
                                         cx.notify();
                                     })),
                             ),
@@ -3411,7 +3411,7 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::Check))
                                     .label("Done")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.font_modal_open = false;
+                                        this.overlays.font_modal_open = false;
                                         cx.notify();
                                     })),
                             ),
@@ -3427,7 +3427,7 @@ impl JinraiApp {
         use crate::keybindings::{HelpCardSpec, SHORTCUTS_COLS, VIM_COLS};
 
 
-        let query = self.help_search_input.read(cx).value().trim().to_string();
+        let query = self.overlays.help_search_input.read(cx).value().trim().to_string();
         let has_query = !query.is_empty();
 
         let row_matches = |card_title: &str, combo: &str, desc: &str| -> bool {
@@ -3644,8 +3644,8 @@ impl JinraiApp {
                                 if other_matched == 1 { "" } else { "es" }
                             ))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                this.help_modal = Some(switch_target);
-                                this.help_search_input
+                                this.overlays.help_modal = Some(switch_target);
+                                this.overlays.help_search_input
                                     .update(cx, |inp, cx| inp.focus(window, cx));
                                 cx.notify();
                             })),
@@ -3676,8 +3676,8 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.help_modal = None;
-                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    this.overlays.help_modal = None;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }),
             )
@@ -3791,7 +3791,7 @@ impl JinraiApp {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .child(
-                                                        Input::new(&self.help_search_input)
+                                                        Input::new(&self.overlays.help_search_input)
                                                             .xsmall()
                                                             .appearance(false),
                                                     ),
@@ -3805,7 +3805,7 @@ impl JinraiApp {
                                                         .tooltip("Clear filter")
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
-                                                                this.help_search_input.update(
+                                                                this.overlays.help_search_input.update(
                                                                     cx,
                                                                     |inp, cx| {
                                                                         inp.set_value(
@@ -3848,8 +3848,8 @@ impl JinraiApp {
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Close (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.help_modal = None;
-                                                this.prompt_input
+                                                this.overlays.help_modal = None;
+                                                this.prompt.input
                                                     .update(cx, |ed, cx| ed.focus(window, cx));
                                                 cx.notify();
                                             })),
@@ -3877,8 +3877,8 @@ impl JinraiApp {
                                             .icon(Icon::new(IconName::X))
                                             .label("Close")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.help_modal = None;
-                                                this.prompt_input
+                                                this.overlays.help_modal = None;
+                                                this.prompt.input
                                                     .update(cx, |ed, cx| ed.focus(window, cx));
                                                 cx.notify();
                                             })),
@@ -3890,8 +3890,8 @@ impl JinraiApp {
                                             .icon(Icon::new(IconName::Terminal))
                                             .label(switch_label)
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.help_modal = Some(switch_target);
-                                                this.help_search_input
+                                                this.overlays.help_modal = Some(switch_target);
+                                                this.overlays.help_search_input
                                                     .update(cx, |inp, cx| inp.focus(window, cx));
                                                 cx.notify();
                                             })),
@@ -3927,7 +3927,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.pending_delete_turn = None;
+                    this.overlays.pending_delete_turn = None;
                     cx.notify();
                 }),
             )
@@ -3989,7 +3989,7 @@ impl JinraiApp {
                                     .small()
                                     .label("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_delete_turn = None;
+                                        this.overlays.pending_delete_turn = None;
                                         cx.notify();
                                     })),
                             )
@@ -4027,7 +4027,7 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.pending_delete_session = None;
+                    this.overlays.pending_delete_session = None;
                     cx.notify();
                 }),
             )
@@ -4082,7 +4082,7 @@ impl JinraiApp {
                                     .small()
                                     .label("Cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_delete_session = None;
+                                        this.overlays.pending_delete_session = None;
                                         cx.notify();
                                     })),
                             )
@@ -4104,23 +4104,23 @@ impl JinraiApp {
     /// Floating Inline AI Command Drawer (`Ctrl+I`) — works over both Zen Mode and Normal Mode.
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let has_reply = !self.ai_drawer_reply_raw.trim().is_empty();
+        let has_reply = !self.ai_drawer.reply_raw.trim().is_empty();
         let active_doc = self
-            .active_table_editor
+            .doc.active_table_editor
             .as_ref()
             .map(|te| te.rel_path.clone())
-            .or_else(|| self.editing_ws_file.clone())
-            .or_else(|| self.workspace_active_doc.clone());
-        let ctx_tag = if let Some(te) = self.active_table_editor.as_ref()
+            .or_else(|| self.workspace.editing_file.clone())
+            .or_else(|| self.workspace.active_doc.clone());
+        let ctx_tag = if let Some(te) = self.doc.active_table_editor.as_ref()
             && let Some(sh) = self
-                .active_table
+                .doc.active_table
                 .as_ref()
                 .and_then(|wb| wb.sheets.get(te.sheet_idx))
         {
             format!("Live Grid • {} ({})", te.rel_path, te.coord_label(sh))
         } else if let Some(ref rel) = active_doc {
             if self
-                .manuscript_stats
+                .workspace.manuscript_stats
                 .as_ref()
                 .map(|m| m.is_structured)
                 .unwrap_or(false)
@@ -4132,20 +4132,20 @@ impl JinraiApp {
         } else {
             "Active Draft".to_string()
         };
-        let is_session_mode = self.ai_drawer_mode == AiDrawerMode::Session;
-        let live_drawer_val = self.ai_drawer_input.read(cx).value().to_string();
+        let is_session_mode = self.ai_drawer.mode == AiDrawerMode::Session;
+        let live_drawer_val = self.ai_drawer.input.read(cx).value().to_string();
         let slash_matches = filter_slash_commands(&live_drawer_val);
         let slash_idx = self
-            .ai_drawer_slash_idx
+            .ai_drawer.slash_idx
             .min(slash_matches.len().saturating_sub(1));
 
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
 
-        let bottom_clearance = if self.zen_mode {
+        let bottom_clearance = if self.layout.zen_mode {
             96.0
         } else {
-            (self.prompt_height + 28.0).clamp(160.0, 340.0)
+            (self.layout.prompt_height + 28.0).clamp(160.0, 340.0)
         };
 
         div()
@@ -4162,8 +4162,8 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.ai_drawer_open = false;
-                    this.ai_drawer_slash_matches.clear();
+                    this.ai_drawer.open = false;
+                    this.ai_drawer.slash_matches.clear();
                     this.focus_after_overlay(window, cx);
                     cx.notify();
                 }),
@@ -4187,7 +4187,7 @@ impl JinraiApp {
                         cx.stop_propagation();
                     })
                     .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        let live_val = this.ai_drawer_input.read(cx).value().to_string();
+                        let live_val = this.ai_drawer.input.read(cx).value().to_string();
                         let matches = filter_slash_commands(&live_val);
                         if matches.is_empty() {
                             return;
@@ -4195,24 +4195,24 @@ impl JinraiApp {
                         let ks = &ev.keystroke;
                         let n = matches.len();
                         if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
-                            this.ai_drawer_slash_idx = (this.ai_drawer_slash_idx + 1) % n;
+                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % n;
                             cx.notify();
                             cx.stop_propagation();
                         } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
-                            this.ai_drawer_slash_idx = (this.ai_drawer_slash_idx + n - 1) % n;
+                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + n - 1) % n;
                             cx.notify();
                             cx.stop_propagation();
                         } else if ks.key == "tab" {
-                            let idx = this.ai_drawer_slash_idx.min(n - 1);
+                            let idx = this.ai_drawer.slash_idx.min(n - 1);
                             if let Some(spec) = matches.get(idx).copied() {
                                 let fill = if spec.needs_arg {
                                     format!("{} ", spec.cmd)
                                 } else {
                                     spec.cmd.to_string()
                                 };
-                                this.ai_drawer_input
+                                this.ai_drawer.input
                                     .update(cx, |inp, cx| inp.set_value(fill, window, cx));
-                                this.ai_drawer_slash_matches.clear();
+                                this.ai_drawer.slash_matches.clear();
                                 cx.notify();
                             }
                             cx.stop_propagation();
@@ -4266,7 +4266,7 @@ impl JinraiApp {
                                             .label("Session")
                                             .tooltip("Send prompt/command into main Session chat (Results) while keeping Table/Doc Editor open")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ai_drawer_mode = AiDrawerMode::Session;
+                                                this.ai_drawer.mode = AiDrawerMode::Session;
                                                 cx.notify();
                                             }));
                                         if is_session_mode {
@@ -4281,7 +4281,7 @@ impl JinraiApp {
                                             .label("Scratchpad")
                                             .tooltip("Stream ephemeral sidecar reply inside this popup without adding to Session history")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ai_drawer_mode = AiDrawerMode::Scratchpad;
+                                                this.ai_drawer.mode = AiDrawerMode::Scratchpad;
                                                 cx.notify();
                                             }));
                                         if !is_session_mode {
@@ -4297,7 +4297,7 @@ impl JinraiApp {
                                             .label("Radar")
                                             .tooltip("Instant zero-token prose check (/radar)")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.ai_drawer_mode = AiDrawerMode::Scratchpad;
+                                                this.ai_drawer.mode = AiDrawerMode::Scratchpad;
                                                 this.run_ai_drawer_command(
                                                     "/radar".to_string(),
                                                     window,
@@ -4312,8 +4312,8 @@ impl JinraiApp {
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Close & return focus (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
-                                                this.ai_drawer_open = false;
-                                                this.ai_drawer_slash_matches.clear();
+                                                this.ai_drawer.open = false;
+                                                this.ai_drawer.slash_matches.clear();
                                                 this.focus_after_overlay(window, cx);
                                                 cx.notify();
                                             })),
@@ -4327,13 +4327,13 @@ impl JinraiApp {
                             .gap_2()
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Input::new(&self.ai_drawer_input)
+                                    Input::new(&self.ai_drawer.input)
                                         .id("ai-drawer-input")
                                         .aria_label("AI Drawer instruction")
                                         .small(),
                                 ),
                             )
-                            .child(if self.ai_drawer_busy {
+                            .child(if self.ai_drawer.busy {
                                 Button::new("ai-drawer-stop")
                                     .danger()
                                     .small()
@@ -4394,11 +4394,11 @@ impl JinraiApp {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, window, cx| {
-                                            this.ai_drawer_input.update(cx, |inp, cx| {
+                                            this.ai_drawer.input.update(cx, |inp, cx| {
                                                 inp.set_value(cmd_fill.clone(), window, cx);
                                                 inp.focus(window, cx);
                                             });
-                                            this.ai_drawer_slash_matches.clear();
+                                            this.ai_drawer.slash_matches.clear();
                                             cx.notify();
                                         }),
                                     )
@@ -4424,8 +4424,8 @@ impl JinraiApp {
                         el.child(list)
                     })
                     .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
-                        let total = self.pending_ws_approvals.len();
-                        let pos = self.pending_ws_idx + 1;
+                        let total = self.workspace.pending_approvals.len();
+                        let pos = self.workspace.pending_idx + 1;
                         let title_lbl = if total > 1 {
                             format!(
                                 "Diffs ready ({pos} of {total}): {} (+{} / -{})",
@@ -4522,11 +4522,11 @@ impl JinraiApp {
                                         .w_full()
                                         .max_h(px(360.))
                                         .overflow_y_scroll()
-                                        .track_scroll(&self.ai_drawer_scroll)
+                                        .track_scroll(&self.ai_drawer.scroll)
                                         .p_3()
                                         .pr_4()
                                         .child(
-                                            TextView::new(&self.ai_drawer_md_state)
+                                            TextView::new(&self.ai_drawer.md_state)
                                                 .style(compact_markdown_table_style(
                                                     self.config.ui.font_size,
                                                     None,
@@ -4543,7 +4543,7 @@ impl JinraiApp {
                                                 .w_full(),
                                         ),
                                 )
-                                .child(Scrollbar::vertical(&self.ai_drawer_scroll)),
+                                .child(Scrollbar::vertical(&self.ai_drawer.scroll)),
                         )
                         .child(
                             div()

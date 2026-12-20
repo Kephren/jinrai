@@ -80,10 +80,10 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         // Alt+Right steps sections inside notes.md; Alt+. inserts section path at cursor without disturbing existing text!
         window.press("alt-right", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_md_section, Some(0));
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(0));
         window.press("alt-right", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+        assert_eq!(app_entity.read(cx).doc.active_md_section, Some(1));
         app_entity.update(cx, |app, cx| {
             let draft = "Review".to_string();
             app.set_prompt_text_at(draft.clone(), draft.len(), true, window, cx);
@@ -91,7 +91,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         window.press("alt-.", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Review section[risks]"
         );
         app_entity.update(cx, |app, cx| {
@@ -101,17 +101,17 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         window.press("alt-shift-.", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Compare notes.md::section[risks]"
         );
         window.press("alt-up", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).dataspace_depth, 0);
-        assert_eq!(app_entity.read(cx).active_md_section, None);
+        assert_eq!(app_entity.read(cx).workspace.dataspace_depth, 0);
+        assert_eq!(app_entity.read(cx).doc.active_md_section, None);
         window.press("alt-right", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("pricing.json")
         );
 
@@ -125,7 +125,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         {
             let g = app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .expect("notes.md:: must produce a cross-file structural ghost");
             assert!(
@@ -143,7 +143,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         {
             let g = app_entity
                 .read(cx)
-                .ghost_suggestion
+                .prompt.ghost_suggestion
                 .as_ref()
                 .expect("budget.csv::r must ghost row[1] or revenue");
             assert!(
@@ -161,14 +161,14 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         });
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("budget.csv")
         );
-        assert_eq!(app_entity.read(cx).active_table_selected_row, Some(1));
+        assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(1));
         assert!(
             app_entity
                 .read(cx)
-                .prompt_history
+                .prompt.history
                 .iter()
                 .any(|h| h == "/go budget.csv::row[2]"),
             "Slash commands like /go must be recorded in prompt history"
@@ -197,7 +197,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .contains("Bean supply risk.")
@@ -222,7 +222,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
             DocumentViewState::ApprovalDiff
         );
         assert_eq!(
-            app_entity.read(cx).approval_return_doc.as_deref(),
+            app_entity.read(cx).workspace.approval_return_doc.as_deref(),
             Some("notes.md")
         );
         assert!(window.find("ws-approval-edit-target-btn").visible());
@@ -236,13 +236,13 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
                 .contains("59")
         );
         assert_eq!(
-            app_entity.read(cx).workspace_active_doc.as_deref(),
+            app_entity.read(cx).workspace.active_doc.as_deref(),
             Some("notes.md")
         );
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .contains("freight risk.")
@@ -257,20 +257,20 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
             app_entity.read(cx).current_workbench_state(),
             PromptWorkbenchState::TableEditor
         );
-        assert!(app_entity.read(cx).draft_stash.contains_key("notes.md"));
+        assert!(app_entity.read(cx).workspace.draft_stash.contains_key("notes.md"));
         assert!(window.find("tbl-ed-stash-return").visible());
 
         // Click `← notes.md ●` -> restores our exact unsaved notes.md snippet!
         window.click("tbl-ed-stash-return", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).editing_ws_file.as_deref(),
+            app_entity.read(cx).workspace.editing_file.as_deref(),
             Some("notes.md")
         );
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .contains("freight risk.")
@@ -283,7 +283,7 @@ fn phase15_unified_dataspace_2d_nav_intent_pill_fsm_and_draft_stash(
         assert!(window.find("jinrai-intent-pill").visible());
         window.click("jinrai-intent-pill", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).prompt_intent_override, IntentOverride::Chat);
+        assert_eq!(app_entity.read(cx).prompt.intent_override, IntentOverride::Chat);
     })
     .unwrap();
 
@@ -485,22 +485,22 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
 
             for rel in writable_files {
                 app_entity.update(cx, |app, cx| {
-                    app.editing_ws_file = None;
-                    app.editing_ws_snippet = None;
-                    app.active_table_editor = None;
+                    app.workspace.editing_file = None;
+                    app.workspace.editing_snippet = None;
+                    app.doc.active_table_editor = None;
                     app.open_workspace_doc(rel, Some(window), cx);
                 });
                 window.render_frame(cx);
 
-                let syms = app_entity.read(cx).cached_doc_structures.clone();
+                let syms = app_entity.read(cx).prompt.cached_doc_structures.clone();
                 assert!(!syms.is_empty(), "{rel} must emit autopredict symbols");
 
                 for sym in &syms {
                     // 1) `/go <sym>`
                     app_entity.update(cx, |app, cx| {
-                        app.editing_ws_file = None;
-                        app.editing_ws_snippet = None;
-                        app.active_table_editor = None;
+                        app.workspace.editing_file = None;
+                        app.workspace.editing_snippet = None;
+                        app.doc.active_table_editor = None;
                         let cmd = format!("/go {sym}");
                         app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                         app.send_prompt(window, cx);
@@ -517,17 +517,17 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
 
                     // 2) `/yank <file>::<sym>`
                     app_entity.update(cx, |app, cx| {
-                        app.editing_ws_file = None;
-                        app.editing_ws_snippet = None;
-                        app.active_table_editor = None;
+                        app.workspace.editing_file = None;
+                        app.workspace.editing_snippet = None;
+                        app.doc.active_table_editor = None;
                         let cmd = format!("/yank {rel}::{sym}");
                         app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                         app.send_prompt(window, cx);
                     });
                     window.render_frame(cx);
                     let st_yank = app_entity.read(cx).status_text.to_string();
-                    let in_editor = app_entity.read(cx).editing_ws_file.is_some()
-                        || app_entity.read(cx).active_table_editor.is_some();
+                    let in_editor = app_entity.read(cx).workspace.editing_file.is_some()
+                        || app_entity.read(cx).doc.active_table_editor.is_some();
                     assert!(
                         in_editor
                             && !st_yank.contains("No node matching")
@@ -539,17 +539,17 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
 
                     // 3) `/edit <sym>`
                     app_entity.update(cx, |app, cx| {
-                        app.editing_ws_file = None;
-                        app.editing_ws_snippet = None;
-                        app.active_table_editor = None;
+                        app.workspace.editing_file = None;
+                        app.workspace.editing_snippet = None;
+                        app.doc.active_table_editor = None;
                         let cmd = format!("/edit {sym}");
                         app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                         app.send_prompt(window, cx);
                     });
                     window.render_frame(cx);
                     let st_edit = app_entity.read(cx).status_text.to_string();
-                    let in_editor2 = app_entity.read(cx).editing_ws_file.is_some()
-                        || app_entity.read(cx).active_table_editor.is_some();
+                    let in_editor2 = app_entity.read(cx).workspace.editing_file.is_some()
+                        || app_entity.read(cx).doc.active_table_editor.is_some();
                     assert!(
                         in_editor2
                             && !st_edit.contains("No node matching")
@@ -563,9 +563,9 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
 
             // B. Specifically test mixed XML attribute paths + tabbing autocomplete all the way to the end on XML!
             app_entity.update(cx, |app, cx| {
-                app.editing_ws_file = None;
-                app.editing_ws_snippet = None;
-                app.active_table_editor = None;
+                app.workspace.editing_file = None;
+                app.workspace.editing_snippet = None;
+                app.doc.active_table_editor = None;
                 app.open_workspace_doc("fulfillment_order.xml", Some(window), cx);
                 let start = "/yank fulfillment_order.xml".to_string();
                 app.set_prompt_text_at(start.clone(), start.len(), true, window, cx);
@@ -574,19 +574,19 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
             window.render_frame(cx);
             // Tab repeatedly until no further ghost suffix exists (literally tabbing to the end!)
             for _ in 0..8 {
-                let has_ghost = app_entity.read(cx).ghost_suggestion.is_some();
+                let has_ghost = app_entity.read(cx).prompt.ghost_suggestion.is_some();
                 if !has_ghost {
                     break;
                 }
                 app_entity.update(cx, |app, cx| {
-                    if let Some(g) = app.ghost_suggestion.clone() {
+                    if let Some(g) = app.prompt.ghost_suggestion.clone() {
                         app.set_prompt_text_at(g.full_text, g.cursor_after, true, window, cx);
                         app.on_prompt_changed(cx);
                     }
                 });
                 window.render_frame(cx);
             }
-            let tabbed_cmd = app_entity.read(cx).prompt_input.read(cx).value().to_string();
+            let tabbed_cmd = app_entity.read(cx).prompt.input.read(cx).value().to_string();
             assert!(
                 tabbed_cmd.starts_with("/yank fulfillment_order.xml::"),
                 "tabbing to end should produce full canonical XML yank, got: {tabbed_cmd}"
@@ -596,7 +596,7 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
             });
             window.render_frame(cx);
             assert!(
-                app_entity.read(cx).editing_ws_file.as_deref()
+                app_entity.read(cx).workspace.editing_file.as_deref()
                     == Some("fulfillment_order.xml"),
                 "Executing tabbed XML /yank `{tabbed_cmd}` must pluck cleanly; status={}",
                 app_entity.read(cx).status_text
@@ -610,15 +610,15 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
                 "fulfillment_order.xml::L10",
             ] {
                 app_entity.update(cx, |app, cx| {
-                    app.editing_ws_file = None;
-                    app.editing_ws_snippet = None;
+                    app.workspace.editing_file = None;
+                    app.workspace.editing_snippet = None;
                     let cmd = format!("/yank {xml_addr}");
                     app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
                     app.send_prompt(window, cx);
                 });
                 window.render_frame(cx);
                 assert_eq!(
-                    app_entity.read(cx).editing_ws_file.as_deref(),
+                    app_entity.read(cx).workspace.editing_file.as_deref(),
                     Some("fulfillment_order.xml"),
                     "/yank {xml_addr} failed: {}",
                     app_entity.read(cx).status_text
@@ -628,13 +628,13 @@ fn phase15_exhaustive_all_formats_autopredict_go_yank_edit_matrix(
             // C. Read-only formats (HTML + PDF): every emitted autopredict symbol must jump cleanly via `/go` and report read-only cleanly on `/yank`!
             for rel in ["market_brief.html", "summary.pdf"] {
                 app_entity.update(cx, |app, cx| {
-                    app.editing_ws_file = None;
-                    app.editing_ws_snippet = None;
-                    app.active_table_editor = None;
+                    app.workspace.editing_file = None;
+                    app.workspace.editing_snippet = None;
+                    app.doc.active_table_editor = None;
                     app.open_workspace_doc(rel, Some(window), cx);
                 });
                 window.render_frame(cx);
-                let syms = app_entity.read(cx).cached_doc_structures.clone();
+                let syms = app_entity.read(cx).prompt.cached_doc_structures.clone();
                 assert!(!syms.is_empty(), "{rel} must emit autopredict symbols");
                 for sym in &syms {
                     app_entity.update(cx, |app, cx| {

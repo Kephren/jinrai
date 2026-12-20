@@ -185,7 +185,7 @@ impl JinraiApp {
                             .label("Providers")
                             .tooltip("Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if this.comfy_modal_open {
+                                if this.comfy.modal_open {
                                     this.save_comfy_settings(true, cx);
                                 } else {
                                     this.open_providers_modal(
@@ -195,7 +195,7 @@ impl JinraiApp {
                                     );
                                 }
                             }));
-                        if self.comfy_modal_open {
+                        if self.comfy.modal_open {
                             btn.primary()
                         } else {
                             btn.outline()
@@ -210,7 +210,7 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_skills_modal(cx);
                             }));
-                        if self.skills_modal_open {
+                        if self.overlays.skills_modal_open {
                             btn.primary()
                         } else {
                             btn.outline()
@@ -231,7 +231,7 @@ impl JinraiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_font_modal(cx);
                             }));
-                        if self.font_modal_open {
+                        if self.overlays.font_modal_open {
                             btn.primary()
                         } else {
                             btn.outline()
@@ -241,12 +241,12 @@ impl JinraiApp {
                         Button::new("toggle-theme")
                             .outline()
                             .small()
-                            .icon(Icon::new(if self.dark_mode {
+                            .icon(Icon::new(if self.layout.dark_mode {
                                 IconName::Sun
                             } else {
                                 IconName::Moon
                             }))
-                            .label(if self.dark_mode { "Light" } else { "Dark" })
+                            .label(if self.layout.dark_mode { "Light" } else { "Dark" })
                             .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_theme_mode(window, cx);
@@ -300,9 +300,9 @@ impl JinraiApp {
         let theme = cx.theme();
         let label = self.picker_display_label(kind);
         let is_empty = label.trim().is_empty();
-        let is_open = self.active_picker == Some(kind);
+        let is_open = self.overlays.active_picker == Some(kind);
         let bounds_cell = self
-            .picker_trigger_bounds
+            .overlays.picker_trigger_bounds
             .get(&kind)
             .cloned()
             .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
@@ -364,8 +364,8 @@ impl JinraiApp {
     pub(crate) fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let active_prov = self.active_llm_provider();
-        let caps = provider_capabilities(&active_prov, &self.selected_model, self.thinking_enabled);
-        let refresh_tip = if self.models.is_empty() {
+        let caps = provider_capabilities(&active_prov, &self.llm.selected_model, self.llm.thinking_enabled);
+        let refresh_tip = if self.llm.models.is_empty() {
             if caps.supports_gpu_telemetry {
                 "Refresh models & GPU VRAM (F5)".to_string()
             } else {
@@ -379,8 +379,8 @@ impl JinraiApp {
                 } else {
                     ""
                 },
-                self.models.len(),
-                if self.models.len() == 1 {
+                self.llm.models.len(),
+                if self.llm.models.len() == 1 {
                     "model"
                 } else {
                     "models"
@@ -395,7 +395,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_ctx(cx);
             }));
-        let ctx_auto_btn = if self.ctx_override.is_some() {
+        let ctx_auto_btn = if self.llm.ctx_override.is_some() {
             ctx_auto_btn.primary()
         } else {
             ctx_auto_btn.outline()
@@ -408,7 +408,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_temp(cx);
             }));
-        let temp_auto_btn = if self.temp_override.is_some() {
+        let temp_auto_btn = if self.llm.temp_override.is_some() {
             temp_auto_btn.primary()
         } else {
             temp_auto_btn.outline()
@@ -421,7 +421,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_repeat(cx);
             }));
-        let rep_auto_btn = if self.repeat_penalty.is_some() {
+        let rep_auto_btn = if self.llm.repeat_penalty.is_some() {
             rep_auto_btn.primary()
         } else {
             rep_auto_btn.outline()
@@ -508,7 +508,7 @@ impl JinraiApp {
                                 .child(ctx_auto_btn)
                                 .child(
                                     div().w(px(86.)).child(
-                                        Select::new(&self.ctx_select)
+                                        Select::new(&self.llm.ctx_select)
                                             .id("ctx-select")
                                             .xsmall()
                                             .accessibility_label("Context size")
@@ -526,7 +526,7 @@ impl JinraiApp {
                                 .child(temp_auto_btn)
                                 .child(
                                     div().w(px(66.)).child(
-                                        Select::new(&self.temp_select)
+                                        Select::new(&self.llm.temp_select)
                                             .id("temp-select")
                                             .xsmall()
                                             .accessibility_label("Temperature")
@@ -544,7 +544,7 @@ impl JinraiApp {
                                 .child(rep_auto_btn)
                                 .child(
                                     div().w(px(68.)).child(
-                                        Select::new(&self.rep_select)
+                                        Select::new(&self.llm.rep_select)
                                             .id("rep-select")
                                             .xsmall()
                                             .accessibility_label("Repeat penalty")
@@ -612,7 +612,7 @@ impl JinraiApp {
         let warning = cx.theme().warning;
         let danger = cx.theme().danger;
         let success = cx.theme().success;
-        let md_on = self.markdown_formatted;
+        let md_on = self.results.markdown_formatted;
 
         let find_btn = Button::new("toggle-find")
             .xsmall()
@@ -621,7 +621,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_find_bar(cx);
             }));
-        let find_btn = if self.find_bar_open {
+        let find_btn = if self.results.find_bar_open {
             find_btn.primary()
         } else {
             find_btn.outline()
@@ -634,7 +634,7 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_workspace_panel(cx);
             }));
-        let ws_btn = if self.ws_panel_open {
+        let ws_btn = if self.workspace.panel_open {
             ws_btn.primary()
         } else {
             ws_btn.outline()
@@ -647,16 +647,16 @@ impl JinraiApp {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_doc_column(cx);
             }));
-        let doc_btn = if self.doc_col_open {
+        let doc_btn = if self.layout.doc_col_open {
             doc_btn.primary()
         } else {
             doc_btn.outline()
         };
 
         let est_tokens = self
-            .last_prompt_tokens
-            .unwrap_or_else(|| (self.cached_transcript_raw.len() / 4) as u64);
-        let effective_ctx = self.ctx_override.or(self.running_model_ctx);
+            .llm.last_prompt_tokens
+            .unwrap_or_else(|| (self.results.cached_transcript_raw.len() / 4) as u64);
+        let effective_ctx = self.llm.ctx_override.or(self.llm.running_model_ctx);
         let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as f32;
         let fill_ratio = effective_ctx
             .map(|c| ((est_tokens as f32) / (c.max(1) as f32)).clamp(0.0, 1.0))
@@ -690,7 +690,7 @@ impl JinraiApp {
         let compact_btn = Button::new("compact-session-btn")
             .xsmall()
             .icon(Icon::new(IconName::Archive))
-            .disabled(self.busy || self.turns.len() < 6)
+            .disabled(self.llm.busy || self.turns.len() < 6)
             .tooltip("Compact context now (Ctrl+Shift+K / /compact)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
@@ -701,7 +701,7 @@ impl JinraiApp {
             compact_btn.outline()
         };
 
-        let gpu_color = match self.gpu_pct {
+        let gpu_color = match self.llm.gpu_pct {
             Some(100) => success,
             Some(p) if p > 0 => warning,
             _ => muted_fg,
@@ -717,13 +717,13 @@ impl JinraiApp {
             .font_semibold()
             .text_color(gpu_color)
             .tooltip({
-                let tip = self.gpu_tooltip.clone();
+                let tip = self.llm.gpu_tooltip.clone();
                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.refresh_gpu_telemetry(cx);
             }))
-            .child(self.gpu_badge.clone());
+            .child(self.llm.gpu_badge.clone());
 
         let doc_controls = div()
             .flex()
@@ -764,13 +764,13 @@ impl JinraiApp {
             .when(
                 provider_capabilities(
                     &self.active_llm_provider(),
-                    &self.selected_model,
-                    self.thinking_enabled,
+                    &self.llm.selected_model,
+                    self.llm.thinking_enabled,
                 )
                 .supports_gpu_telemetry,
                 |el| el.child(gpu_pill),
             )
-            .when_some(self.last_tok_per_sec, |el, tps| {
+            .when_some(self.llm.last_tok_per_sec, |el, tps| {
                 el.child(
                     div()
                         .text_sm()
@@ -798,7 +798,7 @@ impl JinraiApp {
                         "toggle-markdown",
                         IconName::FileText,
                         "Rich",
-                        self.markdown_formatted,
+                        self.results.markdown_formatted,
                         false,
                         "Toggle Rich view across Results & Document Panel (turn off for raw text — Ctrl+Shift+R)",
                         |this, _, window, cx| this.toggle_markdown(window, cx),
@@ -808,7 +808,7 @@ impl JinraiApp {
                         "toggle-brief",
                         IconName::Minimize2,
                         "Brief",
-                        self.brief_mode,
+                        self.results.brief_mode,
                         !md_on,
                         "Collapse thinking traces (Ctrl+Shift+H)",
                         |this, _, window, cx| this.toggle_brief(window, cx),
@@ -818,7 +818,7 @@ impl JinraiApp {
                         "toggle-images",
                         IconName::Image,
                         "Images",
-                        self.images_enabled,
+                        self.results.images_enabled,
                         !md_on,
                         "Show inline images in Results (Ctrl+Shift+I)",
                         |this, _, _, cx| this.toggle_images(cx),
@@ -827,7 +827,7 @@ impl JinraiApp {
             )
             .child(results_right_group);
 
-        let doc_w = self.doc_width;
+        let doc_w = self.layout.doc_width;
         div()
             .w_full()
             .h(px(36.))
@@ -837,7 +837,7 @@ impl JinraiApp {
             .border_b_1()
             .border_color(border)
             .child(results_header)
-            .child(if self.doc_col_open {
+            .child(if self.layout.doc_col_open {
                 div()
                     .h_full()
                     .flex()
@@ -1075,7 +1075,7 @@ impl JinraiApp {
                                 .tooltip("Cancel rename (Esc)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.renaming_session = false;
-                                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                                     cx.notify();
                                 })),
                         ),

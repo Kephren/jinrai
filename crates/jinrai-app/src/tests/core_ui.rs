@@ -51,47 +51,47 @@ fn switches_find_bar_and_global_fts5_search(cx: &mut TestAppContext) {
         // Switch toggles work and keep Markdown width stable
         let brief_left_before = window.find("toggle-brief").bounds().left();
         window.click("toggle-images", cx);
-        assert!(!app_entity.read(cx).images_enabled);
+        assert!(!app_entity.read(cx).results.images_enabled);
         window.click("toggle-markdown", cx);
-        assert!(!app_entity.read(cx).markdown_formatted);
+        assert!(!app_entity.read(cx).results.markdown_formatted);
         assert_eq!(window.find("toggle-brief").bounds().left(), brief_left_before);
         window.click("toggle-markdown", cx);
-        assert!(app_entity.read(cx).markdown_formatted);
+        assert!(app_entity.read(cx).results.markdown_formatted);
 
         // Prompt header Switch toggles
         window.click("toggle-thinking", cx);
         window.click("toggle-diffusion", cx);
         window.click("toggle-online", cx);
-        assert!(!app_entity.read(cx).thinking_enabled);
-        assert!(app_entity.read(cx).diffusion_enabled);
-        assert!(app_entity.read(cx).online_enabled);
+        assert!(!app_entity.read(cx).llm.thinking_enabled);
+        assert!(app_entity.read(cx).comfy.diffusion_enabled);
+        assert!(app_entity.read(cx).llm.online_enabled);
 
         // Find-in-Results bar (Ctrl+F / button)
         window.click("toggle-find", cx);
         assert!(window.find("jinrai-find-bar").visible());
         app_entity.update(cx, |app, cx| {
-            app.find_input
+            app.results.find_input
                 .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
             app.recompute_find_matches(cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).find_match_count, 1);
+        assert_eq!(app_entity.read(cx).results.find_match_count, 1);
 
         // Global FTS5 Search across all sessions (Ctrl+Shift+F / Find bar's All Sessions)
         window.click("find-open-global", cx);
         assert!(window.find("jinrai-global-search").visible());
         app_entity.update(cx, |app, cx| {
-            app.global_search_input
+            app.results.global_search_input
                 .update(cx, |inp, cx| inp.set_value("thunderclap", window, cx));
             app.recompute_global_search(cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).global_search_hits.len(), 1);
-        assert_eq!(app_entity.read(cx).global_search_hits[0].session_name, "MOSS");
+        assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 1);
+        assert_eq!(app_entity.read(cx).results.global_search_hits[0].session_name, "MOSS");
 
         window.click("gsearch-hit-0", cx);
         assert_eq!(app_entity.read(cx).active_session_name(), "MOSS");
-        assert!(!app_entity.read(cx).global_search_open);
+        assert!(!app_entity.read(cx).results.global_search_open);
     })
     .unwrap();
 
@@ -226,13 +226,13 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
             app.cycle_repeat(cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).ctx_override, Some(2048));
-        assert_eq!(app_entity.read(cx).temp_override, Some(0.0));
-        assert_eq!(app_entity.read(cx).repeat_penalty, Some(1.0));
+        assert_eq!(app_entity.read(cx).llm.ctx_override, Some(2048));
+        assert_eq!(app_entity.read(cx).llm.temp_override, Some(0.0));
+        assert_eq!(app_entity.read(cx).llm.repeat_penalty, Some(1.0));
         assert_eq!(
             app_entity
                 .read(cx)
-                .ctx_select
+                .llm.ctx_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -256,13 +256,13 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         window.click("temp-auto-btn", cx);
         window.click("rep-auto-btn", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).ctx_override, None);
-        assert_eq!(app_entity.read(cx).temp_override, None);
-        assert_eq!(app_entity.read(cx).repeat_penalty, None);
+        assert_eq!(app_entity.read(cx).llm.ctx_override, None);
+        assert_eq!(app_entity.read(cx).llm.temp_override, None);
+        assert_eq!(app_entity.read(cx).llm.repeat_penalty, None);
         assert_eq!(
             app_entity
                 .read(cx)
-                .ctx_select
+                .llm.ctx_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -271,7 +271,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         assert_eq!(
             app_entity
                 .read(cx)
-                .temp_select
+                .llm.temp_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -280,7 +280,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         assert_eq!(
             app_entity
                 .read(cx)
-                .rep_select
+                .llm.rep_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -289,19 +289,19 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
 
         // 2. Ctrl+L undoable prompt clear
         app_entity.update(cx, |app, cx| {
-            app.prompt_input
+            app.prompt.input
                 .update(cx, |inp, cx| inp.set_value("My unsent draft", window, cx));
             app.clear_prompt_undoable(window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             ""
         );
         app_entity.update(cx, |app, cx| {
             app.clear_prompt_undoable(window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "My unsent draft"
         );
 
@@ -310,16 +310,16 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
             app.start_edit_last_entry(window, cx);
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).editing_turn.is_some());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_some());
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second question"
         );
         assert!(window.find("cancel-edit-btn").visible());
         window.click("cancel-edit-btn", cx);
-        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert!(app_entity.read(cx).prompt.editing_turn.is_none());
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "My unsent draft"
         );
 
@@ -339,7 +339,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         window.press("ctrl-shift-up", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second answer"
         );
         // Pull into non-empty prompt inserts at cursor (e.g. `/comfy ` + Ctrl+Shift+Up)
@@ -350,7 +350,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         window.press("ctrl-shift-up", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "/comfy Second answer"
         );
 
@@ -420,13 +420,13 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         assert!(
             app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("secret reasoning chain")
         );
         assert!(
             app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("- Thinking")
         );
 
@@ -439,13 +439,13 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         assert!(
             !app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("secret reasoning chain")
         );
         assert!(
             app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("+ Thinking")
         );
 
@@ -457,34 +457,34 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         assert!(
             app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("secret reasoning chain")
         );
         assert!(
             app_entity
                 .read(cx)
-                .cached_transcript_raw
+                .results.cached_transcript_raw
                 .contains("tok)")
         );
 
         // While actively processing in Brief mode, show looping spinner + elapsed seconds (not word count!)
         app_entity.update(cx, |app, cx| {
-            app.brief_mode = true;
-            app.busy = true;
-            app.streaming_thinking = "Evaluating options deeply".into();
-            app.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
-            app.thinking_tick = 1;
+            app.results.brief_mode = true;
+            app.llm.busy = true;
+            app.llm.streaming_thinking = "Evaluating options deeply".into();
+            app.llm.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
+            app.llm.thinking_tick = 1;
             app.sync_results_views(Some(window), cx);
         });
         window.render_frame(cx);
-        let live_md = app_entity.read(cx).cached_transcript_raw.clone();
+        let live_md = app_entity.read(cx).results.cached_transcript_raw.clone();
         assert!(live_md.contains("`[/]` *Thinking — 2s*"), "live_md={live_md}");
         assert!(!live_md.contains("*Thinking… (3 words)*"));
 
         // Top-bar Skills button opens Skills Manager modal cleanly
         window.click("skills-btn", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).skills_modal_open);
+        assert!(app_entity.read(cx).overlays.skills_modal_open);
         assert!(window.find("jinrai-skills-panel").visible());
 
         // Compact button is disabled when fewer than 6 messages exist
@@ -547,7 +547,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.click("brand-shortcuts", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).help_modal,
+            app_entity.read(cx).overlays.help_modal,
             Some(HelpModalKind::Shortcuts)
         );
         assert!(window.find("jinrai-help-panel").visible());
@@ -556,7 +556,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
 
         // Compact-key query ("ctrl+shift+z") filters to Zen Mode and hides unrelated rows
         app_entity.update(cx, |app, cx| {
-            app.help_search_input.update(cx, |inp, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value("ctrl+shift+z", window, cx);
             });
         });
@@ -596,7 +596,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             "subtitute"
         ));
         app_entity.update(cx, |app, cx| {
-            app.help_search_input.update(cx, |inp, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value("thesauras", window, cx);
             });
         });
@@ -609,7 +609,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
 
         // Vim-only query ("ciw") shows empty state on Shortcuts tab with 1-click cross-tab switch to Vim!
         app_entity.update(cx, |app, cx| {
-            app.help_search_input.update(cx, |inp, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
                 inp.set_value("ciw", window, cx);
             });
         });
@@ -618,19 +618,19 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(window.find("help-empty-switch").visible());
         window.click("help-empty-switch", cx);
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Vim));
         assert!(window.find("help-row-Edits, Clipboard & Text Objects-12").visible());
 
         // Clear button resets filter cleanly, and close button dismisses modal
         window.click("help-search-clear", cx);
         window.render_frame(cx);
         assert_eq!(
-            app_entity.read(cx).help_search_input.read(cx).value().as_str(),
+            app_entity.read(cx).overlays.help_search_input.read(cx).value().as_str(),
             ""
         );
         assert!(window.find("help-row-Modes & Entry-0").visible());
         window.click("help-modal-close", cx);
-        assert!(app_entity.read(cx).help_modal.is_none());
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
         // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
         app_entity.update(cx, |app, cx| {
@@ -641,7 +641,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         app_entity.update(cx, |app, cx| {
             app.close_overlays(window, cx);
         });
-        assert!(!app_entity.read(cx).skills_modal_open);
+        assert!(!app_entity.read(cx).overlays.skills_modal_open);
 
         // 3. Session cycling (Ctrl+Shift+] / Ctrl+Shift+[) + Zoom + Theme toggle
         let initial_name = app_entity.read(cx).active_session_name();
@@ -662,9 +662,9 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert_eq!(app_entity.read(cx).config.ui.font_size, 14.0);
 
         window.click("toggle-theme", cx);
-        assert!(!app_entity.read(cx).dark_mode);
+        assert!(!app_entity.read(cx).layout.dark_mode);
         window.click("toggle-theme", cx);
-        assert!(app_entity.read(cx).dark_mode);
+        assert!(app_entity.read(cx).layout.dark_mode);
 
         // 4. Direct action buttons left of Send appear when Diffusion / Online are enabled
         app_entity.update(cx, |app, cx| {
@@ -677,38 +677,38 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
 
         // 5. Vim mode paints real solid block cursor in Normal, bar in Insert, and Escape restores block
         app_entity.update(cx, |app, cx| {
-            app.prompt_input.update(cx, |ed, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
                 ed.set_value("hello world", window, cx);
                 ed.focus(window, cx);
             });
             app.toggle_vim_mode(window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
         assert!(window.find("jinrai-vim-block-cursor").visible());
         // Line numbers are active in Vim mode (shifting caret X right for the gutter)
         let vim_caret_x: f32 = app_entity
             .read(cx)
-            .prompt_input
+            .prompt.input
             .read(cx)
             .cursor_layout()
             .map(|(b, _)| b.origin.x.into())
             .unwrap_or(0.0);
 
         app_entity.update(cx, |app, cx| {
-            app.vim.mode = VimMode::Insert;
+            app.prompt.vim.mode = VimMode::Insert;
             app.sync_vim_cursor(cx);
             cx.notify();
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Insert);
 
         // Escape exits Insert -> Normal and restores block cursor!
         app_entity.update(cx, |app, cx| {
             app.close_overlays(window, cx);
         });
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
         assert!(window.find("jinrai-vim-block-cursor").visible());
         app_entity.update(cx, |app, cx| {
             app.toggle_vim_mode(window, cx);
@@ -716,7 +716,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let non_vim_caret_x: f32 = app_entity
             .read(cx)
-            .prompt_input
+            .prompt.input
             .read(cx)
             .cursor_layout()
             .map(|(b, _)| b.origin.x.into())
@@ -728,21 +728,21 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
 
         // 5b. Wide interactive floating Predictive popup (Ctrl+Space): arrow selection + click insert
         app_entity.update(cx, |app, cx| {
-            app.prompt_history.push("Explain Rust lifetimes in detail".into());
-            app.prompt_history.push("Explain GPUI rendering pipeline".into());
+            app.prompt.history.push("Explain Rust lifetimes in detail".into());
+            app.prompt.history.push("Explain GPUI rendering pipeline".into());
             app.set_prompt_text_at_end("Exp".into(), true, window, cx);
             app.open_floating_completions(window, cx);
         });
         window.render_frame(cx);
         assert!(window.find("jinrai-predictive-popup").visible());
-        assert!(app_entity.read(cx).predictive_items.len() >= 2);
+        assert!(app_entity.read(cx).prompt.predictive_items.len() >= 2);
         // Click second item directly to verify mouse selection works cleanly
         window.click("pred-hit-1", cx);
-        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(!app_entity.read(cx).prompt.predictive_popup_open);
         assert!(
             app_entity
                 .read(cx)
-                .prompt_input
+                .prompt.input
                 .read(cx)
                 .value()
                 .starts_with("Explain ")
@@ -765,7 +765,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             app.sync_results_views(Some(window), cx);
             u1.id
         });
-        let md = app_entity.read(cx).cached_transcript_raw.clone();
+        let md = app_entity.read(cx).results.cached_transcript_raw.clone();
         assert!(md.contains("`[prompt]`"));
         assert!(md.contains("`[gemma4:latest]`"));
         assert!(!md.contains("### You"));
@@ -777,7 +777,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             app.handle_markdown_link_click(&format!("jinrai://edit-turn/{u1_id}"), window, cx);
         });
         assert_eq!(
-            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "First prompt"
         );
         app_entity.update(cx, |app, _cx| {
@@ -793,7 +793,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
                 )
                 .unwrap();
             app.turns = app.store.list_turns(&sid).unwrap();
-            app.editing_turn = None;
+            app.prompt.editing_turn = None;
         });
         assert_eq!(app_entity.read(cx).turns.len(), 4);
         assert_eq!(app_entity.read(cx).turns[1].content, "Updated first reply");
@@ -859,11 +859,11 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         // Customize Alpha: hide sidebar, open doc col, custom sizes
         app_entity.update(cx, |app, cx| {
             assert_eq!(app.active_session_id, s1.id);
-            app.sidebar_open = false;
-            app.sidebar_width = 185.0;
-            app.doc_col_open = true;
-            app.doc_width = 580.0;
-            app.prompt_height = 310.0;
+            app.layout.sidebar_open = false;
+            app.layout.sidebar_width = 185.0;
+            app.layout.doc_col_open = true;
+            app.layout.doc_width = 580.0;
+            app.layout.prompt_height = 310.0;
             app.persist_session_layout();
             cx.notify();
         });
@@ -876,9 +876,9 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         window.render_frame(cx);
         {
             let app = app_entity.read(cx);
-            assert!(app.sidebar_open);
-            assert!(!app.doc_col_open);
-            assert!((app.prompt_height - cfg.ui.prompt_height).abs() < 1.0);
+            assert!(app.layout.sidebar_open);
+            assert!(!app.layout.doc_col_open);
+            assert!((app.layout.prompt_height - cfg.ui.prompt_height).abs() < 1.0);
         }
 
         // Give Beta its own distinct layout AND a saved workspace doc while Document panel stays HIDDEN!
@@ -886,13 +886,13 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         std::fs::create_dir_all(&beta_ws).unwrap();
         std::fs::write(beta_ws.join("notes.md"), "# Beta Notes\nHidden by default.").unwrap();
         app_entity.update(cx, |app, cx| {
-            app.workspace_dir = Some(beta_ws.clone());
-            app.workspace_active_doc = Some("notes.md".into());
-            app.sidebar_open = true;
-            app.sidebar_width = 320.0;
-            app.doc_col_open = false;
-            app.doc_width = 390.0;
-            app.prompt_height = 160.0;
+            app.workspace.dir = Some(beta_ws.clone());
+            app.workspace.active_doc = Some("notes.md".into());
+            app.layout.sidebar_open = true;
+            app.layout.sidebar_width = 320.0;
+            app.layout.doc_col_open = false;
+            app.layout.doc_width = 390.0;
+            app.layout.prompt_height = 160.0;
             app.persist_active_workspace();
             app.persist_session_layout();
             cx.notify();
@@ -905,11 +905,11 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         window.render_frame(cx);
         {
             let app = app_entity.read(cx);
-            assert!(!app.sidebar_open);
-            assert!((app.sidebar_width - 185.0).abs() < 0.5);
-            assert!(app.doc_col_open);
-            assert!((app.doc_width - 580.0).abs() < 0.5);
-            assert!((app.prompt_height - 310.0).abs() < 0.5);
+            assert!(!app.layout.sidebar_open);
+            assert!((app.layout.sidebar_width - 185.0).abs() < 0.5);
+            assert!(app.layout.doc_col_open);
+            assert!((app.layout.doc_width - 580.0).abs() < 0.5);
+            assert!((app.layout.prompt_height - 310.0).abs() < 0.5);
         }
     })
     .unwrap();
@@ -933,11 +933,11 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         {
             let app = app2.read(cx);
             assert_eq!(app.active_session_id, s1.id);
-            assert!(!app.sidebar_open);
-            assert!((app.sidebar_width - 185.0).abs() < 0.5);
-            assert!(app.doc_col_open);
-            assert!((app.doc_width - 580.0).abs() < 0.5);
-            assert!((app.prompt_height - 310.0).abs() < 0.5);
+            assert!(!app.layout.sidebar_open);
+            assert!((app.layout.sidebar_width - 185.0).abs() < 0.5);
+            assert!(app.layout.doc_col_open);
+            assert!((app.layout.doc_width - 580.0).abs() < 0.5);
+            assert!((app.layout.prompt_height - 310.0).abs() < 0.5);
         }
         // Switch to Beta -> Beta's persisted layout loads intact AND doc panel stays HIDDEN even with saved workspace doc!
         app2.update(cx, |app, cx| {
@@ -946,12 +946,12 @@ fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) 
         window.render_frame(cx);
         {
             let app = app2.read(cx);
-            assert!(app.sidebar_open);
-            assert!((app.sidebar_width - 320.0).abs() < 0.5);
-            assert!(!app.doc_col_open);
-            assert_eq!(app.doc_title.as_ref(), "notes.md");
-            assert!((app.doc_width - 390.0).abs() < 0.5);
-            assert!((app.prompt_height - 160.0).abs() < 0.5);
+            assert!(app.layout.sidebar_open);
+            assert!((app.layout.sidebar_width - 320.0).abs() < 0.5);
+            assert!(!app.layout.doc_col_open);
+            assert_eq!(app.doc.title.as_ref(), "notes.md");
+            assert!((app.layout.doc_width - 390.0).abs() < 0.5);
+            assert!((app.layout.prompt_height - 160.0).abs() < 0.5);
         }
     })
     .unwrap();
@@ -1014,10 +1014,10 @@ fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppCo
         window.render_frame(cx);
 
         // 1. Starts in autoscroll mode pinned to the exact bottom, with jump button hidden!
-        let max_y_1: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
-        let off_y_1: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+        let max_y_1: f32 = app_entity.read(cx).results.scroll.max_offset().y.into();
+        let off_y_1: f32 = app_entity.read(cx).results.scroll.offset().y.into();
         assert!(max_y_1 > 200.0, "expected overflowing Results, max_y={max_y_1}");
-        assert!(app_entity.read(cx).results_autoscroll);
+        assert!(app_entity.read(cx).results.autoscroll);
         assert!(
             (max_y_1 + off_y_1).abs() < 2.0,
             "expected pinned at bottom: max_y={max_y_1} off_y={off_y_1}"
@@ -1050,9 +1050,9 @@ fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppCo
         .update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
-            let max_y_2: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
-            let off_y_2: f32 = app_entity.read(cx).results_scroll.offset().y.into();
-            assert!(app_entity.read(cx).results_autoscroll);
+            let max_y_2: f32 = app_entity.read(cx).results.scroll.max_offset().y.into();
+            let off_y_2: f32 = app_entity.read(cx).results.scroll.offset().y.into();
+            assert!(app_entity.read(cx).results.autoscroll);
             assert!(
                 (max_y_2 + off_y_2).abs() < 2.0,
                 "autoscroll must track async Markdown updates: max_y={max_y_2} off_y={off_y_2}"
@@ -1061,11 +1061,11 @@ fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppCo
             // 3. Scrolling UP manually switches to manual scroll & shows ArrowDownToLine button!
             let manual_y = -(max_y_2 - 220.0);
             app_entity.update(cx, |app, cx| {
-                app.results_scroll.set_offset(point(px(0.), px(manual_y)));
+                app.results.scroll.set_offset(point(px(0.), px(manual_y)));
                 cx.notify();
             });
             window.render_frame(cx);
-            assert!(!app_entity.read(cx).results_autoscroll);
+            assert!(!app_entity.read(cx).results.autoscroll);
             assert!(window.find("scroll-to-bottom-btn").visible());
 
             // Append more updates while in manual scroll mode -> must NOT snap down!
@@ -1094,8 +1094,8 @@ fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let off_y_manual: f32 = app_entity.read(cx).results_scroll.offset().y.into();
-        assert!(!app_entity.read(cx).results_autoscroll);
+        let off_y_manual: f32 = app_entity.read(cx).results.scroll.offset().y.into();
+        assert!(!app_entity.read(cx).results.autoscroll);
         assert!(
             (off_y_manual - manual_y).abs() < 2.0,
             "manual scroll must NOT snap down on new updates: expected {manual_y}, got {off_y_manual}"
@@ -1105,45 +1105,45 @@ fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppCo
         window.click("scroll-to-bottom-btn", cx);
         window.render_frame(cx);
         window.render_frame(cx);
-        let max_y_3: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
-        let off_y_3: f32 = app_entity.read(cx).results_scroll.offset().y.into();
-        assert!(app_entity.read(cx).results_autoscroll);
+        let max_y_3: f32 = app_entity.read(cx).results.scroll.max_offset().y.into();
+        let off_y_3: f32 = app_entity.read(cx).results.scroll.offset().y.into();
+        assert!(app_entity.read(cx).results.autoscroll);
         assert!((max_y_3 + off_y_3).abs() < 2.0);
         assert!(window.try_find("scroll-to-bottom-btn").is_none());
 
         // 5. Scroll UP again -> manual mode -> manually scroll DOWN to bottom -> autoscroll re-engages!
         app_entity.update(cx, |app, cx| {
-            app.results_scroll
+            app.results.scroll
                 .set_offset(point(px(0.), px(-(max_y_3 - 180.0))));
             cx.notify();
         });
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).results_autoscroll);
+        assert!(!app_entity.read(cx).results.autoscroll);
         assert!(window.find("scroll-to-bottom-btn").visible());
 
         app_entity.update(cx, |app, cx| {
-            app.results_scroll
+            app.results.scroll
                 .set_offset(point(px(0.), px(-(max_y_3 - 4.0))));
             cx.notify();
         });
         window.render_frame(cx);
         assert!(
-            app_entity.read(cx).results_autoscroll,
+            app_entity.read(cx).results.autoscroll,
             "manually scrolling down to bottom must re-engage autoscroll!"
         );
         assert!(window.try_find("scroll-to-bottom-btn").is_none());
 
         // 6. Scroll UP again -> Ctrl+Shift+Down jumps back to bottom & re-engages autoscroll!
         app_entity.update(cx, |app, cx| {
-            app.results_scroll
+            app.results.scroll
                 .set_offset(point(px(0.), px(-(max_y_3 - 200.0))));
             cx.notify();
         });
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).results_autoscroll);
+        assert!(!app_entity.read(cx).results.autoscroll);
         window.press("ctrl-shift-down", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).results_autoscroll);
+        assert!(app_entity.read(cx).results.autoscroll);
         assert!(window.try_find("scroll-to-bottom-btn").is_none());
     })
     .unwrap();
@@ -1440,19 +1440,19 @@ fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut Test
         window.render_frame(cx);
         window.press("ctrl-f", cx);
         window.render_frame(cx);
-        assert!(app_entity.read(cx).find_bar_open);
+        assert!(app_entity.read(cx).results.find_bar_open);
         window.click("find-open-global", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).find_bar_open);
-        assert!(app_entity.read(cx).global_search_open);
+        assert!(!app_entity.read(cx).results.find_bar_open);
+        assert!(app_entity.read(cx).results.global_search_open);
         app_entity.update(cx, |app, cx| {
-            app.global_search_input
+            app.results.global_search_input
                 .update(cx, |inp, cx| inp.set_value("zephyr", window, cx));
             app.recompute_global_search(cx);
         });
         window.render_frame(cx);
 
-        assert_eq!(app_entity.read(cx).global_search_hits.len(), 15);
+        assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 15);
 
         // Results container must clamp to <= 345px and scroll instead of squashing cards
         let list_bounds = window.find("global-search-results").bounds();
@@ -1489,7 +1489,7 @@ fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut Test
             window.press("down", cx);
         }
         window.render_frame(cx);
-        assert_eq!(app_entity.read(cx).global_search_selected_idx, 14);
+        assert_eq!(app_entity.read(cx).results.global_search_selected_idx, 14);
     })
     .unwrap();
 
@@ -1546,7 +1546,7 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
         assert_eq!(
             app_entity
                 .read(cx)
-                .ctx_select
+                .llm.ctx_select
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
@@ -1567,7 +1567,7 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
             app.send_prompt(window, cx);
         });
         window.render_frame(cx);
-        assert!(app_entity.read(cx).font_modal_open);
+        assert!(app_entity.read(cx).overlays.font_modal_open);
         assert!(window.find("jinrai-font-panel").visible());
 
         window.click("doc-scale-inc", cx);
@@ -1596,7 +1596,7 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
         // Esc closes Typography modal cleanly
         window.press("escape", cx);
         window.render_frame(cx);
-        assert!(!app_entity.read(cx).font_modal_open);
+        assert!(!app_entity.read(cx).overlays.font_modal_open);
     })
     .unwrap();
 
