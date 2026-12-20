@@ -2645,15 +2645,8 @@ impl JinraiApp {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
                             if auto_render_after_draw && app.comfy.diffusion_enabled {
-                                let render_prompt = extract_prompt_cards(&content)
-                                    .into_iter()
-                                    .last()
-                                    .or_else(|| {
-                                        let trimmed = content.trim();
-                                        (!trimmed.is_empty()).then(|| trimmed.to_string())
-                                    })
-                                    .unwrap_or_else(|| prompt.clone());
-                                if !render_prompt.is_empty() {
+                                let render_prompt = sanitize_draw_render_prompt(&content);
+                                if let Some(render_prompt) = render_prompt {
                                     app.sync_results_views(None, cx);
                                     if splice_tid.is_none() && app.results.autoscroll {
                                         app.results.scroll.scroll_to_bottom();
@@ -2673,6 +2666,10 @@ impl JinraiApp {
                                         cx,
                                     );
                                     return;
+                                } else {
+                                    app.status_text = SharedString::from(
+                                        "Skipped ComfyUI render — reply wasn't a visual prompt block (use /comfy <prompt> to render directly)",
+                                    );
                                 }
                             }
                             if auto_render_mood_strip && app.comfy.diffusion_enabled {

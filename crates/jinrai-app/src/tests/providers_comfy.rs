@@ -1645,7 +1645,33 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             app.lexicon.open = false;
             let sid = app.active_session_id.clone();
 
-            // Seed a Diverge turn and verify inline Pull / Branch / Board links
+            // Regression guard: an ordinary Q&A reply with numbered headings + follow-up section
+            // ("Why is the sky blue?") must NEVER get misclassified as a /diverge card wall or
+            // show noisy Yank/Branch/Draw rows!
+            let qa_md = "### 1. Sunlight and Wavelengths\nBlue light has shorter waves.\n\n\
+                         ### 2. Rayleigh Scattering\nMolecules scatter blue light more strongly.\n\n\
+                         ## Two Common Follow-up Questions\n* **Why isn't the sky violet?** Human eyes are less sensitive to violet.";
+            let _qu = app
+                .store
+                .append_turn(&sid, "user", "Why is the sky blue?", "", "")
+                .unwrap();
+            let qa = app
+                .store
+                .append_turn(&sid, "assistant", qa_md, "", "gemma4:latest")
+                .unwrap();
+            app.turns.push(_qu);
+            app.turns.push(qa.clone());
+            let md_qa = app.build_transcript_markdown();
+            assert!(
+                !md_qa.contains(&format!("jinrai://turn-actions/{}", qa.id)),
+                "regular Q&A must not trigger diverge turn-actions"
+            );
+            assert!(
+                !md_qa.contains("jinrai://diverge-"),
+                "regular Q&A must not emit noisy inline diverge links"
+            );
+
+            // Seed a real /diverge turn and verify quiet single turn-actions trigger (no noisy wall!)
             let diverge_md = "### 1. Unconventional — Tidal Clockwork\nThe lighthouse only glows at low tide.\n\n\
                               ### 2. Minimal / Grounded — Wet Slate\nOne oil wick behind cracked salt glass.\n\n\
                               ### 3. Contrarian / Subversive — Wreckers' Lure\nBuilt to draw ships onto the reef.\n\n\
@@ -1658,9 +1684,22 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             app.turns.push(_du);
             app.turns.push(da.clone());
             let md = app.build_transcript_markdown();
-            assert!(md.contains(&format!("jinrai://diverge-pull/{}/2", da.id)));
-            assert!(md.contains(&format!("jinrai://diverge-branch/{}/3", da.id)));
-            assert!(md.contains(&format!("jinrai://diverge-board/{}/1", da.id)));
+            assert!(md.contains(&format!("jinrai://turn-actions/{}", da.id)));
+            assert!(
+                !md.contains(&format!("jinrai://diverge-draw/{}", da.id)),
+                "diverge cards must live inside the quiet actions popover, not as noisy inline walls"
+            );
+
+            // Opening the quiet turn-actions popover binds cleanly to the turn
+            app.handle_markdown_link_click(
+                &format!("jinrai://turn-actions/{}", da.id),
+                window,
+                cx,
+            );
+            assert_eq!(
+                app.results.turn_actions_popover.as_deref(),
+                Some(da.id.as_str())
+            );
 
             // Click Pull on Angle #2
             app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
@@ -1680,7 +1719,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             let board_txt = std::fs::read_to_string(ws_dir.join(MOODBOARD_FILENAME)).unwrap();
             assert!(board_txt.contains("Tidal Clockwork"));
 
-            // Seed a Mood Strip turn and verify Render All 3 + per-frame Pull link
+            // Seed a Mood Strip turn and verify Render All 3 + quiet turn-actions trigger
             let mood_md = "### Frame 1 — Establishing\n```prompt\nWide misty harbor at dawn.\n```\n\n\
                            ### Frame 2 — Focal Detail\n```prompt\nMacro brass astrolabe crusted with salt.\n```\n\n\
                            ### Frame 3 — Atmosphere\n```prompt\nDiagonal golden shaft through coastal spray.\n```";
@@ -1693,7 +1732,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             app.turns.push(ma.clone());
             let md2 = app.build_transcript_markdown();
             assert!(md2.contains(&format!("jinrai://mood-render-all/{}", ma.id)));
-            assert!(md2.contains(&format!("jinrai://mood-pull/{}/2", ma.id)));
+            assert!(md2.contains(&format!("jinrai://turn-actions/{}", ma.id)));
 
             app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
             app.handle_markdown_link_click(&format!("jinrai://mood-pull/{}/2", ma.id), window, cx);

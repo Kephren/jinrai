@@ -616,6 +616,15 @@ impl JinraiApp {
             self.retry_turn_with_rep_one(turn_id, window, cx);
             return;
         }
+        if let Some(turn_id) = url.strip_prefix("jinrai://turn-actions/") {
+            if self.results.turn_actions_popover.as_deref() == Some(turn_id) {
+                self.results.turn_actions_popover = None;
+            } else {
+                self.results.turn_actions_popover = Some(turn_id.to_string());
+            }
+            cx.notify();
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://fork-turn/") {
             self.fork_session_at_turn_by_id(turn_id, window, cx);
             return;
@@ -672,7 +681,8 @@ impl JinraiApp {
                     cx.notify();
                     return;
                 }
-                let draw_cmd = format!("/draw {}", card.prompt_text());
+                let clean_visual = strip_markdown_to_plain_text(&card.prompt_text());
+                let draw_cmd = format!("/draw {clean_visual}");
                 self.prompt.input.update(cx, |ed, cx| ed.set_value(draw_cmd, window, cx));
                 self.send_prompt(window, cx);
             }
@@ -1489,6 +1499,9 @@ impl JinraiApp {
         if self.overlays.active_picker.is_some() {
             self.close_picker(window, cx);
             return;
+        } else if self.results.turn_actions_popover.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            changed = true;
         } else if self.deck.matrix_menu_open {
             self.deck.matrix_menu_open = false;
             self.focus_after_overlay(window, cx);
@@ -1974,6 +1987,7 @@ impl JinraiApp {
         }
         if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
             self.renaming_session = false;
+            self.results.turn_actions_popover = None;
             self.active_session_id = sess.id.clone();
             if let Ok(ts) = self.store.touch_session_accessed(&sess.id) {
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sess.id) {
@@ -2590,23 +2604,36 @@ impl JinraiApp {
                 } else {
                     t.model.as_str()
                 };
+                let prev_user_content = if idx > 0 && self.turns[idx - 1].role == "user" {
+                    Some(self.turns[idx - 1].content.trim_start())
+                } else {
+                    None
+                };
+                let is_mood_turn = prev_user_content
+                    .is_some_and(|u| u.to_ascii_lowercase().starts_with("/mood"));
+                let is_diverge_turn = prev_user_content
+                    .is_some_and(|u| u.to_ascii_lowercase().starts_with("/diverge"));
                 let has_md_table = t.content.contains('|')
                     && !extract_markdown_tables_as_csv(&t.content).is_empty();
                 let rendered_img_prompt = split_rendered_image_prompt(mlabel, &t.content);
                 let has_prompt_card = rendered_img_prompt.is_none()
                     && !extract_prompt_cards(&t.content).is_empty();
                 let is_spark_turn = mlabel.starts_with("Spark");
-                let mood_frames = if rendered_img_prompt.is_none() && !is_spark_turn {
-                    extract_mood_frames(&t.content)
-                } else {
-                    Vec::new()
-                };
-                let diverge_cards =
-                    if rendered_img_prompt.is_none() && !is_spark_turn && mood_frames.is_empty() {
-                        extract_diverge_cards(&t.content)
+                let mood_frames =
+                    if is_mood_turn && rendered_img_prompt.is_none() && !is_spark_turn {
+                        extract_mood_frames(&t.content)
                     } else {
                         Vec::new()
                     };
+                let diverge_cards = if is_diverge_turn
+                    && rendered_img_prompt.is_none()
+                    && !is_spark_turn
+                    && mood_frames.is_empty()
+                {
+                    extract_diverge_cards(&t.content)
+                } else {
+                    Vec::new()
+                };
                 let pending_repair = self.results.pending_validator_repairs.get(&t.id);
                 let mut actions: Vec<String> = Vec::new();
                 if is_spark_turn {
@@ -2693,51 +2720,17 @@ impl JinraiApp {
                 } else {
                     md.push_str(&normalize_image_caption_breaks(&t.content));
                     if mood_frames.len() >= 2 {
-                        md.push_str("\n\n");
-                        for f in &mood_frames {
-                            let mut row = vec![
-                                format!("[↑ Yank](jinrai://mood-pull/{}/{})", t.id, f.index),
-                                format!("[🎨 Render](jinrai://mood-render/{}/{})", t.id, f.index),
-                            ];
-                            if self.workspace.dir.is_some() {
-                                row.push(format!(
-                                    "[+ Board](jinrai://mood-board/{}/{})",
-                                    t.id, f.index
-                                ));
-                            }
-                            md.push_str(&format!(
-                                "> **Frame {} ({})** · {}\n",
-                                f.index,
-                                f.title,
-                                row.join(" · ")
-                            ));
-                        }
+                        md.push_str(&format!(
+                            "\n\n> [ⓘ {} frames — Actions ▾](jinrai://turn-actions/{})\n",
+                            mood_frames.len(),
+                            t.id
+                        ));
                     } else if diverge_cards.len() >= 2 {
-                        md.push_str("\n\n");
-                        for c in &diverge_cards {
-                            let mut row = vec![
-                                format!("[↑ Yank](jinrai://diverge-pull/{}/{})", t.id, c.index),
-                                format!("[⑂ Branch](jinrai://diverge-branch/{}/{})", t.id, c.index),
-                            ];
-                            if self.comfy.diffusion_enabled {
-                                row.push(format!(
-                                    "[🎨 Draw](jinrai://diverge-draw/{}/{})",
-                                    t.id, c.index
-                                ));
-                            }
-                            if self.workspace.dir.is_some() {
-                                row.push(format!(
-                                    "[+ Board](jinrai://diverge-board/{}/{})",
-                                    t.id, c.index
-                                ));
-                            }
-                            md.push_str(&format!(
-                                "> **{}. {}** · {}\n",
-                                c.index,
-                                c.heading,
-                                row.join(" · ")
-                            ));
-                        }
+                        md.push_str(&format!(
+                            "\n\n> [ⓘ {} angles — Actions ▾](jinrai://turn-actions/{})\n",
+                            diverge_cards.len(),
+                            t.id
+                        ));
                     }
                 }
                 if let Some(rep) = pending_repair {
@@ -2957,6 +2950,30 @@ impl JinraiApp {
             "{view} • {lines} lines • {words} words{read_part}{target_part} • ~{} tk",
             format_compact_tokens(est_tok)
         )
+    }
+
+    pub(crate) fn turn_is_visual_diverge(&self, turn_id: &str) -> bool {
+        let Some(pos) = self.turns.iter().position(|t| t.id == turn_id) else {
+            return false;
+        };
+        if pos == 0 || self.turns[pos - 1].role != "user" {
+            return false;
+        }
+        let low = self.turns[pos - 1].content.trim_start().to_ascii_lowercase();
+        low.starts_with("/diverge (visual)") || low.starts_with("/diverge --visual")
+    }
+
+    pub(crate) fn turn_is_mood_strip(&self, turn_id: &str) -> bool {
+        let Some(pos) = self.turns.iter().position(|t| t.id == turn_id) else {
+            return false;
+        };
+        pos > 0
+            && self.turns[pos - 1].role == "user"
+            && self.turns[pos - 1]
+                .content
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("/mood")
     }
 
     pub(crate) fn find_diverge_card(&self, turn_id: &str, idx: usize) -> Option<DivergeCard> {

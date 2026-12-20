@@ -1153,12 +1153,99 @@ pub fn extract_latest_prompt_card(turns: &[TurnRecord]) -> Option<String> {
 
 pub fn build_draw_system_prompt() -> &'static str {
     "You are crafting a single ready-to-render image generation prompt for the user's ComfyUI server. \
-     Write a concise, vivid, single-paragraph natural-language caption inside a single fenced ```prompt code block—no bullet lists, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
+     Translate the user's request into a pure visual scene (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text. \
+     Write a concise, vivid, single-paragraph natural-language caption inside a single fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
      Jinrai will automatically render the ```prompt block right after your reply.\n\n\
      Example format:\n\
      ```prompt\n\
      A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
      ```"
+}
+
+/// Strips Markdown headings, emphasis, bullets, and inline code markers into clean plain prose
+/// suitable for feeding into an LLM `/draw` instruction without Markdown syntax artifacts.
+pub fn strip_markdown_to_plain_text(md: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for line in md.lines() {
+        let mut s = line.trim();
+        if s.is_empty() || s.starts_with("```") || s.starts_with("~~~") || s == "---" || s == "***"
+        {
+            continue;
+        }
+        s = s.trim_start_matches('#').trim_start();
+        s = s.trim_start_matches('>').trim_start();
+        for bullet in ["- ", "* ", "• "] {
+            if let Some(rest) = s.strip_prefix(bullet) {
+                s = rest.trim_start();
+                break;
+            }
+        }
+        let cleaned = s
+            .replace("**", "")
+            .replace("__", "")
+            .replace('`', "")
+            .trim()
+            .to_string();
+        if !cleaned.is_empty() {
+            parts.push(cleaned);
+        }
+    }
+    parts.join(" ")
+}
+
+/// Safely extracts a clean, renderable visual prompt from an LLM `/draw` reply.
+///
+/// 1. Prefers an explicit fenced ```prompt card (via `extract_prompt_cards`).
+/// 2. If the model omitted the fence, rejects Markdown essays / Q&A / bullet lists so raw
+///    formatted text can NEVER leak into ComfyUI and render garbled lettering on photographs.
+pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
+    if let Some(card) = extract_prompt_cards(llm_reply).into_iter().last() {
+        let trimmed = card.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    let trimmed = llm_reply.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Refuse raw Markdown structure (headings, multi-bullet lists, or Q&A essays)
+    let mut bullet_lines = 0usize;
+    let mut question_lines = 0usize;
+    for line in trimmed.lines() {
+        let t = line.trim();
+        if t.starts_with("# ")
+            || t.starts_with("## ")
+            || t.starts_with("### ")
+            || t.starts_with("#### ")
+        {
+            return None;
+        }
+        if t.starts_with("- ")
+            || t.starts_with("* ")
+            || t.starts_with("• ")
+            || (t.len() >= 3
+                && t.as_bytes()[0].is_ascii_digit()
+                && (t.as_bytes()[1] == b'.' || t.as_bytes()[1] == b')')
+                && t.as_bytes()[2] == b' ')
+        {
+            bullet_lines += 1;
+        }
+        if t.contains("?**") || t.ends_with('?') {
+            question_lines += 1;
+        }
+    }
+    if bullet_lines >= 2 || question_lines >= 2 {
+        return None;
+    }
+
+    let plain = strip_markdown_to_plain_text(trimmed);
+    if plain.is_empty() || plain.len() > 1200 {
+        return None;
+    }
+    Some(plain)
 }
 
 pub fn build_prompt_draft_system_prompt() -> &'static str {
@@ -2582,6 +2669,24 @@ mod tests {
         assert!(!detect_natural_render_intent("Help me refine this image prompt for MOSS"));
         assert!(!detect_natural_render_intent("Explain how diffusion samplers work"));
         assert!(!detect_natural_render_intent("Look up a real photo of a snow leopard"));
+    }
+
+    #[test]
+    fn sanitize_draw_render_prompt_blocks_raw_markdown_qa_and_keeps_visual_cards() {
+        let qa_markdown = "## Two Common Follow-up Questions\n\n\
+            * **Why isn't the sky violet?** Human eyes are less sensitive to violet.\n\
+            * **Why are sunsets red?** Sunlight passes through more atmosphere.";
+        assert_eq!(sanitize_draw_render_prompt(qa_markdown), None);
+
+        let fenced = "Here is your scene:\n\n```prompt\nVast deep cobalt daytime sky over rolling green hills, wispy cirrus clouds, warm sunlit horizon, crisp editorial landscape photography.\n```";
+        let extracted = sanitize_draw_render_prompt(fenced).unwrap();
+        assert!(extracted.contains("Vast deep cobalt daytime sky"));
+
+        let clean_plain = "A glowing amber sunset over calm ocean waves with soft golden light.";
+        assert_eq!(
+            sanitize_draw_render_prompt(clean_plain).as_deref(),
+            Some(clean_plain)
+        );
     }
 
     #[test]

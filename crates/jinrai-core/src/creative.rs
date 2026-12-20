@@ -236,6 +236,14 @@ pub fn extract_diverge_cards(markdown: &str) -> Vec<DivergeCard> {
                 cur_heading = after.trim().to_string();
                 continue;
             }
+            // Any non-numbered section heading ends the current card so unrelated follow-up
+            // sections (e.g. `## Two Common Follow-up Questions`) never bleed into card body.
+            flush(&mut cards, &mut cur_idx, &mut cur_heading, &mut cur_lines);
+            continue;
+        }
+        if t.starts_with("# ") || t.starts_with("#### ") || t == "---" || t == "***" {
+            flush(&mut cards, &mut cur_idx, &mut cur_heading, &mut cur_lines);
+            continue;
         }
         if cur_idx.is_some() {
             cur_lines.push(line.to_string());
@@ -879,6 +887,13 @@ mod tests {
         assert_eq!(cards[0].index, 1);
         assert_eq!(cards[0].heading, "Unconventional — Tidal Clockwork");
         assert!(cards[2].body.contains("lure ships"));
+
+        // Non-numbered follow-up headings must NOT bleed into the last card's body!
+        let with_followup = "### 1. First Angle\nShort body one.\n\n### 2. Second Angle\nShort body two.\n\n## Two Common Follow-up Questions\n* **Why isn't the sky violet?** Because of our eyes.";
+        let bounded = extract_diverge_cards(with_followup);
+        assert_eq!(bounded.len(), 2);
+        assert!(!bounded[1].body.contains("Follow-up"));
+        assert!(!bounded[1].body.contains("violet"));
     }
 
     #[test]
