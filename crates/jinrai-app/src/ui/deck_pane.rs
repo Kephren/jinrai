@@ -1591,8 +1591,8 @@ impl JinraiApp {
                                         .large()
                                         .h(px(28.))
                                         .px_2()
-                                        .label("Pull Prompt")
-                                        .tooltip("Load this render's ComfyUI prompt into the Prompt editor")
+                                        .label("Yank Prompt")
+                                        .tooltip("Yank this render's ComfyUI prompt into the Prompt editor")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
@@ -1838,7 +1838,8 @@ impl JinraiApp {
                                         .large()
                                         .h(px(26.))
                                         .px_2()
-                                        .label(format!("Pull {slot_lbl}"))
+                                        .label(format!("Yank {slot_lbl}"))
+                                        .tooltip(format!("Yank slot {slot_lbl} prompt into the Prompt editor"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&it_pull, window, cx);
                                         })),
@@ -3346,9 +3347,9 @@ impl JinraiApp {
         let spark_cat = self.lexicon.spark_category;
         let pinned_count = self.lexicon.spark_pinned.iter().filter(|&&p| p).count();
         let pull_all_lbl = if pinned_count > 0 {
-            format!("→ Pull Pinned ({pinned_count})")
+            format!("→ Yank Pinned ({pinned_count})")
         } else {
-            "→ Pull All".to_string()
+            "→ Yank All".to_string()
         };
 
         let header = div()
@@ -3558,7 +3559,7 @@ impl JinraiApp {
                                         .hover(|s| s.underline())
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Pull just this card into Prompt",
+                                                "Yank just this card into Prompt",
                                             )
                                             .build(window, cx)
                                         })

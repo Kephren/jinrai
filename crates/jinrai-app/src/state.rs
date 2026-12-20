@@ -395,7 +395,7 @@ impl PickerKind {
             Self::HtmlSection => "Jump to HTML heading or section (Alt+←/→ • /go)",
             Self::DeckSlide => "Jump to presentation slide (Alt+←/→ • /go)",
             Self::MarkdownSection => "Jump to Markdown heading (Alt+←/→ • /go)",
-            Self::ExportDoc => "Export active document to PDF, HTML, or Markdown (/export)",
+            Self::ExportDoc => "Export active document (CSV / Excel / PDF / HTML — /export)",
             Self::DeckCompareA => "Select render image for Compare slot A",
             Self::DeckCompareB => "Select render image for Compare slot B",
             Self::TableChartType => "Select chart type (Bar, Line, Area, Pie, Scatter — /chart)",

@@ -64,12 +64,12 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/edit",
-        description: "Open a file or pluck an address into the editor (/edit <file | address>)",
+        description: "Open a file or yank an address into the editor (/edit <file | address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/yank",
-        description: "Jump to a dataspace address and pluck it straight into the editor (/yank <address>)",
+        description: "Jump to a dataspace address and yank it straight into the editor (/yank <address>)",
         needs_arg: true,
     },
     SlashCommandSpec {

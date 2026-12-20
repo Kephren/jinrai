@@ -594,54 +594,6 @@ impl JinraiApp {
                         .to_string()
                 })
         };
-        let copy_label = if let Some((r, c)) = self.doc.active_table_selected_cell {
-            format!(
-                "Copy {}{}",
-                excel_col_letter(c),
-                if sheet.has_header { r + 2 } else { r + 1 }
-            )
-        } else if let Some(r) = self.doc.active_table_selected_row {
-            format!("Copy row {}", r + 1)
-        } else {
-            "Copy TSV".to_string()
-        };
-        let table_pluck_label = if let Some(r) = self.doc.active_table_selected_row {
-            format!("Pluck row {}", r + 1)
-        } else if let Some(ci) = selected_col_idx
-            && let Some(col) = sheet.columns.get(ci)
-        {
-            format!("Pluck col {}", col.excel_col)
-        } else {
-            "Pluck".to_string()
-        };
-        let table_writable = wb.kind.is_writable();
-
-        let filter_btn = Button::new("table-filter-toggle-btn")
-            .xsmall()
-            .icon(Icon::new(IconName::ListFilter))
-            .tooltip("Toggle non-destructive table filter (/filter <query> • e.g. price > 20)")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_table_filter_bar(Some(window), cx);
-            }));
-        let filter_btn = if self.doc.table_filter_open || is_filtered {
-            filter_btn.primary()
-        } else {
-            filter_btn.ghost()
-        };
-
-        let chart_btn = Button::new("table-chart-toggle-btn")
-            .xsmall()
-            .icon(Icon::new(IconName::ChartColumn))
-            .tooltip("Toggle interactive table chart (/chart [bar|line|area|pie|scatter])")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_table_chart_panel(cx);
-            }));
-        let chart_btn = if self.doc.table_chart_open {
-            chart_btn.primary()
-        } else {
-            chart_btn.ghost()
-        };
-
         let summary_bar = div()
             .id("jinrai-table-summary-bar")
             .test_support()
@@ -666,34 +618,6 @@ impl JinraiApp {
                     .truncate()
                     .child(summary_text),
             )
-            .child(filter_btn)
-            .child(chart_btn)
-            .child(
-                Button::new("table-copy-btn")
-                    .large().h(px(28.)).px_2()
-                    .outline()
-                    .icon(Icon::new(IconName::Copy))
-                    .label(copy_label)
-                    .tooltip("Copy selected cell, row, or full sheet as TSV (Document is Copy-Only)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.copy_doc_table_selection(false, cx);
-                    })),
-            )
-            .when(table_writable, |bar| {
-                let pluck_btn = Button::new("table-pluck-btn")
-                    .large().h(px(28.)).px_2()
-                    .icon(Icon::new(IconName::ArrowDownToLine))
-                    .label(table_pluck_label)
-                    .tooltip("Pluck selected row/column as raw values & =formulas into Prompt (Alt+Shift+E • or `/edit B2`, `/edit row 2`, `/edit col B`, `/edit A1:D4`)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
-                    }));
-                bar.child(if self.workspace.editing_snippet.is_some() {
-                    pluck_btn.primary()
-                } else {
-                    pluck_btn.outline()
-                })
-            })
             .when(total_pages > 1, |bar| {
                 bar.child(
                     div()
@@ -1615,21 +1539,6 @@ impl JinraiApp {
                         })),
                 )
             })
-            .child({
-                let pluck_btn = Button::new("structured-pluck-btn")
-                    .large().h(px(28.)).px_2()
-                    .icon(Icon::new(IconName::ArrowDownToLine))
-                    .label("Pluck")
-                    .tooltip("Pluck highlighted node into Prompt editor — Ctrl+Enter validates & splices back (Alt+Shift+E)")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
-                    }));
-                if self.workspace.editing_snippet.is_some() {
-                    pluck_btn.primary()
-                } else {
-                    pluck_btn.outline()
-                }
-            })
             .child(
                 Button::new("structured-format-btn")
                     .large().h(px(28.)).px_2()
@@ -2250,30 +2159,7 @@ impl JinraiApp {
                         .justify_between()
                         .gap_1p5()
                         .child(self.render_doc_breadcrumb_indicator(cx))
-                        .when_some(self.current_focus_workspace_pin(), |row, pin| {
-                            let is_pinned = self
-                                .workspace
-                                .pinned_context
-                                .iter()
-                                .any(|p| p.same_target(&pin));
-                            let tip = if is_pinned {
-                                format!("Pinned in Context Tray: {} — click to unpin", pin.canonical_address())
-                            } else {
-                                format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
-                            };
-                            let btn = Button::new("collage-doc-breadcrumb-pin-btn")
-                                .xsmall()
-                                .icon(Icon::new(if is_pinned {
-                                    IconName::PinOff
-                                } else {
-                                    IconName::Pin
-                                }))
-                                .tooltip(tip)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_workspace_pin(pin.clone(), cx);
-                                }));
-                            row.child(if is_pinned { btn.primary() } else { btn.ghost() })
-                        }),
+                        .child(self.render_doc_breadcrumb_actions("collage-doc-breadcrumb-pin-btn", cx)),
                 )
             })
             .child(
@@ -2494,102 +2380,58 @@ impl JinraiApp {
                             })
                     })
                     .child({
-                        let table_export_info = self.doc.active_table.as_ref().and_then(|wb| {
-                            if !self.workspace.pending_approvals.is_empty() {
-                                return None;
-                            }
-                            let stem = std::path::Path::new(&wb.rel_path)
-                                .with_extension("")
-                                .to_string_lossy()
-                                .to_string();
-                            let to_xlsx = wb.kind.is_delimited();
-                            let target_rel = if to_xlsx {
-                                format!("{stem}.xlsx")
-                            } else {
-                                format!("{stem}.csv")
-                            };
-                            let exists = self.workspace.dir.as_ref().is_some_and(|root| {
-                                root.join(&target_rel).exists()
-                                    || self
-                                        .workspace.files
-                                        .iter()
-                                        .any(|f| f.rel.eq_ignore_ascii_case(&target_rel))
-                            });
-                            (!exists).then_some((to_xlsx, target_rel))
-                        });
+                        let show_table_tools = self.doc.active_table.is_some()
+                            && self.workspace.pending_approvals.is_empty()
+                            && self.results.markdown_formatted;
+                        let is_filtered = !self.doc.table_filter_query.trim().is_empty();
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
-                            .when_some(table_export_info, |el, (to_xlsx, target_rel)| {
-                                if to_xlsx {
-                                    el.child(
-                                        Button::new("table-export-xlsx-btn")
-                                            .large().h(px(28.)).px_2()
-                                            .outline()
-                                            .label("→ .xlsx")
-                                            .tooltip(format!("Export active table to {target_rel}"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_active_table_quick(true, cx);
-                                            })),
-                                    )
+                            .when(show_table_tools, |el| {
+                                let filter_btn = Button::new("table-filter-toggle-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ListFilter))
+                                    .tooltip("Filter table rows non-destructively (/filter <query> • e.g. price > 20)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_table_filter_bar(Some(window), cx);
+                                    }));
+                                let chart_btn = Button::new("table-chart-toggle-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ChartColumn))
+                                    .tooltip("Toggle interactive table chart (/chart [bar|line|area|pie|scatter])")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_table_chart_panel(cx);
+                                    }));
+                                el.child(if self.doc.table_filter_open || is_filtered {
+                                    filter_btn.primary()
                                 } else {
-                                    el.child(
-                                        Button::new("table-export-csv-btn")
-                                            .large().h(px(28.)).px_2()
-                                            .outline()
-                                            .label("→ .csv")
-                                            .tooltip(format!("Export active sheet to {target_rel}"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.export_active_table_quick(false, cx);
-                                            })),
-                                    )
-                                }
+                                    filter_btn.outline()
+                                })
+                                .child(if self.doc.table_chart_open {
+                                    chart_btn.primary()
+                                } else {
+                                    chart_btn.outline()
+                                })
                             })
                             .when(has_active_ws_doc, |el| {
-                                let is_readonly = self.doc.active_pdf.is_some()
-                                    || self.doc.active_html.is_some()
-                                    || self.doc.active_deck.is_some();
-                                let edit_btn = Button::new("ws-doc-edit-btn")
+                                let hist_btn = Button::new("ws-doc-history-btn")
                                     .xsmall()
-                                    .icon(Icon::new(IconName::Pencil))
-                                    .tooltip("Pull into Prompt editor (Alt+E)")
+                                    .icon(Icon::new(IconName::RotateCcw))
+                                    .tooltip("Time-Travel Backup History (.jinrai-backups/ • /history • /undo-edit)")
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                                        if this.doc.history_open {
+                                            this.close_doc_history(cx);
+                                        } else {
+                                            this.open_doc_history(Some(window), cx);
+                                        }
                                     }));
-                                el.when(!is_readonly, |row| {
-                                    row.child(if self.workspace.editing_file.is_some()
-                                        || self.doc.active_table_editor.is_some()
-                                    {
-                                        edit_btn.primary()
-                                    } else {
-                                        edit_btn.outline()
-                                    })
-                                    .child(
-                                        Button::new("ws-doc-zen-btn")
-                                            .outline()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::Maximize2))
-                                            .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_zen_mode(window, cx);
-                                            })),
-                                    )
+                                el.child(if self.doc.history_open {
+                                    hist_btn.primary()
+                                } else {
+                                    hist_btn.outline()
                                 })
-                                .child(
-                                    Button::new("ws-doc-history-btn")
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::RotateCcw))
-                                        .tooltip("Time-Travel Backup History (.jinrai-backups/ • /history • /undo-edit)")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if this.doc.history_open {
-                                                this.close_doc_history(cx);
-                                            } else {
-                                                this.open_doc_history(Some(window), cx);
-                                            }
-                                        })),
-                                )
                                 .child({
                                     let bounds_cell = self
                                         .overlays.picker_trigger_bounds
@@ -2599,8 +2441,8 @@ impl JinraiApp {
                                     let is_open = self.overlays.active_picker == Some(PickerKind::ExportDoc);
                                     let exp_btn = Button::new("ws-doc-export-btn")
                                         .xsmall()
-                                        .icon(Icon::new(IconName::ArrowDownToLine))
-                                        .tooltip("Export to PDF or standalone HTML (/export-pdf, /export-html)")
+                                        .icon(Icon::new(IconName::Download))
+                                        .tooltip("Export document (CSV / Excel / PDF / HTML — /export)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_picker(PickerKind::ExportDoc, window, cx);
                                         }));
@@ -2994,14 +2836,6 @@ impl JinraiApp {
                         && self.workspace.pending_approvals.is_empty()
                         && self.results.markdown_formatted
                     {
-                        let pluck_btn = Button::new("md-pluck-btn")
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::ArrowDownToLine))
-                            .label("Pluck")
-                            .tooltip("Pluck focused Markdown section into Prompt editor (Alt+Shift+E)")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
-                            }));
                         div()
                             .id("jinrai-md-section-viewer")
                             .test_support()
@@ -3041,11 +2875,6 @@ impl JinraiApp {
                                             .items_center()
                                             .gap_1()
                                             .flex_shrink_0()
-                                            .child(if self.workspace.editing_snippet.is_some() {
-                                                pluck_btn.primary()
-                                            } else {
-                                                pluck_btn.outline()
-                                            })
                                             .child(
                                                 Button::new("md-show-all-btn")
                                                     .large().h(px(28.)).px_2()

@@ -524,7 +524,7 @@ impl JinraiApp {
 
     pub(crate) fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((pulled, is_card)) = self.latest_result_text() else {
-            self.status_text = SharedString::from("No assistant reply to pull into Prompt");
+            self.status_text = SharedString::from("No assistant reply to yank into Prompt");
             cx.notify();
             return;
         };
@@ -2346,7 +2346,7 @@ impl JinraiApp {
                         .and_then(|s| s.strip_suffix(')'))
                         .unwrap_or("all");
                     actions.push(format!("[↻ Roll Again](jinrai://spark-reroll/{cat_slug})"));
-                    actions.push(format!("[↑ Pull](jinrai://spark-pull/{})", t.id));
+                    actions.push(format!("[↑ Yank](jinrai://spark-pull/{})", t.id));
                     if self.workspace.dir.is_some() {
                         actions.push(format!("[+ Board](jinrai://board-add-turn/{})", t.id));
                     }
@@ -2366,7 +2366,7 @@ impl JinraiApp {
                 }
                 if has_prompt_card && mood_frames.len() < 2 {
                     actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
-                    actions.push(format!("[↑ Pull](jinrai://pull-card/{})", t.id));
+                    actions.push(format!("[↑ Yank](jinrai://pull-card/{})", t.id));
                     actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
                 }
                 if pending_repair.is_some() {
@@ -2406,7 +2406,7 @@ impl JinraiApp {
                     md.push_str(&normalize_image_caption_breaks(img_body));
                     let expanded = self.results.render_prompt_expanded.contains(&t.id);
                     let bar_actions = format!(
-                        "[↑ Pull](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
+                        "[↑ Yank](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
                         id = t.id
                     );
                     if !expanded {
@@ -2427,7 +2427,7 @@ impl JinraiApp {
                         md.push_str("\n\n");
                         for f in &mood_frames {
                             let mut row = vec![
-                                format!("[↑ Pull](jinrai://mood-pull/{}/{})", t.id, f.index),
+                                format!("[↑ Yank](jinrai://mood-pull/{}/{})", t.id, f.index),
                                 format!("[🎨 Render](jinrai://mood-render/{}/{})", t.id, f.index),
                             ];
                             if self.workspace.dir.is_some() {
@@ -2447,7 +2447,7 @@ impl JinraiApp {
                         md.push_str("\n\n");
                         for c in &diverge_cards {
                             let mut row = vec![
-                                format!("[↑ Pull](jinrai://diverge-pull/{}/{})", t.id, c.index),
+                                format!("[↑ Yank](jinrai://diverge-pull/{}/{})", t.id, c.index),
                                 format!("[⑂ Branch](jinrai://diverge-branch/{}/{})", t.id, c.index),
                             ];
                             if self.comfy.diffusion_enabled {

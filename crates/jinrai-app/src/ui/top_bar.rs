@@ -215,6 +215,21 @@ impl JinraiApp {
                         } else {
                             btn.outline()
                         }
+                    })
+                    .child({
+                        let btn = Button::new("workspace-btn")
+                            .large().h(px(28.)).px_2()
+                            .icon(Icon::new(IconName::Folder))
+                            .label("Workspace")
+                            .tooltip("Open Planning Workspace settings & files (Alt+W)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_workspace_panel(cx);
+                            }));
+                        if self.workspace.panel_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
                     }),
             )
             .child(
@@ -252,6 +267,50 @@ impl JinraiApp {
                                 this.toggle_theme_mode(window, cx);
                             })),
                     )
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                    .child({
+                        let zen_btn = Button::new("ws-doc-zen-btn")
+                            .xsmall()
+                            .icon(Icon::new(IconName::Maximize2))
+                            .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_zen_mode(window, cx);
+                            }));
+                        let doc_btn = Button::new("toggle-doc")
+                            .xsmall()
+                            .icon(Icon::new(IconName::FileText))
+                            .tooltip("Toggle Document view (Alt+D)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_doc_column(cx);
+                            }));
+                        let collage_btn = Button::new("toggle-collage-btn")
+                            .xsmall()
+                            .icon(Icon::new(IconName::Grid2x2))
+                            .tooltip("Toggle Conversation ↔ Collage layout (Alt+Shift+D)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_collage_layout(cx);
+                            }));
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(if self.layout.zen_mode {
+                                zen_btn.primary()
+                            } else {
+                                zen_btn.outline()
+                            })
+                            .child(if self.layout.doc_col_open && !self.layout.collage_mode {
+                                doc_btn.primary()
+                            } else {
+                                doc_btn.outline()
+                            })
+                            .child(if self.layout.collage_mode {
+                                collage_btn.primary()
+                            } else {
+                                collage_btn.outline()
+                            })
+                    })
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
                     .child(
                         div()
                             .id("brand-shortcuts")
@@ -690,45 +749,6 @@ impl JinraiApp {
             find_btn.outline()
         };
 
-        let ws_btn = Button::new("workspace-btn")
-            .xsmall()
-            .icon(Icon::new(IconName::Folder))
-            .tooltip("Open Planning Workspace settings & files (Alt+W)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_workspace_panel(cx);
-            }));
-        let ws_btn = if self.workspace.panel_open {
-            ws_btn.primary()
-        } else {
-            ws_btn.outline()
-        };
-
-        let doc_btn = Button::new("toggle-doc")
-            .xsmall()
-            .icon(Icon::new(IconName::FileText))
-            .tooltip("Toggle Document (Alt+D)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_doc_column(cx);
-            }));
-        let doc_btn = if self.layout.doc_col_open && !self.layout.collage_mode {
-            doc_btn.primary()
-        } else {
-            doc_btn.outline()
-        };
-
-        let collage_btn = Button::new("toggle-collage-btn")
-            .xsmall()
-            .icon(Icon::new(IconName::Grid2x2))
-            .tooltip("Toggle Conversation ↔ Collage layout (Alt+Shift+D)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_collage_layout(cx);
-            }));
-        let collage_btn = if self.layout.collage_mode {
-            collage_btn.primary()
-        } else {
-            collage_btn.outline()
-        };
-
         let est_tokens = self
             .llm.last_prompt_tokens
             .unwrap_or_else(|| (self.results.cached_transcript_raw.len() / 4) as u64);
@@ -808,14 +828,6 @@ impl JinraiApp {
                 this.refresh_gpu_telemetry(cx);
             }))
             .child(self.llm.gpu_badge.clone());
-
-        let doc_controls = div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .child(ws_btn)
-            .child(doc_btn)
-            .child(collage_btn);
 
         let results_right_group = div()
             .flex()
@@ -1063,8 +1075,7 @@ impl JinraiApp {
                                                 .child(count_lbl),
                                         )
                                     }),
-                            )
-                            .child(doc_controls),
+                            ),
                     )
                     .into_any_element()
             } else if self.layout.doc_col_open {
@@ -1096,41 +1107,200 @@ impl JinraiApp {
                             .justify_between()
                             .gap_1p5()
                             .child(self.render_doc_breadcrumb_indicator(cx))
-                            .when_some(self.current_focus_workspace_pin(), |el, pin| {
-                                let is_pinned = self
-                                    .workspace
-                                    .pinned_context
-                                    .iter()
-                                    .any(|p| p.same_target(&pin));
-                                let tip = if is_pinned {
-                                    format!("Pinned in Context Tray: {} — click to unpin", pin.canonical_address())
-                                } else {
-                                    format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
-                                };
-                                let btn = Button::new("doc-breadcrumb-pin-btn")
-                                    .xsmall()
-                                    .icon(Icon::new(if is_pinned {
-                                        IconName::PinOff
-                                    } else {
-                                        IconName::Pin
-                                    }))
-                                    .tooltip(tip)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_workspace_pin(pin.clone(), cx);
-                                    }));
-                                el.child(if is_pinned { btn.primary() } else { btn.ghost() })
-                            })
-                            .child(doc_controls),
+                            .child(self.render_doc_breadcrumb_actions("doc-breadcrumb-pin-btn", cx)),
                     )
                     .into_any_element()
             } else {
-                div()
-                    .h_full()
-                    .pr_3()
-                    .flex()
-                    .items_center()
-                    .child(doc_controls)
-                    .into_any_element()
+                div().into_any_element()
+            })
+    }
+
+    /// Shared right-side Prompt-transfer controls for the Document Breadcrumb bar (used in both
+    /// Conversation mode and Collage mode): Pin/Unpin, Copy (tables), Yank snippet/row/col/key,
+    /// and Yank document into Prompt.
+    pub(crate) fn render_doc_breadcrumb_actions(
+        &self,
+        pin_btn_id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let has_active_ws_doc =
+            self.workspace.dir.is_some() && self.workspace.active_doc.is_some();
+        let is_readonly = self.doc.active_pdf.is_some()
+            || self.doc.active_html.is_some()
+            || self.doc.active_deck.is_some();
+        let no_approvals = self.workspace.pending_approvals.is_empty();
+
+        // Table Copy & Yank (when a table is open in Rich view)
+        let table_actions = self
+            .doc
+            .active_table
+            .as_ref()
+            .filter(|_| no_approvals && self.results.markdown_formatted)
+            .and_then(|wb| {
+                let sheet = wb.active_sheet(self.doc.active_table_sheet)?;
+                let copy_tip = if let Some((r, c)) = self.doc.active_table_selected_cell {
+                    format!(
+                        "Copy cell {}{} (Document is Copy-Only)",
+                        excel_col_letter(c),
+                        if sheet.has_header { r + 2 } else { r + 1 }
+                    )
+                } else if let Some(r) = self.doc.active_table_selected_row {
+                    format!("Copy row {} as TSV (Document is Copy-Only)", r + 1)
+                } else {
+                    "Copy full sheet as TSV (Document is Copy-Only)".to_string()
+                };
+                let selected_col_idx = self
+                    .doc
+                    .active_table_selected_col
+                    .filter(|&c| c < sheet.columns.len())
+                    .or_else(|| {
+                        sheet
+                            .columns
+                            .iter()
+                            .find(|c| c.col_type.is_numeric())
+                            .map(|c| c.index)
+                    })
+                    .or_else(|| (!sheet.columns.is_empty()).then_some(0));
+                let yank_tip = if let Some((r, c)) = self.doc.active_table_selected_cell {
+                    format!(
+                        "Yank cell {}{} into Prompt (Alt+Shift+E • /yank)",
+                        excel_col_letter(c),
+                        if sheet.has_header { r + 2 } else { r + 1 }
+                    )
+                } else if let Some(r) = self.doc.active_table_selected_row {
+                    format!("Yank row {} into Prompt as raw values & =formulas (Alt+Shift+E • /yank)", r + 1)
+                } else if let Some(ci) = selected_col_idx
+                    && let Some(col) = sheet.columns.get(ci)
+                {
+                    format!("Yank column {} ({}) into Prompt (Alt+Shift+E • /yank)", col.excel_col, col.header)
+                } else {
+                    "Yank selected row/column/cell into Prompt (Alt+Shift+E • /yank)".to_string()
+                };
+                Some((copy_tip, yank_tip, wb.kind.is_writable()))
+            });
+
+        let show_structured_yank = self.doc.active_structured.is_some()
+            && no_approvals
+            && self.results.markdown_formatted;
+
+        let show_md_yank = self.doc.active_table.is_none()
+            && self.doc.active_structured.is_none()
+            && !is_readonly
+            && no_approvals
+            && self.results.markdown_formatted
+            && self.doc.active_md_section.is_some();
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .when_some(self.current_focus_workspace_pin(), |row, pin| {
+                let is_pinned = self
+                    .workspace
+                    .pinned_context
+                    .iter()
+                    .any(|p| p.same_target(&pin));
+                let tip = if is_pinned {
+                    format!(
+                        "Pinned in Context Tray: {} — click to unpin",
+                        pin.canonical_address()
+                    )
+                } else {
+                    format!(
+                        "Pin `{}` into Context Pin Tray (/pin)",
+                        pin.canonical_address()
+                    )
+                };
+                let btn = Button::new(pin_btn_id)
+                    .xsmall()
+                    .icon(Icon::new(if is_pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    }))
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_workspace_pin(pin.clone(), cx);
+                    }));
+                row.child(if is_pinned { btn.primary() } else { btn.ghost() })
+            })
+            .when_some(table_actions, |row, (copy_tip, yank_tip, writable)| {
+                row.child(
+                    Button::new("table-copy-btn")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Copy))
+                        .tooltip(copy_tip)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copy_doc_table_selection(false, cx);
+                        })),
+                )
+                .when(writable, |r| {
+                    let btn = Button::new("table-pluck-btn")
+                        .xsmall()
+                        .icon(Icon::new(IconName::ArrowDownToLine))
+                        .tooltip(yank_tip)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                        }));
+                    r.child(if self.workspace.editing_snippet.is_some() {
+                        btn.primary()
+                    } else {
+                        btn.ghost()
+                    })
+                })
+            })
+            .when(show_structured_yank, |row| {
+                let btn = Button::new("structured-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .tooltip("Yank highlighted key/value/node into Prompt — Ctrl+Enter validates & splices back (Alt+Shift+E • /yank)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                row.child(if self.workspace.editing_snippet.is_some() {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                })
+            })
+            .when(show_md_yank, |row| {
+                let btn = Button::new("md-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .tooltip("Yank focused Markdown section into Prompt (Alt+Shift+E • /yank)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                row.child(if self.workspace.editing_snippet.is_some() {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                })
+            })
+            .when(has_active_ws_doc && !is_readonly, |row| {
+                let tip = if self.doc.active_table.is_some() {
+                    "Yank full table into Prompt Table Editor (Alt+E)"
+                } else {
+                    "Yank document into Prompt editor (Alt+E)"
+                };
+                let edit_btn = Button::new("ws-doc-edit-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::Pencil))
+                    .tooltip(tip)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                    }));
+                row.child(
+                    if self.workspace.editing_file.is_some()
+                        || self.doc.active_table_editor.is_some()
+                    {
+                        edit_btn.primary()
+                    } else {
+                        edit_btn.ghost()
+                    },
+                )
             })
     }
 

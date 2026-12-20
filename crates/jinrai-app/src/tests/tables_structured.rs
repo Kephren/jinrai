@@ -172,25 +172,37 @@ fn phase9_csv_delimited_config_excel_sheets_surgical_patch_and_pagination(
         window.render_frame(cx);
         assert!(window.find("jinrai-table-viewer").visible());
 
-        // 4. Export caret.csv -> caret.xlsx: button hides once caret.xlsx exists!
-        //    And opening caret.xlsx hides -> .csv because caret.csv already exists!
-        assert!(window.find("table-export-xlsx-btn").visible());
-        window.click("table-export-xlsx-btn", cx);
+        // 4. Unified Export dropdown handles CSV -> Excel (.xlsx) and Excel -> CSV (.csv) alongside PDF/HTML!
+        assert!(window.find("ws-doc-export-btn").visible());
+        {
+            let (exp_items, _) = app_entity.read(cx).picker_items_and_current(PickerKind::ExportDoc);
+            assert!(
+                exp_items.iter().any(|it| it.as_ref().starts_with("Excel (.xlsx)")),
+                "Unified Export picker must offer Excel (.xlsx) for CSV tables: {exp_items:?}"
+            );
+        }
+        app_entity.update(cx, |app, cx| {
+            app.confirm_picker_item(
+                PickerKind::ExportDoc,
+                SharedString::from("Excel (.xlsx) — caret.xlsx"),
+                window,
+                cx,
+            );
+        });
         window.render_frame(cx);
         assert!(ws_dir.join("caret.xlsx").is_file());
-        assert!(
-            window.try_find("table-export-xlsx-btn").is_none(),
-            "Export -> .xlsx button must be hidden when target .xlsx already exists"
-        );
 
         app_entity.update(cx, |app, cx| {
             app.open_workspace_doc("caret.xlsx", Some(window), cx);
         });
         window.render_frame(cx);
-        assert!(
-            window.try_find("table-export-csv-btn").is_none(),
-            "Export -> .csv button must be hidden when target .csv already exists"
-        );
+        {
+            let (exp_items, _) = app_entity.read(cx).picker_items_and_current(PickerKind::ExportDoc);
+            assert!(
+                exp_items.iter().any(|it| it.as_ref().starts_with("CSV (.csv)")),
+                "Unified Export picker must offer CSV (.csv) for Excel tables: {exp_items:?}"
+            );
+        }
         assert_eq!(
             app_entity.read(cx).doc.active_table.as_ref().unwrap().kind,
             TableFileKind::Xlsx

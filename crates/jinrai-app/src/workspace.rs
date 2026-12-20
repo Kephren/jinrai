@@ -1153,7 +1153,7 @@ impl JinraiApp {
         }
 
         self.status_text = SharedString::from(
-            "Open a Workspace document first (Ctrl+P) to pluck a snippet (Alt+Shift+E)",
+            "Open a Workspace document first (Ctrl+P) to yank a snippet (Alt+Shift+E)",
         );
         cx.notify();
     }

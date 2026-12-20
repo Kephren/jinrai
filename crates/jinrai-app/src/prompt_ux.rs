@@ -1968,7 +1968,19 @@ impl JinraiApp {
                 }
             }
             PickerKind::ExportDoc => {
-                let items = vec![
+                let mut items = Vec::new();
+                if let Some(wb) = self.doc.active_table.as_ref() {
+                    let stem = std::path::Path::new(&wb.rel_path)
+                        .with_extension("")
+                        .to_string_lossy()
+                        .to_string();
+                    if wb.kind.is_delimited() {
+                        items.push(SharedString::from(format!("Excel (.xlsx) — {stem}.xlsx")));
+                    } else {
+                        items.push(SharedString::from(format!("CSV (.csv) — {stem}.csv")));
+                    }
+                }
+                items.extend([
                     SharedString::from("PDF — Active doc (Auto preset)"),
                     SharedString::from("PDF — Business Plan (Cover + TOC)"),
                     SharedString::from("PDF — Manuscript (Submission Serif)"),
@@ -1978,7 +1990,7 @@ impl JinraiApp {
                     SharedString::from("HTML — Manuscript (Serif)"),
                     SharedString::from("PDF — Compile entire project (all)"),
                     SharedString::from("HTML — Compile entire project (all)"),
-                ];
+                ]);
                 (items, 0)
             }
             PickerKind::DeckCompareA | PickerKind::DeckCompareB => {
@@ -2599,19 +2611,25 @@ impl JinraiApp {
                 }
             }
             PickerKind::ExportDoc => {
-                let (fmt, arg) = match chosen.as_ref() {
-                    "PDF — Active doc (Auto preset)" => (ExportFormat::Pdf, ""),
-                    "PDF — Business Plan (Cover + TOC)" => (ExportFormat::Pdf, "business"),
-                    "PDF — Manuscript (Submission Serif)" => (ExportFormat::Pdf, "manuscript"),
-                    "PDF — Clean Report" => (ExportFormat::Pdf, "clean"),
-                    "HTML — Active doc (Standalone)" => (ExportFormat::Html, ""),
-                    "HTML — Business Plan (Cover + TOC)" => (ExportFormat::Html, "business"),
-                    "HTML — Manuscript (Serif)" => (ExportFormat::Html, "manuscript"),
-                    "PDF — Compile entire project (all)" => (ExportFormat::Pdf, "all"),
-                    "HTML — Compile entire project (all)" => (ExportFormat::Html, "all"),
-                    _ => (ExportFormat::Pdf, ""),
-                };
-                let _ = self.run_workspace_export(fmt, arg, Some(window), cx);
+                if chosen.as_ref().starts_with("Excel (.xlsx)") {
+                    self.export_active_table_quick(true, cx);
+                } else if chosen.as_ref().starts_with("CSV (.csv)") {
+                    self.export_active_table_quick(false, cx);
+                } else {
+                    let (fmt, arg) = match chosen.as_ref() {
+                        "PDF — Active doc (Auto preset)" => (ExportFormat::Pdf, ""),
+                        "PDF — Business Plan (Cover + TOC)" => (ExportFormat::Pdf, "business"),
+                        "PDF — Manuscript (Submission Serif)" => (ExportFormat::Pdf, "manuscript"),
+                        "PDF — Clean Report" => (ExportFormat::Pdf, "clean"),
+                        "HTML — Active doc (Standalone)" => (ExportFormat::Html, ""),
+                        "HTML — Business Plan (Cover + TOC)" => (ExportFormat::Html, "business"),
+                        "HTML — Manuscript (Serif)" => (ExportFormat::Html, "manuscript"),
+                        "PDF — Compile entire project (all)" => (ExportFormat::Pdf, "all"),
+                        "HTML — Compile entire project (all)" => (ExportFormat::Html, "all"),
+                        _ => (ExportFormat::Pdf, ""),
+                    };
+                    let _ = self.run_workspace_export(fmt, arg, Some(window), cx);
+                }
             }
             PickerKind::DeckCompareA | PickerKind::DeckCompareB => {
                 let is_b = kind == PickerKind::DeckCompareB;

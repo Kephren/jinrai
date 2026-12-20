@@ -186,7 +186,7 @@ impl JinraiApp {
             .and_then(|i| self.doc.active_md_sections.get(i))
             .map(|s| {
                 format!(
-                    "Section: {} ({}) — Alt+Shift+E to pluck & edit",
+                    "Section: {} ({}) — Alt+Shift+E to yank & edit",
                     s.slug,
                     s.line_span_label()
                 )
@@ -383,7 +383,7 @@ impl JinraiApp {
                 };
                 self.refresh_predictive_sources();
                 self.status_text = SharedString::from(format!(
-                    "Jumped to {label}{val_preview} — Alt+Shift+E or `/edit {q}` to pluck"
+                    "Jumped to {label}{val_preview} — Alt+Shift+E or `/yank {q}` to yank"
                 ));
                 cx.notify();
                 return true;
