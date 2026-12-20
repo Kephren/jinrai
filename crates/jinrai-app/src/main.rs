@@ -509,6 +509,7 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
                 let any_overlay = this.overlays.active_picker.is_some()
+                    || this.deck.matrix_menu_open
                     || this.overlays.pending_delete_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.help_modal.is_some()
@@ -871,6 +872,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.active_picker, |el, kind| {
                 el.child(self.render_active_picker_overlay(kind, cx))
+            })
+            .when(self.deck.matrix_menu_open, |el| {
+                el.child(self.render_deck_matrix_multiselect_overlay(cx))
             })
             .when_some(self.layout.active_resize, |el, (kind, _, _)| {
                 el.child(

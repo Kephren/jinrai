@@ -102,6 +102,9 @@ impl JinraiApp {
 
     pub(crate) fn set_deck_view(&mut self, view: DeckViewMode, cx: &mut Context<Self>) {
         self.deck.view = view;
+        if view != DeckViewMode::Matrix {
+            self.deck.matrix_menu_open = false;
+        }
         if view == DeckViewMode::Inspect && self.deck.selected_idx.is_none() && !self.deck.items.is_empty() {
             self.deck.selected_idx = Some(0);
         }
@@ -1474,95 +1477,147 @@ impl JinraiApp {
         let secondary = theme.secondary;
         let prompt_src = self.deck_matrix_prompt_source(cx);
         let busy = self.llm.busy || self.comfy.progress.is_some();
+        let menu_open = self.deck.matrix_menu_open;
+        let bounds_cell = self.deck.matrix_trigger_bounds.clone();
 
-        let axis_controls = match self.deck.matrix_axis {
+        let inline_axis_control = match self.deck.matrix_axis {
             MatrixAxis::Seeds => {
-                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
-                for n in [2usize, 3, 4] {
-                    let selected = self.deck.matrix_seed_count == n;
-                    let btn = Button::new(SharedString::from(format!("deck-mx-seed-{n}")))
-                        .large()
-                        .h(px(28.))
-                        .px_2()
-                        .label(format!("{n} seeds"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.deck.matrix_seed_count = n;
-                            cx.notify();
-                        }));
-                    row = row.child(if selected { btn.primary() } else { btn.outline() });
-                }
-                row.into_any_element()
-            }
-            MatrixAxis::Workflows => {
-                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
-                if self.comfy.workflows.is_empty() {
-                    row = row.child(
+                let count = self.deck.matrix_seed_count.clamp(2, 4);
+                let can_dec = count > 2;
+                let can_inc = count < 4;
+                div()
+                    .id("deck-matrix-seed-stepper")
+                    .test_support()
+                    .h(px(28.))
+                    .px_1()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.input)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
                         div()
+                            .id("deck-mx-seed-dec")
+                            .test_support()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_base()
-                            .text_color(muted_fg)
-                            .child("No ComfyUI workflows installed in ~/.config/jinrai/comfyui/workflows/"),
-                    );
-                } else {
-                    for (i, wf) in self.comfy.workflows.iter().enumerate() {
-                        let stem = wf.stem.clone();
-                        let selected = self
-                            .deck
-                            .matrix_workflows
-                            .iter()
-                            .any(|w| w.eq_ignore_ascii_case(&stem));
-                        let btn = Button::new(SharedString::from(format!("deck-mx-wf-{i}")))
-                            .large()
-                            .h(px(28.))
-                            .px_2()
-                            .label(wf.stem.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(pos) = this
-                                    .deck
-                                    .matrix_workflows
-                                    .iter()
-                                    .position(|w| w.eq_ignore_ascii_case(&stem))
-                                {
-                                    this.deck.matrix_workflows.remove(pos);
-                                } else if this.deck.matrix_workflows.len() < 4 {
-                                    this.deck.matrix_workflows.push(stem.clone());
-                                }
-                                cx.notify();
-                            }));
-                        row = row.child(if selected { btn.primary() } else { btn.outline() });
-                    }
-                }
-                row.into_any_element()
+                            .font_semibold()
+                            .text_color(if can_dec { fg } else { muted_fg.opacity(0.4) })
+                            .when(can_dec, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.deck.matrix_seed_count =
+                                            this.deck.matrix_seed_count.saturating_sub(1).max(2);
+                                        cx.notify();
+                                    }))
+                            })
+                            .child("−"),
+                    )
+                    .child(
+                        div()
+                            .id("deck-mx-seed-val")
+                            .test_support()
+                            .min_w(px(22.))
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg)
+                            .flex()
+                            .justify_center()
+                            .child(format!("{count}")),
+                    )
+                    .child(
+                        div()
+                            .id("deck-mx-seed-inc")
+                            .test_support()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(if can_inc { fg } else { muted_fg.opacity(0.4) })
+                            .when(can_inc, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_hover))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.deck.matrix_seed_count =
+                                            (this.deck.matrix_seed_count + 1).min(4);
+                                        cx.notify();
+                                    }))
+                            })
+                            .child("+"),
+                    )
+                    .into_any_element()
             }
-            MatrixAxis::AspectRatios => {
-                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
-                for (i, ar) in DECK_MATRIX_AR_OPTIONS.iter().enumerate() {
-                    let ar_s = (*ar).to_string();
-                    let selected = self
-                        .deck
-                        .matrix_ars
-                        .iter()
-                        .any(|a| a.eq_ignore_ascii_case(ar));
-                    let btn = Button::new(SharedString::from(format!("deck-mx-ar-{i}")))
-                        .large()
-                        .h(px(28.))
-                        .px_2()
-                        .label(*ar)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(pos) = this
-                                .deck
-                                .matrix_ars
-                                .iter()
-                                .position(|a| a.eq_ignore_ascii_case(&ar_s))
-                            {
-                                this.deck.matrix_ars.remove(pos);
-                            } else if this.deck.matrix_ars.len() < 4 {
-                                this.deck.matrix_ars.push(ar_s.clone());
-                            }
-                            cx.notify();
-                        }));
-                    row = row.child(if selected { btn.primary() } else { btn.outline() });
-                }
-                row.into_any_element()
+            MatrixAxis::Workflows | MatrixAxis::AspectRatios => {
+                let (summary, is_empty) = match self.deck.matrix_axis {
+                    MatrixAxis::Workflows => {
+                        if self.comfy.workflows.is_empty() {
+                            ("No workflows".to_string(), true)
+                        } else if self.deck.matrix_workflows.is_empty() {
+                            ("Select 2–4 workflows…".to_string(), true)
+                        } else {
+                            (self.deck.matrix_workflows.join(", "), false)
+                        }
+                    }
+                    MatrixAxis::AspectRatios => {
+                        if self.deck.matrix_ars.is_empty() {
+                            ("Select 2–4 ratios…".to_string(), true)
+                        } else {
+                            (self.deck.matrix_ars.join(", "), false)
+                        }
+                    }
+                    MatrixAxis::Seeds => unreachable!(),
+                };
+                div()
+                    .id("deck-matrix-multiselect-trigger")
+                    .test_support()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .h(px(28.))
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(if menu_open { primary } else { theme.input })
+                    .hover(|s| s.border_color(primary))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .on_prepaint(move |bounds, _window, _cx| {
+                        bounds_cell.set(bounds);
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.deck.matrix_menu_open = !this.deck.matrix_menu_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .truncate()
+                            .text_color(if is_empty { muted_fg } else { fg })
+                            .child(summary),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .xsmall()
+                            .text_color(if menu_open { primary } else { muted_fg }),
+                    )
+                    .into_any_element()
             }
         };
 
@@ -1588,54 +1643,53 @@ impl JinraiApp {
             .gap_3()
             .child(
                 div()
+                    .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
                     .gap_2()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .child("Sweep Axis"),
-                            )
-                            .child(
-                                div().w(px(150.)).child(
-                                    Select::new(&self.deck.matrix_axis_select)
-                                        .id("deck-matrix-axis-select")
-                                        .small()
-                                        .text_base()
-                                        .accessibility_label("Matrix sweep axis")
-                                        .menu_width(px(164.)),
-                                ),
-                            ),
+                            .flex_shrink_0()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(fg)
+                            .child("Sweep"),
                     )
                     .child(
-                        Button::new("deck-matrix-run-btn")
-                            .primary()
-                            .large()
-                            .h(px(28.))
-                            .px_2()
-                            .icon(Icon::new(IconName::Paintbrush))
-                            .label("Run Matrix")
-                            .disabled(busy || prompt_src.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                match this.current_deck_matrix_spec() {
-                                    Ok(spec) => this.run_deck_matrix(spec, Some(window), cx),
-                                    Err(msg) => {
-                                        this.status_text = SharedString::from(msg);
-                                        cx.notify();
+                        div().w(px(142.)).flex_shrink_0().child(
+                            Select::new(&self.deck.matrix_axis_select)
+                                .id("deck-matrix-axis-select")
+                                .small()
+                                .text_base()
+                                .accessibility_label("Matrix sweep axis")
+                                .menu_width(px(156.)),
+                        ),
+                    )
+                    .child(inline_axis_control)
+                    .child(
+                        div().flex_shrink_0().ml_auto().child(
+                            Button::new("deck-matrix-run-btn")
+                                .primary()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .icon(Icon::new(IconName::Paintbrush))
+                                .label("Run Matrix")
+                                .disabled(busy || prompt_src.is_none())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.deck.matrix_menu_open = false;
+                                    match this.current_deck_matrix_spec() {
+                                        Ok(spec) => this.run_deck_matrix(spec, Some(window), cx),
+                                        Err(msg) => {
+                                            this.status_text = SharedString::from(msg);
+                                            cx.notify();
+                                        }
                                     }
-                                }
-                            })),
+                                })),
+                        ),
                     ),
             )
-            .child(axis_controls)
             .child(
                 div()
                     .p_2()
@@ -1667,5 +1721,257 @@ impl JinraiApp {
                         .child(format!("Rendering: {}", prog.stage)),
                 )
             })
+    }
+
+    /// Floating multi-select checklist overlay anchored beneath the Deck → Matrix dropdown trigger
+    /// for `Workflows` and `Aspect Ratios` (supports toggling 2–4 items without closing the menu).
+    pub(crate) fn render_deck_matrix_multiselect_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bounds = self.deck.matrix_trigger_bounds.get();
+        let popup_w = f32::from(bounds.size.width).max(220.0).min(360.0);
+        let anchor_pos = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
+            point(bounds.origin.x, bounds.bottom() + px(4.))
+        } else {
+            point(px(640.), px(160.))
+        };
+
+        let is_workflows = self.deck.matrix_axis == MatrixAxis::Workflows;
+        let selected_count = if is_workflows {
+            self.deck.matrix_workflows.len()
+        } else {
+            self.deck.matrix_ars.len()
+        };
+        let header_text = if is_workflows {
+            format!("Workflows ({selected_count}/4)")
+        } else {
+            format!("Aspect Ratios ({selected_count}/4)")
+        };
+
+        let mut list = div()
+            .id("deck-matrix-multiselect-list")
+            .w_full()
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_0p5();
+
+        if is_workflows {
+            if self.comfy.workflows.is_empty() {
+                list = list.child(
+                    div()
+                        .px_2()
+                        .py_2()
+                        .text_base()
+                        .text_color(theme.muted_foreground)
+                        .child("No workflows installed"),
+                );
+            } else {
+                for (i, wf) in self.comfy.workflows.iter().enumerate() {
+                    let stem = wf.stem.clone();
+                    let checked = self
+                        .deck
+                        .matrix_workflows
+                        .iter()
+                        .any(|w| w.eq_ignore_ascii_case(&stem));
+                    let at_limit = !checked && self.deck.matrix_workflows.len() >= 4;
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!("deck-mx-opt-wf-{i}")))
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(!at_limit, |el| {
+                                el.cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(pos) = this
+                                            .deck
+                                            .matrix_workflows
+                                            .iter()
+                                            .position(|w| w.eq_ignore_ascii_case(&stem))
+                                        {
+                                            this.deck.matrix_workflows.remove(pos);
+                                        } else if this.deck.matrix_workflows.len() < 4 {
+                                            this.deck.matrix_workflows.push(stem.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                            })
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(if checked {
+                                        theme.primary
+                                    } else {
+                                        theme.input
+                                    })
+                                    .bg(if checked {
+                                        theme.primary
+                                    } else {
+                                        theme.background
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(checked, |el| {
+                                        el.child(
+                                            Icon::new(IconName::Check)
+                                                .xsmall()
+                                                .text_color(theme.primary_foreground),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .truncate()
+                                    .text_color(if at_limit {
+                                        theme.muted_foreground.opacity(0.5)
+                                    } else {
+                                        theme.foreground
+                                    })
+                                    .child(wf.stem.clone()),
+                            ),
+                    );
+                }
+            }
+        } else {
+            for (i, ar) in DECK_MATRIX_AR_OPTIONS.iter().enumerate() {
+                let ar_s = (*ar).to_string();
+                let checked = self
+                    .deck
+                    .matrix_ars
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(ar));
+                let at_limit = !checked && self.deck.matrix_ars.len() >= 4;
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("deck-mx-opt-ar-{i}")))
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(!at_limit, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(theme.list_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(pos) = this
+                                        .deck
+                                        .matrix_ars
+                                        .iter()
+                                        .position(|a| a.eq_ignore_ascii_case(&ar_s))
+                                    {
+                                        this.deck.matrix_ars.remove(pos);
+                                    } else if this.deck.matrix_ars.len() < 4 {
+                                        this.deck.matrix_ars.push(ar_s.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .h(px(16.))
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(if checked { theme.primary } else { theme.input })
+                                .bg(if checked {
+                                    theme.primary
+                                } else {
+                                    theme.background
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(checked, |el| {
+                                    el.child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .text_color(theme.primary_foreground),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .text_color(if at_limit {
+                                    theme.muted_foreground.opacity(0.5)
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(*ar),
+                        ),
+                );
+            }
+        }
+
+        deferred(
+            div()
+                .id("deck-matrix-multiselect-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.deck.matrix_menu_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    anchored()
+                        .position(anchor_pos)
+                        .anchor(Anchor::TopLeft)
+                        .snap_to_window()
+                        .child(
+                            div()
+                                .id("deck-matrix-multiselect-popover")
+                                .test_support()
+                                .w(px(popup_w))
+                                .p_2()
+                                .rounded_md()
+                                .bg(theme.popover)
+                                .border_1()
+                                .border_color(theme.border)
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .pb_1()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.muted_foreground)
+                                        .child(header_text),
+                                )
+                                .child(list),
+                        ),
+                ),
+        )
+        .with_priority(2)
     }
 }

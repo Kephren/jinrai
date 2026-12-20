@@ -1137,6 +1137,9 @@ impl JinraiApp {
         if self.overlays.active_picker.is_some() {
             self.close_picker(window, cx);
             return;
+        } else if self.deck.matrix_menu_open {
+            self.deck.matrix_menu_open = false;
+            changed = true;
         } else if self.overlays.global_online_confirm_open {
             self.overlays.global_online_confirm_open = false;
             self.status_text = SharedString::from("Stayed Local-Only (Global Online remains OFF)");

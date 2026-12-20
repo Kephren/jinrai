@@ -903,6 +903,10 @@ impl JinraiApp {
                         MatrixAxis::Seeds
                     };
                     this.deck.matrix_axis = axis;
+                    this.deck.matrix_menu_open = false;
+                    if axis == MatrixAxis::Workflows {
+                        this.ensure_default_matrix_workflows();
+                    }
                     this.deck.selects_dirty = true;
                     cx.notify();
                 }
@@ -1225,6 +1229,8 @@ impl JinraiApp {
                 matrix_seed_count: 3,
                 matrix_workflows: Vec::new(),
                 matrix_ars: vec!["1:1".to_string(), "3:2".to_string(), "16:9".to_string()],
+                matrix_menu_open: false,
+                matrix_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
                 view_select: deck_view_select,
                 scope_select: deck_scope_select,
                 matrix_axis_select: deck_matrix_axis_select,

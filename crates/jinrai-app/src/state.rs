@@ -675,6 +675,8 @@ pub(crate) struct DeckState {
     pub(crate) matrix_seed_count: usize,
     pub(crate) matrix_workflows: Vec<String>,
     pub(crate) matrix_ars: Vec<String>,
+    pub(crate) matrix_menu_open: bool,
+    pub(crate) matrix_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) view_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) scope_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) matrix_axis_select: Entity<SelectState<SearchableVec<SharedString>>>,

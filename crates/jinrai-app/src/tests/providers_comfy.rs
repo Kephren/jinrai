@@ -1370,14 +1370,28 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
             assert_eq!(app.deck.trash_count, 0);
             assert!(!img_b.exists());
 
-            // 7. `/deck matrix` view & `/collage` round-trip persistence
+            // 7. `/deck matrix` view: inline Seeds stepper + inline multi-select dropdown for AR/Workflows
             app.handle_deck_slash_command("matrix", Some(window), cx);
             assert_eq!(app.deck.view, DeckViewMode::Matrix);
+            assert_eq!(app.deck.matrix_axis, MatrixAxis::Seeds);
         });
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-matrix").is_some());
+        assert!(window.try_find("deck-matrix-seed-stepper").is_some());
+        assert!(window.try_find("deck-matrix-multiselect-trigger").is_none());
 
         app_entity.update(cx, |app, cx| {
+            app.deck.matrix_axis = MatrixAxis::AspectRatios;
+            app.deck.matrix_menu_open = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("deck-matrix-seed-stepper").is_none());
+        assert!(window.try_find("deck-matrix-multiselect-trigger").is_some());
+        assert!(window.try_find("deck-matrix-multiselect-popover").is_some());
+
+        app_entity.update(cx, |app, cx| {
+            app.deck.matrix_menu_open = false;
             // Duplicating session preserves Collage mode
             app.duplicate_active_session(window, cx);
             assert!(app.layout.collage_mode);
