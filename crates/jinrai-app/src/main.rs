@@ -18573,6 +18573,10 @@ impl JinraiApp {
             theme.muted_foreground
         };
 
+        let on_toggle = Rc::new(on_toggle);
+        let on_toggle_sw = on_toggle.clone();
+        let on_toggle_lbl = on_toggle;
+
         div()
             .flex()
             .items_center()
@@ -18584,10 +18588,31 @@ impl JinraiApp {
                     .disabled(disabled)
                     .tooltip(tooltip)
                     .accessibility_label(label)
-                    .on_click(cx.listener(on_toggle)),
+                    .on_click(cx.listener(move |this, next, window, cx| {
+                        (on_toggle_sw)(this, next, window, cx);
+                    })),
             )
-            .child(Icon::new(icon).xsmall().text_color(icon_color))
-            .child(div().text_sm().text_color(text_color).child(label))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-label")))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+                    })
+                    .when(!disabled, |el| {
+                        el.cursor_pointer().on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let next = !checked;
+                                (on_toggle_lbl)(this, &next, window, cx);
+                            },
+                        ))
+                    })
+                    .child(Icon::new(icon).xsmall().text_color(icon_color))
+                    .child(div().text_sm().text_color(text_color).child(label)),
+            )
     }
 
     /// Top bar: [Sidebar] [Local Only / ONLINE] [Providers] [Skills] ... [Font] [Theme] ⚡ jinr.ai
@@ -18621,7 +18646,12 @@ impl JinraiApp {
                                 this.toggle_sidebar(cx);
                             })),
                     )
-                    .child(
+                    .child({
+                        let global_tip = if global_on {
+                            "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
+                        } else {
+                            "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
+                        };
                         div()
                             .id("global-online-wrap")
                             .test_support()
@@ -18643,41 +18673,53 @@ impl JinraiApp {
                                 Switch::new("global-online-switch")
                                     .xsmall()
                                     .checked(global_on)
-                                    .tooltip(if global_on {
-                                        "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
-                                    } else {
-                                        "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
-                                    })
+                                    .tooltip(global_tip)
                                     .accessibility_label("Global Online mode")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.request_toggle_global_online(cx);
                                     })),
                             )
                             .child(
-                                Icon::new(if global_on {
-                                    IconName::Globe
-                                } else {
-                                    IconName::Shield
-                                })
-                                .xsmall()
-                                .text_color(if global_on {
-                                    online_amber
-                                } else {
-                                    theme.muted_foreground
-                                }),
-                            )
-                            .child(
                                 div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(if global_on {
-                                        online_amber
-                                    } else {
-                                        theme.muted_foreground
+                                    .id("global-online-label")
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(global_tip)
+                                            .build(window, cx)
                                     })
-                                    .child(if global_on { "ONLINE" } else { "Online" }),
-                            ),
-                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_toggle_global_online(cx);
+                                    }))
+                                    .child(
+                                        Icon::new(if global_on {
+                                            IconName::Globe
+                                        } else {
+                                            IconName::Shield
+                                        })
+                                        .xsmall()
+                                        .text_color(if global_on {
+                                            online_amber
+                                        } else {
+                                            theme.muted_foreground
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(if global_on {
+                                                online_amber
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .child(if global_on { "ONLINE" } else { "Online" }),
+                                    ),
+                            )
+                    })
                     .child({
                         let btn = Button::new("providers-btn")
                             .small()
@@ -25614,10 +25656,18 @@ impl JinraiApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .cursor_pointer()
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(header_tip)
                                 .build(window, cx)
                         })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.has_header = !c.has_header,
+                                Some(window),
+                                cx,
+                            );
+                        }))
                         .child(
                             Icon::new(IconName::PanelTop)
                                 .xsmall()
@@ -25655,10 +25705,18 @@ impl JinraiApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .cursor_pointer()
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(quotes_tip)
                                 .build(window, cx)
                         })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.double_quoted = !c.double_quoted,
+                                Some(window),
+                                cx,
+                            );
+                        }))
                         .child(
                             Icon::new(IconName::Quote)
                                 .xsmall()
@@ -37662,8 +37720,8 @@ Launch Q3.
             window.render_frame(cx);
             assert!(!app_entity.read(cx).comfy_modal_open);
 
-            // 3. Toggling Global Online switch opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
-            window.click("global-online-switch", cx);
+            // 3. Clicking the Global Online label OR switch opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
+            window.click("global-online-label", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).global_online_confirm_open);
             assert!(window.find("jinrai-global-online-modal").visible());
