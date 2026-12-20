@@ -38,7 +38,8 @@ pub use comfy::{
     extract_prompt_cards,
     format_comfy_error_payload, format_rendered_images_markdown, inspect_comfy_workflow,
     list_comfy_workflows, parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
-    resolve_aspect_ratio_choice, resolve_comfy_workflow,
+    resolve_aspect_ratio_choice, resolve_comfy_workflow, sanitize_draw_render_prompt,
+    strip_markdown_to_plain_text,
 };
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,

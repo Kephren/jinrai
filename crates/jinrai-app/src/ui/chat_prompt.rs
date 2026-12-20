@@ -964,6 +964,327 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
+                    })
+                    .when_some(self.results.turn_actions_popover.clone(), |el, turn_id| {
+                        let Some(turn) = self.turns.iter().find(|t| t.id == turn_id).cloned() else {
+                            return el;
+                        };
+                        let is_mood = self.turn_is_mood_strip(&turn_id);
+                        let is_visual_diverge = self.turn_is_visual_diverge(&turn_id);
+                        let mood_frames = if is_mood {
+                            extract_mood_frames(&turn.content)
+                        } else {
+                            Vec::new()
+                        };
+                        let diverge_cards = if !is_mood {
+                            extract_diverge_cards(&turn.content)
+                        } else {
+                            Vec::new()
+                        };
+                        if mood_frames.is_empty() && diverge_cards.is_empty() {
+                            return el;
+                        }
+                        let pop_bg = cx.theme().popover;
+                        let pop_border = cx.theme().border;
+                        let pop_fg = cx.theme().foreground;
+                        let pop_muted = cx.theme().muted_foreground;
+                        let pop_accent = cx.theme().primary;
+                        let pop_panel = cx.theme().secondary;
+                        let has_ws = self.workspace.dir.is_some();
+                        let diff_on = self.comfy.diffusion_enabled;
+                        let title = if !mood_frames.is_empty() {
+                            format!("{} Mood Frames", mood_frames.len())
+                        } else {
+                            format!("{} Diverge Angles", diverge_cards.len())
+                        };
+                        let tid_close = turn_id.clone();
+
+                        el.child(
+                            div()
+                                .id("jinrai-turn-actions-popover")
+                                .test_support()
+                                .absolute()
+                                .right(px(18.))
+                                .bottom(if show_scroll_to_bottom { px(52.) } else { px(14.) })
+                                .w(px(420.))
+                                .max_h(px(340.))
+                                .flex()
+                                .flex_col()
+                                .rounded_lg()
+                                .bg(pop_bg)
+                                .border_1()
+                                .border_color(pop_border)
+                                .shadow_lg()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .border_b_1()
+                                        .border_color(pop_border)
+                                        .bg(pop_panel)
+                                        .rounded_t_lg()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    Icon::new(IconName::Info)
+                                                        .small()
+                                                        .text_color(pop_accent),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_semibold()
+                                                        .text_color(pop_fg)
+                                                        .child(title),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .when(!mood_frames.is_empty() && diff_on, |hdr| {
+                                                    let tid_all = tid_close.clone();
+                                                    hdr.child(
+                                                        Button::new("turn-act-mood-render-all")
+                                                            .outline()
+                                                            .xsmall()
+                                                            .icon(Icon::new(IconName::Paintbrush))
+                                                            .tooltip("Render all frames in ComfyUI")
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.results.turn_actions_popover = None;
+                                                                    this.handle_markdown_link_click(
+                                                                        &format!("jinrai://mood-render-all/{tid_all}"),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("turn-act-close")
+                                                        .outline()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::X))
+                                                        .tooltip("Close actions (Esc)")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.results.turn_actions_popover = None;
+                                                            cx.notify();
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("turn-actions-list")
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_y_scroll()
+                                        .p_2()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .children(mood_frames.into_iter().map(|f| {
+                                            let tid = turn_id.clone();
+                                            let tid_r = turn_id.clone();
+                                            let tid_b = turn_id.clone();
+                                            let fi = f.index;
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(pop_border)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_base()
+                                                        .text_color(pop_fg)
+                                                        .truncate()
+                                                        .child(format!("Frame {} — {}", f.index, f.title)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            Button::new(SharedString::from(format!("turn-mood-yank-{fi}")))
+                                                                .outline()
+                                                                .xsmall()
+                                                                .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                                                .tooltip("Yank frame prompt into Prompt")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.results.turn_actions_popover = None;
+                                                                    this.handle_markdown_link_click(
+                                                                        &format!("jinrai://mood-pull/{tid}/{fi}"),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                        .when(diff_on, |btns| {
+                                                            btns.child(
+                                                                Button::new(SharedString::from(format!("turn-mood-draw-{fi}")))
+                                                                    .outline()
+                                                                    .xsmall()
+                                                                    .icon(Icon::new(IconName::Paintbrush))
+                                                                    .tooltip("Render this frame in ComfyUI")
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.results.turn_actions_popover = None;
+                                                                        this.handle_markdown_link_click(
+                                                                            &format!("jinrai://mood-render/{tid_r}/{fi}"),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    })),
+                                                            )
+                                                        })
+                                                        .when(has_ws, |btns| {
+                                                            btns.child(
+                                                                Button::new(SharedString::from(format!("turn-mood-board-{fi}")))
+                                                                    .outline()
+                                                                    .xsmall()
+                                                                    .icon(Icon::new(IconName::BookmarkPlus))
+                                                                    .tooltip("Pin frame to Moodboard")
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.results.turn_actions_popover = None;
+                                                                        this.handle_markdown_link_click(
+                                                                            &format!("jinrai://mood-board/{tid_b}/{fi}"),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    })),
+                                                            )
+                                                        }),
+                                                )
+                                        }))
+                                        .children(diverge_cards.into_iter().map(|c| {
+                                            let tid = turn_id.clone();
+                                            let tid_br = turn_id.clone();
+                                            let tid_d = turn_id.clone();
+                                            let tid_b = turn_id.clone();
+                                            let ci = c.index;
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(pop_border)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_base()
+                                                        .text_color(pop_fg)
+                                                        .truncate()
+                                                        .child(format!("{}. {}", c.index, c.heading)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(
+                                                            Button::new(SharedString::from(format!("turn-div-yank-{ci}")))
+                                                                .outline()
+                                                                .xsmall()
+                                                                .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                                                .tooltip("Yank this angle into Prompt")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.results.turn_actions_popover = None;
+                                                                    this.handle_markdown_link_click(
+                                                                        &format!("jinrai://diverge-pull/{tid}/{ci}"),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                        .child(
+                                                            Button::new(SharedString::from(format!("turn-div-branch-{ci}")))
+                                                                .outline()
+                                                                .xsmall()
+                                                                .icon(Icon::new(IconName::GitBranch))
+                                                                .tooltip("Fork new session from this angle")
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.results.turn_actions_popover = None;
+                                                                    this.handle_markdown_link_click(
+                                                                        &format!("jinrai://diverge-branch/{tid_br}/{ci}"),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })),
+                                                        )
+                                                        .when(is_visual_diverge && diff_on, |btns| {
+                                                            btns.child(
+                                                                Button::new(SharedString::from(format!("turn-div-draw-{ci}")))
+                                                                    .outline()
+                                                                    .xsmall()
+                                                                    .icon(Icon::new(IconName::Paintbrush))
+                                                                    .tooltip("Draw this visual angle in ComfyUI")
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.results.turn_actions_popover = None;
+                                                                        this.handle_markdown_link_click(
+                                                                            &format!("jinrai://diverge-draw/{tid_d}/{ci}"),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    })),
+                                                            )
+                                                        })
+                                                        .when(has_ws, |btns| {
+                                                            btns.child(
+                                                                Button::new(SharedString::from(format!("turn-div-board-{ci}")))
+                                                                    .outline()
+                                                                    .xsmall()
+                                                                    .icon(Icon::new(IconName::BookmarkPlus))
+                                                                    .tooltip("Add angle to Moodboard")
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        this.results.turn_actions_popover = None;
+                                                                        this.handle_markdown_link_click(
+                                                                            &format!("jinrai://diverge-board/{tid_b}/{ci}"),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    })),
+                                                            )
+                                                        }),
+                                                )
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .py_1()
+                                        .border_t_1()
+                                        .border_color(pop_border)
+                                        .text_base()
+                                        .text_color(pop_muted)
+                                        .child("Esc to close"),
+                                ),
+                        )
                     }),
             )
     }

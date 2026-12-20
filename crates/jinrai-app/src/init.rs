@@ -1208,6 +1208,7 @@ impl JinraiApp {
                 error_details_expanded: std::collections::HashSet::new(),
                 render_prompt_expanded: std::collections::HashSet::new(),
                 pending_validator_repairs: HashMap::new(),
+                turn_actions_popover: None,
                 cached_transcript_raw: String::new(),
             },
             prompt: PromptState {

@@ -480,6 +480,7 @@ pub(crate) struct ResultsState {
     pub(crate) error_details_expanded: std::collections::HashSet<String>,
     pub(crate) render_prompt_expanded: std::collections::HashSet<String>,
     pub(crate) pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
+    pub(crate) turn_actions_popover: Option<String>,
     pub(crate) cached_transcript_raw: String,
 }
 
