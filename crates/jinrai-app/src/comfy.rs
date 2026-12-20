@@ -3,6 +3,9 @@ use crate::*;
 impl JinraiApp {
     /// Pre-generates resized disk thumbnails off the UI thread so full-res ComfyUI PNGs never hitch GPUI.
     pub(crate) fn prewarm_session_thumbnails(&self, markdown: &str, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
         let Some(cache_dir) = self.thumbs_dir.clone() else {
             return;
         };

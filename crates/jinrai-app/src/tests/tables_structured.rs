@@ -1578,3 +1578,160 @@ fn document_panel_autoscroll_and_long_doc_snippet_preservation(cx: &mut TestAppC
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[gpui_kit::test]
+fn phase22_charts_diagrams_table_filter_sort_and_backup_history(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase22-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    std::fs::write(
+        ws_dir.join("sales.csv"),
+        "Region,Product,Revenue,Units\nWest,Espresso,1200,40\nEast,Latte,450,15\nWest,Mocha,800,25\nNorth,ColdBrew,1600,55\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        ws_dir.join("architecture.md"),
+        "# Architecture\n\n```mermaid\nflowchart LR\n  Input[Prompt] --> Core[Jinrai Core]\n  Core --> UI[GPUI View]\n```\n\n```chart\ntype: bar\ntitle: Quarterly\nQ1: 120\nQ2: 185\n```\n",
+    )
+    .unwrap();
+
+    let store = JinraiStore::open(&db_path).unwrap();
+    let cfg = JinraiConfig::default();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Attach workspace and open sales.csv
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("sales.csv", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-table-viewer").is_some());
+
+        // 2. Non-destructive Sort (Asc) + Filter (`/filter region=west revenue > 500`)
+        app_entity.update(cx, |app, cx| {
+            app.toggle_table_sort_col(2, cx); // Revenue Asc
+            assert_eq!(
+                app.doc.table_sort,
+                Some(TableSortSpec {
+                    col_idx: 2,
+                    dir: TableSortDir::Asc
+                })
+            );
+            app.set_table_filter_query("region=west revenue > 500", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-table-filter-bar").is_some());
+        assert!(window.try_find("jinrai-table-filter-count").is_some());
+
+        // 3. Interactive Chart Panel across ALL 5 chart types (`Bar`, `Line`, `Area`, `Pie`, `Scatter`)
+        app_entity.update(cx, |app, cx| {
+            app.run_chart_command("bar Product Revenue", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-table-chart-panel").is_some());
+        assert!(window.try_find("jinrai-table-bar-chart-wrap").is_some());
+
+        for (kind, wrap_id) in [
+            (ChartKind::Line, "jinrai-table-line-chart-wrap"),
+            (ChartKind::Area, "jinrai-table-area-chart-wrap"),
+            (ChartKind::Pie, "jinrai-table-pie-chart-wrap"),
+            (ChartKind::Scatter, "jinrai-table-scatter-chart-wrap"),
+        ] {
+            app_entity.update(cx, |app, cx| {
+                app.doc.table_chart_kind = kind;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window.try_find(wrap_id).is_some(),
+                "expected chart container {wrap_id} for {kind:?}"
+            );
+        }
+
+        // Save SVG + PNG & Moodboard pin
+        app_entity.update(cx, |app, cx| {
+            app.save_active_table_chart_to_workspace(false, false, cx);
+            app.save_active_table_chart_to_workspace(true, true, cx);
+        });
+        assert!(ws_dir.join("charts/sales_scatter.svg").is_file());
+        assert!(ws_dir.join("charts/sales_scatter.png").is_file());
+        assert!(ws_dir.join(MOODBOARD_FILENAME).is_file());
+
+        // 4. Open architecture.md (inline Mermaid + Chart) and export HTML (vector SVG) & PDF
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("architecture.md", Some(window), cx);
+            let html_res = app.run_unified_export_command("html", Some(window), cx);
+            assert!(html_res.is_ok(), "HTML export failed: {html_res:?}");
+            let pdf_res = app.run_unified_export_command("pdf", Some(window), cx);
+            assert!(pdf_res.is_ok(), "PDF export failed: {pdf_res:?}");
+        });
+        let exported_html = std::fs::read_to_string(ws_dir.join("architecture.html")).unwrap();
+        assert!(exported_html.contains("<svg") && exported_html.contains("Jinrai Core"));
+        assert!(ws_dir.join("architecture.pdf").is_file());
+
+        // 5. Time-Travel Backup History: edit file with backup -> /history -> Restore -> /undo-edit
+        write_workspace_file_with_source(
+            &ws_dir,
+            "architecture.md",
+            "# Architecture v2\nUpdated body\n",
+            true,
+            BackupSource::AiEdit,
+        )
+        .unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("architecture.md", Some(window), cx);
+            app.open_doc_history(Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).doc.history_open);
+        assert!(window.try_find("jinrai-doc-history-view").is_some());
+        assert!(window.try_find("doc-history-restore-btn").is_some());
+
+        // Restore snapshot -> reverts to v1 and creates Pre-Restore snapshot!
+        app_entity.update(cx, |app, cx| {
+            app.restore_selected_doc_history(Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).doc.history_open);
+        let after_restore = std::fs::read_to_string(ws_dir.join("architecture.md")).unwrap();
+        assert!(after_restore.contains("flowchart LR"));
+
+        // /undo-edit toggles cleanly back to v2 via the Pre-Restore snapshot!
+        app_entity.update(cx, |app, cx| {
+            app.undo_last_doc_edit(Some(window), cx);
+        });
+        let after_undo = std::fs::read_to_string(ws_dir.join("architecture.md")).unwrap();
+        assert!(after_undo.contains("Architecture v2"));
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -2,6 +2,7 @@ pub mod comfy;
 pub mod config;
 pub mod creative;
 pub mod dataspace;
+pub mod diagrams;
 pub mod error_ux;
 pub mod export;
 pub mod gallery;
@@ -52,6 +53,13 @@ pub use dataspace::{
     DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
     is_question_prompt, join_dataspace_segment, strip_file_anchor,
+};
+pub use diagrams::{
+    ChartCommandSpec, ChartDataset, ChartKind, ChartPoint, DiagramPalette, RenderedSvg,
+    build_chart_dataset_from_sheet, default_chart_columns, default_diagrams_cache_dir,
+    ensure_cached_diagram_png, materialize_markdown_diagrams, parse_chart_command,
+    rasterize_svg_to_png_bytes, render_chart_fence_to_svg, render_chart_to_svg,
+    render_mermaid_to_svg,
 };
 pub use error_ux::{
     ErrorCategory, ErrorDomain, FriendlyError, diagnose_error, extract_retry_after_secs,
@@ -151,27 +159,32 @@ pub use structured::{
 };
 pub use tables::{
     CellValue, ColumnProfile, ColumnType, DelimitedConfig, LoadedWorkbook, MAX_TABLE_FILE_BYTES,
-    ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TablePatchParseError,
-    TableSheet, TableSliceRequest, TableSnippetTarget, apply_table_patch, apply_table_snippet,
-    build_table_context_for_llm, detect_delimited_config, excel_col_letter,
-    export_workbook_to_path, extract_markdown_tables_as_csv, extract_table_patch_errors,
-    extract_table_patches, extract_table_snippet, format_number_commas, format_number_compact,
-    format_rows_delimited, format_table_patch_json, is_excel_path, is_table_path, load_delimited_str, load_workbook_file,
+    ProposedTablePatch, QuoteWritePolicy, TableEditOp, TableFileKind, TableFilterClause,
+    TableFilterOp, TablePatchParseError, TableSheet, TableSliceRequest, TableSnippetTarget,
+    TableSortDir, TableSortSpec, apply_table_patch, apply_table_snippet,
+    build_table_context_for_llm, compute_column_stats_for_rows, compute_filtered_sorted_rows,
+    detect_delimited_config, excel_col_letter, export_workbook_to_path,
+    extract_markdown_tables_as_csv, extract_table_patch_errors, extract_table_patches,
+    extract_table_snippet, format_number_commas, format_number_compact, format_rows_delimited,
+    format_table_patch_json, is_excel_path, is_table_path, load_delimited_str, load_workbook_file,
     normalize_column_key, parse_a1_cell, parse_excel_col_letter, parse_pasted_delimited_grid,
-    parse_table_slice_requests, parse_table_snippet_target, serialize_sheet_delimited,
-    write_workbook_file_with_backup, write_workbook_xlsx_bytes,
+    parse_table_filter, parse_table_slice_requests, parse_table_snippet_target,
+    serialize_sheet_delimited, workbook_diff_representation, write_workbook_file_with_backup,
+    write_workbook_file_with_source, write_workbook_xlsx_bytes,
 };
 pub use thumbs::{
     default_thumbs_cache_dir, ensure_thumbnail, extract_local_file_paths, lookup_cached_thumbnail,
 };
 pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
-    DiffSummary, ProposedFileWrite, WorkspaceFileEntry, WorkspaceMode,
+    BackupDiffPreview, BackupSource, DiffSummary, FileBackupEntry, MAX_BACKUPS_PER_FILE,
+    ProposedFileWrite, RestoreOutcome, WorkspaceFileEntry, WorkspaceMode,
     build_workspace_system_prompt, create_empty_workspace_file, create_empty_workspace_files,
-    create_workspace_folder, detect_workspace_write_intent, extract_file_proposal,
-    extract_file_proposal_with_fallback, extract_file_proposals,
-    extract_file_proposals_with_fallback, find_mentioned_workspace_file, list_workspace_files,
-    read_workspace_file, resolve_workspace_path, unified_diff, write_workspace_file,
+    create_file_backup_snapshot, create_workspace_folder, detect_workspace_write_intent,
+    diff_file_against_backup, extract_file_proposal, extract_file_proposal_with_fallback,
+    extract_file_proposals, extract_file_proposals_with_fallback, find_mentioned_workspace_file,
+    list_file_backups, list_workspace_files, read_workspace_file, resolve_workspace_path,
+    restore_file_from_backup, unified_diff, write_workspace_file, write_workspace_file_with_source,
 };
 pub use workspace_index::{
     FileStatStamp, MAX_PIN_BYTES, MAX_WORKSPACE_PINS, PIN_BUDGET_WARN_RATIO, ResolvedPin,

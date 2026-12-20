@@ -1384,6 +1384,38 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Pick B…".to_string());
                 SharedString::from(name)
             }
+            PickerKind::TableChartType => SharedString::from(self.doc.table_chart_kind.label()),
+            PickerKind::TableChartX => {
+                let lbl = self
+                    .doc
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                    .and_then(|sh| sh.columns.get(self.doc.table_chart_x_col))
+                    .map(|c| format!("X: {}", c.header))
+                    .unwrap_or_else(|| "X col".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::TableChartY => {
+                let lbl = self
+                    .doc
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                    .and_then(|sh| sh.columns.get(self.doc.table_chart_y_col))
+                    .map(|c| format!("Y: {}", c.header))
+                    .unwrap_or_else(|| "Y col".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::DocHistorySnapshot => {
+                let lbl = self
+                    .doc
+                    .history_entries
+                    .get(self.doc.history_selected)
+                    .map(|e| format!("{} · {}", e.timestamp_display, e.source.label()))
+                    .unwrap_or_else(|| "Snapshots…".to_string());
+                SharedString::from(lbl)
+            }
         }
     }
 
@@ -1976,6 +2008,65 @@ impl JinraiApp {
                     .collect();
                 (items, cur_idx)
             }
+            PickerKind::TableChartType => {
+                let items: Vec<SharedString> = ChartKind::ALL
+                    .iter()
+                    .map(|k| SharedString::from(k.label()))
+                    .collect();
+                let cur = ChartKind::ALL
+                    .iter()
+                    .position(|&k| k == self.doc.table_chart_kind)
+                    .unwrap_or(0);
+                (items, cur)
+            }
+            PickerKind::TableChartX | PickerKind::TableChartY => {
+                let items: Vec<SharedString> = self
+                    .doc
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.doc.active_table_sheet))
+                    .map(|sh| {
+                        sh.columns
+                            .iter()
+                            .map(|c| {
+                                SharedString::from(format!(
+                                    "{} · {} ({})",
+                                    excel_col_letter(c.index),
+                                    c.header,
+                                    c.col_type.label()
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let cur = if kind == PickerKind::TableChartX {
+                    self.doc.table_chart_x_col
+                } else {
+                    self.doc.table_chart_y_col
+                };
+                let max_idx = items.len().saturating_sub(1);
+                (items, cur.min(max_idx))
+            }
+            PickerKind::DocHistorySnapshot => {
+                let items: Vec<SharedString> = self
+                    .doc
+                    .history_entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        SharedString::from(format!(
+                            "{}. {} · {} ({} B)",
+                            i + 1,
+                            e.timestamp_display,
+                            e.source.label(),
+                            e.size_bytes
+                        ))
+                    })
+                    .collect();
+                let max_idx = items.len().saturating_sub(1);
+                let cur = self.doc.history_selected.min(max_idx);
+                (items, cur)
+            }
         }
     }
 
@@ -2534,6 +2625,37 @@ impl JinraiApp {
                     let path = self.deck.items[idx].path.clone();
                     self.set_deck_compare_slot(is_b, path, true, cx);
                     self.hydrate_deck_compare_slots(cx);
+                }
+            }
+            PickerKind::TableChartType => {
+                if let Some(ck) = ChartKind::parse(chosen.as_ref()) {
+                    self.doc.table_chart_kind = ck;
+                    self.doc.table_chart_open = true;
+                }
+            }
+            PickerKind::TableChartX | PickerKind::TableChartY => {
+                if let Some(col_letter) = chosen.as_ref().split('·').next()
+                    && let Some(wb) = self.doc.active_table.as_ref()
+                    && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+                    && let Some(idx) = sheet.resolve_column_index(col_letter.trim())
+                {
+                    if kind == PickerKind::TableChartX {
+                        self.doc.table_chart_x_col = idx;
+                    } else {
+                        self.doc.table_chart_y_col = idx;
+                    }
+                    self.doc.table_chart_open = true;
+                }
+            }
+            PickerKind::DocHistorySnapshot => {
+                let idx_opt = chosen
+                    .as_ref()
+                    .split_once('.')
+                    .and_then(|(num, _)| num.trim().parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|&i| i < self.doc.history_entries.len());
+                if let Some(idx) = idx_opt {
+                    self.select_doc_history_snapshot(idx, Some(window), cx);
                 }
             }
         }
@@ -4017,6 +4139,26 @@ impl JinraiApp {
                         Ok(m) | Err(m) => m,
                     };
                     self.set_ai_drawer_reply(msg, cx);
+                    return;
+                }
+                "/chart" => {
+                    self.run_chart_command(&arg, Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/filter" => {
+                    self.set_table_filter_query(&arg, Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/history" => {
+                    self.open_doc_history(Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/undo-edit" => {
+                    self.undo_last_doc_edit(Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
                 "/scaffold" => {

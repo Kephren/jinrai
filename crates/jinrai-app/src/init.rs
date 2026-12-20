@@ -91,6 +91,10 @@ impl JinraiApp {
             InputState::new(window, cx)
                 .placeholder("Cell value or =formula… (Enter commits & moves down • Tab next col)")
         });
+        let table_filter_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter rows… e.g. coffee, price > 20, region=west")
+        });
         let table_editor_focus = cx.focus_handle();
         let ai_drawer_md_state = cx.new(|cx| TextViewState::markdown("", cx));
         let lexicon_ai_note_md = cx.new(|cx| TextViewState::markdown("", cx));
@@ -125,6 +129,10 @@ impl JinraiApp {
             PickerKind::ExportDoc,
             PickerKind::DeckCompareA,
             PickerKind::DeckCompareB,
+            PickerKind::TableChartType,
+            PickerKind::TableChartX,
+            PickerKind::TableChartY,
+            PickerKind::DocHistorySnapshot,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }
@@ -489,6 +497,7 @@ impl JinraiApp {
         let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
         let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
         let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        let history_diff_state = cx.new(|cx| TextViewState::markdown("", cx));
         let discovered_skills = discover_user_skills();
         let manual_skills = active.manual_skills.clone();
         let thumbs_dir = default_thumbs_cache_dir().ok();
@@ -610,6 +619,21 @@ impl JinraiApp {
                     if this.ai_drawer.slash_idx >= this.ai_drawer.slash_matches.len() {
                         this.ai_drawer.slash_idx = 0;
                     }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &table_filter_input,
+            window,
+            |this, state, ev: &InputEvent, _window, cx| match ev {
+                InputEvent::Change => {
+                    this.doc.table_filter_query = state.read(cx).value().to_string();
+                    this.doc.active_table_page = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
                     cx.notify();
                 }
                 _ => {}
@@ -1338,6 +1362,20 @@ impl JinraiApp {
                 table_editor_cell_input,
                 table_editor_focus,
                 table_editor_scroll: ScrollHandle::new(),
+                table_filter_open: false,
+                table_filter_input,
+                table_filter_query: String::new(),
+                table_sort: None,
+                table_chart_open: false,
+                table_chart_kind: ChartKind::Bar,
+                table_chart_x_col: 0,
+                table_chart_y_col: 1,
+                history_open: false,
+                history_rel_path: None,
+                history_entries: Vec::new(),
+                history_selected: 0,
+                history_diff_preview: None,
+                history_diff_state,
                 active_structured: None,
                 active_structured_node: None,
                 active_structured_page: 0,

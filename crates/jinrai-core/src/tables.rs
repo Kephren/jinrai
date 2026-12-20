@@ -6,14 +6,11 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use calamine::{Data, Reader, open_workbook_auto};
-use chrono::Utc;
 use regex::Regex;
 use rust_xlsxwriter::{Format, Formula, Workbook as XlsxWorkbook};
 use serde::{Deserialize, Serialize};
 
-use crate::workspace::{
-    BACKUP_DIR_NAME, DiffSummary, resolve_workspace_path, unified_diff,
-};
+use crate::workspace::{DiffSummary, resolve_workspace_path, unified_diff};
 
 pub const MAX_TABLE_FILE_BYTES: u64 = 25 * 1024 * 1024; // 25 MiB
 
@@ -606,8 +603,9 @@ impl TableSheet {
     }
 
     /// Evaluates single-sheet Excel formulas (`=B2-C2`, `=D2/B2`, `=SUM(B2:B13)`, `AVERAGE`, `MIN`,
-    /// `MAX`, `COUNT`, `ROUND`, `ABS`, `IF`) in topological passes so `CellValue::Formula::cached`
-    /// holds the live calculated result rather than literal `=EXPR` or stale `0`.
+    /// `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `IF`, `SUMIF`, `COUNTIF`, `AVERAGEIF`, `IFERROR`)
+    /// in topological passes so `CellValue::Formula::cached` holds the live calculated result.
+    /// For cross-sheet references (`=Summary!B2`), use [`LoadedWorkbook::recalculate_all_formulas`].
     pub fn recalculate_formulas(&mut self) {
         let has_any_formula = self
             .rows
@@ -618,13 +616,17 @@ impl TableSheet {
         }
         for _pass in 0..6 {
             let mut changed = false;
-            let snapshot = self.rows.clone();
+            let snapshot = vec![SheetEvalSnapshot {
+                name: self.name.clone(),
+                has_header: self.has_header,
+                rows: self.rows.clone(),
+            }];
             for r in 0..self.rows.len() {
                 for c in 0..self.rows[r].len() {
                     if let CellValue::Formula { ref expr, ref mut cached } = self.rows[r][c]
-                        && let Some(val) = eval_sheet_formula(expr, self.has_header, &snapshot)
+                        && let Some(val) = eval_workbook_formula(expr, 0, &snapshot)
                     {
-                        let formatted = format_formula_result(val);
+                        let formatted = val.format_cached();
                         if *cached != formatted {
                             *cached = formatted;
                             changed = true;
@@ -709,6 +711,368 @@ impl LoadedWorkbook {
             .iter()
             .position(|s| s.name.eq_ignore_ascii_case(name.trim()))
     }
+
+    /// Evaluates formulas across ALL sheets in the workbook (supporting cross-sheet references
+    /// like `=Summary!B2`, `=SUM('Q1 Budget'!B2:B13)`, `SUMIF`, `COUNTIF`, `AVERAGEIF`, string-aware
+    /// `IF`, and `IFERROR`), updating cached formula results and refreshing column statistics.
+    pub fn recalculate_all_formulas(&mut self) {
+        let has_any = self.sheets.iter().any(|s| {
+            s.rows
+                .iter()
+                .any(|row| row.iter().any(|c| matches!(c, CellValue::Formula { .. })))
+        });
+        if !has_any {
+            return;
+        }
+        let mut any_sheet_changed = vec![false; self.sheets.len()];
+        for _pass in 0..6 {
+            let mut changed = false;
+            let snapshots: Vec<SheetEvalSnapshot> = self
+                .sheets
+                .iter()
+                .map(|s| SheetEvalSnapshot {
+                    name: s.name.clone(),
+                    has_header: s.has_header,
+                    rows: s.rows.clone(),
+                })
+                .collect();
+            for (si, sheet) in self.sheets.iter_mut().enumerate() {
+                for r in 0..sheet.rows.len() {
+                    for c in 0..sheet.rows[r].len() {
+                        if let CellValue::Formula {
+                            ref expr,
+                            ref mut cached,
+                        } = sheet.rows[r][c]
+                            && let Some(val) = eval_workbook_formula(expr, si, &snapshots)
+                        {
+                            let formatted = val.format_cached();
+                            if *cached != formatted {
+                                *cached = formatted;
+                                changed = true;
+                                any_sheet_changed[si] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (si, dirty) in any_sheet_changed.into_iter().enumerate() {
+            if dirty {
+                let sheet = &mut self.sheets[si];
+                let headers: Vec<String> = sheet.columns.iter().map(|c| c.header.clone()).collect();
+                let min_cols = headers.len();
+                let explicit = sheet.has_header.then_some(headers);
+                sheet.recompute_profiles(explicit, min_cols);
+            }
+        }
+    }
+}
+
+/// Non-destructive sort direction for Document Table Preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableSortDir {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableSortSpec {
+    pub col_idx: usize,
+    pub dir: TableSortDir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableFilterOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Contains,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableFilterClause {
+    AnyContains(String),
+    AnyNotContains(String),
+    ColumnCmp {
+        col_spec: String,
+        op: TableFilterOp,
+        rhs: String,
+    },
+}
+
+/// Parses a compact filter query into clauses (all clauses are ANDed together).
+/// Supports:
+/// - Plain substring across any column: `coffee`
+/// - Negated substring: `-draft`
+/// - Column expressions (with or without spaces around the operator):
+///   `price > 20`, `region=west`, `qty >= 10`, `status != closed`, `name ~ cafe`
+/// - Quoted values with spaces: `region="West Coast"`
+pub fn parse_table_filter(raw: &str) -> Vec<TableFilterClause> {
+    let tokens = tokenize_filter_query(raw);
+    let mut clauses = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        // Handle 3-token form: `<col> <op> <rhs>` (e.g. `price > 20`)
+        if i + 2 < tokens.len()
+            && let Some(op) = parse_filter_op(&tokens[i + 1])
+        {
+            clauses.push(TableFilterClause::ColumnCmp {
+                col_spec: tok.clone(),
+                op,
+                rhs: tokens[i + 2].clone(),
+            });
+            i += 3;
+            continue;
+        }
+        // Handle 1-token form: `<col><op><rhs>` (e.g. `region=west`, `price>=20`)
+        if let Some((col_spec, op, rhs)) = split_inline_filter_expr(tok) {
+            clauses.push(TableFilterClause::ColumnCmp { col_spec, op, rhs });
+            i += 1;
+            continue;
+        }
+        if let Some(neg) = tok.strip_prefix('-')
+            && !neg.is_empty()
+        {
+            clauses.push(TableFilterClause::AnyNotContains(neg.to_ascii_lowercase()));
+            i += 1;
+            continue;
+        }
+        clauses.push(TableFilterClause::AnyContains(tok.to_ascii_lowercase()));
+        i += 1;
+    }
+    clauses
+}
+
+fn tokenize_filter_query(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote: Option<char> = None;
+    for ch in raw.chars() {
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn parse_filter_op(s: &str) -> Option<TableFilterOp> {
+    match s {
+        "=" | "==" => Some(TableFilterOp::Eq),
+        "!=" | "<>" => Some(TableFilterOp::Ne),
+        ">=" => Some(TableFilterOp::Ge),
+        "<=" => Some(TableFilterOp::Lt).map(|_| TableFilterOp::Le),
+        ">" => Some(TableFilterOp::Gt),
+        "<" => Some(TableFilterOp::Lt),
+        "~" | ":" => Some(TableFilterOp::Contains),
+        _ => None,
+    }
+}
+
+fn split_inline_filter_expr(tok: &str) -> Option<(String, TableFilterOp, String)> {
+    const OPS: &[(&str, TableFilterOp)] = &[
+        (">=", TableFilterOp::Ge),
+        ("<=", TableFilterOp::Le),
+        ("!=", TableFilterOp::Ne),
+        ("<>", TableFilterOp::Ne),
+        ("==", TableFilterOp::Eq),
+        ("=", TableFilterOp::Eq),
+        (">", TableFilterOp::Gt),
+        ("<", TableFilterOp::Lt),
+        ("~", TableFilterOp::Contains),
+    ];
+    for &(sym, op) in OPS {
+        if let Some(idx) = tok.find(sym)
+            && idx > 0
+        {
+            let lhs = tok[..idx].trim();
+            let rhs = tok[idx + sym.len()..].trim();
+            if !lhs.is_empty() && !rhs.is_empty() {
+                return Some((lhs.to_string(), op, rhs.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn cell_matches_clause(sheet: &TableSheet, row: &[CellValue], clause: &TableFilterClause) -> bool {
+    match clause {
+        TableFilterClause::AnyContains(needle) => row
+            .iter()
+            .any(|c| c.display().to_ascii_lowercase().contains(needle.as_str())),
+        TableFilterClause::AnyNotContains(needle) => !row
+            .iter()
+            .any(|c| c.display().to_ascii_lowercase().contains(needle.as_str())),
+        TableFilterClause::ColumnCmp { col_spec, op, rhs } => {
+            let Some(col_idx) = sheet.resolve_column_index(col_spec) else {
+                // Unknown column name -> fall back to substring match so typing partial column names doesn't hide everything unexpectedly unless exact op matched
+                let fallback = format!("{col_spec}{rhs}").to_ascii_lowercase();
+                return row
+                    .iter()
+                    .any(|c| c.display().to_ascii_lowercase().contains(&fallback));
+            };
+            let cell = row.get(col_idx).unwrap_or(&CellValue::Empty);
+            let disp = cell.display();
+            let rhs_num = parse_formatted_number(rhs).map(|(n, _)| n);
+            let lhs_num = cell.as_number();
+            match op {
+                TableFilterOp::Contains => disp
+                    .to_ascii_lowercase()
+                    .contains(&rhs.to_ascii_lowercase()),
+                TableFilterOp::Eq => {
+                    if let (Some(a), Some(b)) = (lhs_num, rhs_num) {
+                        (a - b).abs() <= 1e-9
+                    } else {
+                        disp.trim().eq_ignore_ascii_case(rhs.trim())
+                    }
+                }
+                TableFilterOp::Ne => {
+                    if let (Some(a), Some(b)) = (lhs_num, rhs_num) {
+                        (a - b).abs() > 1e-9
+                    } else {
+                        !disp.trim().eq_ignore_ascii_case(rhs.trim())
+                    }
+                }
+                TableFilterOp::Gt => match (lhs_num, rhs_num) {
+                    (Some(a), Some(b)) => a > b,
+                    _ => disp.to_ascii_lowercase() > rhs.to_ascii_lowercase(),
+                },
+                TableFilterOp::Ge => match (lhs_num, rhs_num) {
+                    (Some(a), Some(b)) => a >= b,
+                    _ => disp.to_ascii_lowercase() >= rhs.to_ascii_lowercase(),
+                },
+                TableFilterOp::Lt => match (lhs_num, rhs_num) {
+                    (Some(a), Some(b)) => a < b,
+                    _ => disp.to_ascii_lowercase() < rhs.to_ascii_lowercase(),
+                },
+                TableFilterOp::Le => match (lhs_num, rhs_num) {
+                    (Some(a), Some(b)) => a <= b,
+                    _ => disp.to_ascii_lowercase() <= rhs.to_ascii_lowercase(),
+                },
+            }
+        }
+    }
+}
+
+/// Computes the ordered list of 0-based `sheet.rows` indices matching `filter_query` and sorted
+/// by `sort` (numeric-aware, empties always sorted last). Non-destructive: `sheet.rows` is never
+/// mutated and every returned index preserves its true underlying Excel/CSV row number.
+pub fn compute_filtered_sorted_rows(
+    sheet: &TableSheet,
+    filter_query: &str,
+    sort: Option<TableSortSpec>,
+) -> Vec<usize> {
+    let clauses = parse_table_filter(filter_query);
+    let mut indices: Vec<usize> = (0..sheet.rows.len())
+        .filter(|&ri| {
+            let row = &sheet.rows[ri];
+            clauses.iter().all(|c| cell_matches_clause(sheet, row, c))
+        })
+        .collect();
+
+    if let Some(spec) = sort
+        && spec.col_idx < sheet.columns.len()
+    {
+        indices.sort_by(|&a_idx, &b_idx| {
+            let ca = sheet
+                .rows
+                .get(a_idx)
+                .and_then(|r| r.get(spec.col_idx))
+                .unwrap_or(&CellValue::Empty);
+            let cb = sheet
+                .rows
+                .get(b_idx)
+                .and_then(|r| r.get(spec.col_idx))
+                .unwrap_or(&CellValue::Empty);
+            let a_empty = ca.is_empty();
+            let b_empty = cb.is_empty();
+            if a_empty && b_empty {
+                return a_idx.cmp(&b_idx);
+            }
+            if a_empty {
+                return std::cmp::Ordering::Greater;
+            }
+            if b_empty {
+                return std::cmp::Ordering::Less;
+            }
+            let ord = match (ca.as_number(), cb.as_number()) {
+                (Some(na), Some(nb)) => na
+                    .partial_cmp(&nb)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+                _ => ca
+                    .display()
+                    .to_ascii_lowercase()
+                    .cmp(&cb.display().to_ascii_lowercase()),
+            };
+            let directed = match spec.dir {
+                TableSortDir::Asc => ord,
+                TableSortDir::Desc => ord.reverse(),
+            };
+            directed.then_with(|| a_idx.cmp(&b_idx))
+        });
+    }
+    indices
+}
+
+/// Computes live summary stats (`non_empty`, `sum`, `avg`, `min`, `max`) for one column over an
+/// arbitrary subset of rows (e.g. active filtered rows).
+pub fn compute_column_stats_for_rows(
+    sheet: &TableSheet,
+    col_idx: usize,
+    row_indices: &[usize],
+) -> Option<ColumnProfile> {
+    let base = sheet.columns.get(col_idx)?.clone();
+    let mut non_empty = 0usize;
+    let mut numeric_count = 0usize;
+    let mut sum = 0.0f64;
+    let mut min = f64::INFINITY;
+    let mut max = f64::NEG_INFINITY;
+    for &ri in row_indices {
+        if let Some(cell) = sheet.rows.get(ri).and_then(|r| r.get(col_idx))
+            && !cell.is_empty()
+        {
+            non_empty += 1;
+            if let Some(n) = cell.as_number() {
+                numeric_count += 1;
+                sum += n;
+                if n < min {
+                    min = n;
+                }
+                if n > max {
+                    max = n;
+                }
+            }
+        }
+    }
+    Some(ColumnProfile {
+        non_empty,
+        sum: (numeric_count > 0).then_some(sum),
+        avg: (numeric_count > 0).then_some(sum / numeric_count as f64),
+        min: (numeric_count > 0).then_some(min),
+        max: (numeric_count > 0).then_some(max),
+        ..base
+    })
 }
 
 /// Auto-detects delimiter, double-quote usage, and whether row 1 is a header from raw text.
@@ -996,14 +1360,16 @@ pub fn load_workbook_file(
         sheets.push(TableSheet::from_raw_rows("Sheet1".to_string(), Vec::new(), true));
     }
 
-    Ok(LoadedWorkbook {
+    let mut loaded = LoadedWorkbook {
         rel_path: rel_path.to_string(),
         kind,
         delimited: None,
         sheets,
         total_bytes: meta.len(),
         parse_ms: t0.elapsed().as_secs_f32() * 1000.0,
-    })
+    };
+    loaded.recalculate_all_formulas();
+    Ok(loaded)
 }
 
 fn calamine_data_to_cell(d: &Data) -> CellValue {
@@ -1109,6 +1475,22 @@ pub fn write_workbook_file_with_backup(
     wb: &LoadedWorkbook,
     backup: bool,
 ) -> Result<(String, usize)> {
+    write_workbook_file_with_source(
+        root,
+        rel_path,
+        wb,
+        backup,
+        crate::workspace::BackupSource::TableEdit,
+    )
+}
+
+pub fn write_workbook_file_with_source(
+    root: &Path,
+    rel_path: &str,
+    wb: &LoadedWorkbook,
+    backup: bool,
+    source: crate::workspace::BackupSource,
+) -> Result<(String, usize)> {
     let (target, norm_rel) = resolve_workspace_path(root, rel_path, false)?;
     let kind = TableFileKind::from_path(&target)
         .ok_or_else(|| anyhow!("target is not a supported table format: {norm_rel}"))?;
@@ -1123,12 +1505,7 @@ pub fn write_workbook_file_with_backup(
         std::fs::create_dir_all(parent)?;
     }
     if backup && target.is_file() {
-        let backup_dir = root.canonicalize()?.join(BACKUP_DIR_NAME);
-        std::fs::create_dir_all(&backup_dir)?;
-        let ts = Utc::now().format("%Y%m%d_%H%M%S_%3f");
-        let safe_name = norm_rel.replace('/', "__");
-        let backup_path = backup_dir.join(format!("{ts}__{safe_name}"));
-        let _ = std::fs::copy(&target, &backup_path);
+        let _ = crate::workspace::create_file_backup_snapshot(root, &target, &norm_rel, source);
     }
 
     let bytes = if kind == TableFileKind::Xlsx {
@@ -1954,6 +2331,7 @@ pub fn apply_table_patch(
         }
     }
 
+    updated.recalculate_all_formulas();
     let after_repr = workbook_diff_representation(&updated);
     let diff = unified_diff(&before_repr, &after_repr, &wb.rel_path);
     Ok((updated, diff))
@@ -2000,7 +2378,7 @@ fn ensure_sheet_cell_bounds(sheet: &mut TableSheet, r_idx: usize, c_idx: usize) 
     }
 }
 
-fn workbook_diff_representation(wb: &LoadedWorkbook) -> String {
+pub fn workbook_diff_representation(wb: &LoadedWorkbook) -> String {
     if wb.kind.is_delimited()
         && let (Some(sheet), Some(cfg)) = (wb.sheets.first(), wb.delimited)
         && let Ok(s) = serialize_sheet_delimited(sheet, &cfg)
@@ -2673,6 +3051,7 @@ pub fn apply_table_snippet(
 
     let explicit = headers_changed.then_some(headers);
     sheet.recompute_profiles(explicit, max_col_touched);
+    updated.recalculate_all_formulas();
     let after = workbook_diff_representation(&updated);
     let diff = unified_diff(&before, &after, &wb.rel_path);
     Ok((updated, diff))
@@ -2716,38 +3095,108 @@ fn format_formula_result(val: f64) -> String {
     }
 }
 
-/// Lightweight, pure-Rust single-sheet Excel formula evaluator supporting arithmetic (`+ - * / ^`),
-/// parentheses, comparisons, A1 references (`B2`, `$B$2`), ranges (`B2:B13`), and common functions
-/// (`SUM`, `AVERAGE`/`AVG`, `MIN`, `MAX`, `COUNT`, `ROUND`, `ABS`, `IF`).
-fn eval_sheet_formula(expr: &str, has_header: bool, rows: &[Vec<CellValue>]) -> Option<f64> {
+#[derive(Debug, Clone)]
+struct SheetEvalSnapshot {
+    name: String,
+    has_header: bool,
+    rows: Vec<Vec<CellValue>>,
+}
+
+#[derive(Debug, Clone)]
+enum FormulaVal {
+    Num(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl FormulaVal {
+    fn as_num(&self) -> Option<f64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            Self::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+            Self::Text(s) => parse_formatted_number(s).map(|(n, _)| n),
+        }
+    }
+
+    fn as_bool(&self) -> bool {
+        match self {
+            Self::Bool(b) => *b,
+            Self::Num(n) => n.abs() > 1e-12,
+            Self::Text(s) => {
+                let t = s.trim();
+                !t.is_empty() && !t.eq_ignore_ascii_case("false") && t != "0"
+            }
+        }
+    }
+
+    fn as_text(&self) -> String {
+        match self {
+            Self::Text(s) => s.clone(),
+            Self::Num(n) => format_formula_result(*n),
+            Self::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        }
+    }
+
+    fn format_cached(&self) -> String {
+        match self {
+            Self::Num(n) => format_formula_result(*n),
+            Self::Text(s) => s.clone(),
+            Self::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        }
+    }
+}
+
+/// Pure-Rust workbook Excel formula evaluator supporting arithmetic (`+ - * / ^`), string literals
+/// & `&` concatenation, comparisons, single- and cross-sheet A1 references (`B2`, `Summary!B2`,
+/// `'Q1 Budget'!$B$2`), ranges (`B2:B13`, `Projections!B2:B13`), and common functions
+/// (`SUM`, `AVERAGE`/`AVG`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `ROUND`, `ABS`, `IF`, `IFERROR`,
+/// `SUMIF`, `COUNTIF`, `AVERAGEIF`, `AND`, `OR`, `NOT`).
+fn eval_workbook_formula(
+    expr: &str,
+    current_sheet: usize,
+    sheets: &[SheetEvalSnapshot],
+) -> Option<FormulaVal> {
     let body = expr.trim().strip_prefix('=')?.trim();
-    if body.is_empty() || body.contains('!') {
-        // Cross-sheet references (`Sheet2!A1`) stay preserved via existing cache
+    if body.is_empty() {
         return None;
     }
-    let mut parser = FormulaEval::new(body, has_header, rows);
+    let mut parser = FormulaEval::new(body, current_sheet, sheets);
     let val = parser.parse_comparison()?;
     parser.skip_ws();
-    if parser.pos != parser.src.len() || !val.is_finite() {
+    if parser.pos != parser.src.len() {
+        return None;
+    }
+    if let FormulaVal::Num(n) = val
+        && !n.is_finite()
+    {
         return None;
     }
     Some(val)
 }
 
+#[derive(Debug, Clone)]
+struct CellRangeSpec {
+    sheet_idx: usize,
+    lo_r: usize,
+    hi_r: usize,
+    lo_c: usize,
+    hi_c: usize,
+}
+
 struct FormulaEval<'a> {
     src: &'a [u8],
     pos: usize,
-    has_header: bool,
-    rows: &'a [Vec<CellValue>],
+    current_sheet: usize,
+    sheets: &'a [SheetEvalSnapshot],
 }
 
 impl<'a> FormulaEval<'a> {
-    fn new(s: &'a str, has_header: bool, rows: &'a [Vec<CellValue>]) -> Self {
+    fn new(s: &'a str, current_sheet: usize, sheets: &'a [SheetEvalSnapshot]) -> Self {
         Self {
             src: s.as_bytes(),
             pos: 0,
-            has_header,
-            rows,
+            current_sheet,
+            sheets,
         }
     }
 
@@ -2762,21 +3211,110 @@ impl<'a> FormulaEval<'a> {
         self.src.get(self.pos).copied()
     }
 
-    fn cell_number(&self, excel_row: usize, col_idx: usize) -> Option<f64> {
-        let data_r = if self.has_header {
+    fn resolve_sheet_idx(&self, name: &str) -> Option<usize> {
+        let trimmed = name.trim();
+        self.sheets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(trimmed))
+    }
+
+    fn cell_at(&self, sheet_idx: usize, excel_row: usize, col_idx: usize) -> Option<&'a CellValue> {
+        let sheet = self.sheets.get(sheet_idx)?;
+        let data_r = if sheet.has_header {
             excel_row.checked_sub(2)?
         } else {
             excel_row.checked_sub(1)?
         };
-        let cell = self.rows.get(data_r).and_then(|r| r.get(col_idx));
+        sheet.rows.get(data_r).and_then(|r| r.get(col_idx))
+    }
+
+    fn cell_value(&self, sheet_idx: usize, excel_row: usize, col_idx: usize) -> Option<FormulaVal> {
+        let sheet = self.sheets.get(sheet_idx)?;
+        let data_r = if sheet.has_header {
+            excel_row.checked_sub(2)?
+        } else {
+            excel_row.checked_sub(1)?
+        };
+        let cell = sheet.rows.get(data_r).and_then(|r| r.get(col_idx));
+        match cell {
+            None | Some(CellValue::Empty) => Some(FormulaVal::Num(0.0)),
+            Some(CellValue::Bool(b)) => Some(FormulaVal::Bool(*b)),
+            Some(c) => {
+                if let Some(n) = c.as_number() {
+                    Some(FormulaVal::Num(n))
+                } else {
+                    Some(FormulaVal::Text(c.display()))
+                }
+            }
+        }
+    }
+
+    fn cell_number(&self, sheet_idx: usize, excel_row: usize, col_idx: usize) -> Option<f64> {
+        let sheet = self.sheets.get(sheet_idx)?;
+        let data_r = if sheet.has_header {
+            excel_row.checked_sub(2)?
+        } else {
+            excel_row.checked_sub(1)?
+        };
+        let cell = sheet.rows.get(data_r).and_then(|r| r.get(col_idx));
         match cell {
             None | Some(CellValue::Empty) => Some(0.0),
             Some(c) => c.as_number(),
         }
     }
 
-    fn parse_comparison(&mut self) -> Option<f64> {
-        let lhs = self.parse_add_sub()?;
+    /// Tries to parse an optional sheet prefix: `'Sheet Name'!` or `SheetName!`.
+    /// Restores `self.pos` if no `!` follows.
+    fn try_parse_sheet_prefix(&mut self) -> Option<usize> {
+        let saved = self.pos;
+        self.skip_ws();
+        if self.src.get(self.pos) == Some(&b'\'') {
+            self.pos += 1;
+            let mut name = String::new();
+            while self.pos < self.src.len() {
+                if self.src[self.pos] == b'\'' {
+                    if self.src.get(self.pos + 1) == Some(&b'\'') {
+                        name.push('\'');
+                        self.pos += 2;
+                        continue;
+                    }
+                    self.pos += 1;
+                    break;
+                }
+                name.push(self.src[self.pos] as char);
+                self.pos += 1;
+            }
+            if self.src.get(self.pos) == Some(&b'!') {
+                self.pos += 1;
+                if let Some(idx) = self.resolve_sheet_idx(&name) {
+                    return Some(idx);
+                }
+            }
+            self.pos = saved;
+            return None;
+        }
+        let start = self.pos;
+        while self.pos < self.src.len() {
+            let c = self.src[self.pos];
+            if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'.' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos > start && self.src.get(self.pos) == Some(&b'!') {
+            let name = std::str::from_utf8(&self.src[start..self.pos]).ok()?;
+            self.pos += 1;
+            if let Some(idx) = self.resolve_sheet_idx(name) {
+                return Some(idx);
+            }
+        }
+        self.pos = saved;
+        None
+    }
+
+    fn parse_comparison(&mut self) -> Option<FormulaVal> {
+        let lhs = self.parse_concat()?;
         self.skip_ws();
         let op = if self.src[self.pos..].starts_with(b">=") {
             self.pos += 2;
@@ -2802,30 +3340,34 @@ impl<'a> FormulaEval<'a> {
         } else {
             return Some(lhs);
         };
-        let rhs = self.parse_add_sub()?;
-        let res = match op {
-            ">=" => lhs >= rhs,
-            "<=" => lhs <= rhs,
-            "<>" => (lhs - rhs).abs() > 1e-12,
-            "=" => (lhs - rhs).abs() <= 1e-12,
-            ">" => lhs > rhs,
-            "<" => lhs < rhs,
-            _ => return None,
-        };
-        Some(if res { 1.0 } else { 0.0 })
+        let rhs = self.parse_concat()?;
+        let res = compare_formula_vals(&lhs, op, &rhs)?;
+        Some(FormulaVal::Bool(res))
     }
 
-    fn parse_add_sub(&mut self) -> Option<f64> {
+    fn parse_concat(&mut self) -> Option<FormulaVal> {
+        let mut lhs = self.parse_add_sub()?;
+        while self.peek() == Some(b'&') {
+            self.pos += 1;
+            let rhs = self.parse_add_sub()?;
+            lhs = FormulaVal::Text(format!("{}{}", lhs.as_text(), rhs.as_text()));
+        }
+        Some(lhs)
+    }
+
+    fn parse_add_sub(&mut self) -> Option<FormulaVal> {
         let mut lhs = self.parse_mul_div()?;
         loop {
             match self.peek() {
                 Some(b'+') => {
                     self.pos += 1;
-                    lhs += self.parse_mul_div()?;
+                    let rhs = self.parse_mul_div()?;
+                    lhs = FormulaVal::Num(lhs.as_num()? + rhs.as_num()?);
                 }
                 Some(b'-') => {
                     self.pos += 1;
-                    lhs -= self.parse_mul_div()?;
+                    let rhs = self.parse_mul_div()?;
+                    lhs = FormulaVal::Num(lhs.as_num()? - rhs.as_num()?);
                 }
                 _ => break,
             }
@@ -2833,21 +3375,23 @@ impl<'a> FormulaEval<'a> {
         Some(lhs)
     }
 
-    fn parse_mul_div(&mut self) -> Option<f64> {
+    fn parse_mul_div(&mut self) -> Option<FormulaVal> {
         let mut lhs = self.parse_power()?;
         loop {
             match self.peek() {
                 Some(b'*') => {
                     self.pos += 1;
-                    lhs *= self.parse_power()?;
+                    let rhs = self.parse_power()?;
+                    lhs = FormulaVal::Num(lhs.as_num()? * rhs.as_num()?);
                 }
                 Some(b'/') => {
                     self.pos += 1;
                     let rhs = self.parse_power()?;
-                    if rhs.abs() < 1e-15 {
+                    let denom = rhs.as_num()?;
+                    if denom.abs() < 1e-15 {
                         return None;
                     }
-                    lhs /= rhs;
+                    lhs = FormulaVal::Num(lhs.as_num()? / denom);
                 }
                 _ => break,
             }
@@ -2855,31 +3399,31 @@ impl<'a> FormulaEval<'a> {
         Some(lhs)
     }
 
-    fn parse_power(&mut self) -> Option<f64> {
+    fn parse_power(&mut self) -> Option<FormulaVal> {
         let base = self.parse_unary()?;
         if self.peek() == Some(b'^') {
             self.pos += 1;
             let exp = self.parse_power()?;
-            return Some(base.powf(exp));
+            return Some(FormulaVal::Num(base.as_num()?.powf(exp.as_num()?)));
         }
         Some(base)
     }
 
-    fn parse_unary(&mut self) -> Option<f64> {
+    fn parse_unary(&mut self) -> Option<FormulaVal> {
         match self.peek() {
             Some(b'+') => {
                 self.pos += 1;
-                self.parse_unary()
+                Some(FormulaVal::Num(self.parse_unary()?.as_num()?))
             }
             Some(b'-') => {
                 self.pos += 1;
-                Some(-self.parse_unary()?)
+                Some(FormulaVal::Num(-self.parse_unary()?.as_num()?))
             }
             _ => self.parse_primary(),
         }
     }
 
-    fn parse_primary(&mut self) -> Option<f64> {
+    fn parse_primary(&mut self) -> Option<FormulaVal> {
         let b = self.peek()?;
         if b == b'(' {
             self.pos += 1;
@@ -2889,6 +3433,24 @@ impl<'a> FormulaEval<'a> {
             }
             self.pos += 1;
             return Some(v);
+        }
+        if b == b'"' {
+            self.pos += 1;
+            let mut s = String::new();
+            while self.pos < self.src.len() {
+                if self.src[self.pos] == b'"' {
+                    if self.src.get(self.pos + 1) == Some(&b'"') {
+                        s.push('"');
+                        self.pos += 2;
+                        continue;
+                    }
+                    self.pos += 1;
+                    return Some(FormulaVal::Text(s));
+                }
+                s.push(self.src[self.pos] as char);
+                self.pos += 1;
+            }
+            return None;
         }
         if b.is_ascii_digit() || b == b'.' {
             let start = self.pos;
@@ -2910,7 +3472,19 @@ impl<'a> FormulaEval<'a> {
                 self.pos += 1;
                 val /= 100.0;
             }
-            return Some(val);
+            return Some(FormulaVal::Num(val));
+        }
+        // Check cross-sheet reference first (`Summary!B2` or `'Q1 Budget'!B2`)
+        if let Some(target_sheet) = self.try_parse_sheet_prefix() {
+            let start = self.pos;
+            while self.pos < self.src.len()
+                && (self.src[self.pos].is_ascii_alphanumeric() || self.src[self.pos] == b'$')
+            {
+                self.pos += 1;
+            }
+            let ident = std::str::from_utf8(&self.src[start..self.pos]).ok()?;
+            let (excel_r, col_idx) = parse_a1_cell(ident)?;
+            return self.cell_value(target_sheet, excel_r, col_idx);
         }
         if b.is_ascii_alphabetic() || b == b'$' {
             let start = self.pos;
@@ -2926,31 +3500,228 @@ impl<'a> FormulaEval<'a> {
             if self.peek() == Some(b'(') {
                 return self.parse_function(ident);
             }
+            if ident.eq_ignore_ascii_case("TRUE") {
+                return Some(FormulaVal::Bool(true));
+            }
+            if ident.eq_ignore_ascii_case("FALSE") {
+                return Some(FormulaVal::Bool(false));
+            }
             if let Some((excel_r, col_idx)) = parse_a1_cell(ident) {
-                return self.cell_number(excel_r, col_idx);
+                return self.cell_value(self.current_sheet, excel_r, col_idx);
             }
             return None;
         }
         None
     }
 
-    fn parse_function(&mut self, name: &str) -> Option<f64> {
+    fn skip_balanced_arg(&mut self) -> bool {
+        let mut depth = 0usize;
+        let mut in_quote = false;
+        while self.pos < self.src.len() {
+            let c = self.src[self.pos];
+            if in_quote {
+                if c == b'"' {
+                    if self.src.get(self.pos + 1) == Some(&b'"') {
+                        self.pos += 2;
+                        continue;
+                    }
+                    in_quote = false;
+                }
+                self.pos += 1;
+                continue;
+            }
+            match c {
+                b'"' => {
+                    in_quote = true;
+                    self.pos += 1;
+                }
+                b'(' => {
+                    depth += 1;
+                    self.pos += 1;
+                }
+                b')' => {
+                    if depth == 0 {
+                        return true;
+                    }
+                    depth -= 1;
+                    self.pos += 1;
+                }
+                b',' if depth == 0 => return true,
+                _ => {
+                    self.pos += 1;
+                }
+            }
+        }
+        false
+    }
+
+    fn parse_function(&mut self, name: &str) -> Option<FormulaVal> {
         if self.peek() != Some(b'(') {
             return None;
         }
         self.pos += 1;
         let upper = name.to_ascii_uppercase();
-        if matches!(upper.as_str(), "SUM" | "AVERAGE" | "AVG" | "MIN" | "MAX" | "COUNT") {
+
+        // IFERROR(expr, fallback) — catches evaluation failure (e.g. div-by-zero) on arg 1
+        if upper == "IFERROR" {
+            let saved = self.pos;
+            let first = self.parse_comparison();
+            let first_ok = first.is_some() && self.peek() == Some(b',');
+            if first_ok {
+                self.pos += 1;
+                if !self.skip_balanced_arg() || self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return first;
+            }
+            self.pos = saved;
+            if !self.skip_balanced_arg() || self.peek() != Some(b',') {
+                return None;
+            }
+            self.pos += 1;
+            let fallback = self.parse_comparison()?;
+            if self.peek() != Some(b')') {
+                return None;
+            }
+            self.pos += 1;
+            return Some(fallback);
+        }
+
+        // Lazy IF(cond, then_expr, else_expr) so inactive branch never errors (e.g. IF(B2=0, 0, A2/B2))
+        if upper == "IF" {
+            let cond = self.parse_comparison()?;
+            if self.peek() != Some(b',') {
+                return None;
+            }
+            self.pos += 1;
+            if cond.as_bool() {
+                let then_v = self.parse_comparison()?;
+                if self.peek() == Some(b',') {
+                    self.pos += 1;
+                    if !self.skip_balanced_arg() {
+                        return None;
+                    }
+                }
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return Some(then_v);
+            } else {
+                if !self.skip_balanced_arg() {
+                    return None;
+                }
+                if self.peek() == Some(b')') {
+                    self.pos += 1;
+                    return Some(FormulaVal::Bool(false));
+                }
+                if self.peek() != Some(b',') {
+                    return None;
+                }
+                self.pos += 1;
+                let else_v = self.parse_comparison()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return Some(else_v);
+            }
+        }
+
+        // Conditional aggregations: SUMIF, COUNTIF, AVERAGEIF
+        if matches!(upper.as_str(), "SUMIF" | "COUNTIF" | "AVERAGEIF") {
+            let crit_range = self.try_parse_range_spec()?;
+            if self.peek() != Some(b',') {
+                return None;
+            }
+            self.pos += 1;
+            let criteria = self.parse_comparison()?;
+            let sum_range = if self.peek() == Some(b',') {
+                self.pos += 1;
+                Some(self.try_parse_range_spec()?)
+            } else {
+                None
+            };
+            if self.peek() != Some(b')') {
+                return None;
+            }
+            self.pos += 1;
+
+            let target_range = sum_range.as_ref().unwrap_or(&crit_range);
+            let mut matched_count = 0usize;
+            let mut sum = 0.0f64;
+            let rows_span = crit_range.hi_r - crit_range.lo_r;
+            let cols_span = crit_range.hi_c - crit_range.lo_c;
+            for dr in 0..=rows_span {
+                for dc in 0..=cols_span {
+                    let cell = self.cell_at(
+                        crit_range.sheet_idx,
+                        crit_range.lo_r + dr,
+                        crit_range.lo_c + dc,
+                    );
+                    if cell_matches_excel_criteria(cell, &criteria) {
+                        matched_count += 1;
+                        if upper != "COUNTIF"
+                            && let Some(v) = self.cell_number(
+                                target_range.sheet_idx,
+                                target_range.lo_r + dr,
+                                target_range.lo_c + dc,
+                            )
+                        {
+                            sum += v;
+                        }
+                    }
+                }
+            }
+            return match upper.as_str() {
+                "COUNTIF" => Some(FormulaVal::Num(matched_count as f64)),
+                "SUMIF" => Some(FormulaVal::Num(sum)),
+                "AVERAGEIF" => {
+                    if matched_count == 0 {
+                        Some(FormulaVal::Num(0.0))
+                    } else {
+                        Some(FormulaVal::Num(sum / matched_count as f64))
+                    }
+                }
+                _ => None,
+            };
+        }
+
+        // Numeric range aggregations
+        if matches!(
+            upper.as_str(),
+            "SUM" | "AVERAGE" | "AVG" | "MIN" | "MAX" | "COUNT" | "COUNTA"
+        ) {
             let mut values: Vec<f64> = Vec::new();
+            let mut non_empty_count = 0usize;
             loop {
                 self.skip_ws();
                 if self.peek() == Some(b')') {
                     self.pos += 1;
                     break;
                 }
-                if !self.try_push_range_arg(&mut values) {
+                if let Some(range) = self.try_parse_range_spec() {
+                    for er in range.lo_r..=range.hi_r {
+                        for cc in range.lo_c..=range.hi_c {
+                            if let Some(cell) = self.cell_at(range.sheet_idx, er, cc)
+                                && !cell.is_empty()
+                            {
+                                non_empty_count += 1;
+                                if let Some(n) = cell.as_number() {
+                                    values.push(n);
+                                }
+                            }
+                        }
+                    }
+                } else {
                     let v = self.parse_comparison()?;
-                    values.push(v);
+                    if !v.as_text().trim().is_empty() {
+                        non_empty_count += 1;
+                    }
+                    if let Some(n) = v.as_num() {
+                        values.push(n);
+                    }
                 }
                 match self.peek() {
                     Some(b',') => {
@@ -2964,23 +3735,26 @@ impl<'a> FormulaEval<'a> {
                 }
             }
             return match upper.as_str() {
-                "SUM" => Some(values.iter().sum()),
-                "COUNT" => Some(values.len() as f64),
+                "SUM" => Some(FormulaVal::Num(values.iter().sum())),
+                "COUNT" => Some(FormulaVal::Num(values.len() as f64)),
+                "COUNTA" => Some(FormulaVal::Num(non_empty_count as f64)),
                 "AVERAGE" | "AVG" => {
                     if values.is_empty() {
-                        Some(0.0)
+                        Some(FormulaVal::Num(0.0))
                     } else {
-                        Some(values.iter().sum::<f64>() / values.len() as f64)
+                        Some(FormulaVal::Num(
+                            values.iter().sum::<f64>() / values.len() as f64,
+                        ))
                     }
                 }
-                "MIN" => values.into_iter().reduce(f64::min),
-                "MAX" => values.into_iter().reduce(f64::max),
+                "MIN" => values.into_iter().reduce(f64::min).map(FormulaVal::Num),
+                "MAX" => values.into_iter().reduce(f64::max).map(FormulaVal::Num),
                 _ => None,
             };
         }
 
-        // Scalar functions: ABS, ROUND, IF
-        let mut args: Vec<f64> = Vec::new();
+        // Scalar functions: ABS, ROUND, AND, OR, NOT
+        let mut args: Vec<FormulaVal> = Vec::new();
         loop {
             self.skip_ws();
             if self.peek() == Some(b')') {
@@ -3000,20 +3774,32 @@ impl<'a> FormulaEval<'a> {
             }
         }
         match upper.as_str() {
-            "ABS" if args.len() == 1 => Some(args[0].abs()),
+            "ABS" if args.len() == 1 => Some(FormulaVal::Num(args[0].as_num()?.abs())),
             "ROUND" if !args.is_empty() && args.len() <= 2 => {
-                let digits = args.get(1).copied().unwrap_or(0.0).clamp(-10.0, 10.0) as i32;
+                let n = args[0].as_num()?;
+                let digits = args
+                    .get(1)
+                    .and_then(FormulaVal::as_num)
+                    .unwrap_or(0.0)
+                    .clamp(-10.0, 10.0) as i32;
                 let factor = 10f64.powi(digits);
-                Some((args[0] * factor).round() / factor)
+                Some(FormulaVal::Num((n * factor).round() / factor))
             }
-            "IF" if args.len() == 3 => Some(if args[0].abs() > 1e-12 { args[1] } else { args[2] }),
+            "AND" if !args.is_empty() => {
+                Some(FormulaVal::Bool(args.iter().all(FormulaVal::as_bool)))
+            }
+            "OR" if !args.is_empty() => {
+                Some(FormulaVal::Bool(args.iter().any(FormulaVal::as_bool)))
+            }
+            "NOT" if args.len() == 1 => Some(FormulaVal::Bool(!args[0].as_bool())),
             _ => None,
         }
     }
 
-    fn try_push_range_arg(&mut self, out: &mut Vec<f64>) -> bool {
+    fn try_parse_range_spec(&mut self) -> Option<CellRangeSpec> {
         let saved = self.pos;
         self.skip_ws();
+        let sheet_idx = self.try_parse_sheet_prefix().unwrap_or(self.current_sheet);
         let s1 = self.pos;
         while self.pos < self.src.len()
             && (self.src[self.pos].is_ascii_alphanumeric() || self.src[self.pos] == b'$')
@@ -3024,12 +3810,12 @@ impl<'a> FormulaEval<'a> {
             Ok(s) => s,
             Err(_) => {
                 self.pos = saved;
-                return false;
+                return None;
             }
         };
         if self.peek() != Some(b':') {
             self.pos = saved;
-            return false;
+            return None;
         }
         self.pos += 1;
         self.skip_ws();
@@ -3043,24 +3829,131 @@ impl<'a> FormulaEval<'a> {
             Ok(s) => s,
             Err(_) => {
                 self.pos = saved;
-                return false;
+                return None;
             }
         };
         let (Some((r1, c1)), Some((r2, c2))) = (parse_a1_cell(left), parse_a1_cell(right)) else {
             self.pos = saved;
-            return false;
+            return None;
         };
-        let (lo_r, hi_r) = (r1.min(r2), r1.max(r2));
-        let (lo_c, hi_c) = (c1.min(c2), c1.max(c2));
-        for er in lo_r..=hi_r {
-            for cc in lo_c..=hi_c {
-                if let Some(v) = self.cell_number(er, cc) {
-                    out.push(v);
+        Some(CellRangeSpec {
+            sheet_idx,
+            lo_r: r1.min(r2),
+            hi_r: r1.max(r2),
+            lo_c: c1.min(c2),
+            hi_c: c1.max(c2),
+        })
+    }
+}
+
+fn compare_formula_vals(lhs: &FormulaVal, op: &str, rhs: &FormulaVal) -> Option<bool> {
+    if let (Some(a), Some(b)) = (lhs.as_num(), rhs.as_num())
+        && !matches!(lhs, FormulaVal::Text(_))
+        && !matches!(rhs, FormulaVal::Text(_))
+    {
+        return Some(match op {
+            ">=" => a >= b,
+            "<=" => a <= b,
+            "<>" => (a - b).abs() > 1e-12,
+            "=" => (a - b).abs() <= 1e-12,
+            ">" => a > b,
+            "<" => a < b,
+            _ => return None,
+        });
+    }
+    let sa = lhs.as_text().trim().to_ascii_lowercase();
+    let sb = rhs.as_text().trim().to_ascii_lowercase();
+    Some(match op {
+        ">=" => sa >= sb,
+        "<=" => sa <= sb,
+        "<>" => sa != sb,
+        "=" => sa == sb,
+        ">" => sa > sb,
+        "<" => sa < sb,
+        _ => return None,
+    })
+}
+
+fn cell_matches_excel_criteria(cell: Option<&CellValue>, criteria: &FormulaVal) -> bool {
+    let cell = cell.unwrap_or(&CellValue::Empty);
+    match criteria {
+        FormulaVal::Num(target) => cell.as_number().is_some_and(|n| (n - target).abs() <= 1e-12),
+        FormulaVal::Bool(b) => match cell {
+            CellValue::Bool(cb) => cb == b,
+            _ => cell.display().eq_ignore_ascii_case(if *b { "true" } else { "false" }),
+        },
+        FormulaVal::Text(raw) => {
+            let trimmed = raw.trim();
+            for (sym, op) in [
+                (">=", ">="),
+                ("<=", "<="),
+                ("<>", "<>"),
+                ("!=", "<>"),
+                ("=", "="),
+                (">", ">"),
+                ("<", "<"),
+            ] {
+                if let Some(rest) = trimmed.strip_prefix(sym) {
+                    let rhs = rest.trim();
+                    if let (Some(a), Some((b, _))) = (cell.as_number(), parse_formatted_number(rhs))
+                    {
+                        return match op {
+                            ">=" => a >= b,
+                            "<=" => a <= b,
+                            "<>" => (a - b).abs() > 1e-12,
+                            "=" => (a - b).abs() <= 1e-12,
+                            ">" => a > b,
+                            "<" => a < b,
+                            _ => false,
+                        };
+                    }
+                    let ca = cell.display().trim().to_ascii_lowercase();
+                    let cb = rhs.to_ascii_lowercase();
+                    return match op {
+                        ">=" => ca >= cb,
+                        "<=" => ca <= cb,
+                        "<>" => ca != cb,
+                        "=" => wildcard_match_ci(&cb, &ca),
+                        ">" => ca > cb,
+                        "<" => ca < cb,
+                        _ => false,
+                    };
                 }
             }
+            if let (Some(a), Some((b, _))) = (cell.as_number(), parse_formatted_number(trimmed)) {
+                return (a - b).abs() <= 1e-12;
+            }
+            wildcard_match_ci(&trimmed.to_ascii_lowercase(), &cell.display().trim().to_ascii_lowercase())
         }
-        true
     }
+}
+
+fn wildcard_match_ci(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti = 0usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3874,5 +4767,116 @@ mod tests {
         assert_eq!(r0[5].display(), "Tier-A");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_sheet_formulas_sumif_if_iferror_and_non_destructive_sort_filter_work() {
+        let sales = TableSheet::from_raw_rows(
+            "Q1 Sales".into(),
+            vec![
+                vec![
+                    CellValue::Text("Region".into()),
+                    CellValue::Text("Status".into()),
+                    CellValue::Text("Revenue".into()),
+                    CellValue::Text("Tier".into()),
+                ],
+                vec![
+                    CellValue::Text("West".into()),
+                    CellValue::Text("Paid".into()),
+                    CellValue::Number(1200.0),
+                    CellValue::Formula {
+                        expr: "=IF(C2>=1000, \"High\", \"Std\")".into(),
+                        cached: String::new(),
+                    },
+                ],
+                vec![
+                    CellValue::Text("East".into()),
+                    CellValue::Text("Pending".into()),
+                    CellValue::Number(450.0),
+                    CellValue::Formula {
+                        expr: "=IF(C3>=1000, \"High\", \"Std\")".into(),
+                        cached: String::new(),
+                    },
+                ],
+                vec![
+                    CellValue::Text("West".into()),
+                    CellValue::Text("Paid".into()),
+                    CellValue::Number(800.0),
+                    CellValue::Formula {
+                        expr: "=IFERROR(C4/0, 99)".into(),
+                        cached: String::new(),
+                    },
+                ],
+            ],
+            true,
+        );
+
+        let summary = TableSheet::from_raw_rows(
+            "Summary".into(),
+            vec![
+                vec![CellValue::Text("Metric".into()), CellValue::Text("Value".into())],
+                vec![
+                    CellValue::Text("Paid Revenue".into()),
+                    CellValue::Formula {
+                        expr: "=SUMIF('Q1 Sales'!B2:B4, \"Paid\", 'Q1 Sales'!C2:C4)".into(),
+                        cached: String::new(),
+                    },
+                ],
+                vec![
+                    CellValue::Text("West Count".into()),
+                    CellValue::Formula {
+                        expr: "=COUNTIF('Q1 Sales'!A2:A4, \"West\")".into(),
+                        cached: String::new(),
+                    },
+                ],
+                vec![
+                    CellValue::Text("Avg Paid".into()),
+                    CellValue::Formula {
+                        expr: "=AVERAGEIF('Q1 Sales'!B2:B4, \"Paid\", 'Q1 Sales'!C2:C4)".into(),
+                        cached: String::new(),
+                    },
+                ],
+                vec![
+                    CellValue::Text("Top Deal".into()),
+                    CellValue::Formula {
+                        expr: "='Q1 Sales'!C2".into(),
+                        cached: String::new(),
+                    },
+                ],
+            ],
+            true,
+        );
+
+        let mut wb = LoadedWorkbook {
+            rel_path: "q1.xlsx".into(),
+            kind: TableFileKind::Xlsx,
+            delimited: None,
+            sheets: vec![sales, summary],
+            total_bytes: 0,
+            parse_ms: 0.0,
+        };
+        wb.recalculate_all_formulas();
+
+        assert_eq!(wb.sheets[0].rows[0][3].display(), "High");
+        assert_eq!(wb.sheets[0].rows[1][3].display(), "Std");
+        assert_eq!(wb.sheets[0].rows[2][3].display(), "99");
+        assert_eq!(wb.sheets[1].rows[0][1].display(), "2000");
+        assert_eq!(wb.sheets[1].rows[1][1].display(), "2");
+        assert_eq!(wb.sheets[1].rows[2][1].display(), "1000");
+        assert_eq!(wb.sheets[1].rows[3][1].display(), "1200");
+
+        // Non-destructive filter + numeric-aware sort
+        let rows = compute_filtered_sorted_rows(
+            &wb.sheets[0],
+            "region=west revenue > 500",
+            Some(TableSortSpec {
+                col_idx: 2,
+                dir: TableSortDir::Asc,
+            }),
+        );
+        assert_eq!(rows, vec![2, 0]); // row 2 (800) before row 0 (1200)
+        let stats = compute_column_stats_for_rows(&wb.sheets[0], 2, &rows).unwrap();
+        assert_eq!(stats.sum, Some(2000.0));
+        assert_eq!(stats.avg, Some(1000.0));
     }
 }

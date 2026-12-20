@@ -853,6 +853,22 @@ impl JinraiApp {
                             let _ = self.run_unified_export_command(&arg, Some(window), cx);
                             return None;
                         }
+                        "/chart" => {
+                            self.run_chart_command(&arg, Some(window), cx);
+                            return None;
+                        }
+                        "/filter" => {
+                            self.set_table_filter_query(&arg, Some(window), cx);
+                            return None;
+                        }
+                        "/history" => {
+                            self.open_doc_history(Some(window), cx);
+                            return None;
+                        }
+                        "/undo-edit" => {
+                            self.undo_last_doc_edit(Some(window), cx);
+                            return None;
+                        }
                         "/vim" => {
                             self.toggle_vim_mode(window, cx);
                             return None;

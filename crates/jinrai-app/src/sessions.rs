@@ -37,8 +37,13 @@ impl JinraiApp {
         if self.results.images_enabled {
             if self.results.images_dirty {
                 let raw = self.results.cached_transcript_raw.clone();
+                let rendered = materialize_markdown_diagrams(
+                    &raw,
+                    &default_diagrams_cache_dir(),
+                    &diagram_palette_from_theme(cx.theme()),
+                );
                 self.results.md_images.update(cx, |st, cx| {
-                    st.set_text(&raw, cx);
+                    st.set_text(&rendered, cx);
                 });
                 self.results.images_dirty = false;
             }
@@ -72,12 +77,13 @@ impl JinraiApp {
 
 
     pub(crate) fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let md_content = if self.workspace.pending_approvals.is_empty()
+        let is_plain_markdown = self.workspace.pending_approvals.is_empty()
             && self.doc.active_table.is_none()
             && self.doc.active_structured.is_none()
             && self.doc.active_pdf.is_none()
             && self.doc.active_html.is_none()
-            && self.doc.active_deck.is_none()
+            && self.doc.active_deck.is_none();
+        let md_content = if is_plain_markdown
             && let Some(sec) = self
                 .doc.active_md_section
                 .and_then(|i| self.doc.active_md_sections.get(i))
@@ -86,8 +92,17 @@ impl JinraiApp {
         } else {
             self.doc.content.to_string()
         };
+        let md_rendered = if is_plain_markdown {
+            materialize_markdown_diagrams(
+                &md_content,
+                &default_diagrams_cache_dir(),
+                &diagram_palette_from_theme(cx.theme()),
+            )
+        } else {
+            md_content
+        };
         self.doc.md_state.update(cx, |st, cx| {
-            st.set_text(&md_content, cx);
+            st.set_text(&md_rendered, cx);
         });
         self.doc.raw_dirty = true;
         if !self.results.markdown_formatted
@@ -1316,6 +1331,11 @@ impl JinraiApp {
             changed = true;
         } else if self.workspace.panel_open {
             self.workspace.panel_open = false;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.doc.history_open {
+            self.doc.history_open = false;
+            self.doc.history_diff_preview = None;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.prompt.history_popup_open {

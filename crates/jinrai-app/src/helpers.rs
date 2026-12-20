@@ -75,6 +75,33 @@ pub(crate) const COMFY_MP_PRESETS: &[&str] = &[
     "0.5", "0.75", "1.0", "1.25", "1.5", "2.0", "2.5", "3.0", "4.0",
 ];
 
+pub(crate) fn hsla_to_hex(c: Hsla) -> String {
+    let rgb = c.to_rgb();
+    let r = (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub(crate) fn diagram_palette_from_theme(theme: &Theme) -> DiagramPalette {
+    DiagramPalette {
+        bg: hsla_to_hex(theme.background),
+        surface: hsla_to_hex(theme.secondary),
+        fg: hsla_to_hex(theme.foreground),
+        muted: hsla_to_hex(theme.muted_foreground),
+        border: hsla_to_hex(theme.border),
+        accent: hsla_to_hex(theme.primary),
+        series: [
+            hsla_to_hex(theme.primary),
+            hsla_to_hex(theme.chart_2),
+            hsla_to_hex(theme.chart_3),
+            hsla_to_hex(theme.chart_4),
+            hsla_to_hex(theme.chart_5),
+            hsla_to_hex(theme.chart_1),
+        ],
+    }
+}
+
 pub(crate) const COMFY_STEPS_PRESETS: &[&str] = &["4", "6", "8", "12", "16", "20", "25", "30", "40"];
 
 pub(crate) const COMFY_CFG_PRESETS: &[&str] = &["1.0", "1.5", "2.0", "2.5", "3.0", "4.0", "5.0", "7.0"];

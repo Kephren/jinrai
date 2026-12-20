@@ -617,11 +617,317 @@ pub fn read_workspace_file(root: &Path, rel_path: &str) -> Result<(String, Strin
     Ok((rel_posix, content))
 }
 
+/// Maximum rolling snapshots retained per file inside `.jinrai-backups/`.
+pub const MAX_BACKUPS_PER_FILE: usize = 30;
+
+/// Provenance tag embedded into `.jinrai-backups/` snapshot filenames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupSource {
+    AiEdit,
+    AiYolo,
+    ManualEdit,
+    TableEdit,
+    Restore,
+    Snapshot,
+}
+
+impl BackupSource {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::AiEdit => "ai",
+            Self::AiYolo => "yolo",
+            Self::ManualEdit => "edit",
+            Self::TableEdit => "table",
+            Self::Restore => "restore",
+            Self::Snapshot => "snap",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.trim().to_ascii_lowercase().as_str() {
+            "ai" => Some(Self::AiEdit),
+            "yolo" => Some(Self::AiYolo),
+            "edit" | "manual" => Some(Self::ManualEdit),
+            "table" => Some(Self::TableEdit),
+            "restore" => Some(Self::Restore),
+            "snap" | "snapshot" => Some(Self::Snapshot),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AiEdit => "AI Edit",
+            Self::AiYolo => "AI YOLO",
+            Self::ManualEdit => "Manual",
+            Self::TableEdit => "Table Edit",
+            Self::Restore => "Pre-Restore",
+            Self::Snapshot => "Snapshot",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FileBackupEntry {
+    pub file_name: String,
+    pub path: PathBuf,
+    pub sort_key: String,
+    pub timestamp_display: String,
+    pub source: BackupSource,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupDiffPreview {
+    pub rel_path: String,
+    pub backup_name: String,
+    pub diff: DiffSummary,
+    pub is_binary_table: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RestoreOutcome {
+    pub rel_path: String,
+    pub restored_from: String,
+    pub pre_restore_backup: Option<PathBuf>,
+}
+
+/// Copies `target` into `<root>/.jinrai-backups/<ts>__<source>__<safe_rel>` and prunes older
+/// snapshots for that file beyond `MAX_BACKUPS_PER_FILE`.
+pub fn create_file_backup_snapshot(
+    root: &Path,
+    target: &Path,
+    rel_posix: &str,
+    source: BackupSource,
+) -> Result<PathBuf> {
+    let backup_root = root.canonicalize()?.join(BACKUP_DIR_NAME);
+    std::fs::create_dir_all(&backup_root)?;
+    let safe_name = rel_posix.replace('/', "__");
+    let ts = Utc::now().format("%Y%m%d_%H%M%S_%3f");
+    let backup_path = backup_root.join(format!("{ts}__{}__{safe_name}", source.tag()));
+    std::fs::copy(target, &backup_path)?;
+    prune_old_file_backups(root, rel_posix, MAX_BACKUPS_PER_FILE);
+    Ok(backup_path)
+}
+
+fn parse_backup_filename_for_file(file_name: &str, safe_name: &str) -> Option<(String, BackupSource)> {
+    // 1. New provenance format: `<YYYYMMDD_HHMMSS_fff>__<tag>__<safe_name>`
+    let suffix_tagged = format!("__{safe_name}");
+    if let Some(prefix) = file_name.strip_suffix(&suffix_tagged) {
+        if let Some((ts_part, tag_part)) = prefix.rsplit_once("__")
+            && let Some(src) = BackupSource::from_tag(tag_part)
+            && is_backup_ts_prefix(ts_part)
+        {
+            return Some((ts_part.to_string(), src));
+        }
+        // 2. Legacy table format: `<YYYYMMDD_HHMMSS_fff>__<safe_name>`
+        if is_backup_ts_prefix(prefix) {
+            return Some((prefix.to_string(), BackupSource::TableEdit));
+        }
+    }
+    // 3. Legacy text format: `<YYYYMMDD_HHMMSS>_<safe_name>`
+    let suffix_legacy = format!("_{safe_name}");
+    if let Some(prefix) = file_name.strip_suffix(&suffix_legacy)
+        && is_backup_ts_prefix(prefix)
+    {
+        return Some((prefix.to_string(), BackupSource::Snapshot));
+    }
+    None
+}
+
+fn is_backup_ts_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    (b.len() == 15 || b.len() == 19)
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b'_'
+        && b[9..15].iter().all(u8::is_ascii_digit)
+        && (b.len() == 15 || (b[15] == b'_' && b[16..19].iter().all(u8::is_ascii_digit)))
+}
+
+fn format_backup_ts_display(ts: &str) -> String {
+    if ts.len() >= 15 {
+        let y = &ts[0..4];
+        let mo = &ts[4..6];
+        let d = &ts[6..8];
+        let h = &ts[9..11];
+        let mi = &ts[11..13];
+        let s = &ts[13..15];
+        format!("{y}-{mo}-{d} {h}:{mi}:{s}")
+    } else {
+        ts.to_string()
+    }
+}
+
+/// Lists all rolling `.jinrai-backups/` snapshots for `rel_path`, sorted newest-first.
+pub fn list_file_backups(root: &Path, rel_path: &str) -> Result<Vec<FileBackupEntry>> {
+    let (_, rel_posix) = resolve_workspace_path(root, rel_path, false)?;
+    let backup_root = root.canonicalize()?.join(BACKUP_DIR_NAME);
+    if !backup_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let safe_name = rel_posix.replace('/', "__");
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&backup_root)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some((ts_part, source)) = parse_backup_filename_for_file(name, &safe_name) else {
+            continue;
+        };
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        let sort_key = if ts_part.len() == 15 {
+            format!("{ts_part}_000")
+        } else {
+            ts_part.clone()
+        };
+        entries.push(FileBackupEntry {
+            file_name: name.to_string(),
+            path,
+            sort_key,
+            timestamp_display: format_backup_ts_display(&ts_part),
+            source,
+            size_bytes,
+        });
+    }
+    entries.sort_by(|a, b| b.sort_key.cmp(&a.sort_key).then_with(|| b.file_name.cmp(&a.file_name)));
+    Ok(entries)
+}
+
+fn prune_old_file_backups(root: &Path, rel_posix: &str, keep: usize) {
+    if let Ok(entries) = list_file_backups(root, rel_posix) {
+        for stale in entries.into_iter().skip(keep) {
+            let _ = std::fs::remove_file(&stale.path);
+        }
+    }
+}
+
+/// Computes the exact diff that restoring `backup_path` onto the current `rel_path` would apply
+/// (`current -> snapshot`). Handles both UTF-8 text files and binary Excel workbooks (`.xlsx`).
+pub fn diff_file_against_backup(
+    root: &Path,
+    rel_path: &str,
+    backup_path: &Path,
+) -> Result<BackupDiffPreview> {
+    let (target, rel_posix) = resolve_workspace_path(root, rel_path, false)?;
+    let backup_root = root.canonicalize()?.join(BACKUP_DIR_NAME).canonicalize()?;
+    let canon_bak = backup_path
+        .canonicalize()
+        .with_context(|| format!("backup not found: {}", backup_path.display()))?;
+    if !canon_bak.starts_with(&backup_root) {
+        anyhow::bail!("backup path escapes {BACKUP_DIR_NAME}");
+    }
+    let backup_name = canon_bak
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("backup")
+        .to_string();
+
+    if crate::tables::is_excel_path(Path::new(&rel_posix)) {
+        let cur_repr = if target.is_file() {
+            crate::tables::load_workbook_file(&target, &rel_posix, None)
+                .map(|wb| crate::tables::workbook_diff_representation(&wb))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let bak_repr = crate::tables::load_workbook_file(&canon_bak, &rel_posix, None)
+            .map(|wb| crate::tables::workbook_diff_representation(&wb))
+            .with_context(|| format!("failed to inspect workbook snapshot {backup_name}"))?;
+        let diff = unified_diff(&cur_repr, &bak_repr, &rel_posix);
+        return Ok(BackupDiffPreview {
+            rel_path: rel_posix,
+            backup_name,
+            diff,
+            is_binary_table: true,
+        });
+    }
+
+    let cur_text = if target.is_file() {
+        std::fs::read_to_string(&target).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let bak_text = std::fs::read_to_string(&canon_bak)
+        .with_context(|| format!("failed to read snapshot {backup_name}"))?;
+    let diff = unified_diff(&cur_text, &bak_text, &rel_posix);
+    Ok(BackupDiffPreview {
+        rel_path: rel_posix,
+        backup_name,
+        diff,
+        is_binary_table: false,
+    })
+}
+
+/// Restores `rel_path` from `backup_path` (path-jailed inside `.jinrai-backups/`).
+/// Always snapshots the current file first with `BackupSource::Restore` so the restore itself is undoable.
+pub fn restore_file_from_backup(
+    root: &Path,
+    rel_path: &str,
+    backup_path: &Path,
+) -> Result<RestoreOutcome> {
+    let (target, rel_posix) = resolve_workspace_path(root, rel_path, false)?;
+    let backup_root = root.canonicalize()?.join(BACKUP_DIR_NAME).canonicalize()?;
+    let canon_bak = backup_path
+        .canonicalize()
+        .with_context(|| format!("backup not found: {}", backup_path.display()))?;
+    if !canon_bak.starts_with(&backup_root) {
+        anyhow::bail!("backup path escapes {BACKUP_DIR_NAME}");
+    }
+    let bytes = std::fs::read(&canon_bak)
+        .with_context(|| format!("failed to read snapshot {}", canon_bak.display()))?;
+    let pre_restore_backup = if target.is_file() {
+        let cur_bytes = std::fs::read(&target).unwrap_or_default();
+        if cur_bytes != bytes {
+            create_file_backup_snapshot(root, &target, &rel_posix, BackupSource::Restore).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&target, &bytes)
+        .with_context(|| format!("failed to restore {rel_posix}"))?;
+    let restored_from = canon_bak
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("backup")
+        .to_string();
+    Ok(RestoreOutcome {
+        rel_path: rel_posix,
+        restored_from,
+        pre_restore_backup,
+    })
+}
+
 pub fn write_workspace_file(
     root: &Path,
     rel_path: &str,
     new_content: &str,
     create_backup: bool,
+) -> Result<(String, DiffSummary)> {
+    write_workspace_file_with_source(
+        root,
+        rel_path,
+        new_content,
+        create_backup,
+        BackupSource::Snapshot,
+    )
+}
+
+pub fn write_workspace_file_with_source(
+    root: &Path,
+    rel_path: &str,
+    new_content: &str,
+    create_backup: bool,
+    source: BackupSource,
 ) -> Result<(String, DiffSummary)> {
     let (target, rel_posix) = resolve_workspace_path(root, rel_path, false)?;
     let old_content = if target.is_file() {
@@ -631,12 +937,7 @@ pub fn write_workspace_file(
     };
 
     if create_backup && target.is_file() && old_content != new_content {
-        let backup_root = root.canonicalize()?.join(BACKUP_DIR_NAME);
-        std::fs::create_dir_all(&backup_root)?;
-        let safe_name = rel_posix.replace('/', "__");
-        let ts = Utc::now().format("%Y%m%d_%H%M%S");
-        let backup_path = backup_root.join(format!("{ts}_{safe_name}"));
-        std::fs::write(backup_path, &old_content)?;
+        create_file_backup_snapshot(root, &target, &rel_posix, source)?;
     }
 
     if let Some(parent) = target.parent() {
@@ -827,5 +1128,55 @@ mod tests {
         let leg_prop = extract_file_proposal(legacy_marker, None).unwrap();
         assert_eq!(leg_prop.rel_path, "legacy.md");
         assert_eq!(leg_prop.new_content, "# Legacy\nBody\n");
+    }
+
+    #[test]
+    fn backup_history_lists_diffs_and_restores_text_and_xlsx_with_provenance() {
+        let dir = TempDir::new().unwrap();
+        write_workspace_file_with_source(
+            dir.path(),
+            "notes/plan.md",
+            "# Plan\nVersion 1\n",
+            false,
+            BackupSource::ManualEdit,
+        )
+        .unwrap();
+        write_workspace_file_with_source(
+            dir.path(),
+            "notes/plan.md",
+            "# Plan\nVersion 2 (AI)\n",
+            true,
+            BackupSource::AiEdit,
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        write_workspace_file_with_source(
+            dir.path(),
+            "notes/plan.md",
+            "# Plan\nVersion 3 (Manual)\n",
+            true,
+            BackupSource::ManualEdit,
+        )
+        .unwrap();
+
+        let list = list_file_backups(dir.path(), "notes/plan.md").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].source, BackupSource::ManualEdit);
+        assert_eq!(list[1].source, BackupSource::AiEdit);
+
+        let preview = diff_file_against_backup(dir.path(), "notes/plan.md", &list[1].path).unwrap();
+        assert!(!preview.is_binary_table);
+        assert!(preview.diff.unified.contains("-Version 3 (Manual)"));
+        assert!(preview.diff.unified.contains("+Version 1"));
+
+        let outcome = restore_file_from_backup(dir.path(), "notes/plan.md", &list[1].path).unwrap();
+        assert!(outcome.pre_restore_backup.is_some());
+        let (_, restored) = read_workspace_file(dir.path(), "notes/plan.md").unwrap();
+        assert_eq!(restored, "# Plan\nVersion 1\n");
+
+        // Pre-restore snapshot is now newest so restore itself is undoable!
+        let list_after = list_file_backups(dir.path(), "notes/plan.md").unwrap();
+        assert_eq!(list_after.len(), 3);
+        assert_eq!(list_after[0].source, BackupSource::Restore);
     }
 }

@@ -173,6 +173,26 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: true,
     },
     SlashCommandSpec {
+        cmd: "/chart",
+        description: "Render interactive/SVG chart from active table (/chart [bar|line|area|pie|scatter] [x] [y])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/filter",
+        description: "Filter active table rows non-destructively (/filter <query> | clear)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/history",
+        description: "Browse .jinrai-backups/ snapshots & time-travel diff for active file",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/undo-edit",
+        description: "Restore latest .jinrai-backups/ snapshot for active file (undoable)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/copy",
         description: "Copy latest snippet (or last reply) to clipboard",
         needs_arg: false,

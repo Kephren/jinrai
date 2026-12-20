@@ -37,12 +37,19 @@ impl JinraiApp {
                 .into_any_element();
         };
 
-        let total_rows = sheet.rows.len();
+        let filtered_indices = compute_filtered_sorted_rows(
+            sheet,
+            &self.doc.table_filter_query,
+            self.doc.table_sort,
+        );
+        let raw_total_rows = sheet.rows.len();
+        let total_rows = filtered_indices.len();
+        let is_filtered = !self.doc.table_filter_query.trim().is_empty();
         let total_pages = total_rows.div_ceil(TABLE_PAGE_SIZE).max(1);
         let page = self.doc.active_table_page.min(total_pages - 1);
         let start_row = page * TABLE_PAGE_SIZE;
         let end_row = (start_row + TABLE_PAGE_SIZE).min(total_rows);
-        let visible_rows = &sheet.rows[start_row..end_row];
+        let visible_indices = &filtered_indices[start_row..end_row];
 
         let selected_col_idx = self
             .doc.active_table_selected_col
@@ -249,8 +256,8 @@ impl JinraiApp {
             .iter()
             .map(|col| {
                 let mut max_ch = col.header.chars().count().max(col.key.chars().count() + 4);
-                for row in visible_rows.iter().take(40) {
-                    if let Some(cell) = row.get(col.index) {
+                for &ri in visible_indices.iter().take(40) {
+                    if let Some(cell) = sheet.rows.get(ri).and_then(|r| r.get(col.index)) {
                         max_ch = max_ch.max(cell.display().chars().count());
                     }
                 }
@@ -315,6 +322,16 @@ impl JinraiApp {
                 ColumnType::Text => "Aa",
                 ColumnType::Empty => "·",
             };
+            let sort_glyph = match self.doc.table_sort {
+                Some(spec) if spec.col_idx == ci && spec.dir == TableSortDir::Asc => " ▲",
+                Some(spec) if spec.col_idx == ci && spec.dir == TableSortDir::Desc => " ▼",
+                _ => "",
+            };
+            let hdr_title = format!("{}{sort_glyph}", col.header);
+            let hdr_tip = format!(
+                "Click to sort by {} (Asc ▲ / Desc ▼ / Reset) & inspect stats",
+                col.header
+            );
             let sub_key = format!("{} • {} • {type_glyph}", col.excel_col, col.key);
             header_row = header_row.child(
                 div()
@@ -338,6 +355,10 @@ impl JinraiApp {
                     .flex()
                     .flex_col()
                     .gap(px(0.5))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(hdr_tip.clone())
+                            .build(window, cx)
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -347,7 +368,7 @@ impl JinraiApp {
                             if editor_on_this_sheet {
                                 this.table_editor_select_cell(None, ci, false, Some(window), cx);
                             } else {
-                                cx.notify();
+                                this.toggle_table_sort_col(ci, cx);
                             }
                         }),
                     )
@@ -356,9 +377,13 @@ impl JinraiApp {
                             .text_size(px(cell_px))
                             .font_semibold()
                             .whitespace_nowrap()
-                            .text_color(if is_sel || is_hdr_active { primary } else { fg })
+                            .text_color(if is_sel || is_hdr_active || !sort_glyph.is_empty() {
+                                primary
+                            } else {
+                                fg
+                            })
                             .truncate()
-                            .child(col.header.clone()),
+                            .child(hdr_title),
                     )
                     .child(
                         div()
@@ -382,20 +407,24 @@ impl JinraiApp {
             .overflow_y_scroll()
             .track_scroll(&self.doc.table_scroll);
 
-        if visible_rows.is_empty() {
+        if visible_indices.is_empty() {
             rows_col = rows_col.child(
                 div()
                     .px_3()
                     .py_4()
                     .text_base()
                     .text_color(muted_fg)
-                    .child("No data rows in this sheet yet. Ask AI to populate it with `/write`."),
+                    .child(if is_filtered {
+                        "No rows match the active filter. Clear the filter to view all rows."
+                    } else {
+                        "No data rows in this sheet yet. Ask AI to populate it with `/write`."
+                    }),
             );
         } else {
             let selected_row_idx = self.doc.active_table_selected_row;
             let selected_cell = self.doc.active_table_selected_cell;
-            for (offset, row) in visible_rows.iter().enumerate() {
-                let data_row_idx = start_row + offset;
+            for (offset, &data_row_idx) in visible_indices.iter().enumerate() {
+                let row = &sheet.rows[data_row_idx];
                 let r_num = data_row_idx + 1;
                 let is_row_sel = selected_row_idx == Some(data_row_idx);
                 let row_bg = if is_row_sel {
@@ -540,9 +569,14 @@ impl JinraiApp {
             }
         }
 
-        // 5. Instant Column Summary Bar + Copy-Only Action + Pluck Snippet + Pagination Controls
+        // 5. Instant Column Summary Bar (recomputed over filtered rows!) + Filter/Chart Toggles + Copy/Pluck
+        let filtered_prefix = if is_filtered {
+            format!("[{total_rows}/{raw_total_rows}] ")
+        } else {
+            String::new()
+        };
         let summary_text = if let Some((r, c)) = self.doc.active_table_selected_cell
-            && let Some(col) = sheet.columns.get(c)
+            && let Some(col) = compute_column_stats_for_rows(sheet, c, &filtered_indices)
         {
             let coord = format!(
                 "{}{}",
@@ -550,12 +584,15 @@ impl JinraiApp {
                 if sheet.has_header { r + 2 } else { r + 1 }
             );
             let raw_val = sheet.raw_cell_text(Some(r), c);
-            format!("{coord} = {raw_val}  |  {}", col.format_summary())
+            format!("{filtered_prefix}{coord} = {raw_val}  |  {}", col.format_summary())
         } else {
             selected_col_idx
-                .and_then(|ci| sheet.columns.get(ci))
-                .map(|c| c.format_summary())
-                .unwrap_or_else(|| "Click any cell, column header, or row # to inspect & copy".to_string())
+                .and_then(|ci| compute_column_stats_for_rows(sheet, ci, &filtered_indices))
+                .map(|c| format!("{filtered_prefix}{}", c.format_summary()))
+                .unwrap_or_else(|| {
+                    "Click any column header to sort, or any cell/row # to inspect & copy"
+                        .to_string()
+                })
         };
         let copy_label = if let Some((r, c)) = self.doc.active_table_selected_cell {
             format!(
@@ -578,6 +615,32 @@ impl JinraiApp {
             "Pluck".to_string()
         };
         let table_writable = wb.kind.is_writable();
+
+        let filter_btn = Button::new("table-filter-toggle-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::ListFilter))
+            .tooltip("Toggle non-destructive table filter (/filter <query> • e.g. price > 20)")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_table_filter_bar(Some(window), cx);
+            }));
+        let filter_btn = if self.doc.table_filter_open || is_filtered {
+            filter_btn.primary()
+        } else {
+            filter_btn.ghost()
+        };
+
+        let chart_btn = Button::new("table-chart-toggle-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::ChartColumn))
+            .tooltip("Toggle interactive table chart (/chart [bar|line|area|pie|scatter])")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_table_chart_panel(cx);
+            }));
+        let chart_btn = if self.doc.table_chart_open {
+            chart_btn.primary()
+        } else {
+            chart_btn.ghost()
+        };
 
         let summary_bar = div()
             .id("jinrai-table-summary-bar")
@@ -603,6 +666,8 @@ impl JinraiApp {
                     .truncate()
                     .child(summary_text),
             )
+            .child(filter_btn)
+            .child(chart_btn)
             .child(
                 Button::new("table-copy-btn")
                     .large().h(px(28.)).px_2()
@@ -683,6 +748,54 @@ impl JinraiApp {
 
         let total_grid_w: f32 = 48.0 + col_widths.iter().sum::<f32>();
 
+        let filter_bar = (self.doc.table_filter_open || is_filtered).then(|| {
+            div()
+                .id("jinrai-table-filter-bar")
+                .test_support()
+                .w_full()
+                .px_2()
+                .py_1()
+                .bg(secondary.opacity(0.65))
+                .border_b_1()
+                .border_color(border)
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(Icon::new(IconName::ListFilter).xsmall().text_color(primary))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.doc.table_filter_input)
+                            .id("table-filter-input")
+                            .aria_label("Filter table rows")
+                            .text_base(),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("jinrai-table-filter-count")
+                        .test_support()
+                        .flex_shrink_0()
+                        .text_base()
+                        .font_family(mono_font.clone())
+                        .text_color(muted_fg)
+                        .child(format!("{total_rows} / {raw_total_rows}")),
+                )
+                .child(
+                    Button::new("table-filter-clear-btn")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::X))
+                        .tooltip("Clear filter and close bar (/filter clear)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_table_filter_query("clear", Some(window), cx);
+                        })),
+                )
+        });
+
+        let chart_panel = self.doc.table_chart_open.then(|| {
+            self.render_table_chart_panel(sheet, &filtered_indices, cx)
+        });
+
         div()
             .id("jinrai-table-viewer")
             .test_support()
@@ -691,6 +804,8 @@ impl JinraiApp {
             .flex_col()
             .bg(bg)
             .when_some(delim_bar, |el, bar| el.child(bar))
+            .when_some(filter_bar, |el, bar| el.child(bar))
+            .when_some(chart_panel, |el, panel| el.child(panel))
             .child(
                 div()
                     .id("jinrai-table-hscroll")
@@ -2462,6 +2577,19 @@ impl JinraiApp {
                                             })),
                                     )
                                 })
+                                .child(
+                                    Button::new("ws-doc-history-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::RotateCcw))
+                                        .tooltip("Time-Travel Backup History (.jinrai-backups/ • /history • /undo-edit)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if this.doc.history_open {
+                                                this.close_doc_history(cx);
+                                            } else {
+                                                this.open_doc_history(Some(window), cx);
+                                            }
+                                        })),
+                                )
                                 .child({
                                     let bounds_cell = self
                                         .overlays.picker_trigger_bounds
@@ -2727,6 +2855,8 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Extracting PDF pages off-thread…")
                         .into_any_element()
+                } else if self.doc.history_open && self.workspace.pending_approvals.is_empty() {
+                    self.render_doc_history_view(doc_px, cx).into_any_element()
                 } else if self.doc.active_deck_loading && self.workspace.pending_approvals.is_empty() {
                     div()
                         .flex_1()
@@ -2999,6 +3129,416 @@ impl JinraiApp {
                                         this.show_shortcuts_doc(window, cx);
                                     })),
                             ),
+                    ),
+            )
+    }
+
+    pub(crate) fn render_table_chart_panel(
+        &self,
+        sheet: &TableSheet,
+        filtered_indices: &[usize],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use gpui_kit::component::chart::{AreaChart, BarChart, LineChart, PieChart};
+
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let chart_colors = [
+            theme.primary,
+            theme.chart_2,
+            theme.chart_3,
+            theme.chart_4,
+            theme.chart_5,
+            theme.chart_1,
+        ];
+
+        #[derive(Clone)]
+        struct PlotDatum {
+            idx: usize,
+            label: SharedString,
+            y: f64,
+        }
+
+        let dataset = build_chart_dataset_from_sheet(
+            sheet,
+            filtered_indices,
+            self.doc.table_chart_kind,
+            self.doc.table_chart_x_col,
+            self.doc.table_chart_y_col,
+        );
+
+        let body_el = if let Some(ds) = dataset.as_ref() {
+            let points: Vec<PlotDatum> = ds
+                .points
+                .iter()
+                .enumerate()
+                .map(|(idx, p)| PlotDatum {
+                    idx,
+                    label: SharedString::from(p.label.clone()),
+                    y: p.y,
+                })
+                .collect();
+            let y_name = SharedString::from(ds.y_label.clone());
+            match self.doc.table_chart_kind {
+                ChartKind::Bar => div()
+                    .id("jinrai-table-bar-chart-wrap")
+                    .test_support()
+                    .w_full()
+                    .h(px(210.))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        BarChart::new(points)
+                            .id("jinrai-table-bar-chart")
+                            .band(|p: &PlotDatum| p.label.clone())
+                            .value(|p: &PlotDatum| p.y)
+                            .name(y_name)
+                            .value_axis(true)
+                            .grid(true)
+                            .corner_radii(gpui_kit::Corners::all(px(3.)))
+                            .fill(move |p: &PlotDatum, _, _, _| {
+                                chart_colors[p.idx % chart_colors.len()]
+                            }),
+                    )
+                    .into_any_element(),
+                ChartKind::Line => div()
+                    .id("jinrai-table-line-chart-wrap")
+                    .test_support()
+                    .w_full()
+                    .h(px(210.))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        LineChart::new(points)
+                            .id("jinrai-table-line-chart")
+                            .x(|p: &PlotDatum| p.label.clone())
+                            .y(|p: &PlotDatum| p.y)
+                            .name(y_name)
+                            .stroke(primary)
+                            .dot()
+                            .y_axis(true)
+                            .grid(true),
+                    )
+                    .into_any_element(),
+                ChartKind::Area => div()
+                    .id("jinrai-table-area-chart-wrap")
+                    .test_support()
+                    .w_full()
+                    .h(px(210.))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        AreaChart::new(points)
+                            .id("jinrai-table-area-chart")
+                            .x(|p: &PlotDatum| p.label.clone())
+                            .y(|p: &PlotDatum| p.y)
+                            .name(y_name)
+                            .stroke(primary)
+                            .fill(primary.opacity(0.24))
+                            .y_axis(true)
+                            .grid(true),
+                    )
+                    .into_any_element(),
+                ChartKind::Pie => div()
+                    .id("jinrai-table-pie-chart-wrap")
+                    .test_support()
+                    .w_full()
+                    .h(px(220.))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        PieChart::new(points)
+                            .id("jinrai-table-pie-chart")
+                            .value(|p: &PlotDatum| p.y.max(0.0) as f32)
+                            .color(move |p: &PlotDatum| chart_colors[p.idx % chart_colors.len()])
+                            .inner_radius_ratio(0.42)
+                            .pad_angle(0.02)
+                            .label(|p: &PlotDatum| p.label.clone())
+                            .label_color(fg)
+                            .tooltip_name(|p: &PlotDatum| p.label.clone()),
+                    )
+                    .into_any_element(),
+                ChartKind::Scatter => {
+                    let pal = diagram_palette_from_theme(theme);
+                    let rsvg = render_chart_to_svg(ds, ChartKind::Scatter, &pal);
+                    if let Ok(png_path) =
+                        ensure_cached_diagram_png(&rsvg.svg, &default_diagrams_cache_dir(), 1.5)
+                    {
+                        div()
+                            .id("jinrai-table-scatter-chart-wrap")
+                            .test_support()
+                            .w_full()
+                            .h(px(220.))
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                img(png_path)
+                                    .size_full()
+                                    .object_fit(gpui_kit::ObjectFit::Contain),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .p_3()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child("Could not render scatter chart.")
+                            .into_any_element()
+                    }
+                }
+            }
+        } else {
+            div()
+                .w_full()
+                .h(px(120.))
+                .px_3()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_base()
+                .text_color(muted_fg)
+                .child("Pick a numeric Y column to plot (or clear active filter).")
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-table-chart-panel")
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .bg(secondary.opacity(0.65))
+                    .border_b_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div().w(px(96.)).flex_shrink_0().child(
+                                    self.render_picker_trigger(
+                                        PickerKind::TableChartType,
+                                        "table-chart-type-select",
+                                        "Bar",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            )
+                            .child(
+                                div().w(px(132.)).min_w_0().child(
+                                    self.render_picker_trigger(
+                                        PickerKind::TableChartX,
+                                        "table-chart-x-select",
+                                        "X col",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            )
+                            .child(
+                                div().w(px(132.)).min_w_0().child(
+                                    self.render_picker_trigger(
+                                        PickerKind::TableChartY,
+                                        "table-chart-y-select",
+                                        "Y col",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("table-chart-save-svg-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Save))
+                                    .tooltip("Save chart as SVG to workspace charts/ folder")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_active_table_chart_to_workspace(false, false, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("table-chart-board-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::BookmarkPlus))
+                                    .tooltip("Save chart PNG & pin to moodboard.md")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_active_table_chart_to_workspace(true, true, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("table-chart-close-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Hide chart panel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.doc.table_chart_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(body_el)
+    }
+
+    pub(crate) fn render_doc_history_view(
+        &self,
+        doc_px: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let title_bar = theme.title_bar;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        let rel = self
+            .doc
+            .history_rel_path
+            .as_deref()
+            .unwrap_or(self.doc.title.as_ref());
+        let diff_badge = self
+            .doc
+            .history_diff_preview
+            .as_ref()
+            .map(|p| format!("+{} / -{}", p.diff.added, p.diff.removed))
+            .unwrap_or_default();
+        let total = self.doc.history_entries.len();
+        let can_restore = self.doc.history_selected < total;
+
+        div()
+            .id("jinrai-doc-history-view")
+            .test_support()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(
+                div()
+                    .id("jinrai-doc-history-bar")
+                    .test_support()
+                    .w_full()
+                    .px_2()
+                    .py_1p5()
+                    .bg(title_bar)
+                    .border_b_1()
+                    .border_color(primary)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Icon::new(IconName::RotateCcw).xsmall().text_color(primary))
+                            .child(
+                                div().flex_1().min_w_0().max_w(px(280.)).child(
+                                    self.render_picker_trigger(
+                                        PickerKind::DocHistorySnapshot,
+                                        "doc-history-snapshot-select",
+                                        "Select snapshot…",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            )
+                            .when(!diff_badge.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_base()
+                                        .font_family(mono_font.clone())
+                                        .text_color(muted_fg)
+                                        .child(diff_badge),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("doc-history-restore-btn")
+                                    .primary()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .disabled(!can_restore)
+                                    .label("Restore")
+                                    .tooltip(format!(
+                                        "Restore {rel} to selected snapshot (saves current state first so Restore is undoable)"
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.restore_selected_doc_history(Some(window), cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("doc-history-close-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close backup history (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_doc_history(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p_3()
+                    .text_size(px(doc_px))
+                    .text_color(fg)
+                    .child(
+                        TextView::new(&self.doc.history_diff_state)
+                            .selectable(true)
+                            .style(compact_markdown_table_style(doc_px, None)),
                     ),
             )
     }

@@ -8,6 +8,9 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
+use crate::diagrams::{
+    DiagramPalette, rasterize_svg_to_png_bytes, render_chart_fence_to_svg, render_mermaid_to_svg,
+};
 use crate::manuscript::analyze_manuscript;
 use crate::reader::{is_deck_path, is_html_path, load_deck_file, load_html_file};
 use crate::structured::{StructuredFormat, analyze_structured_doc};
@@ -1120,15 +1123,30 @@ pub fn render_export_html(doc: &ExportDocument, workspace_dir: Option<&Path>) ->
                 after_heading_or_break = false;
             }
             ExportBlock::CodeBlock { lang, code } => {
-                let cls = if lang.is_empty() {
-                    String::new()
+                let low_lang = lang.trim().to_ascii_lowercase();
+                let rendered_svg = if low_lang == "mermaid" {
+                    render_mermaid_to_svg(code, &DiagramPalette::light_print())
+                } else if low_lang == "chart" {
+                    render_chart_fence_to_svg(code, &DiagramPalette::light_print())
                 } else {
-                    format!(" class=\"language-{}\"", escape_html(lang))
+                    None
                 };
-                html.push_str(&format!(
-                    "<pre><code{cls}>{}</code></pre>\n",
-                    escape_html(code)
-                ));
+                if let Some(rsvg) = rendered_svg {
+                    html.push_str(&format!(
+                        "<figure class=\"jinrai-diagram\" style=\"margin:1.25em 0;text-align:center;\">{}</figure>\n",
+                        rsvg.svg
+                    ));
+                } else {
+                    let cls = if lang.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" class=\"language-{}\"", escape_html(lang))
+                    };
+                    html.push_str(&format!(
+                        "<pre><code{cls}>{}</code></pre>\n",
+                        escape_html(code)
+                    ));
+                }
                 after_heading_or_break = false;
             }
             ExportBlock::Table {
@@ -1775,6 +1793,10 @@ impl PdfBuilder {
         let Ok(dyn_img) = image::open(&path) else {
             return;
         };
+        self.emit_dynamic_image(alt, dyn_img);
+    }
+
+    fn emit_dynamic_image(&mut self, alt: &str, dyn_img: image::DynamicImage) {
         // Downscale huge images to <= 1200px wide so exported PDFs stay fast and compact
         let resized = if dyn_img.width() > 1200 {
             dyn_img.resize(1200, 1200, image::imageops::FilterType::Triangle)
@@ -2185,7 +2207,23 @@ pub fn render_export_pdf(
                 b.y = y_bot - 9.0;
                 after_heading_or_break = false;
             }
-            ExportBlock::CodeBlock { code, .. } => {
+            ExportBlock::CodeBlock { lang, code } => {
+                let low_lang = lang.trim().to_ascii_lowercase();
+                let rendered_svg = if low_lang == "mermaid" {
+                    render_mermaid_to_svg(code, &DiagramPalette::light_print())
+                } else if low_lang == "chart" {
+                    render_chart_fence_to_svg(code, &DiagramPalette::light_print())
+                } else {
+                    None
+                };
+                if let Some(rsvg) = rendered_svg
+                    && let Ok((png_bytes, _, _)) = rasterize_svg_to_png_bytes(&rsvg.svg, 2.0)
+                    && let Ok(dyn_img) = image::load_from_memory(&png_bytes)
+                {
+                    b.emit_dynamic_image(&rsvg.title, dyn_img);
+                    after_heading_or_break = false;
+                    continue;
+                }
                 let code_sz = 8.5;
                 let code_lead = 12.0;
                 let max_chars = ((b.content_w() - 18.0) / (code_sz * 0.60)).floor().max(24.0) as usize;

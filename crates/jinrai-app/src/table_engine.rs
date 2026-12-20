@@ -44,6 +44,12 @@ impl JinraiApp {
             self.doc.active_table_selected_col = None;
             self.doc.active_table_selected_row = None;
             self.doc.active_table_selected_cell = None;
+            self.doc.table_filter_open = false;
+            self.doc.table_filter_query.clear();
+            self.doc.table_sort = None;
+            self.doc.table_chart_open = false;
+            self.doc.history_open = false;
+            self.doc.history_diff_preview = None;
             if let Some(te) = self.doc.active_table_editor.take() {
                 self.layout.prompt_height = te.saved_prompt_height;
             }
@@ -140,6 +146,16 @@ impl JinraiApp {
         }
         // Default selected column for the Column Summary Bar to first numeric col (or col 0)
         if let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet) {
+            let (def_x, def_y) = default_chart_columns(sheet);
+            if self.doc.table_chart_x_col >= sheet.columns.len()
+                || self.doc.table_chart_y_col >= sheet.columns.len()
+                || (self.doc.table_chart_x_col == 0
+                    && self.doc.table_chart_y_col == 1
+                    && sheet.columns.len() > 1)
+            {
+                self.doc.table_chart_x_col = def_x;
+                self.doc.table_chart_y_col = def_y;
+            }
             if self
                 .doc.active_table_selected_col
                 .is_none_or(|c| c >= sheet.columns.len())
@@ -799,10 +815,12 @@ impl JinraiApp {
         let Some(root) = self.workspace.dir.clone() else {
             return;
         };
-        let Some(wb) = self.doc.active_table.clone() else {
+        let Some(mut wb) = self.doc.active_table.clone() else {
             return;
         };
-        match write_workbook_file_with_backup(&root, &rel, &wb, true) {
+        wb.recalculate_all_formulas();
+        self.doc.active_table = Some(wb.clone());
+        match write_workbook_file_with_source(&root, &rel, &wb, true, BackupSource::TableEdit) {
             Ok((norm_rel, _)) => {
                 self.mark_workspace_self_write(&norm_rel);
                 if self.workspace.disk_conflict_file.as_deref() == Some(norm_rel.as_str()) {
@@ -862,6 +880,278 @@ impl JinraiApp {
             te.rel_path
         ));
         cx.notify();
+    }
+
+    pub(crate) fn toggle_table_sort_col(&mut self, col_idx: usize, cx: &mut Context<Self>) {
+        self.doc.table_sort = match self.doc.table_sort {
+            Some(spec) if spec.col_idx == col_idx && spec.dir == TableSortDir::Asc => {
+                Some(TableSortSpec {
+                    col_idx,
+                    dir: TableSortDir::Desc,
+                })
+            }
+            Some(spec) if spec.col_idx == col_idx && spec.dir == TableSortDir::Desc => None,
+            _ => Some(TableSortSpec {
+                col_idx,
+                dir: TableSortDir::Asc,
+            }),
+        };
+        self.doc.active_table_page = 0;
+        self.doc.table_scroll.scroll_to_item(0);
+        if let Some(wb) = self.doc.active_table.as_ref()
+            && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+            && let Some(col) = sheet.columns.get(col_idx)
+        {
+            self.status_text = match self.doc.table_sort {
+                Some(spec) if spec.dir == TableSortDir::Asc => {
+                    SharedString::from(format!("Sorted by '{}' ascending ▲", col.header))
+                }
+                Some(_) => SharedString::from(format!("Sorted by '{}' descending ▼", col.header)),
+                None => SharedString::from("Cleared table sort (original row order)"),
+            };
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_table_filter_bar(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc.table_filter_open = !self.doc.table_filter_open;
+        if self.doc.table_filter_open {
+            if let Some(win) = window {
+                self.doc
+                    .table_filter_input
+                    .update(cx, |inp, cx| inp.focus(win, cx));
+            }
+        } else if !self.doc.table_filter_query.is_empty() {
+            self.doc.table_filter_query.clear();
+            self.doc.active_table_page = 0;
+            if let Some(win) = window {
+                self.doc
+                    .table_filter_input
+                    .update(cx, |inp, cx| inp.set_value("", win, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_table_filter_query(
+        &mut self,
+        query: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = query.trim();
+        let clear = trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("clear")
+            || trimmed.eq_ignore_ascii_case("off");
+        if clear {
+            self.doc.table_filter_query.clear();
+            self.doc.table_filter_open = false;
+            self.doc.active_table_page = 0;
+            if let Some(win) = window {
+                self.doc
+                    .table_filter_input
+                    .update(cx, |inp, cx| inp.set_value("", win, cx));
+            }
+            self.status_text = SharedString::from("Cleared table filter");
+        } else {
+            self.doc.table_filter_open = true;
+            self.doc.table_filter_query = trimmed.to_string();
+            self.doc.active_table_page = 0;
+            if let Some(win) = window {
+                let q = trimmed.to_string();
+                self.doc
+                    .table_filter_input
+                    .update(cx, |inp, cx| inp.set_value(q, win, cx));
+            }
+            if let Some(wb) = self.doc.active_table.as_ref()
+                && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+            {
+                let matched = compute_filtered_sorted_rows(
+                    sheet,
+                    &self.doc.table_filter_query,
+                    self.doc.table_sort,
+                )
+                .len();
+                self.status_text = SharedString::from(format!(
+                    "Filtered table: showing {matched} / {} rows",
+                    sheet.rows.len()
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_table_chart_panel(&mut self, cx: &mut Context<Self>) {
+        self.doc.table_chart_open = !self.doc.table_chart_open;
+        if self.doc.table_chart_open
+            && let Some(wb) = self.doc.active_table.as_ref()
+            && let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet)
+            && (self.doc.table_chart_x_col >= sheet.columns.len()
+                || self.doc.table_chart_y_col >= sheet.columns.len())
+        {
+            let (x, y) = default_chart_columns(sheet);
+            self.doc.table_chart_x_col = x;
+            self.doc.table_chart_y_col = y;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn active_table_chart_dataset(&self) -> Option<ChartDataset> {
+        let wb = self.doc.active_table.as_ref()?;
+        let sheet = wb.active_sheet(self.doc.active_table_sheet)?;
+        let rows =
+            compute_filtered_sorted_rows(sheet, &self.doc.table_filter_query, self.doc.table_sort);
+        build_chart_dataset_from_sheet(
+            sheet,
+            &rows,
+            self.doc.table_chart_kind,
+            self.doc.table_chart_x_col,
+            self.doc.table_chart_y_col,
+        )
+    }
+
+    pub(crate) fn run_chart_command(
+        &mut self,
+        raw_args: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wb) = self.doc.active_table.clone() else {
+            self.status_text =
+                SharedString::from("Open a .csv, .tsv, or .xlsx table first to run /chart");
+            cx.notify();
+            return;
+        };
+        let Some(sheet) = wb.active_sheet(self.doc.active_table_sheet) else {
+            return;
+        };
+        let spec = parse_chart_command(raw_args);
+        let (def_x, def_y) = default_chart_columns(sheet);
+        let x_col = spec
+            .x_col
+            .as_deref()
+            .and_then(|s| sheet.resolve_column_index(s))
+            .unwrap_or(def_x);
+        let y_col = spec
+            .y_col
+            .as_deref()
+            .and_then(|s| sheet.resolve_column_index(s))
+            .unwrap_or(def_y);
+
+        self.doc.table_chart_kind = spec.kind;
+        self.doc.table_chart_x_col = x_col;
+        self.doc.table_chart_y_col = y_col;
+        self.doc.table_chart_open = true;
+        if !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
+        }
+
+        let Some(ds) = self.active_table_chart_dataset() else {
+            self.status_text = SharedString::from(
+                "No numeric values available in the selected Y column to chart",
+            );
+            cx.notify();
+            return;
+        };
+        let pal = diagram_palette_from_theme(cx.theme());
+        let rsvg = render_chart_to_svg(&ds, spec.kind, &pal);
+        if let Ok(png_path) =
+            ensure_cached_diagram_png(&rsvg.svg, &default_diagrams_cache_dir(), 1.5)
+        {
+            let uri = format!("file://{}", png_path.to_string_lossy());
+            let body = format!(
+                "### {} ({})\n\n![{}]({uri})\n",
+                ds.title,
+                spec.kind.label(),
+                ds.title
+            );
+            if let Ok(turn) = self.store.append_turn(
+                &self.active_session_id,
+                "assistant",
+                &body,
+                "",
+                "jinrai-chart",
+            ) {
+                self.turns.push(turn);
+            }
+            self.sync_results_views(window, cx);
+            if self.results.autoscroll {
+                self.results.scroll.scroll_to_bottom();
+            }
+        }
+        self.status_text = SharedString::from(format!(
+            "{} chart: {} by {} ({} pts)",
+            spec.kind.label(),
+            ds.y_label,
+            ds.x_label,
+            ds.points.len()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn save_active_table_chart_to_workspace(
+        &mut self,
+        as_png: bool,
+        add_to_board: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace (Alt+W) to save charts");
+            cx.notify();
+            return;
+        };
+        let Some(wb) = self.doc.active_table.as_ref() else {
+            return;
+        };
+        let Some(ds) = self.active_table_chart_dataset() else {
+            self.status_text = SharedString::from("No chart data to save");
+            cx.notify();
+            return;
+        };
+        let stem = std::path::Path::new(&wb.rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("table");
+        let kind_slug = self.doc.table_chart_kind.label().to_ascii_lowercase();
+        let pal = if as_png {
+            diagram_palette_from_theme(cx.theme())
+        } else {
+            DiagramPalette::light_print()
+        };
+        let rsvg = render_chart_to_svg(&ds, self.doc.table_chart_kind, &pal);
+        let out_dir = root.join("charts");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let ext = if as_png { "png" } else { "svg" };
+        let fname = format!("{stem}_{kind_slug}.{ext}");
+        let out_path = out_dir.join(&fname);
+        let write_res = if as_png {
+            rasterize_svg_to_png_bytes(&rsvg.svg, 2.0)
+                .and_then(|(bytes, _, _)| std::fs::write(&out_path, bytes).map_err(Into::into))
+        } else {
+            std::fs::write(&out_path, rsvg.svg.as_bytes()).map_err(Into::into)
+        };
+        match write_res {
+            Ok(()) => {
+                if add_to_board {
+                    let _ = append_moodboard_visual(&root, &out_path, &ds.title, "");
+                    self.status_text = SharedString::from(format!(
+                        "Saved charts/{fname} & pinned to {MOODBOARD_FILENAME}"
+                    ));
+                } else {
+                    self.status_text = SharedString::from(format!("Saved charts/{fname}"));
+                }
+                self.refresh_workspace_files();
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Chart save failed: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

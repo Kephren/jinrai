@@ -223,6 +223,10 @@ pub(crate) enum PickerKind {
     ExportDoc,
     DeckCompareA,
     DeckCompareB,
+    TableChartType,
+    TableChartX,
+    TableChartY,
+    DocHistorySnapshot,
 }
 
 
@@ -286,6 +290,10 @@ impl PickerKind {
             Self::ExportDoc => "Filter export format or preset…",
             Self::DeckCompareA => "Pick render for slot A (name, #, or workflow)…",
             Self::DeckCompareB => "Pick render for slot B (name, #, or workflow)…",
+            Self::TableChartType => "Choose chart type (Bar, Line, Area, Pie, Scatter)…",
+            Self::TableChartX => "Pick X-axis / category column…",
+            Self::TableChartY => "Pick Y-axis numeric column…",
+            Self::DocHistorySnapshot => "Filter .jinrai-backups/ snapshots…",
         }
     }
 
@@ -320,6 +328,10 @@ impl PickerKind {
             Self::ExportDoc => "Export Document",
             Self::DeckCompareA => "Compare Slot A",
             Self::DeckCompareB => "Compare Slot B",
+            Self::TableChartType => "Chart Type",
+            Self::TableChartX => "X Column",
+            Self::TableChartY => "Y Column",
+            Self::DocHistorySnapshot => "Backup Snapshots",
         }
     }
 
@@ -349,6 +361,9 @@ impl PickerKind {
             Self::MarkdownSection => 340.0,
             Self::ExportDoc => 320.0,
             Self::DeckCompareA | Self::DeckCompareB => 320.0,
+            Self::TableChartType => 170.0,
+            Self::TableChartX | Self::TableChartY => 220.0,
+            Self::DocHistorySnapshot => 360.0,
         }
     }
 
@@ -383,6 +398,10 @@ impl PickerKind {
             Self::ExportDoc => "Export active document to PDF, HTML, or Markdown (/export)",
             Self::DeckCompareA => "Select render image for Compare slot A",
             Self::DeckCompareB => "Select render image for Compare slot B",
+            Self::TableChartType => "Select chart type (Bar, Line, Area, Pie, Scatter — /chart)",
+            Self::TableChartX => "Select X-axis / category column for chart",
+            Self::TableChartY => "Select Y-axis value column for chart",
+            Self::DocHistorySnapshot => "Choose a .jinrai-backups/ snapshot to diff & restore (/history)",
         }
     }
 }
@@ -708,6 +727,20 @@ pub(crate) struct DocViewState {
     pub(crate) table_editor_cell_input: Entity<InputState>,
     pub(crate) table_editor_focus: FocusHandle,
     pub(crate) table_editor_scroll: ScrollHandle,
+    pub(crate) table_filter_open: bool,
+    pub(crate) table_filter_input: Entity<InputState>,
+    pub(crate) table_filter_query: String,
+    pub(crate) table_sort: Option<TableSortSpec>,
+    pub(crate) table_chart_open: bool,
+    pub(crate) table_chart_kind: ChartKind,
+    pub(crate) table_chart_x_col: usize,
+    pub(crate) table_chart_y_col: usize,
+    pub(crate) history_open: bool,
+    pub(crate) history_rel_path: Option<String>,
+    pub(crate) history_entries: Vec<FileBackupEntry>,
+    pub(crate) history_selected: usize,
+    pub(crate) history_diff_preview: Option<BackupDiffPreview>,
+    pub(crate) history_diff_state: Entity<TextViewState>,
     pub(crate) active_structured: Option<LoadedStructuredDoc>,
     pub(crate) active_structured_node: Option<usize>,
     pub(crate) active_structured_page: usize,

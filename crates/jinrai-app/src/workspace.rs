@@ -529,6 +529,12 @@ impl JinraiApp {
                 self.doc.active_table_selected_row = None;
                 self.doc.active_table_page = 0;
                 self.doc.active_table_loading = false;
+                self.doc.table_filter_open = false;
+                self.doc.table_filter_query.clear();
+                self.doc.table_sort = None;
+                self.doc.table_chart_open = false;
+                self.doc.history_open = false;
+                self.doc.history_diff_preview = None;
                 self.doc.active_pdf = None;
                 self.doc.active_pdf_loading = false;
                 self.doc.active_pdf_page_image = None;
@@ -1206,7 +1212,13 @@ impl JinraiApp {
                             return;
                         }
                     };
-                    match write_workspace_file(&root, &rel, &spliced_full, true) {
+                    match write_workspace_file_with_source(
+                        &root,
+                        &rel,
+                        &spliced_full,
+                        true,
+                        BackupSource::ManualEdit,
+                    ) {
                         Ok((norm_rel, diff)) => {
                             self.doc.title = SharedString::from(norm_rel.clone());
                             self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
@@ -1432,7 +1444,13 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        match write_workspace_file(&root, &rel, &new_content, true) {
+        match write_workspace_file_with_source(
+            &root,
+            &rel,
+            &new_content,
+            true,
+            BackupSource::ManualEdit,
+        ) {
             Ok((norm_rel, diff)) => {
                 self.mark_workspace_self_write(&norm_rel);
                 self.workspace.disk_conflict_file = None;
@@ -1982,8 +2000,13 @@ impl JinraiApp {
                 let mut written: Vec<String> = Vec::new();
                 for item in prepared {
                     if let Some(wb) = item.workbook_write.as_ref()
-                        && let Ok((rel, _)) =
-                            write_workbook_file_with_backup(&root, &item.rel_path, wb, true)
+                        && let Ok((rel, _)) = write_workbook_file_with_source(
+                            &root,
+                            &item.rel_path,
+                            wb,
+                            true,
+                            BackupSource::AiYolo,
+                        )
                     {
                         self.mark_workspace_self_write(&rel);
                         written.push(rel);
@@ -2287,7 +2310,13 @@ impl JinraiApp {
                     Vec::new();
                 let mut last_err: Option<String> = None;
                 for item in prepared {
-                    match write_workspace_file(&root, &item.rel_path, &item.new_content, true) {
+                    match write_workspace_file_with_source(
+                        &root,
+                        &item.rel_path,
+                        &item.new_content,
+                        true,
+                        BackupSource::AiYolo,
+                    ) {
                         Ok((written_rel, d)) => {
                             self.mark_workspace_self_write(&written_rel);
                             written.push((
@@ -2449,10 +2478,16 @@ impl JinraiApp {
         };
         let write_result: Result<(String, DiffSummary), anyhow::Error> =
             if let Some(wb) = req.workbook_write.as_ref() {
-                write_workbook_file_with_backup(&root, &req.rel_path, wb, true)
+                write_workbook_file_with_source(&root, &req.rel_path, wb, true, BackupSource::AiEdit)
                     .map(|(norm_rel, _)| (norm_rel, req.diff.clone()))
             } else {
-                write_workspace_file(&root, &req.rel_path, &req.new_content, true)
+                write_workspace_file_with_source(
+                    &root,
+                    &req.rel_path,
+                    &req.new_content,
+                    true,
+                    BackupSource::AiEdit,
+                )
             };
         match write_result {
             Ok((norm_rel, d)) => {
@@ -2569,9 +2604,23 @@ impl JinraiApp {
         let mut errors: Vec<String> = Vec::new();
         for req in queued {
             let res: Result<String, anyhow::Error> = if let Some(wb) = req.workbook_write.as_ref() {
-                write_workbook_file_with_backup(&root, &req.rel_path, wb, true).map(|(r, _)| r)
+                write_workbook_file_with_source(
+                    &root,
+                    &req.rel_path,
+                    wb,
+                    true,
+                    BackupSource::AiEdit,
+                )
+                .map(|(r, _)| r)
             } else {
-                write_workspace_file(&root, &req.rel_path, &req.new_content, true).map(|(r, _)| r)
+                write_workspace_file_with_source(
+                    &root,
+                    &req.rel_path,
+                    &req.new_content,
+                    true,
+                    BackupSource::AiEdit,
+                )
+                .map(|(r, _)| r)
             };
             match res {
                 Ok(norm_rel) => {
@@ -3103,6 +3152,186 @@ impl JinraiApp {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn open_doc_history(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace (Alt+W) to view backup history");
+            cx.notify();
+            return;
+        };
+        let Some(rel) = self.workspace.active_doc.clone() else {
+            self.status_text = SharedString::from("Open a workspace file first to view backup history");
+            cx.notify();
+            return;
+        };
+        let entries = list_file_backups(&root, &rel).unwrap_or_default();
+        if entries.is_empty() {
+            self.doc.history_open = false;
+            self.doc.history_entries.clear();
+            self.doc.history_diff_preview = None;
+            self.status_text = SharedString::from(format!(
+                "No .jinrai-backups/ snapshots yet for {rel}"
+            ));
+            cx.notify();
+            return;
+        }
+        self.doc.history_rel_path = Some(rel.clone());
+        self.doc.history_entries = entries;
+        self.doc.history_selected = 0;
+        self.doc.history_open = true;
+        if !self.layout.zen_mode {
+            self.layout.doc_col_open = true;
+        }
+        self.select_doc_history_snapshot(0, window, cx);
+    }
+
+    pub(crate) fn select_doc_history_snapshot(
+        &mut self,
+        idx: usize,
+        _window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        let Some(rel) = self.doc.history_rel_path.clone() else {
+            return;
+        };
+        let Some(entry) = self.doc.history_entries.get(idx).cloned() else {
+            return;
+        };
+        self.doc.history_selected = idx;
+        match diff_file_against_backup(&root, &rel, &entry.path) {
+            Ok(preview) => {
+                let md = if preview.diff.unified.trim().is_empty() {
+                    format!(
+                        "**Identical to current `{rel}`** — snapshot `{}` (`{}`) matches disk.",
+                        entry.timestamp_display,
+                        entry.source.label()
+                    )
+                } else {
+                    format!(
+                        "```diff\n{}\n```",
+                        preview.diff.unified.trim_end()
+                    )
+                };
+                self.doc.history_diff_state.update(cx, |st, cx| {
+                    st.set_text(&md, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "History: {rel} @ {} ({} • +{} / -{})",
+                    entry.timestamp_display,
+                    entry.source.label(),
+                    preview.diff.added,
+                    preview.diff.removed
+                ));
+                self.doc.history_diff_preview = Some(preview);
+            }
+            Err(err) => {
+                self.doc.history_diff_preview = None;
+                self.status_text = SharedString::from(format!("Cannot diff snapshot: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn restore_selected_doc_history(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        let Some(rel) = self.doc.history_rel_path.clone() else {
+            return;
+        };
+        let Some(entry) = self
+            .doc
+            .history_entries
+            .get(self.doc.history_selected)
+            .cloned()
+        else {
+            return;
+        };
+        match restore_file_from_backup(&root, &rel, &entry.path) {
+            Ok(outcome) => {
+                self.mark_workspace_self_write(&outcome.rel_path);
+                self.doc.history_open = false;
+                self.doc.history_diff_preview = None;
+                self.open_workspace_doc(&outcome.rel_path, window, cx);
+                self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
+                self.status_text = SharedString::from(format!(
+                    "Restored {} from {} ({}) — previous state saved to .jinrai-backups/",
+                    outcome.rel_path,
+                    entry.timestamp_display,
+                    entry.source.label()
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Restore failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn close_doc_history(&mut self, cx: &mut Context<Self>) {
+        self.doc.history_open = false;
+        self.doc.history_diff_preview = None;
+        cx.notify();
+    }
+
+    pub(crate) fn undo_last_doc_edit(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace (Alt+W) first");
+            cx.notify();
+            return;
+        };
+        let Some(rel) = self.workspace.active_doc.clone() else {
+            self.status_text = SharedString::from("Open a workspace file first to undo its last edit");
+            cx.notify();
+            return;
+        };
+        let entries = list_file_backups(&root, &rel).unwrap_or_default();
+        let Some(latest) = entries.first() else {
+            self.status_text = SharedString::from(format!("No backup snapshots found for {rel}"));
+            cx.notify();
+            return;
+        };
+        match restore_file_from_backup(&root, &rel, &latest.path) {
+            Ok(outcome) => {
+                self.mark_workspace_self_write(&outcome.rel_path);
+                self.doc.history_open = false;
+                self.doc.history_diff_preview = None;
+                self.open_workspace_doc(&outcome.rel_path, window, cx);
+                self.refresh_workspace_files();
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
+                self.status_text = SharedString::from(format!(
+                    "Undid last edit to {} (restored {} • {})",
+                    outcome.rel_path,
+                    latest.timestamp_display,
+                    latest.source.label()
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Undo edit failed: {err}"));
+                cx.notify();
+            }
+        }
     }
 
 }
