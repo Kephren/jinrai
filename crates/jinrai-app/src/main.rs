@@ -18717,7 +18717,6 @@ impl JinraiApp {
                 }
                 if let Some((img_body, prompt_text)) = rendered_img_prompt {
                     md.push_str(&normalize_image_caption_breaks(img_body));
-                    let words = prompt_text.split_whitespace().count();
                     let expanded = self.render_prompt_expanded.contains(&t.id);
                     let bar_actions = format!(
                         "[↑ Pull](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
@@ -18726,12 +18725,12 @@ impl JinraiApp {
                     if !expanded {
                         let preview = format_render_prompt_preview(prompt_text, 76);
                         md.push_str(&format!(
-                            "\n\n> [+ Prompt ({words}w): \"{preview}\"](jinrai://toggle-render-prompt/{}) · {bar_actions}",
+                            "\n\n> [\"{preview}\"](jinrai://toggle-render-prompt/{}) · {bar_actions}",
                             t.id
                         ));
                     } else {
                         md.push_str(&format!(
-                            "\n\n> [- Hide prompt ({words}w)](jinrai://toggle-render-prompt/{}) · {bar_actions}\n\n```prompt\n{prompt_text}\n```",
+                            "\n\n> [Hide](jinrai://toggle-render-prompt/{}) · {bar_actions}\n\n```prompt\n{prompt_text}\n```",
                             t.id
                         ));
                     }
@@ -38971,15 +38970,17 @@ Launch Q3.
                     .unwrap();
                 app.turns.push(comfy_turn.clone());
 
-                // Collapsed by default: image + metadata + 1-line preview bar (NO expanded ```prompt fence!)
+                // Collapsed by default: image + metadata + clean quoted 1-line preview (no `+ Prompt` prefix!)
                 let md_collapsed = app.build_transcript_markdown();
                 assert!(md_collapsed.contains("moss-quality • 1344×768 • 16:9 • seed 42 • 18.4s"));
                 assert!(md_collapsed.contains(&format!(
-                    "jinrai://toggle-render-prompt/{}",
+                    "> [\"A weathered brass lighthouse"
+                )));
+                assert!(md_collapsed.contains(&format!(
+                    "…\"](jinrai://toggle-render-prompt/{})",
                     comfy_turn.id
                 )));
-                assert!(md_collapsed.contains("A weathered brass lighthouse"));
-                assert!(md_collapsed.contains("…\"](jinrai://toggle-render-prompt/"));
+                assert!(!md_collapsed.contains("[+ Prompt"));
                 assert!(md_collapsed.contains(&format!("jinrai://pull-card/{}", comfy_turn.id)));
                 assert!(md_collapsed.contains(&format!("jinrai://copy-card/{}", comfy_turn.id)));
                 assert!(md_collapsed.contains(&format!("jinrai://render-card/{}", comfy_turn.id)));
@@ -39003,7 +39004,10 @@ Launch Q3.
                     cx,
                 );
                 let md_expanded = app.build_transcript_markdown();
-                assert!(md_expanded.contains("[- Hide prompt"));
+                assert!(md_expanded.contains(&format!(
+                    "> [Hide](jinrai://toggle-render-prompt/{})",
+                    comfy_turn.id
+                )));
                 assert!(md_expanded.contains(&format!("```prompt\n{long_prompt}\n```")));
 
                 app.handle_markdown_link_click(
