@@ -403,3 +403,23 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
+
+/// Harvests every live keyboard shortcut from `SHORTCUTS_COLS`, `VIM_COLS`, and `LEXICON_COLS`
+/// so SQLite `app_guide_fts` and `/guide` stay 100% single-source-of-truth with zero drift.
+pub(crate) fn harvest_all_shortcuts() -> Vec<HarvestedShortcut> {
+    let mut out = Vec::new();
+    for cols in [&SHORTCUTS_COLS, &VIM_COLS, &LEXICON_COLS] {
+        for col in cols {
+            for &(section, rows) in *col {
+                for &(combo, description) in rows {
+                    out.push(HarvestedShortcut {
+                        section: section.to_string(),
+                        combo: combo.to_string(),
+                        description: description.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}

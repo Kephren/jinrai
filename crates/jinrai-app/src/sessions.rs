@@ -791,6 +791,15 @@ impl JinraiApp {
             }
             return;
         }
+        if let Some(encoded) = url.strip_prefix("jinrai://guide-yank/") {
+            let cmd = decode_guide_uri_component(encoded);
+            self.pull_text_into_prompt(cmd, "Yanked guide command into Prompt", window, cx);
+            return;
+        }
+        if let Some(action) = url.strip_prefix("jinrai://guide-open/") {
+            self.execute_guide_open_action(action, window, cx);
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://pull-card/") {
             let card_opt = self
                 .turns
@@ -1092,7 +1101,9 @@ impl JinraiApp {
 
 
     pub(crate) fn global_search_total_len(&self) -> usize {
-        self.results.global_search_ws_hits.len() + self.results.global_search_hits.len()
+        self.results.global_search_ws_hits.len()
+            + self.results.global_search_hits.len()
+            + self.results.global_search_guide_hits.len()
     }
 
     pub(crate) fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1123,31 +1134,37 @@ impl JinraiApp {
         if raw_q.is_empty() {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
+            self.results.global_search_guide_hits.clear();
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
             cx.notify();
             return;
         }
 
-        // Always search Workspace + Sessions + Metadata together (zero buttons/toggles!),
-        // with optional inline power-user prefixes `ws:`, `chat:`, or `meta:` to narrow on demand.
+        // Always search Workspace + Sessions + Metadata + compact App Guide together,
+        // with optional inline power-user prefixes `ws:`, `chat:`, `meta:`, or `guide:`.
         let low = raw_q.to_ascii_lowercase();
-        let (want_ws, want_chat, want_meta, q) = if let Some(rest) = low.strip_prefix("ws:") {
-            let offset = raw_q.len() - rest.len();
-            (true, false, false, raw_q[offset..].trim().to_string())
-        } else if let Some(rest) = low.strip_prefix("chat:") {
-            let offset = raw_q.len() - rest.len();
-            (false, true, false, raw_q[offset..].trim().to_string())
-        } else if let Some(rest) = low.strip_prefix("meta:") {
-            let offset = raw_q.len() - rest.len();
-            (false, false, true, raw_q[offset..].trim().to_string())
-        } else {
-            (true, true, true, raw_q)
-        };
+        let (want_ws, want_chat, want_meta, want_guide, q) =
+            if let Some(rest) = low.strip_prefix("ws:") {
+                let offset = raw_q.len() - rest.len();
+                (true, false, false, false, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("chat:") {
+                let offset = raw_q.len() - rest.len();
+                (false, true, false, false, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("meta:") {
+                let offset = raw_q.len() - rest.len();
+                (false, false, true, false, raw_q[offset..].trim().to_string())
+            } else if let Some(rest) = low.strip_prefix("guide:") {
+                let offset = raw_q.len() - rest.len();
+                (false, false, false, true, raw_q[offset..].trim().to_string())
+            } else {
+                (true, true, true, true, raw_q)
+            };
 
         if q.is_empty() {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
+            self.results.global_search_guide_hits.clear();
             self.results.global_search_selected_idx = 0;
             self.results.global_search_scroll.scroll_to_item(0);
             cx.notify();
@@ -1157,6 +1174,7 @@ impl JinraiApp {
         let ws_limit = if want_chat || want_meta { 15 } else { 40 };
         let chat_limit = if want_ws { 25 } else { 40 };
         let meta_limit = if want_chat || want_ws { 5 } else { 20 };
+        let guide_limit = if want_ws || want_chat || want_meta { 3 } else { 15 };
 
         if want_ws && let Some(root) = self.workspace.dir.as_deref() {
             self.results.global_search_ws_hits = self
@@ -1165,6 +1183,15 @@ impl JinraiApp {
                 .unwrap_or_default();
         } else {
             self.results.global_search_ws_hits.clear();
+        }
+
+        if want_guide && q.len() >= 2 {
+            self.results.global_search_guide_hits = self
+                .store
+                .search_app_guide(&q, guide_limit)
+                .unwrap_or_default();
+        } else {
+            self.results.global_search_guide_hits.clear();
         }
 
         let mut hits = if want_chat {
@@ -1249,6 +1276,165 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn accept_guide_search_hit(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(hit) = self.results.global_search_guide_hits.get(idx).cloned() else {
+            return;
+        };
+        self.results.global_search_open = false;
+        if hit.kind == GuideEntryKind::Playbook {
+            self.overlays.help_modal = Some(HelpModalKind::Guides);
+            self.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value(hit.title.clone(), window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
+        } else if let Some(cmd) = hit.open_action.strip_prefix("yank:") {
+            self.pull_text_into_prompt(cmd.to_string(), "Yanked command into Prompt", window, cx);
+        } else if let Some(act) = hit.open_action.strip_prefix("open:") {
+            self.execute_guide_open_action(act, window, cx);
+        } else if !hit.command.is_empty() {
+            self.pull_text_into_prompt(
+                format!("{} ", hit.command),
+                "Yanked command into Prompt",
+                window,
+                cx,
+            );
+        } else {
+            self.overlays.help_modal = Some(HelpModalKind::Guides);
+            self.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value(hit.title.clone(), window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn capture_live_app_state(&self) -> LiveAppStateSnapshot {
+        let layout_mode = if self.layout.zen_mode {
+            "Zen".to_string()
+        } else if self.layout.collage_mode {
+            "Collage".to_string()
+        } else if self.layout.doc_col_open {
+            "Conversation + Document".to_string()
+        } else {
+            "Conversation".to_string()
+        };
+        let active_doc_kind = if self.doc.active_table.is_some() {
+            Some("Table".to_string())
+        } else if let Some(st) = self.doc.active_structured.as_ref() {
+            Some(st.format.label().to_string())
+        } else if self.doc.active_pdf.is_some() {
+            Some("PDF".to_string())
+        } else if self.doc.active_html.is_some() {
+            Some("HTML".to_string())
+        } else if self.doc.active_deck.is_some() {
+            Some("Slide Deck".to_string())
+        } else if self.workspace.active_doc.is_some() {
+            Some("Markdown/Text".to_string())
+        } else {
+            None
+        };
+        let active_prov = self.active_llm_provider();
+        LiveAppStateSnapshot {
+            layout_mode,
+            active_doc: self.workspace.active_doc.clone(),
+            active_doc_kind,
+            workspace_attached: self.workspace.dir.is_some(),
+            pin_count: self.workspace.pinned_context.len(),
+            rich_view: self.results.markdown_formatted,
+            brief_mode: self.results.brief_mode,
+            diffusion_enabled: self.comfy.diffusion_enabled,
+            search_enabled: self.llm.online_enabled,
+            global_online: self.config.providers.global_online,
+            vim_enabled: self.prompt.vim_enabled,
+            deck_view: self.deck.view.label().to_string(),
+            active_provider: active_prov.name,
+            active_model: if self.llm.selected_model.is_empty() {
+                "none".to_string()
+            } else {
+                self.llm.selected_model.clone()
+            },
+        }
+    }
+
+    pub(crate) fn execute_guide_open_action(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.help_modal = None;
+        match action.trim() {
+            "providers" => self.open_providers_modal(ProvidersModalTab::Llm, Some(window), cx),
+            "comfy" => self.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx),
+            "workspace" => self.toggle_workspace_panel(cx),
+            "skills" => self.toggle_skills_modal(cx),
+            "font" => self.toggle_font_modal(cx),
+            "history" => self.open_doc_history(Some(window), cx),
+            "chart" => {
+                if self.doc.active_table.is_some() {
+                    self.doc.table_chart_open = true;
+                    if !self.layout.zen_mode {
+                        self.layout.doc_col_open = true;
+                    }
+                    cx.notify();
+                } else {
+                    self.status_text = SharedString::from(
+                        "Open a .csv, .tsv, or .xlsx table first to chart it",
+                    );
+                    cx.notify();
+                }
+            }
+            "filter" => {
+                if self.doc.active_table.is_some() {
+                    self.toggle_table_filter_bar(Some(window), cx);
+                } else {
+                    self.status_text =
+                        SharedString::from("Open a .csv, .tsv, or .xlsx table first to filter it");
+                    cx.notify();
+                }
+            }
+            "doc" => self.toggle_doc_column(cx),
+            "collage" => {
+                if !self.layout.collage_mode {
+                    self.toggle_collage_layout(cx);
+                }
+            }
+            "zen" => self.toggle_zen_mode(window, cx),
+            "lexicon" => self.open_lexicon_at_cursor(window, cx),
+            "ai_drawer" => self.toggle_ai_drawer(window, cx),
+            "find" => self.open_find_bar(cx),
+            "compact" => self.compact_session(cx),
+            "sidebar" => self.toggle_sidebar(cx),
+            "help:guides" => {
+                self.overlays.help_modal = Some(HelpModalKind::Guides);
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("", window, cx);
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            }
+            "help:shortcuts" => {
+                self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
+                cx.notify();
+            }
+            other if other.starts_with("deck:") => {
+                let target = other.trim_start_matches("deck:");
+                if !self.layout.collage_mode {
+                    self.toggle_collage_layout(cx);
+                }
+                let mode = DeckViewMode::from_label(target);
+                self.set_deck_view(mode, cx);
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn accept_selected_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.global_search_total_len() == 0 {
             self.recompute_global_search(cx);
@@ -1259,10 +1445,13 @@ impl JinraiApp {
         }
         let idx = self.results.global_search_selected_idx.min(total - 1);
         let ws_len = self.results.global_search_ws_hits.len();
+        let chat_len = self.results.global_search_hits.len();
         if idx < ws_len {
             self.accept_workspace_search_hit(idx, window, cx);
-        } else {
+        } else if idx < ws_len + chat_len {
             self.accept_global_search_hit(idx - ws_len, window, cx);
+        } else {
+            self.accept_guide_search_hit(idx - ws_len - chat_len, window, cx);
         }
     }
 

@@ -643,7 +643,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.click("help-modal-close", cx);
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
-        // F1 cycles cleanly through all 3 help tabs: Shortcuts -> Vim -> Lexicon -> Shortcuts
+        // F1 cycles cleanly through all 4 help tabs: Shortcuts -> Vim -> Lexicon -> Guides -> Shortcuts
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
@@ -652,6 +652,10 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Lexicon));
         window.render_frame(cx);
         assert!(window.find("help-row-Quick Dictionary & Synonyms  (Alt + L)-0").visible());
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Guides));
+        window.render_frame(cx);
+        assert!(window.find("help-guides-scroll").visible());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
@@ -1637,6 +1641,164 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
     assert_eq!(reloaded.ui.doc_font_size, 20.0);
     assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
     assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    // 1. Drift-guard: harvested shortcuts and CONTROL_REGISTRY populate SQLite FTS5 cleanly
+    let harvested = crate::keybindings::harvest_all_shortcuts();
+    assert!(
+        harvested.len() >= 40,
+        "expected >= 40 harvested shortcuts from keybindings.rs, got {}",
+        harvested.len()
+    );
+    let (fp, entries) = build_app_guide_catalog(&harvested);
+    assert!(!fp.is_empty());
+    assert!(entries.len() >= PLAYBOOKS.len() + jinrai_core::CONTROL_REGISTRY.len());
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase23-guide-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(960.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 2. Startup sync already populated SQLite app_guide_fts
+            let init_hits = app_entity
+                .read(cx)
+                .store
+                .search_app_guide("rollback ai edit backup", 5)
+                .unwrap();
+            assert!(
+                init_hits.iter().any(|h| h.id == "playbook-time-travel-history"),
+                "expected time-travel playbook on natural query, got {:?}",
+                init_hits.iter().map(|h| &h.id).collect::<Vec<_>>()
+            );
+
+            // 3. /guide --fast runs instant 0-tk FTS5 guide card straight into Results with deep links
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(
+                    "/guide --fast rollback ai edit".to_string(),
+                    31,
+                    true,
+                    window,
+                    cx,
+                );
+                app.send_prompt(window, cx);
+            });
+            window.render_frame(cx);
+            let last_reply = app_entity
+                .read(cx)
+                .turns
+                .last()
+                .map(|t| t.content.clone())
+                .unwrap_or_default();
+            assert!(
+                last_reply.contains("Time-Travel Backup History")
+                    && last_reply.contains("jinrai://guide-yank/"),
+                "expected grounded guide card with deep links, got:\n{last_reply}"
+            );
+
+            // 4. Deep-link execution: jinrai://guide-yank/ loads command into Prompt; jinrai://guide-open/ jumps UI
+            app_entity.update(cx, |app, cx| {
+                let uri = format!(
+                    "jinrai://guide-yank/{}",
+                    jinrai_core::encode_guide_uri_component("/undo-edit")
+                );
+                app.handle_markdown_link_click(&uri, window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt
+                    .input
+                    .read(cx)
+                    .value()
+                    .contains("/undo-edit"),
+                "expected guide-yank deep link to yank /undo-edit into Prompt"
+            );
+
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click("jinrai://guide-open/font", window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).overlays.font_modal_open,
+                "expected guide-open/font to open Typography modal"
+            );
+            app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
+
+            // 5. F1 -> Guides tab renders all playbooks, live-filters via FTS5, and executes action chip
+            app_entity.update(cx, |app, cx| {
+                app.overlays.help_modal = Some(HelpModalKind::Guides);
+                app.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("chart spreadsheet", window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window
+                .find("help-guide-card-playbook-table-filter-chart")
+                .visible());
+            window.click("guide-pb-act-playbook-table-filter-chart-1", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).overlays.help_modal.is_none());
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt
+                    .input
+                    .read(cx)
+                    .value()
+                    .contains("/chart bar"),
+                "expected Playbook action chip to yank /chart bar into Prompt"
+            );
+
+            // 6. Ctrl+Shift+F Global Search surfaces compact App Guide group (both unified and `guide:` prefix)
+            app_entity.update(cx, |app, cx| {
+                app.open_global_search(window, cx);
+                app.results.global_search_input.update(cx, |inp, cx| {
+                    inp.set_value("guide:chart", window, cx);
+                });
+                app.recompute_global_search(cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                !app_entity.read(cx).results.global_search_guide_hits.is_empty(),
+                "expected guide:chart to return App Guide hits"
+            );
+            assert!(window.find("gsearch-guide-hit-0").visible());
+        })
+        .unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

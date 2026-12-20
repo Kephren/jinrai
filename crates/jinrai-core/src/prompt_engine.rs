@@ -208,6 +208,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/guide",
+        description: "Ask Jinrai how to use any feature or browse interactive workflows (/guide [--fast] [question])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/font",
         description: "Open Typography & Font settings (UI, Prompt/Mono, Document font & scale)",
         needs_arg: false,

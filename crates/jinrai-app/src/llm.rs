@@ -1972,6 +1972,7 @@ impl JinraiApp {
             mut extra_system_prompt,
             mut web_search_query,
             mut lock_online_off_for_turn,
+            guide_footer,
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
@@ -2544,7 +2545,12 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let content = norm.content;
+                            let mut content = norm.content;
+                            if let Some(ref footer) = guide_footer
+                                && !content.trim().is_empty()
+                            {
+                                content.push_str(footer);
+                            }
                             let thinking = norm.thinking;
                             let splice_tid = app.prompt.in_place_streaming_turn_id.take();
                             let mut saved_turn_id: Option<String> = None;
@@ -2699,7 +2705,12 @@ impl JinraiApp {
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
-                            let content = norm.content;
+                            let mut content = norm.content;
+                            if let Some(ref footer) = guide_footer
+                                && !content.trim().is_empty()
+                            {
+                                content.push_str(footer);
+                            }
                             let thinking = norm.thinking;
                             let splice_tid = app.prompt.in_place_streaming_turn_id.take();
                             if let Some(reason) = guard_tripped.take() {

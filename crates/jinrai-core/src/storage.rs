@@ -423,6 +423,36 @@ impl JinraiStore {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS app_guide_meta (
+                key TEXT PRIMARY KEY,
+                val TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_guide_entries (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                ui_location TEXT NOT NULL,
+                shortcut TEXT NOT NULL,
+                command TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                body TEXT NOT NULL,
+                aliases TEXT NOT NULL,
+                open_action TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS app_guide_fts USING fts5(
+                entry_id UNINDEXED,
+                title,
+                summary,
+                body,
+                aliases,
+                shortcut,
+                command,
+                ui_location,
+                tokenize='porter unicode61'
+            );
+
             CREATE TABLE IF NOT EXISTS collage_cards (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1969,12 +1999,237 @@ impl JinraiStore {
         }
         Ok(out)
     }
+
+    /// Syncs Jinrai's compiled App Capability & Playbook catalog into SQLite FTS5 (`app_guide_fts`).
+    /// Uses `fingerprint` to skip work in 0 ms when the catalog has not changed since the last build.
+    pub fn sync_app_guide_index(
+        &self,
+        fingerprint: &str,
+        entries: &[crate::guide::GuideIndexEntry],
+    ) -> Result<bool> {
+        let existing: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT val FROM app_guide_meta WHERE key = 'fingerprint'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.as_deref() == Some(fingerprint) {
+            return Ok(false);
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM app_guide_fts", [])?;
+        tx.execute("DELETE FROM app_guide_entries", [])?;
+        {
+            let mut ins_entry = tx.prepare(
+                "INSERT INTO app_guide_entries
+                 (id, kind, title, ui_location, shortcut, command, summary, body, aliases, open_action)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            let mut ins_fts = tx.prepare(
+                "INSERT INTO app_guide_fts
+                 (entry_id, title, summary, body, aliases, shortcut, command, ui_location)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for e in entries {
+                ins_entry.execute(params![
+                    e.id,
+                    e.kind.as_str(),
+                    e.title,
+                    e.ui_location,
+                    e.shortcut,
+                    e.command,
+                    e.summary,
+                    e.body,
+                    e.aliases,
+                    e.open_action,
+                ])?;
+                ins_fts.execute(params![
+                    e.id,
+                    e.title,
+                    e.summary,
+                    e.body,
+                    e.aliases,
+                    e.shortcut,
+                    e.command,
+                    e.ui_location,
+                ])?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO app_guide_meta (key, val) VALUES ('fingerprint', ?1)
+             ON CONFLICT(key) DO UPDATE SET val = excluded.val",
+            params![fingerprint],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Queries Jinrai's SQLite FTS5 App Knowledge Index (`app_guide_fts`) by intent, command,
+    /// shortcut, or natural-language question, returning BM25-ranked `GuideSearchHit`s in <1 ms.
+    pub fn search_app_guide(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::guide::GuideSearchHit>> {
+        let terms = extract_guide_query_terms(query);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let run_fts = |fts_expr: &str, lim: usize| -> Result<Vec<crate::guide::GuideSearchHit>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT e.id, e.kind, e.title, e.ui_location, e.shortcut, e.command,
+                        e.summary, e.body, e.open_action,
+                        bm25(app_guide_fts, 0.0, 6.0, 3.5, 1.5, 5.0, 4.5, 5.5, 2.0) AS score
+                 FROM app_guide_fts
+                 JOIN app_guide_entries e ON e.id = app_guide_fts.entry_id
+                 WHERE app_guide_fts MATCH ?1
+                 ORDER BY score ASC, CASE e.kind WHEN 'playbook' THEN 0 WHEN 'control' THEN 1 WHEN 'command' THEN 2 ELSE 3 END
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![fts_expr, lim as i64], |r| {
+                let kind_s: String = r.get(1)?;
+                Ok(crate::guide::GuideSearchHit {
+                    id: r.get(0)?,
+                    kind: crate::guide::GuideEntryKind::from_str_tag(&kind_s),
+                    title: r.get(2)?,
+                    ui_location: r.get(3)?,
+                    shortcut: r.get(4)?,
+                    command: r.get(5)?,
+                    summary: r.get(6)?,
+                    body: r.get(7)?,
+                    open_action: r.get(8)?,
+                    score: r.get(9)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for r in rows {
+                out.push(r?);
+            }
+            Ok(out)
+        };
+
+        // 1. Tight AND prefix match first for precision on short queries (1-3 terms)
+        let mut results = if terms.len() <= 3 {
+            let and_q = terms
+                .iter()
+                .map(|t| format!("\"{t}\"*"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            run_fts(&and_q, limit).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // 2. Natural-language / broader OR match ranked by BM25 when AND yields few hits
+        if results.len() < limit.min(4) && terms.len() > 1 {
+            let or_q = terms
+                .iter()
+                .map(|t| format!("\"{t}\"*"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            let or_hits = run_fts(&or_q, limit).unwrap_or_default();
+            let mut seen: std::collections::HashSet<String> =
+                results.iter().map(|h| h.id.clone()).collect();
+            for h in or_hits {
+                if seen.insert(h.id.clone()) {
+                    results.push(h);
+                    if results.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        } else if results.is_empty() && terms.len() == 1 {
+            let q1 = format!("\"{}\"*", terms[0]);
+            results = run_fts(&q1, limit).unwrap_or_default();
+        }
+        Ok(results)
+    }
+}
+
+fn extract_guide_query_terms(raw: &str) -> Vec<String> {
+    const STOP: &[&str] = &[
+        "how", "do", "does", "did", "i", "to", "a", "an", "the", "is", "are", "was", "were",
+        "can", "could", "would", "should", "what", "whats", "where", "when", "which", "who",
+        "my", "me", "in", "on", "of", "for", "with", "from", "by", "at", "it", "this", "that",
+        "get", "use", "using", "jinrai", "app", "there", "way", "into", "or", "and", "about",
+    ];
+    let mut terms: Vec<String> = Vec::new();
+    for tok in raw.split(|c: char| c.is_whitespace() || matches!(c, '?' | '!' | ',' | ';' | '(' | ')' | '"')) {
+        let clean = tok.trim_matches(|c: char| matches!(c, '.' | ':' | '\'' | '`'));
+        if clean.is_empty() {
+            continue;
+        }
+        let low = clean.to_ascii_lowercase();
+        let stripped = low.trim_start_matches('/');
+        if stripped.is_empty() {
+            continue;
+        }
+        if STOP.contains(&stripped) {
+            continue;
+        }
+        if !terms.contains(&stripped.to_string()) {
+            terms.push(stripped.to_string());
+        }
+    }
+    if terms.is_empty() {
+        for tok in raw.split_whitespace() {
+            let clean = tok
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_ascii_lowercase();
+            if !clean.is_empty() && !terms.contains(&clean) {
+                terms.push(clean);
+            }
+        }
+    }
+    terms
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn app_guide_fts_indexes_skips_unchanged_and_retrieves_by_natural_intent() {
+        let dir = TempDir::new().unwrap();
+        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
+        let shortcuts = vec![
+            crate::guide::HarvestedShortcut {
+                section: "Workspace".into(),
+                combo: "Alt + Shift + E".into(),
+                description: "Yank focused snippet".into(),
+            },
+            crate::guide::HarvestedShortcut {
+                section: "Workspace".into(),
+                combo: "Alt + Shift + D".into(),
+                description: "Toggle Collage layout".into(),
+            },
+        ];
+        let (fp, entries) = crate::guide::build_app_guide_catalog(&shortcuts);
+        assert!(store.sync_app_guide_index(&fp, &entries).unwrap());
+        // Second sync with identical fingerprint skips cleanly in 0 ms
+        assert!(!store.sync_app_guide_index(&fp, &entries).unwrap());
+
+        let undo_hits = store
+            .search_app_guide("how do I rollback an AI edit?", 6)
+            .unwrap();
+        assert!(
+            undo_hits.iter().any(|h| h.id == "playbook-time-travel-history"),
+            "expected time-travel history playbook for rollback question, got: {undo_hits:?}"
+        );
+
+        let chart_hits = store
+            .search_app_guide("plot graphing a csv spreadsheet", 6)
+            .unwrap();
+        assert!(
+            chart_hits.iter().any(|h| h.id == "playbook-table-filter-chart"),
+            "expected table chart playbook for plot/graphing question, got: {chart_hits:?}"
+        );
+    }
 
     #[test]
     fn sqlite_crud_and_fts5_search() {

@@ -99,7 +99,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::PanelLeft))
-                            .tooltip("Toggle Sessions sidebar (Ctrl+B)")
+                            .tooltip(control_tooltip("toggle-sidebar"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
                             }));
@@ -188,7 +188,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Server))
                             .label("Providers")
-                            .tooltip("Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)")
+                            .tooltip(control_tooltip("providers-btn"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.comfy.modal_open {
                                     this.save_comfy_settings(true, cx);
@@ -211,7 +211,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Sparkles))
                             .label("Skills")
-                            .tooltip("Open Skills Manager (Alt+K)")
+                            .tooltip(control_tooltip("skills-btn"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_skills_modal(cx);
                             }));
@@ -226,7 +226,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Folder))
                             .label("Workspace")
-                            .tooltip("Open Planning Workspace settings & files (Alt+W)")
+                            .tooltip(control_tooltip("workspace-btn"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_workspace_panel(cx);
                             }));
@@ -247,7 +247,7 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::ALargeSmall))
                             .label("Font")
-                            .tooltip("Typography & Font settings (/font • Ctrl+= / - / 0 zoom)")
+                            .tooltip(control_tooltip("font-modal-btn"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_font_modal(cx);
                             }));
@@ -294,7 +294,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::FileText))
-                            .tooltip("Toggle Document view (Alt+D)")
+                            .tooltip(control_tooltip("toggle-doc"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_doc_column(cx);
                             }));
@@ -302,7 +302,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::Grid2x2))
-                            .tooltip("Toggle Conversation ↔ Collage layout (Alt+Shift+D)")
+                            .tooltip(control_tooltip("toggle-collage-btn"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_collage_layout(cx);
                             }));
@@ -754,7 +754,7 @@ impl JinraiApp {
             .outline()
             .xsmall()
             .icon(Icon::new(IconName::Search))
-            .tooltip("Find in Results (Ctrl+F • Global Search: Ctrl+Shift+F)")
+            .tooltip(control_tooltip("toggle-find"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_find_bar(cx);
             }));
@@ -811,7 +811,7 @@ impl JinraiApp {
             .xsmall()
             .icon(Icon::new(IconName::Archive))
             .disabled(self.llm.busy || self.turns.len() < 6)
-            .tooltip("Compact context now (Ctrl+Shift+K / /compact)")
+            .tooltip(control_tooltip("compact-session-btn"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.compact_session(cx);
             }));

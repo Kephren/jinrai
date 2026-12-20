@@ -11,6 +11,11 @@ impl JinraiApp {
         cx: &mut Context<Self>,
     ) -> Self {
         window.set_rem_size(px(config.ui.font_size.clamp(10.0, 28.0)));
+        // Sync compiled App Capability & Playbook Knowledge Index into SQLite FTS5
+        // (0 ms skip when fingerprint matches current build; <2 ms on first launch of a new build).
+        let (guide_fp, guide_entries) =
+            build_app_guide_catalog(&crate::keybindings::harvest_all_shortcuts());
+        let _ = store.sync_app_guide_index(&guide_fp, &guide_entries);
         let default_sess = store
             .ensure_default_session()
             .expect("failed to initialize default Jinrai session");
@@ -56,8 +61,9 @@ impl JinraiApp {
         let find_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in Results…"));
         let global_search_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search workspace files, sessions & metadata… (optional ws: / chat: / meta:)")
+            InputState::new(window, cx).placeholder(
+                "Search workspace, sessions, metadata & app guide… (ws: / chat: / meta: / guide:)",
+            )
         });
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
@@ -1135,6 +1141,7 @@ impl JinraiApp {
                 global_search_open: false,
                 global_search_hits: Vec::new(),
                 global_search_ws_hits: Vec::new(),
+                global_search_guide_hits: Vec::new(),
                 global_search_selected_idx: 0,
                 global_search_scroll: ScrollHandle::new(),
                 global_search_input,

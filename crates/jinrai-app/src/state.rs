@@ -50,6 +50,7 @@ pub(crate) enum HelpModalKind {
     Shortcuts,
     Vim,
     Lexicon,
+    Guides,
 }
 
 impl HelpModalKind {
@@ -57,7 +58,8 @@ impl HelpModalKind {
         match self {
             Self::Shortcuts => Self::Vim,
             Self::Vim => Self::Lexicon,
-            Self::Lexicon => Self::Shortcuts,
+            Self::Lexicon => Self::Guides,
+            Self::Guides => Self::Shortcuts,
         }
     }
 }
@@ -470,6 +472,7 @@ pub(crate) struct ResultsState {
     pub(crate) global_search_open: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
     pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
+    pub(crate) global_search_guide_hits: Vec<GuideSearchHit>,
     pub(crate) global_search_selected_idx: usize,
     pub(crate) global_search_scroll: ScrollHandle,
     pub(crate) global_search_input: Entity<InputState>,

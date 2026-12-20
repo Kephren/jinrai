@@ -8,6 +8,7 @@ pub(crate) struct SlashPromptPrep {
     pub(crate) extra_system_prompt: Option<String>,
     pub(crate) web_search_query: Option<String>,
     pub(crate) lock_online_off_for_turn: bool,
+    pub(crate) guide_footer: Option<String>,
 }
 
 impl JinraiApp {
@@ -28,6 +29,7 @@ impl JinraiApp {
         let mut extra_system_prompt: Option<String> = None;
         let mut web_search_query: Option<String> = None;
         let mut lock_online_off_for_turn = false;
+        let mut guide_footer: Option<String> = None;
 
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
@@ -869,6 +871,74 @@ impl JinraiApp {
                             self.undo_last_doc_edit(Some(window), cx);
                             return None;
                         }
+                        "/guide" => {
+                            let trimmed = arg.trim();
+                            let (fast_mode, question) =
+                                if let Some(rest) = trimmed.strip_prefix("--fast") {
+                                    (true, rest.trim().to_string())
+                                } else {
+                                    (trimmed.is_empty(), trimmed.to_string())
+                                };
+                            let live_state = self.capture_live_app_state();
+                            let hits = if question.is_empty() {
+                                Vec::new()
+                            } else {
+                                self.store
+                                    .search_app_guide(&question, 8)
+                                    .unwrap_or_default()
+                            };
+                            let active_prov = self.active_llm_provider();
+                            let llm_blocked = self.llm.selected_model.is_empty()
+                                || enforce_global_online_gate(
+                                    &active_prov.base_url,
+                                    self.config.providers.global_online,
+                                    &active_prov.name,
+                                )
+                                .is_err();
+                            if fast_mode || llm_blocked {
+                                let md = format_instant_guide_markdown(&question, &hits, &live_state);
+                                if let Ok(turn) = self.store.append_turn(
+                                    &self.active_session_id,
+                                    "assistant",
+                                    &md,
+                                    "",
+                                    "jinrai-guide",
+                                ) {
+                                    self.turns.push(turn);
+                                }
+                                self.sync_results_views(Some(window), cx);
+                                if self.results.autoscroll {
+                                    self.results.scroll.scroll_to_bottom();
+                                }
+                                self.status_text = SharedString::from(if question.is_empty() {
+                                    "Opened Jinr.ai Interactive Guide (F1 to browse all Guides)"
+                                        .to_string()
+                                } else {
+                                    format!(
+                                        "Guide (0 tk • {} match{})",
+                                        hits.len(),
+                                        if hits.len() == 1 { "" } else { "es" }
+                                    )
+                                });
+                                cx.notify();
+                                return None;
+                            }
+                            extra_system_prompt =
+                                Some(build_guide_llm_system_prompt(&hits, &live_state));
+                            guide_footer = Some(format_guide_grounded_footer(&hits));
+                            lock_online_off_for_turn = true;
+                            *prompt = format!("/guide {question}");
+                            return Some(SlashPromptPrep {
+                                force_ws_write: false,
+                                auto_render_after_draw: false,
+                                auto_render_mood_strip: false,
+                                draw_render_overrides: RenderOverrides::default(),
+                                extra_system_prompt,
+                                web_search_query: None,
+                                lock_online_off_for_turn,
+                                guide_footer,
+                            });
+                        }
                         "/vim" => {
                             self.toggle_vim_mode(window, cx);
                             return None;
@@ -1038,6 +1108,7 @@ impl JinraiApp {
             extra_system_prompt,
             web_search_query,
             lock_online_off_for_turn,
+            guide_footer,
         })
     }
 }

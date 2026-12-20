@@ -2857,6 +2857,7 @@ impl JinraiApp {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let accent = theme.primary;
+        let danger = theme.danger;
 
         let mono_font = theme.mono_font_family.clone();
         let help_row_px = self.config.ui.font_size;
@@ -2946,11 +2947,12 @@ impl JinraiApp {
             )
         };
 
-        let cols_for_kind = |k: HelpModalKind| -> &'static [&'static [HelpCardSpec]; 3] {
+        let cols_for_kind = |k: HelpModalKind| -> Option<&'static [&'static [HelpCardSpec]; 3]> {
             match k {
-                HelpModalKind::Shortcuts => &SHORTCUTS_COLS,
-                HelpModalKind::Vim => &VIM_COLS,
-                HelpModalKind::Lexicon => &LEXICON_COLS,
+                HelpModalKind::Shortcuts => Some(&SHORTCUTS_COLS),
+                HelpModalKind::Vim => Some(&VIM_COLS),
+                HelpModalKind::Lexicon => Some(&LEXICON_COLS),
+                HelpModalKind::Guides => None,
             }
         };
         let tab_name = |k: HelpModalKind| -> &'static str {
@@ -2958,6 +2960,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => "Keyboard Shortcuts",
                 HelpModalKind::Vim => "Prompt Vim Reference",
                 HelpModalKind::Lexicon => "Lexicon Guide",
+                HelpModalKind::Guides => "Workflow Guides",
             }
         };
         let short_tab_label = |k: HelpModalKind| -> &'static str {
@@ -2965,6 +2968,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => "Shortcuts",
                 HelpModalKind::Vim => "Prompt Vim",
                 HelpModalKind::Lexicon => "Lexicon",
+                HelpModalKind::Guides => "Guides",
             }
         };
 
@@ -2984,103 +2988,550 @@ impl JinraiApp {
                 "Search-first lookup • Ctrl+1/2/3 Modes • 2D Constellation & 2×2 Spark Board",
                 Some(IconName::BookOpen),
             ),
+            HelpModalKind::Guides => (
+                "Workflow Guides",
+                "Interactive SQLite FTS5 playbooks • Click any action to yank or jump • Or ask /guide <question>",
+                Some(IconName::CircleQuestionMark),
+            ),
         };
 
-        let active_cols = cols_for_kind(kind);
-        let (active_matched, active_total) = count_cols(active_cols);
-        let other_kinds: [HelpModalKind; 2] = match kind {
-            HelpModalKind::Shortcuts => [HelpModalKind::Vim, HelpModalKind::Lexicon],
-            HelpModalKind::Vim => [HelpModalKind::Lexicon, HelpModalKind::Shortcuts],
-            HelpModalKind::Lexicon => [HelpModalKind::Shortcuts, HelpModalKind::Vim],
+        let guide_hits: Vec<GuideSearchHit> = if has_query {
+            self.store.search_app_guide(&query, 24).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let count_for_kind = |k: HelpModalKind| -> (usize, usize) {
+            if let Some(cols) = cols_for_kind(k) {
+                count_cols(cols)
+            } else if has_query {
+                (guide_hits.len(), PLAYBOOKS.len())
+            } else {
+                (PLAYBOOKS.len(), PLAYBOOKS.len())
+            }
+        };
+
+        let (active_matched, active_total) = count_for_kind(kind);
+        let other_kinds: [HelpModalKind; 3] = match kind {
+            HelpModalKind::Shortcuts => [
+                HelpModalKind::Vim,
+                HelpModalKind::Lexicon,
+                HelpModalKind::Guides,
+            ],
+            HelpModalKind::Vim => [
+                HelpModalKind::Lexicon,
+                HelpModalKind::Guides,
+                HelpModalKind::Shortcuts,
+            ],
+            HelpModalKind::Lexicon => [
+                HelpModalKind::Guides,
+                HelpModalKind::Shortcuts,
+                HelpModalKind::Vim,
+            ],
+            HelpModalKind::Guides => [
+                HelpModalKind::Shortcuts,
+                HelpModalKind::Vim,
+                HelpModalKind::Lexicon,
+            ],
         };
         let best_other = other_kinds
             .into_iter()
-            .map(|k| (k, count_cols(cols_for_kind(k)).0))
-            .max_by_key(|(_, m)| *m)
+            .enumerate()
+            .map(|(idx, k)| (idx, k, count_for_kind(k).0))
+            .max_by_key(|(idx, _, m)| (*m, std::cmp::Reverse(*idx)))
+            .map(|(_, k, m)| (k, m))
             .unwrap_or((kind.next(), 0));
         let (switch_target, other_matched) = best_other;
         let other_tab_name = tab_name(switch_target);
         let next_tab = kind.next();
-        let next_matched = count_cols(cols_for_kind(next_tab)).0;
+        let next_matched = count_for_kind(next_tab).0;
         let switch_label = if has_query && next_matched > 0 {
             format!("{} (F1) • {next_matched}", short_tab_label(next_tab))
         } else {
             format!("{} (F1)", short_tab_label(next_tab))
         };
 
-        let count_badge = if has_query {
+        let count_badge = if kind == HelpModalKind::Guides {
+            if has_query {
+                format!("{} hit{}", active_matched, if active_matched == 1 { "" } else { "s" })
+            } else {
+                format!("{} guides", PLAYBOOKS.len())
+            }
+        } else if has_query {
             format!("{active_matched} / {active_total}")
         } else {
             format!("{active_total} keys")
         };
 
-        let mut rendered_cols = Vec::new();
-        for col_cards in active_cols {
-            let cards: Vec<_> = col_cards
-                .iter()
-                .filter_map(|&(card_title, rows)| render_card(card_title, rows))
-                .collect();
-            if !cards.is_empty() {
-                let mut col_div = div()
-                    .flex_1()
-                    .min_w_0()
+        let body_el = if kind == HelpModalKind::Guides {
+            let render_playbook_card = |pb: &'static Playbook, cx: &mut Context<Self>| {
+                let mut steps_col = div().flex().flex_col().gap_1();
+                for (si, step) in pb.steps.iter().enumerate() {
+                    steps_col = steps_col.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(mono_font.clone())
+                                    .font_semibold()
+                                    .text_base()
+                                    .text_color(accent)
+                                    .child(format!("{}.", si + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .text_color(fg)
+                                    .child(step.replace("**", "")),
+                            ),
+                    );
+                }
+
+                let mut badges_row = div().flex().flex_wrap().items_center().gap_1();
+                for &sc in pb.shortcuts {
+                    badges_row = badges_row.child(
+                        div()
+                            .px_1p5()
+                            .py(px(0.5))
+                            .rounded_sm()
+                            .bg(bg)
+                            .border_1()
+                            .border_color(border)
+                            .text_base()
+                            .font_family(mono_font.clone())
+                            .text_color(fg)
+                            .child(sc),
+                    );
+                }
+                for &cmd in pb.commands {
+                    badges_row = badges_row.child(
+                        div()
+                            .px_1p5()
+                            .py(px(0.5))
+                            .rounded_sm()
+                            .bg(accent.opacity(0.14))
+                            .border_1()
+                            .border_color(accent.opacity(0.35))
+                            .text_base()
+                            .font_family(mono_font.clone())
+                            .text_color(accent)
+                            .child(cmd),
+                    );
+                }
+
+                let mut actions_row = div().flex().flex_wrap().items_center().gap_1p5().pt_1();
+                for (ai, act) in pb.actions.iter().enumerate() {
+                    let target = act.target;
+                    let is_yank = target.starts_with("yank:");
+                    let prefix = if is_yank { "↑ " } else { "▶ " };
+                    let tip = if let Some(cmd) = target.strip_prefix("yank:") {
+                        SharedString::from(format!("Yank `{cmd}` into Prompt"))
+                    } else {
+                        SharedString::from(format!("Open {}", act.label))
+                    };
+                    actions_row = actions_row.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "guide-pb-act-{}-{ai}",
+                                pb.id
+                            )))
+                            .test_support()
+                            .cursor_pointer()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded_sm()
+                            .bg(bg)
+                            .border_1()
+                            .border_color(accent.opacity(0.50))
+                            .text_base()
+                            .font_semibold()
+                            .text_color(accent)
+                            .hover(|s| s.bg(accent.opacity(0.14)).border_color(accent))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                    .build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.overlays.help_modal = None;
+                                    if let Some(cmd) = target.strip_prefix("yank:") {
+                                        this.pull_text_into_prompt(
+                                            cmd.to_string(),
+                                            format!("Yanked `{cmd}` into Prompt"),
+                                            window,
+                                            cx,
+                                        );
+                                    } else if let Some(open_act) = target.strip_prefix("open:") {
+                                        this.execute_guide_open_action(open_act, window, cx);
+                                    }
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(format!("{prefix}{}", act.label)),
+                    );
+                }
+
+                div()
+                    .id(SharedString::from(format!("help-guide-card-{}", pb.id)))
+                    .test_support()
+                    .w_full()
+                    .p_2p5()
+                    .gap_1p5()
                     .flex()
                     .flex_col()
-                    .gap_2();
-                for card in cards {
-                    col_div = col_div.child(card);
-                }
-                rendered_cols.push(col_div);
-            }
-        }
-
-        let body_el = if rendered_cols.is_empty() {
-            div()
-                .id("jinrai-help-empty")
-                .test_support()
-                .w_full()
-                .py_8()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_base()
-                        .text_color(muted_fg)
-                        .child(format!("No matches for \"{query}\" in {title}.")),
-                )
-                .when(other_matched > 0, |el| {
-                    el.child(
-                        Button::new("help-empty-switch")
-                            .primary()
-                            .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::Terminal))
-                            .label(format!(
-                                "Show {other_matched} match{} in {other_tab_name}",
-                                if other_matched == 1 { "" } else { "es" }
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.overlays.help_modal = Some(switch_target);
-                                this.overlays.help_search_input
-                                    .update(cx, |inp, cx| inp.focus(window, cx));
-                                cx.notify();
-                            })),
+                    .rounded_md()
+                    .bg(panel)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child(pb.title),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child(pb.category),
+                            ),
                     )
-                })
-                .into_any_element()
-        } else {
-            let mut row = div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap_2();
-            for col in rendered_cols {
-                row = row.child(col);
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(pb.goal),
+                    )
+                    .child(steps_col)
+                    .when(!pb.shortcuts.is_empty() || !pb.commands.is_empty(), |el| {
+                        el.child(badges_row)
+                    })
+                    .when(!pb.actions.is_empty(), |el| el.child(actions_row))
+            };
+
+            let matched_playbooks: Vec<&'static Playbook> = if has_query {
+                guide_hits
+                    .iter()
+                    .filter(|h| h.kind == GuideEntryKind::Playbook)
+                    .filter_map(|h| PLAYBOOKS.iter().find(|p| p.id == h.id))
+                    .collect()
+            } else {
+                PLAYBOOKS.iter().collect()
+            };
+            let matched_other_hits: Vec<&GuideSearchHit> = if has_query {
+                guide_hits
+                    .iter()
+                    .filter(|h| h.kind != GuideEntryKind::Playbook)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+            if matched_playbooks.is_empty() && matched_other_hits.is_empty() {
+                div()
+                    .id("jinrai-help-empty")
+                    .test_support()
+                    .w_full()
+                    .py_8()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(format!(
+                                "No matching guides for \"{query}\". Try `/guide {query}` in Prompt for an AI walkthrough."
+                            )),
+                    )
+                    .when(other_matched > 0, |el| {
+                        el.child(
+                            Button::new("help-empty-switch")
+                                .primary()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::Terminal))
+                                .label(format!(
+                                    "Show {other_matched} match{} in {other_tab_name}",
+                                    if other_matched == 1 { "" } else { "es" }
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.overlays.help_modal = Some(switch_target);
+                                    this.overlays.help_search_input
+                                        .update(cx, |inp, cx| inp.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let mut left_col = div().flex_1().min_w_0().flex().flex_col().gap_2();
+                let mut right_col = div().flex_1().min_w_0().flex().flex_col().gap_2();
+                for (i, pb) in matched_playbooks.iter().enumerate() {
+                    let card = render_playbook_card(pb, cx);
+                    if i % 2 == 0 {
+                        left_col = left_col.child(card);
+                    } else {
+                        right_col = right_col.child(card);
+                    }
+                }
+
+                let mut scroll_inner = div()
+                    .id("help-guides-scroll")
+                    .test_support()
+                    .w_full()
+                    .max_h(px(620.))
+                    .overflow_y_scroll()
+                    .pr_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5();
+
+                if !matched_playbooks.is_empty() {
+                    scroll_inner = scroll_inner.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap_2()
+                            .child(left_col)
+                            .when(matched_playbooks.len() > 1, |el| el.child(right_col)),
+                    );
+                }
+
+                if !matched_other_hits.is_empty() {
+                    let mut caps_box = div()
+                        .w_full()
+                        .p_2()
+                        .gap_1p5()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .bg(panel)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(accent)
+                                .child(format!(
+                                    "Matching Controls, Commands & Shortcuts ({})",
+                                    matched_other_hits.len()
+                                )),
+                        );
+                    for (hi, hit) in matched_other_hits.iter().enumerate() {
+                        let open_act = hit.open_action.clone();
+                        let cmd_str = hit.command.clone();
+                        let title_s = hit.title.clone();
+                        let loc_s = hit.ui_location.clone();
+                        let title_click = title_s.clone();
+                        let loc_click = loc_s.clone();
+                        let pill = if !hit.command.is_empty() {
+                            hit.command.clone()
+                        } else {
+                            hit.shortcut.clone()
+                        };
+                        let sum_s = hit.summary.clone();
+                        let kind_badge = hit.kind.badge();
+                        caps_box = caps_box.child(
+                            div()
+                                .id(SharedString::from(format!("help-guide-cap-{hi}")))
+                                .test_support()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(bg)
+                                .border_1()
+                                .border_color(border.opacity(0.75))
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(accent))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.overlays.help_modal = None;
+                                        if !open_act.is_empty() {
+                                            this.execute_guide_open_action(&open_act, window, cx);
+                                        } else if !cmd_str.is_empty() {
+                                            let yank = if cmd_str.ends_with(' ') {
+                                                cmd_str.clone()
+                                            } else {
+                                                format!("{cmd_str} ")
+                                            };
+                                            this.pull_text_into_prompt(
+                                                yank,
+                                                format!("Yanked `{cmd_str}` into Prompt"),
+                                                window,
+                                                cx,
+                                            );
+                                        } else {
+                                            this.status_text = SharedString::from(format!(
+                                                "{title_click} — {loc_click}"
+                                            ));
+                                        }
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(0.5))
+                                        .rounded_sm()
+                                        .bg(accent.opacity(0.14))
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(accent)
+                                        .child(kind_badge),
+                                )
+                                .when(!pill.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py(px(0.5))
+                                            .rounded_sm()
+                                            .bg(panel)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_base()
+                                            .font_family(mono_font.clone())
+                                            .text_color(fg)
+                                            .child(pill),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(fg)
+                                        .child(title_s),
+                                )
+                                .when(!loc_s.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(format!("• {loc_s}")),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .text_color(muted_fg)
+                                        .truncate()
+                                        .child(sum_s),
+                                ),
+                        );
+                    }
+                    scroll_inner = scroll_inner.child(caps_box);
+                }
+
+                scroll_inner.into_any_element()
             }
-            row.into_any_element()
+        } else {
+            let active_cols = cols_for_kind(kind).unwrap();
+            let mut rendered_cols = Vec::new();
+            for col_cards in active_cols {
+                let cards: Vec<_> = col_cards
+                    .iter()
+                    .filter_map(|&(card_title, rows)| render_card(card_title, rows))
+                    .collect();
+                if !cards.is_empty() {
+                    let mut col_div = div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2();
+                    for card in cards {
+                        col_div = col_div.child(card);
+                    }
+                    rendered_cols.push(col_div);
+                }
+            }
+
+            if rendered_cols.is_empty() {
+                div()
+                    .id("jinrai-help-empty")
+                    .test_support()
+                    .w_full()
+                    .py_8()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(format!("No matches for \"{query}\" in {title}.")),
+                    )
+                    .when(other_matched > 0, |el| {
+                        el.child(
+                            Button::new("help-empty-switch")
+                                .primary()
+                                .large().h(px(28.)).px_2()
+                                .icon(Icon::new(IconName::Terminal))
+                                .label(format!(
+                                    "Show {other_matched} match{} in {other_tab_name}",
+                                    if other_matched == 1 { "" } else { "es" }
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.overlays.help_modal = Some(switch_target);
+                                    this.overlays.help_search_input
+                                        .update(cx, |inp, cx| inp.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2();
+                for col in rendered_cols {
+                    row = row.child(col);
+                }
+                row.into_any_element()
+            }
         };
 
         div()
@@ -3169,7 +3620,7 @@ impl JinraiApp {
                                                     .px_1p5()
                                                     .py_0p5()
                                                     .rounded_sm()
-                                                    .bg(theme.secondary)
+                                                    .bg(panel)
                                                     .text_base()
                                                     .text_color(muted_fg)
                                                     .flex_shrink_0()
@@ -3253,7 +3704,7 @@ impl JinraiApp {
                                             .text_base()
                                             .font_family(mono_font.clone())
                                             .text_color(if has_query && active_matched == 0 {
-                                                theme.danger
+                                                danger
                                             } else if has_query {
                                                 accent
                                             } else {
@@ -3323,11 +3774,12 @@ impl JinraiApp {
                                             HelpModalKind::Shortcuts,
                                             HelpModalKind::Vim,
                                             HelpModalKind::Lexicon,
+                                            HelpModalKind::Guides,
                                         ]
                                         .into_iter()
                                         .map(|tab_k| {
                                             let is_cur = tab_k == kind;
-                                            let m_cnt = count_cols(cols_for_kind(tab_k)).0;
+                                            let m_cnt = count_for_kind(tab_k).0;
                                             let lbl = if has_query {
                                                 format!("{} ({m_cnt})", short_tab_label(tab_k))
                                             } else {

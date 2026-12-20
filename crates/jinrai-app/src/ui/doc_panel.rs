@@ -2394,7 +2394,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ListFilter))
-                                    .tooltip("Filter table rows non-destructively (/filter <query> • e.g. price > 20)")
+                                    .tooltip(control_tooltip("table-filter-toggle-btn"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_table_filter_bar(Some(window), cx);
                                     }));
@@ -2402,7 +2402,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ChartColumn))
-                                    .tooltip("Toggle interactive table chart (/chart [bar|line|area|pie|scatter])")
+                                    .tooltip(control_tooltip("table-chart-toggle-btn"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_table_chart_panel(cx);
                                     }));
@@ -2422,7 +2422,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::RotateCcw))
-                                    .tooltip("Time-Travel Backup History (.jinrai-backups/ • /history • /undo-edit)")
+                                    .tooltip(control_tooltip("ws-doc-history-btn"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if this.doc.history_open {
                                             this.close_doc_history(cx);
@@ -2446,7 +2446,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Download))
-                                        .tooltip("Export document (CSV / Excel / PDF / HTML — /export)")
+                                        .tooltip(control_tooltip("ws-doc-export-btn"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_picker(PickerKind::ExportDoc, window, cx);
                                         }));

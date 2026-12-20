@@ -6,6 +6,7 @@ pub mod diagrams;
 pub mod error_ux;
 pub mod export;
 pub mod gallery;
+pub mod guide;
 pub mod lexicon;
 pub mod manuscript;
 pub mod ollama;
@@ -73,6 +74,13 @@ pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
     PngComfyMeta, count_deck_trash, diff_deck_items, empty_deck_trash, extract_png_comfy_meta,
     parse_deck_matrix_args, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
+};
+pub use guide::{
+    CONTROL_REGISTRY, ControlMeta, GuideEntryKind, GuideIndexEntry, GuideSearchHit,
+    HarvestedShortcut, LiveAppStateSnapshot, PLAYBOOKS, Playbook, PlaybookAction,
+    build_app_guide_catalog, build_guide_llm_system_prompt, control_tooltip,
+    decode_guide_uri_component, encode_guide_uri_component, find_playbook,
+    format_guide_action_link, format_guide_grounded_footer, format_instant_guide_markdown,
 };
 pub use lexicon::{
     LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,

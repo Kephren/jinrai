@@ -4169,6 +4169,27 @@ impl JinraiApp {
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                     return;
                 }
+                "/guide" => {
+                    let q = arg
+                        .strip_prefix("--fast")
+                        .or_else(|| arg.strip_prefix("-f"))
+                        .unwrap_or(&arg)
+                        .trim();
+                    let hits = if q.is_empty() {
+                        Vec::new()
+                    } else {
+                        self.store.search_app_guide(q, 8).unwrap_or_default()
+                    };
+                    let snap = self.capture_live_app_state();
+                    let md = format_instant_guide_markdown(q, &hits, &snap);
+                    self.set_ai_drawer_reply(md, cx);
+                    self.status_text = SharedString::from(if q.is_empty() {
+                        "App Guide — browse playbooks or ask /guide <question>".to_string()
+                    } else {
+                        format!("App Guide: {} match(es) for '{q}'", hits.len())
+                    });
+                    return;
+                }
                 "/history" => {
                     self.open_doc_history(Some(window), cx);
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
