@@ -36,7 +36,10 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
-use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity, Position};
+use gpui_kit::base::input::{
+    Diagnostic, DiagnosticSeverity, Position, TextDecoration, TextDecorationCollection,
+};
+use gpui_kit::gpui::UnderlineStyle;
 use jinrai_core::{
     BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
@@ -230,6 +233,7 @@ gpui_kit::actions!(
         ApplyGrammarFix1,
         ApplyGrammarFix2,
         IgnoreGrammarRuleAtCursor,
+        ToggleGrammar,
         CycleGrammarMode,
         Quit,
     ]
@@ -413,6 +417,9 @@ impl Render for JinraiApp {
                 if this.handle_lexicon_resize_move(ev, cx) {
                     return;
                 }
+                if this.handle_popover_resize_move(ev, cx) {
+                    return;
+                }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
                     return;
                 };
@@ -443,6 +450,7 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.finish_lexicon_resize(cx);
+                    this.finish_popover_resize(cx);
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -453,6 +461,7 @@ impl Render for JinraiApp {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.finish_lexicon_resize(cx);
+                    this.finish_popover_resize(cx);
                     if this.layout.active_resize.take().is_some() {
                         this.persist_session_layout();
                         cx.notify();
@@ -481,10 +490,23 @@ impl Render for JinraiApp {
                 } else if this.lexicon.open {
                     this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
-                } else if this.ai_drawer.open && !this.ai_drawer.slash_matches.is_empty() {
-                    let len = this.ai_drawer.slash_matches.len();
-                    this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % len;
-                    cx.notify();
+                } else if this.ai_drawer.open {
+                    let live_val = this.ai_drawer.input.read(cx).value().to_string();
+                    let matches = filter_slash_commands(&live_val);
+                    if !matches.is_empty() {
+                        let len = matches.len();
+                        this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % len;
+                        this.ai_drawer
+                            .slash_scroll
+                            .scroll_to_item(this.ai_drawer.slash_idx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                } else if this.prompt.history_popup_open {
+                    this.navigate_active_popup(true, cx);
+                    cx.stop_propagation();
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    this.navigate_active_popup(true, cx);
                     cx.stop_propagation();
                 } else if !this.prompt.slash_matches.is_empty() {
                     this.navigate_active_popup(true, cx);
@@ -513,10 +535,23 @@ impl Render for JinraiApp {
                 } else if this.lexicon.open {
                     this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
-                } else if this.ai_drawer.open && !this.ai_drawer.slash_matches.is_empty() {
-                    let len = this.ai_drawer.slash_matches.len();
-                    this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + len - 1) % len;
-                    cx.notify();
+                } else if this.ai_drawer.open {
+                    let live_val = this.ai_drawer.input.read(cx).value().to_string();
+                    let matches = filter_slash_commands(&live_val);
+                    if !matches.is_empty() {
+                        let len = matches.len();
+                        this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + len - 1) % len;
+                        this.ai_drawer
+                            .slash_scroll
+                            .scroll_to_item(this.ai_drawer.slash_idx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                } else if this.prompt.history_popup_open {
+                    this.navigate_active_popup(false, cx);
+                    cx.stop_propagation();
+                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
+                    this.navigate_active_popup(false, cx);
                     cx.stop_propagation();
                 } else if !this.prompt.slash_matches.is_empty() {
                     this.navigate_active_popup(false, cx);
@@ -992,6 +1027,9 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &IgnoreGrammarRuleAtCursor, _, cx| {
                 this.ignore_grammar_rule_at_cursor(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleGrammar, _, cx| {
+                this.toggle_grammar(cx);
             }))
             .on_action(cx.listener(|this, _: &CycleGrammarMode, _, cx| {
                 this.cycle_grammar_mode(cx);

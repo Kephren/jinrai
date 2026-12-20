@@ -1505,13 +1505,13 @@ impl JinraiApp {
                             .child({
                                 let g_tip = if self.prompt.grammar_enabled {
                                     format!(
-                                        "Grammar ON ({} • {}) — click to silence, or /grammar light|standard|strict",
+                                        "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
                                         self.prompt.grammar_mode.label(),
                                         self.prompt.grammar_dialect.label()
                                     )
                                 } else {
                                     format!(
-                                        "Toggle quiet local Grammar check (currently OFF • mode: {} • /grammar • /proofread)",
+                                        "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
                                         self.prompt.grammar_mode.label()
                                     )
                                 };
@@ -1738,7 +1738,7 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(cx.theme().primary))
                                         .tooltip(move |window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Quiet Grammar active — click to jump to next note • right-click to cycle Light / Standard / Strict",
+                                                "Quiet Grammar active — click to jump to next note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle",
                                             )
                                             .build(window, cx)
                                         })
@@ -2142,16 +2142,21 @@ impl JinraiApp {
                 el.child(self.render_context_pin_tray(cx))
             })
             .child(div().w_full().h(px(prompt_h)).child(self.render_prompt_panel_body(cx)))
-            .when(self.prompt.history_popup_open, |el| {
-                el.child(self.render_history_popup(cx))
-            })
-            .when(self.prompt.predictive_popup_open && !self.prompt.history_popup_open, |el| {
-                el.child(self.render_predictive_popup(cx))
-            })
+            .when(
+                self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_history_popup(cx)),
+            )
+            .when(
+                self.prompt.predictive_popup_open
+                    && !self.prompt.history_popup_open
+                    && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_predictive_popup(cx)),
+            )
             .when(
                 !self.prompt.history_popup_open
                     && !self.prompt.predictive_popup_open
-                    && !self.prompt.slash_matches.is_empty(),
+                    && !self.prompt.slash_matches.is_empty()
+                    && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_slash_popup(cx)),
             )
     }
@@ -2274,16 +2279,21 @@ impl JinraiApp {
             .child(top_row)
             .child(self.render_prompt_resize_bar(cx))
             .child(bottom_row)
-            .when(self.prompt.history_popup_open, |el| {
-                el.child(self.render_history_popup(cx))
-            })
-            .when(self.prompt.predictive_popup_open && !self.prompt.history_popup_open, |el| {
-                el.child(self.render_predictive_popup(cx))
-            })
+            .when(
+                self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_history_popup(cx)),
+            )
+            .when(
+                self.prompt.predictive_popup_open
+                    && !self.prompt.history_popup_open
+                    && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_predictive_popup(cx)),
+            )
             .when(
                 !self.prompt.history_popup_open
                     && !self.prompt.predictive_popup_open
-                    && !self.prompt.slash_matches.is_empty(),
+                    && !self.prompt.slash_matches.is_empty()
+                    && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_slash_popup(cx)),
             )
     }
@@ -3086,7 +3096,7 @@ impl JinraiApp {
                                         .hover(|s| s.border_color(primary))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Click to jump to next grammar note • right-click to cycle Light / Standard / Strict",
+                                                "Click to jump to next grammar note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle",
                                             )
                                             .build(window, cx)
                                         })
@@ -3110,13 +3120,13 @@ impl JinraiApp {
                             .child({
                                 let g_tip = if self.prompt.grammar_enabled {
                                     format!(
-                                        "Grammar ON ({} • {}) — click to silence",
+                                        "Grammar ON ({} • {}) — Alt+Shift+G toggle • Alt+Shift+M cycle mode",
                                         self.prompt.grammar_mode.label(),
                                         self.prompt.grammar_dialect.label()
                                     )
                                 } else {
                                     format!(
-                                        "Toggle quiet local Grammar check (OFF • mode: {})",
+                                        "Toggle quiet local Grammar check (OFF • mode: {} • Alt+Shift+G • Alt+Shift+M)",
                                         self.prompt.grammar_mode.label()
                                     )
                                 };
@@ -3152,15 +3162,20 @@ impl JinraiApp {
                             ),
                     ),
             )
-            .when(self.prompt.history_popup_open, |el| {
-                el.child(self.render_history_popup(cx))
-            })
-            .when(self.prompt.predictive_popup_open && !self.prompt.predictive_items.is_empty(), |el| {
-                el.child(self.render_predictive_popup(cx))
-            })
-            .when(!self.prompt.slash_matches.is_empty(), |el| {
-                el.child(self.render_slash_popup(cx))
-            })
+            .when(
+                self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_history_popup(cx)),
+            )
+            .when(
+                self.prompt.predictive_popup_open
+                    && !self.prompt.predictive_items.is_empty()
+                    && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_predictive_popup(cx)),
+            )
+            .when(
+                !self.prompt.slash_matches.is_empty() && !self.has_blocking_modal_overlay(),
+                |el| el.child(self.render_slash_popup(cx)),
+            )
     }
 
 }

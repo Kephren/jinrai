@@ -1652,18 +1652,27 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
         assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Standard);
         assert_eq!(app_entity.read(cx).prompt.grammar_dialect, GrammarDialect::American);
 
-        // 2. Toggle ON via rail button -> catches "an test" & "the the" as native EditorState diagnostics
-        let sample = "This is an test of the the quiet grammar engine.";
+        // 2. Toggle ON via Alt+Shift+G shortcut -> catches both Hunspell misspellings AND Harper grammar
+        //    as painted TextDecorations (wavy underlines) + native EditorState diagnostics!
+        let sample = "This is an test of the the speling engine.";
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at(sample.to_string(), sample.len(), true, window, cx);
+            app.on_prompt_changed(cx);
         });
-        window.click("rail-grammar-btn", cx);
+        // Even with grammar OFF, spellcheck decoration underlines "speling" if a dict is loaded;
+        // turning grammar ON via Alt+Shift+G adds amber grammar TextDecorations!
+        window.press("alt-shift-g", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).prompt.grammar_enabled);
         assert!(
             app_entity.read(cx).prompt.grammar_issues.len() >= 2,
             "expected >=2 grammar issues, got {:?}",
             app_entity.read(cx).prompt.grammar_issues
+        );
+        let deco_count = app_entity.read(cx).prompt.last_underline_count;
+        assert!(
+            deco_count >= 2,
+            "expected painted wavy TextDecorations for grammar/spell, got {deco_count}"
         );
         let diag_count = app_entity
             .read(cx)
@@ -1675,6 +1684,54 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             .unwrap_or(0);
         assert!(diag_count >= 2, "expected native EditorState diagnostics, got {diag_count}");
         assert!(window.find("prompt-grammar-pill").visible());
+
+        // Alt+Shift+M cycles Grammar mode directly (Standard -> Strict -> Light -> Standard)
+        window.press("alt-shift-m", cx);
+        assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Strict);
+        window.press("alt-shift-m", cx);
+        assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Light);
+        window.press("alt-shift-m", cx);
+        assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Standard);
+
+        // 2b. Verify all popovers (History, Slash, AI Drawer) are resizable & AI Drawer / commands scroll past 8!
+        app_entity.update(cx, |app, cx| {
+            app.record_prompt_history_entry("earlier prompt entry");
+            app.open_history_search(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("history-resize-top").visible());
+        assert!(window.find("history-resize-right").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        app_entity.update(cx, |app, cx| app.toggle_ai_drawer(window, cx));
+        app_entity.update(cx, |app, cx| {
+            app.ai_drawer.input.update(cx, |inp, cx| {
+                inp.set_value("/", window, cx);
+                inp.focus(window, cx);
+            });
+            app.ai_drawer.slash_matches = filter_slash_commands("/");
+            app.ai_drawer.slash_idx = 0;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("ai-drawer-resize-top").visible());
+        assert!(window.find("ai-drawer-resize-right").visible());
+        for _ in 0..10 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).ai_drawer.slash_idx,
+            10,
+            "AI Drawer / menu must arrow smoothly past item 8"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(sample.to_string(), sample.len(), true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
 
         // 3. Ctrl+Space on an underlined grammar span surfaces [grammar] fix at the top and applies it!
         let an_pos = sample.find("an test").unwrap() + 1;
