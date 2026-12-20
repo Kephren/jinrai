@@ -2205,8 +2205,15 @@ impl JinraiApp {
             PickerKind::Model => {
                 self.llm.selected_model = chosen.to_string();
                 self.persist_active_session_model();
+                self.apply_model_profile_for_active_model();
                 self.refresh_gpu_telemetry(cx);
-                self.status_text = SharedString::from(format!("Model: {}", self.llm.selected_model));
+                let mut msg = format!("Model: {}", self.llm.selected_model);
+                if let Some(warn) =
+                    repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty)
+                {
+                    msg = format!("{msg} — ⚠ {warn}");
+                }
+                self.status_text = SharedString::from(msg);
             }
             PickerKind::WorkspaceDoc => {
                 let clean = chosen.as_ref().trim_end_matches(" ●").to_string();

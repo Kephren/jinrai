@@ -51,6 +51,13 @@ pub struct TurnRecord {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelSamplingProfile {
+    pub ctx_override: Option<u32>,
+    pub temp_override: Option<f32>,
+    pub repeat_penalty: Option<f32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     pub session_id: String,
@@ -263,6 +270,16 @@ impl JinraiStore {
                 reason TEXT NOT NULL DEFAULT '',
                 checked_at INTEGER NOT NULL,
                 PRIMARY KEY (provider_id, key_hash, model)
+            );
+
+            CREATE TABLE IF NOT EXISTS model_profiles (
+                provider_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                ctx_override INTEGER,
+                temp_override REAL,
+                repeat_penalty REAL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (provider_id, model)
             );
             "#,
         )?;
@@ -604,20 +621,113 @@ impl JinraiStore {
         Ok(())
     }
 
+    pub fn get_model_profile(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<Option<ModelSamplingProfile>> {
+        let pid = provider_id.trim();
+        let mdl = model.trim();
+        if pid.is_empty() || mdl.is_empty() {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT ctx_override, temp_override, repeat_penalty
+             FROM model_profiles
+             WHERE provider_id = ?1 AND model = ?2",
+        )?;
+        let mut rows = stmt.query(params![pid, mdl])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(ModelSamplingProfile {
+                ctx_override: row.get::<_, Option<i64>>(0)?.map(|v| v as u32),
+                temp_override: row.get::<_, Option<f64>>(1)?.map(|v| v as f32),
+                repeat_penalty: row.get::<_, Option<f64>>(2)?.map(|v| v as f32),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn upsert_model_profile(
+        &self,
+        provider_id: &str,
+        model: &str,
+        profile: &ModelSamplingProfile,
+    ) -> Result<()> {
+        let pid = provider_id.trim();
+        let mdl = model.trim();
+        if pid.is_empty() || mdl.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO model_profiles (provider_id, model, ctx_override, temp_override, repeat_penalty, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(provider_id, model) DO UPDATE SET
+               ctx_override = excluded.ctx_override,
+               temp_override = excluded.temp_override,
+               repeat_penalty = excluded.repeat_penalty,
+               updated_at = excluded.updated_at",
+            params![
+                pid,
+                mdl,
+                profile.ctx_override.map(i64::from),
+                profile.temp_override.map(f64::from),
+                profile.repeat_penalty.map(f64::from),
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn duplicate_session(&self, session_id: &str) -> Result<SessionRecord> {
+        self.clone_session_internal(session_id, None)
+    }
+
+    /// Forks a session up through `up_to_turn_id` (inclusive) into a new branch session
+    /// named `<Session> (branch)` (auto-numbered if repeated), preserving layout, workspace,
+    /// toggles, sampling params, and per-provider model memory.
+    pub fn fork_session_at_turn(
+        &self,
+        session_id: &str,
+        up_to_turn_id: &str,
+    ) -> Result<SessionRecord> {
+        self.clone_session_internal(session_id, Some(up_to_turn_id))
+    }
+
+    fn clone_session_internal(
+        &self,
+        session_id: &str,
+        up_to_turn_id: Option<&str>,
+    ) -> Result<SessionRecord> {
         let sessions = self.list_sessions()?;
         let src = sessions
             .iter()
             .find(|s| s.id == session_id)
             .ok_or_else(|| anyhow!("session not found"))?
             .clone();
-        let mut suffix = 2usize;
-        let new_name = loop {
-            let cand = format!("{} ({suffix})", src.name);
-            if !sessions.iter().any(|s| s.name.eq_ignore_ascii_case(&cand)) {
-                break cand;
+        let new_name = if up_to_turn_id.is_some() {
+            let base_cand = format!("{} (branch)", src.name);
+            if !sessions.iter().any(|s| s.name.eq_ignore_ascii_case(&base_cand)) {
+                base_cand
+            } else {
+                let mut n = 2usize;
+                loop {
+                    let cand = format!("{} (branch {n})", src.name);
+                    if !sessions.iter().any(|s| s.name.eq_ignore_ascii_case(&cand)) {
+                        break cand;
+                    }
+                    n += 1;
+                }
             }
-            suffix += 1;
+        } else {
+            let mut suffix = 2usize;
+            loop {
+                let cand = format!("{} ({suffix})", src.name);
+                if !sessions.iter().any(|s| s.name.eq_ignore_ascii_case(&cand)) {
+                    break cand;
+                }
+                suffix += 1;
+            }
         };
         let dup = self.create_session(&new_name, &src.api_base, &src.model)?;
         if !src.provider_id.is_empty() {
@@ -633,6 +743,12 @@ impl JinraiStore {
             src.images,
             src.comfy_enabled,
         )?;
+        let _ = self.update_session_model_params(
+            &dup.id,
+            src.ctx_override,
+            src.temp_override,
+            src.repeat_penalty,
+        );
         if src.comfy_workflow.is_some() {
             let _ = self.update_session_comfy_workflow(&dup.id, src.comfy_workflow.as_deref());
         }
@@ -664,7 +780,17 @@ impl JinraiStore {
                 ],
             )?;
         }
-        for t in self.list_turns(&src.id)? {
+        let all_turns = self.list_turns(&src.id)?;
+        let copy_end = if let Some(target_tid) = up_to_turn_id {
+            let idx = all_turns
+                .iter()
+                .position(|t| t.id == target_tid)
+                .ok_or_else(|| anyhow!("target turn not found for fork"))?;
+            idx + 1
+        } else {
+            all_turns.len()
+        };
+        for t in &all_turns[..copy_end] {
             self.append_turn(&dup.id, &t.role, &t.content, &t.thinking, &t.model)?;
         }
         let refreshed = self
@@ -1609,5 +1735,68 @@ mod tests {
         assert!(reopened.list_model_availability("gemini", "paid_hash").unwrap().is_empty());
         reopened.clear_model_availability("gemini", "free_hash").unwrap();
         assert!(reopened.list_model_availability("gemini", "free_hash").unwrap().is_empty());
+    }
+
+    #[test]
+    fn model_sampling_profiles_and_fork_session_at_turn_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("jinrai.db");
+        let store = JinraiStore::open(&db).unwrap();
+
+        // 1. Per-model sampling profiles isolate models cleanly
+        let gemma_prof = ModelSamplingProfile {
+            ctx_override: Some(32768),
+            temp_override: Some(1.0),
+            repeat_penalty: Some(1.0),
+        };
+        let qwen_prof = ModelSamplingProfile {
+            ctx_override: Some(65536),
+            temp_override: Some(0.6),
+            repeat_penalty: Some(1.15),
+        };
+        store
+            .upsert_model_profile("ollama-local", "gemma4:26b", &gemma_prof)
+            .unwrap();
+        store
+            .upsert_model_profile("ollama-local", "qwen3:32b", &qwen_prof)
+            .unwrap();
+        assert_eq!(
+            store.get_model_profile("ollama-local", "gemma4:26b").unwrap(),
+            Some(gemma_prof)
+        );
+        assert_eq!(
+            store.get_model_profile("ollama-local", "qwen3:32b").unwrap(),
+            Some(qwen_prof)
+        );
+        assert_eq!(
+            store.get_model_profile("ollama-local", "unknown:latest").unwrap(),
+            None
+        );
+
+        // 2. Forking at an intermediate assistant turn keeps turns 1..=target only
+        let s = store
+            .create_session("Story", "http://localhost:11434", "gemma4:26b")
+            .unwrap();
+        let _u1 = store.append_turn(&s.id, "user", "First beat", "", "").unwrap();
+        let a1 = store
+            .append_turn(&s.id, "assistant", "First reply", "think 1", "gemma4:26b")
+            .unwrap();
+        let _u2 = store.append_turn(&s.id, "user", "Bad direction", "", "").unwrap();
+        let _a2 = store
+            .append_turn(&s.id, "assistant", "Off the rails", "", "gemma4:26b")
+            .unwrap();
+
+        let branch1 = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
+        assert_eq!(branch1.name, "Story (branch)");
+        let b1_turns = store.list_turns(&branch1.id).unwrap();
+        assert_eq!(b1_turns.len(), 2);
+        assert_eq!(b1_turns[0].content, "First beat");
+        assert_eq!(b1_turns[1].content, "First reply");
+        assert_eq!(b1_turns[1].thinking, "think 1");
+
+        // Original session remains untouched; second branch auto-numbers cleanly
+        assert_eq!(store.list_turns(&s.id).unwrap().len(), 4);
+        let branch2 = store.fork_session_at_turn(&s.id, &a1.id).unwrap();
+        assert_eq!(branch2.name, "Story (branch 2)");
     }
 }

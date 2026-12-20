@@ -8,6 +8,55 @@ impl JinraiApp {
             self.llm.temp_override,
             self.llm.repeat_penalty,
         );
+        if !self.llm.active_provider_id.trim().is_empty()
+            && !self.llm.selected_model.trim().is_empty()
+        {
+            let _ = self.store.upsert_model_profile(
+                &self.llm.active_provider_id,
+                &self.llm.selected_model,
+                &ModelSamplingProfile {
+                    ctx_override: self.llm.ctx_override,
+                    temp_override: self.llm.temp_override,
+                    repeat_penalty: self.llm.repeat_penalty,
+                },
+            );
+        }
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.ctx_override = self.llm.ctx_override;
+            s.temp_override = self.llm.temp_override;
+            s.repeat_penalty = self.llm.repeat_penalty;
+        }
+    }
+
+    /// Loads the saved per-model sampling profile for `(active_provider_id, selected_model)`,
+    /// or resets to clean `Auto (✦)` if none has been saved yet so one model's settings
+    /// (e.g. `repeat_penalty = 1.15`) never bleed silently into another model (e.g. Gemma 4).
+    pub(crate) fn apply_model_profile_for_active_model(&mut self) {
+        let pid = self.llm.active_provider_id.trim().to_string();
+        let model = self.llm.selected_model.trim().to_string();
+        if pid.is_empty() || model.is_empty() {
+            return;
+        }
+        let prof = self
+            .store
+            .get_model_profile(&pid, &model)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        self.llm.ctx_override = prof.ctx_override;
+        self.llm.temp_override = prof.temp_override;
+        self.llm.repeat_penalty = prof.repeat_penalty;
+        self.llm.param_selects_dirty = true;
+        let _ = self.store.update_session_model_params(
+            &self.active_session_id,
+            self.llm.ctx_override,
+            self.llm.temp_override,
+            self.llm.repeat_penalty,
+        );
         if let Some(s) = self
             .sessions
             .iter_mut()
@@ -115,10 +164,16 @@ impl JinraiApp {
         self.llm.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from(match self.llm.repeat_penalty {
+        let mut msg = match self.llm.repeat_penalty {
             Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
             None => "Repeat penalty: Auto (✦) — saved".to_string(),
-        });
+        };
+        if let Some(warn) =
+            repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty)
+        {
+            msg = format!("{msg} • ⚠ {warn}");
+        }
+        self.status_text = SharedString::from(msg);
         cx.notify();
     }
 
@@ -739,6 +794,7 @@ impl JinraiApp {
         }
         if !self.llm.selected_model.is_empty() {
             self.persist_active_session_model();
+            self.apply_model_profile_for_active_model();
         }
         self.refresh_models(cx);
         self.status_text = SharedString::from(format!(
@@ -860,6 +916,39 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn retry_turn_with_thinking_off(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        self.llm.thinking_enabled = false;
+        self.persist_session_toggles();
+        self.retry_failed_turn_by_id(turn_id, window, cx);
+    }
+
+    pub(crate) fn retry_turn_with_rep_one(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        self.llm.repeat_penalty = Some(1.0);
+        self.llm.param_selects_dirty = true;
+        self.persist_model_params();
+        self.retry_failed_turn_by_id(turn_id, window, cx);
+    }
+
     pub(crate) fn retry_turn_on_local(
         &mut self,
         turn_id: &str,
@@ -971,6 +1060,7 @@ impl JinraiApp {
         let rt = self.rt.clone();
 
         self.llm.busy = true;
+        self.llm.compacting = true;
         self.prompt.editing_turn = None;
         self.status_text = SharedString::from(format!(
             "Compacting {} earlier messages with {model}…",
@@ -997,6 +1087,7 @@ impl JinraiApp {
 
             let _ = this.update(cx, |app, cx| {
                 app.llm.busy = false;
+                app.llm.compacting = false;
                 match res {
                     Ok(Ok(summary)) if !summary.trim().is_empty() => {
                         match app
@@ -1690,6 +1781,7 @@ impl JinraiApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.llm.busy = false;
+                app.llm.compacting = false;
                 match res {
                     Ok(Ok(photos)) => {
                         let count = photos.len();
@@ -2213,6 +2305,9 @@ impl JinraiApp {
         let secrets_snap = self.llm.secrets.clone();
         let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
+        let max_thinking_tokens = self.config.ollama.max_thinking_tokens;
+        self.llm.stream_guard_warning = None;
+        let guard_cancel = cancel.clone();
         let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
         let model_for_net = model.clone();
         let rt = self.rt.clone();
@@ -2289,6 +2384,8 @@ impl JinraiApp {
         });
 
         cx.spawn(async move |this, cx| {
+            let mut stream_guard = StreamGuard::new(max_thinking_tokens);
+            let mut guard_tripped: Option<GuardTripReason> = None;
             while let Some(delta) = rx.recv().await {
                 let is_terminal = matches!(
                     delta,
@@ -2301,6 +2398,20 @@ impl JinraiApp {
                                 app.llm.thinking_started_at = Some(Instant::now());
                             }
                             app.llm.streaming_thinking.push_str(&t);
+                            if guard_tripped.is_none() {
+                                match stream_guard.check_thinking(&app.llm.streaming_thinking) {
+                                    GuardStatus::Ok => {}
+                                    GuardStatus::SoftWarn(msg) => {
+                                        app.llm.stream_guard_warning =
+                                            Some(SharedString::from(msg));
+                                    }
+                                    GuardStatus::HardStop(reason) => {
+                                        app.llm.stream_guard_warning = None;
+                                        guard_tripped = Some(reason);
+                                        guard_cancel.store(true, Ordering::SeqCst);
+                                    }
+                                }
+                            }
                         }
                         StreamDelta::Content(c) => {
                             if app.llm.thinking_finished_elapsed.is_none()
@@ -2308,13 +2419,22 @@ impl JinraiApp {
                             {
                                 app.llm.thinking_finished_elapsed = Some(started.elapsed());
                             }
+                            app.llm.stream_guard_warning = None;
                             app.llm.streaming_content.push_str(&c);
+                            if guard_tripped.is_none()
+                                && let GuardStatus::HardStop(reason) =
+                                    stream_guard.check_content(&app.llm.streaming_content)
+                            {
+                                guard_tripped = Some(reason);
+                                guard_cancel.store(true, Ordering::SeqCst);
+                            }
                         }
                         StreamDelta::Done {
                             prompt_eval_count,
                             eval_count,
                             tok_per_sec,
                         } => {
+                            app.llm.stream_guard_warning = None;
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
@@ -2444,7 +2564,8 @@ impl JinraiApp {
                                 }
                             }
                             if app.config.ollama.auto_compact
-                                && let Some(ctx_limit) = app.llm.ctx_override
+                                && let Some(ctx_limit) =
+                                    app.llm.ctx_override.or(app.llm.running_model_ctx)
                                 && app.turns.len() >= 6
                             {
                                 let used = prompt_eval_count.unwrap_or_else(|| {
@@ -2457,47 +2578,76 @@ impl JinraiApp {
                             }
                         }
                         StreamDelta::Cancelled => {
+                            app.llm.stream_guard_warning = None;
                             let raw_content = std::mem::take(&mut app.llm.streaming_content);
                             let raw_thinking = std::mem::take(&mut app.llm.streaming_thinking);
                             let norm = normalize_assistant_output(&raw_content, &raw_thinking);
                             let content = norm.content;
                             let thinking = norm.thinking;
                             let splice_tid = app.prompt.in_place_streaming_turn_id.take();
-                            if !content.is_empty() || !thinking.is_empty() {
-                                let stopped_md = if content.is_empty() {
-                                    "*(stopped)*".to_string()
-                                } else {
-                                    format!("{content}\n\n*(stopped)*")
-                                };
+                            if let Some(reason) = guard_tripped.take() {
+                                let err_msg = reason.to_error_string();
                                 if let Some(ref uid) = splice_tid {
-                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                    let _ = app.store.replace_error_note_for_user_turn(
                                         &session_id,
                                         uid,
-                                        &stopped_md,
-                                        &thinking,
+                                        &err_msg,
                                         &model,
                                     );
-                                    app.turns = app
-                                        .store
-                                        .list_turns(&session_id)
-                                        .unwrap_or_default();
+                                    app.turns =
+                                        app.store.list_turns(&session_id).unwrap_or_default();
                                 } else if let Ok(turn) = app.store.append_turn(
                                     &session_id,
-                                    "assistant",
-                                    &stopped_md,
+                                    "error",
+                                    &err_msg,
                                     &thinking,
                                     &model,
                                 ) {
                                     app.turns.push(turn);
                                 }
+                                app.llm.busy = false;
+                                app.llm.thinking_started_at = None;
+                                app.llm.thinking_finished_elapsed = None;
+                                app.llm.cancel_flag = None;
+                                app.status_text = SharedString::from(err_msg);
+                            } else {
+                                if !content.is_empty() || !thinking.is_empty() {
+                                    let stopped_md = if content.is_empty() {
+                                        "*(stopped)*".to_string()
+                                    } else {
+                                        format!("{content}\n\n*(stopped)*")
+                                    };
+                                    if let Some(ref uid) = splice_tid {
+                                        let _ = app.store.replace_assistant_reply_for_user_turn(
+                                            &session_id,
+                                            uid,
+                                            &stopped_md,
+                                            &thinking,
+                                            &model,
+                                        );
+                                        app.turns = app
+                                            .store
+                                            .list_turns(&session_id)
+                                            .unwrap_or_default();
+                                    } else if let Ok(turn) = app.store.append_turn(
+                                        &session_id,
+                                        "assistant",
+                                        &stopped_md,
+                                        &thinking,
+                                        &model,
+                                    ) {
+                                        app.turns.push(turn);
+                                    }
+                                }
+                                app.llm.busy = false;
+                                app.llm.thinking_started_at = None;
+                                app.llm.thinking_finished_elapsed = None;
+                                app.llm.cancel_flag = None;
+                                app.status_text = SharedString::from("Generation stopped");
                             }
-                            app.llm.busy = false;
-                            app.llm.thinking_started_at = None;
-                            app.llm.thinking_finished_elapsed = None;
-                            app.llm.cancel_flag = None;
-                            app.status_text = SharedString::from("Generation stopped");
                         }
                         StreamDelta::Error(err) => {
+                            app.llm.stream_guard_warning = None;
                             app.llm.streaming_thinking.clear();
                             app.llm.streaming_content.clear();
                             let splice_tid = app.prompt.in_place_streaming_turn_id.take();

@@ -1019,3 +1019,166 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase18_model_profiles_stream_guard_fork_and_compacting_note(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase18-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1200.), px(680.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // 1. Per-Model Sampling Profiles (Option 1A): switching models isolates params and recalls saved profiles
+        app_entity.update(cx, |app, cx| {
+            app.llm.selected_model = "qwen3:32b".to_string();
+            app.persist_active_session_model();
+            app.llm.ctx_override = Some(32768);
+            app.llm.temp_override = Some(0.6);
+            app.llm.repeat_penalty = Some(1.15);
+            app.persist_model_params();
+
+            // Switch to Gemma 4 via Model picker -> must NOT leak qwen3's repeat_penalty = 1.15!
+            app.confirm_picker_item(
+                PickerKind::Model,
+                SharedString::from("gemma4-26b-a4b:IQ4_XS"),
+                window,
+                cx,
+            );
+            assert_eq!(app.llm.selected_model, "gemma4-26b-a4b:IQ4_XS");
+            assert_eq!(app.llm.ctx_override, None);
+            assert_eq!(app.llm.temp_override, None);
+            assert_eq!(app.llm.repeat_penalty, None);
+
+            // Save Gemma 4's healthy profile (Temp 1.0, Rep 1.0), then round-trip back to Qwen 3 -> Gemma 4!
+            app.llm.temp_override = Some(1.0);
+            app.llm.repeat_penalty = Some(1.0);
+            app.persist_model_params();
+
+            app.confirm_picker_item(
+                PickerKind::Model,
+                SharedString::from("qwen3:32b"),
+                window,
+                cx,
+            );
+            assert_eq!(app.llm.ctx_override, Some(32768));
+            assert_eq!(app.llm.temp_override, Some(0.6));
+            assert_eq!(app.llm.repeat_penalty, Some(1.15));
+
+            app.confirm_picker_item(
+                PickerKind::Model,
+                SharedString::from("gemma4-26b-a4b:IQ4_XS"),
+                window,
+                cx,
+            );
+            assert_eq!(app.llm.ctx_override, None);
+            assert_eq!(app.llm.temp_override, Some(1.0));
+            assert_eq!(app.llm.repeat_penalty, Some(1.0));
+
+            // 2. StreamGuard zero-context recovery card (Option 2A) + 1-click actions
+            let sid = app.active_session_id.clone();
+            let u1 = app
+                .store
+                .append_turn(&sid, "user", "Tropical frog concept", "", "")
+                .unwrap();
+            let a1 = app
+                .store
+                .append_turn(
+                    &sid,
+                    "assistant",
+                    "Great starting concept.",
+                    "",
+                    "gemma4-26b-a4b:IQ4_XS",
+                )
+                .unwrap();
+            let u2 = app
+                .store
+                .append_turn(&sid, "user", "Try a wilder paint job", "", "")
+                .unwrap();
+            let guard_err = GuardTripReason::RepetitionLoop {
+                in_thinking: true,
+                sample: "Final".to_string(),
+            }
+            .to_error_string();
+            let e2 = app
+                .store
+                .append_turn(&sid, "error", &guard_err, "", "gemma4-26b-a4b:IQ4_XS")
+                .unwrap();
+            app.turns.extend([u1.clone(), a1.clone(), u2.clone(), e2]);
+
+            let md = app.build_transcript_markdown();
+            assert!(md.contains("Stopped runaway repetition loop"));
+            assert!(md.contains(&format!("jinrai://retry-no-think/{}", u2.id)));
+            assert!(md.contains(&format!("jinrai://retry-rep-1/{}", u2.id)));
+            assert!(md.contains(&format!("jinrai://dismiss-err/{}", u2.id)));
+            assert!(md.contains(&format!("jinrai://fork-turn/{}", a1.id)));
+            assert!(
+                !md.contains(&format!("jinrai://fork-turn/{}", u1.id)),
+                "Option 3A: Fork link must appear on assistant replies, not user prompts"
+            );
+
+            // Context excludes the StreamGuard-stopped prompt/error pair completely
+            let ctx_msgs = build_llm_context_messages(&app.turns, None);
+            assert_eq!(ctx_msgs.len(), 2);
+            assert_eq!(ctx_msgs[0].content, "Tropical frog concept");
+            assert_eq!(ctx_msgs[1].content, "Great starting concept.");
+
+            // 3. Clicking [⑂ Fork] on assistant turn a1 creates a clean branch up through a1!
+            let orig_sid = app.active_session_id.clone();
+            app.handle_markdown_link_click(&format!("jinrai://fork-turn/{}", a1.id), window, cx);
+            assert_ne!(app.active_session_id, orig_sid);
+            assert!(app.active_session_name().contains("(branch)"));
+            assert_eq!(app.turns.len(), 2);
+            assert_eq!(app.turns[0].content, "Tropical frog concept");
+            assert_eq!(app.turns[1].content, "Great starting concept.");
+            // Original session still has all 4 turns untouched
+            assert_eq!(app.store.list_turns(&orig_sid).unwrap().len(), 4);
+        });
+
+        // 4. Subtle Compacting… note appears next to ctx bar only while compacting
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-compacting-note").is_none());
+        app_entity.update(cx, |app, cx| {
+            app.llm.compacting = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-compacting-note").is_some());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+

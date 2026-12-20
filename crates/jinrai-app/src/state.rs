@@ -499,6 +499,8 @@ pub(crate) struct LlmState {
     pub(crate) rep_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) param_selects_dirty: bool,
     pub(crate) busy: bool,
+    pub(crate) compacting: bool,
+    pub(crate) stream_guard_warning: Option<SharedString>,
     pub(crate) streaming_thinking: String,
     pub(crate) streaming_content: String,
     pub(crate) thinking_started_at: Option<Instant>,

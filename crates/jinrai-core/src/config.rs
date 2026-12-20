@@ -38,6 +38,8 @@ pub struct OllamaConfig {
     pub default_online: bool,
     pub auto_compact: bool,
     pub auto_compact_threshold_pct: u8,
+    /// Hard thinking token ceiling before StreamGuard stops a runaway thought spiral (`0` = off).
+    pub max_thinking_tokens: u32,
 }
 
 impl Default for OllamaConfig {
@@ -48,6 +50,7 @@ impl Default for OllamaConfig {
             default_online: false,
             auto_compact: false,
             auto_compact_threshold_pct: 85,
+            max_thinking_tokens: crate::stream_guard::DEFAULT_MAX_THINKING_TOKENS,
         }
     }
 }

@@ -401,10 +401,19 @@ impl JinraiApp {
             ctx_auto_btn.outline()
         };
 
+        let fam_hint = model_family_hint(&self.llm.selected_model);
+        let temp_tip = if let Some(ref h) = fam_hint {
+            format!(
+                "Temperature (Alt+T) — click or Alt+Shift+T for Auto (✦) • {} recommended: {:.1}",
+                h.family, h.recommended_temp
+            )
+        } else {
+            "Temperature (Alt+T) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
+        };
         let temp_auto_btn = Button::new("temp-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Thermometer))
-            .tooltip("Temperature (Alt+T) — click or Alt+Shift+T to reset to Auto (✦)")
+            .tooltip(temp_tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_temp(cx);
             }));
@@ -414,14 +423,27 @@ impl JinraiApp {
             temp_auto_btn.outline()
         };
 
+        let rep_warn = repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty);
+        let rep_tip = if let Some(ref w) = rep_warn {
+            format!("⚠ {w}")
+        } else if let Some(ref h) = fam_hint {
+            format!(
+                "Repeat penalty (Alt+R) — click or Alt+Shift+R for Auto (✦) • {}",
+                h.note
+            )
+        } else {
+            "Repeat penalty (Alt+R) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
+        };
         let rep_auto_btn = Button::new("rep-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Repeat))
-            .tooltip("Repeat penalty (Alt+R) — click or Alt+Shift+R to reset to Auto (✦)")
+            .tooltip(rep_tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_repeat(cx);
             }));
-        let rep_auto_btn = if self.llm.repeat_penalty.is_some() {
+        let rep_auto_btn = if rep_warn.is_some() {
+            rep_auto_btn.danger()
+        } else if self.llm.repeat_penalty.is_some() {
             rep_auto_btn.primary()
         } else {
             rep_auto_btn.outline()
@@ -761,6 +783,17 @@ impl JinraiApp {
                     .overflow_hidden()
                     .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
             )
+            .when(self.llm.compacting, |el| {
+                el.child(
+                    div()
+                        .id("jinrai-compacting-note")
+                        .test_support()
+                        .text_xs()
+                        .italic()
+                        .text_color(primary)
+                        .child("Compacting…"),
+                )
+            })
             .when(
                 provider_capabilities(
                     &self.active_llm_provider(),

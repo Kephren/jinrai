@@ -588,6 +588,18 @@ impl JinraiApp {
             self.retry_turn_on_local(turn_id, window, cx);
             return;
         }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-no-think/") {
+            self.retry_turn_with_thinking_off(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-rep-1/") {
+            self.retry_turn_with_rep_one(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://fork-turn/") {
+            self.fork_session_at_turn_by_id(turn_id, window, cx);
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://retry-comfy-1mp/") {
             self.retry_comfy_turn_at_1mp(turn_id, window, cx);
             return;
@@ -1546,6 +1558,39 @@ impl JinraiApp {
         }
     }
 
+    pub(crate) fn fork_session_at_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before branching");
+            cx.notify();
+            return;
+        }
+        match self
+            .store
+            .fork_session_at_turn(&self.active_session_id, turn_id)
+        {
+            Ok(branch) => {
+                let bname = branch.name.clone();
+                self.reload_sessions_sorted();
+                self.select_session(branch.id, window, cx);
+                self.prompt.input.update(cx, |ed, cx| {
+                    ed.set_value("", window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!("Branched into '{bname}'"));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Branch failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
 
     pub(crate) fn request_delete_active_session(&mut self, cx: &mut Context<Self>) {
         if self.llm.busy {
@@ -1690,7 +1735,11 @@ impl JinraiApp {
             .map(|t| t.elapsed().as_secs())
             .unwrap_or(0);
         let frame = FRAMES[self.llm.thinking_tick % FRAMES.len()];
-        format!("> `[{frame}]` *Thinking — {secs}s*\n\n")
+        if let Some(ref warn) = self.llm.stream_guard_warning {
+            format!("> `[{frame}]` *Thinking — {secs}s • ⚠ {warn}*\n\n")
+        } else {
+            format!("> `[{frame}]` *Thinking — {secs}s*\n\n")
+        }
     }
 
 
@@ -1796,6 +1845,12 @@ impl JinraiApp {
                     if is_comfy_err && diag.category == ErrorCategory::OutOfVram {
                         actions.push(format!("[↻ Retry at 1mp](jinrai://retry-comfy-1mp/{uid})"));
                     }
+                    if !is_comfy_err && diag.category == ErrorCategory::StreamGuard {
+                        actions.push(format!(
+                            "[↻ Retry (Thinking OFF)](jinrai://retry-no-think/{uid})"
+                        ));
+                        actions.push(format!("[↻ Retry (Rep 1.0)](jinrai://retry-rep-1/{uid})"));
+                    }
                     if !is_comfy_err
                         && !self.active_llm_provider().is_local()
                         && self.config.providers.llm.iter().any(|p| p.is_local())
@@ -1889,6 +1944,7 @@ impl JinraiApp {
                 if pending_repair.is_some() {
                     actions.push(format!("[↻ Retry Repair](jinrai://retry-repair/{})", t.id));
                 }
+                actions.push(format!("[⑂ Fork](jinrai://fork-turn/{})", t.id));
                 if actions.is_empty() {
                     md.push_str(&format!("`[{mlabel}]`\n\n"));
                 } else {

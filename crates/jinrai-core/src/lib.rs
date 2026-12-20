@@ -15,6 +15,7 @@ pub mod reader;
 pub mod skills;
 pub mod spell;
 pub mod storage;
+pub mod stream_guard;
 pub mod structured;
 pub mod tables;
 pub mod thumbs;
@@ -116,7 +117,13 @@ pub use skills::{
     discover_skills_in_dirs, discover_user_skills, parse_skill_file,
 };
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
-pub use storage::{JinraiStore, SearchHit, SessionRecord, TurnRecord, parse_search_snippet};
+pub use storage::{
+    JinraiStore, ModelSamplingProfile, SearchHit, SessionRecord, TurnRecord, parse_search_snippet,
+};
+pub use stream_guard::{
+    DEFAULT_MAX_THINKING_TOKENS, GuardStatus, GuardTripReason, ModelFamilyHint, StreamGuard,
+    detect_tail_repetition, model_family_hint, repeat_penalty_warning,
+};
 pub use structured::{
     LineIndex, LoadedStructuredDoc, MarkdownSection, NodeKind, ProposedStructuredSplice,
     StructuralNode, StructuredFormat, StructuredTargetSlice, StructuredValidation,

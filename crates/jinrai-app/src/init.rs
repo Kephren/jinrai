@@ -922,6 +922,8 @@ impl JinraiApp {
                 rep_select,
                 param_selects_dirty: false,
                 busy: false,
+                compacting: false,
+                stream_guard_warning: None,
                 streaming_thinking: String::new(),
                 streaming_content: String::new(),
                 thinking_started_at: None,

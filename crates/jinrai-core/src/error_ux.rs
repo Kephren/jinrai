@@ -19,6 +19,7 @@ pub enum ErrorCategory {
     ColdStartTimeout,
     OutOfVram,
     MissingAssetOrNode,
+    StreamGuard,
     Cancelled,
     Unknown,
 }
@@ -56,7 +57,19 @@ pub fn diagnose_error(domain: ErrorDomain, raw_error: &str) -> FriendlyError {
     let retry_after_secs = extract_retry_after_secs(&raw);
 
     let (category, headline, hint) =
-        if low.contains("global online is off") || low.contains("blocked by local-only") {
+        if low.contains("stream guard stopped") {
+            let headline = if low.contains("thinking") && low.contains("limit") {
+                "Stopped runaway thinking (16k token ceiling)".to_string()
+            } else {
+                "Stopped runaway repetition loop".to_string()
+            };
+            (
+                ErrorCategory::StreamGuard,
+                headline,
+                "Try retrying with Thinking OFF or Repeat Penalty 1.0 (Gemma 4 / reasoning models)."
+                    .to_string(),
+            )
+        } else if low.contains("global online is off") || low.contains("blocked by local-only") {
             (
                 ErrorCategory::GlobalOnlineLocked,
                 "External host locked (Global Online is OFF)".to_string(),
