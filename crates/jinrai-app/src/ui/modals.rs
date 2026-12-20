@@ -846,8 +846,9 @@ impl JinraiApp {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.workspace.panel_open = false;
+                    this.focus_after_overlay(window, cx);
                     cx.notify();
                 }),
             )
@@ -900,8 +901,9 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.workspace.panel_open = false;
+                                        this.focus_after_overlay(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1257,8 +1259,9 @@ impl JinraiApp {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.save_comfy_settings(true, cx);
+                    this.focus_after_overlay(window, cx);
                 }),
             )
             .child(
@@ -1331,8 +1334,9 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Save & Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_comfy_settings(true, cx);
+                                        this.focus_after_overlay(window, cx);
                                     })),
                             ),
                     )
@@ -2219,8 +2223,9 @@ impl JinraiApp {
                                         .icon(Icon::new(IconName::Check))
                                         .label("Save")
                                         .tooltip("Save ComfyUI settings and close modal (Esc)")
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_comfy_settings(true, cx);
+                                            this.focus_after_overlay(window, cx);
                                         })),
                                 ),
                         )
@@ -2332,8 +2337,9 @@ impl JinraiApp {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.overlays.skills_modal_open = false;
+                    this.focus_after_overlay(window, cx);
                     cx.notify();
                 }),
             )
@@ -2386,8 +2392,9 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.overlays.skills_modal_open = false;
+                                        this.focus_after_overlay(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -2461,8 +2468,9 @@ impl JinraiApp {
             .justify_center()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     this.overlays.font_modal_open = false;
+                    this.focus_after_overlay(window, cx);
                     cx.notify();
                 }),
             )
@@ -2512,8 +2520,9 @@ impl JinraiApp {
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.overlays.font_modal_open = false;
+                                        this.focus_after_overlay(window, cx);
                                         cx.notify();
                                     })),
                             ),
@@ -2807,8 +2816,9 @@ impl JinraiApp {
                                     .icon(Icon::new(IconName::Check))
                                     .label("Done")
                                     .tooltip("Close Typography & Font settings (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.overlays.font_modal_open = false;
+                                        this.focus_after_overlay(window, cx);
                                         cx.notify();
                                     })),
                             ),

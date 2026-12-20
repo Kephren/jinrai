@@ -112,8 +112,9 @@ impl JinraiApp {
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .tooltip("Close Find bar (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.results.find_bar_open = false;
+                        this.focus_after_overlay(window, cx);
                         cx.notify();
                     })),
             )

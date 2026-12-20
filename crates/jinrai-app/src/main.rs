@@ -386,13 +386,16 @@ impl Render for JinraiApp {
                     let mut changed = false;
                     if this.lexicon.open {
                         this.lexicon.open = false;
-                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                        this.focus_after_overlay(window, cx);
                         changed = true;
                     }
                     if this.prompt.predictive_popup_open {
                         this.prompt.predictive_popup_open = false;
                         this.prompt.predictive_items.clear();
                         changed = true;
+                    }
+                    if !this.root_focus_handle.contains_focused(window, cx) {
+                        this.root_focus_handle.focus(window, cx);
                     }
                     if changed {
                         cx.notify();

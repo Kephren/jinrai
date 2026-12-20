@@ -1019,7 +1019,11 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.set_lexicon_mode(LexiconMode::from_label(chosen.as_ref()), cx);
-                    this.refocus_lexicon_popover(window, cx);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.lexicon.open {
+                            this.refocus_lexicon_popover(window, cx);
+                        }
+                    });
                 }
             },
         ));
@@ -1035,7 +1039,11 @@ impl JinraiApp {
                         _ => LexiconRegister::Prose,
                     };
                     this.set_lexicon_register(reg, cx);
-                    this.refocus_lexicon_popover(window, cx);
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.lexicon.open {
+                            this.refocus_lexicon_popover(window, cx);
+                        }
+                    });
                 }
             },
         ));
@@ -1045,9 +1053,11 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.set_lexicon_web_texture(SensoryTexture::from_label(chosen.as_ref()), cx);
-                    if this.lexicon.open {
-                        this.refocus_lexicon_popover(window, cx);
-                    }
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.lexicon.open {
+                            this.refocus_lexicon_popover(window, cx);
+                        }
+                    });
                 }
             },
         ));
@@ -1057,12 +1067,25 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.set_lexicon_spark_category(SparkCategory::parse(chosen.as_ref()), cx);
-                    if this.lexicon.open {
-                        this.refocus_lexicon_popover(window, cx);
-                    }
+                    cx.defer_in(window, |this, window, cx| {
+                        if this.lexicon.open {
+                            this.refocus_lexicon_popover(window, cx);
+                        }
+                    });
                 }
             },
         ));
+        // Architectural focus-invariant guards:
+        // 1. Recover immediately whenever ANY focused element (popover/modal/bar/button/select) unmounts or blurs.
+        // 2. Recover whenever the OS/compositor (e.g. Hyprland) activates the window while focus is lost.
+        subs.push(cx.on_focus_lost(window, |this, window, cx| {
+            this.restore_focus_if_lost(window, cx);
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.restore_focus_if_lost(window, cx);
+            }
+        }));
 
         let dark_mode = if config.ui.follow_omarchy_theme {
             load_omarchy_palette()

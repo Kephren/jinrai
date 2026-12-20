@@ -1463,15 +1463,18 @@ impl JinraiApp {
             return;
         } else if self.deck.matrix_menu_open {
             self.deck.matrix_menu_open = false;
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.overlays.global_online_confirm_open {
             self.overlays.global_online_confirm_open = false;
             self.status_text = SharedString::from("Stayed Local-Only (Global Online remains OFF)");
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.overlays.pending_delete_session.take().is_some() {
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.overlays.pending_delete_turn.take().is_some() {
+            self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.lexicon.open && self.lexicon.help_open {
             self.lexicon.help_open = false;
@@ -1820,6 +1823,54 @@ impl JinraiApp {
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         }
+    }
+
+    /// Global focus-invariant guard invoked by `cx.on_focus_lost` and `cx.observe_window_activation`.
+    /// Because `gpui_kit::Root` wraps `JinraiApp`, if GPUI's focused handle becomes `None` or points
+    /// to an unmounted element (closed popover/modal/find-bar/button/select), GPUI falls back to
+    /// `Root`'s dispatch node above `JinraiApp` and drops all global shortcuts (`F1`, `Ctrl+L`,
+    /// `Alt+D`, etc.). This guarantees `JinraiApp` ALWAYS holds valid focus while the window is active.
+    pub(crate) fn restore_focus_if_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.root_focus_handle.contains_focused(window, cx) {
+            return;
+        }
+        if self.overlays.active_picker.is_some() {
+            self.overlays
+                .picker_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.lexicon.open {
+            self.refocus_lexicon_popover(window, cx);
+        } else if self.overlays.help_modal.is_some() {
+            self.overlays
+                .help_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.ai_drawer.open {
+            self.ai_drawer
+                .input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.results.global_search_open {
+            self.results
+                .global_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.results.find_bar_open {
+            self.results
+                .find_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.renaming_session {
+            self.rename_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.prompt.history_popup_open {
+            self.prompt
+                .history_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else if self.has_blocking_modal_overlay() {
+            self.root_focus_handle.focus(window, cx);
+        } else {
+            self.focus_after_overlay(window, cx);
+        }
+        // GPUI does not automatically schedule a redraw when focus is moved from an
+        // `on_focus_lost` listener, so defer a refresh so the dispatch tree updates immediately.
+        window.defer(cx, |window, _| window.refresh());
     }
 
 

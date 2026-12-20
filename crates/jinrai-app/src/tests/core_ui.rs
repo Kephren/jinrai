@@ -1803,3 +1803,129 @@ fn phase23_app_guide_fts_slash_guide_f1_tab_and_global_search(cx: &mut TestAppCo
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn global_shortcuts_survive_popover_close_modal_close_and_focus_loss(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-focus-guard-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Explicit window.blur(cx) (simulates any unmounted popover/button/select dropping focus):
+        //    on_focus_lost must automatically re-anchor focus inside JinraiApp on the very next frame
+        //    so F1, Alt+D, and Ctrl+L keep working without requiring a mouse click!
+        window.blur(cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .root_focus_handle
+                .contains_focused(window, cx),
+            "on_focus_lost must keep focus anchored inside JinraiApp"
+        );
+
+        // F1 opens Help immediately
+        window.press("f1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Shortcuts)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
+
+        // 2. Open Find bar, focus its input, click find-close -> Alt+D & Ctrl+L must still fire!
+        window.press("ctrl-f", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.find_bar_open);
+        window.click("find-close", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results.find_bar_open);
+
+        let doc_before = app_entity.read(cx).layout.doc_col_open;
+        window.press("alt-d", cx);
+        window.render_frame(cx);
+        assert_ne!(
+            app_entity.read(cx).layout.doc_col_open,
+            doc_before,
+            "Alt+D must fire immediately after closing Find bar"
+        );
+
+        // 3. Open Alt+L Lexicon popover, dismiss via Esc, verify Ctrl+L clears prompt immediately!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("hello world".to_string(), 11, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.open);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon.open);
+
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "",
+            "Ctrl+L must clear prompt immediately after leaving Alt+L popover"
+        );
+
+        // 4. Open Font modal, close via Done button -> F1 must still fire immediately!
+        app_entity.update(cx, |app, cx| {
+            app.toggle_font_modal(cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.font_modal_open);
+        window.click("font-modal-close", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).overlays.font_modal_open);
+
+        window.press("f1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.help_modal,
+            Some(HelpModalKind::Shortcuts),
+            "F1 must fire immediately after closing Font modal via X button"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
