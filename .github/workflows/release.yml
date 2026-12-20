@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version increment (build -> 0.phase.(build+1); phase -> 0.(phase+1).0)"
+        description: "Version increment (auto/build/phase -> 0.<phase>.<monotonic_build>)"
         type: choice
         required: true
         default: build

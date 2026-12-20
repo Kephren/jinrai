@@ -1,6 +1,7 @@
 pub mod comfy;
 pub mod config;
 pub mod dataspace;
+pub mod error_ux;
 pub mod export;
 pub mod lexicon;
 pub mod manuscript;
@@ -40,6 +41,9 @@ pub use dataspace::{
     DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
     is_question_prompt, join_dataspace_segment, strip_file_anchor,
+};
+pub use error_ux::{
+    ErrorCategory, ErrorDomain, FriendlyError, diagnose_error, extract_retry_after_secs,
 };
 pub use export::{
     ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,

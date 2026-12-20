@@ -41,7 +41,8 @@ use jinrai_core::{
     COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
     ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig, ComfyServerInfo,
     ComfyWorkflowSummary, CompletionItem,
-    DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ExportFormat,
+    DEFAULT_LOCAL_PROVIDER_ID, DataspaceAddress, DelimitedConfig, DiffSummary, ErrorCategory,
+    ErrorDomain, ExportFormat,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
@@ -63,7 +64,8 @@ use jinrai_core::{
     build_workspace_system_prompt, chat_once_provider, classify_prompt_intent,
     compute_ghost_suggestion, create_empty_workspace_files, default_comfy_workflows_dir,
     default_lexicon_db_path, default_thumbs_cache_dir, detect_style_guide_register,
-    detect_workspace_write_intent, discover_user_skills, enforce_global_online_gate,
+    detect_workspace_write_intent, diagnose_error, discover_user_skills,
+    enforce_global_online_gate,
     ensure_fresh_oauth_credential, ensure_thumbnail, estimate_reading_minutes, excel_col_letter,
     expand_tilde_path, export_manuscript_markdown, export_workbook_to_path,
     export_workspace_document, extract_best_snippet, extract_dataspace_addresses,
@@ -1823,6 +1825,7 @@ pub struct JinraiApp {
     edit_saved_draft: String,
     last_cleared_prompt: String,
     thinking_overrides: HashMap<String, bool>,
+    error_details_expanded: std::collections::HashSet<String>,
     pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
 
     // In-Results Find bar (Ctrl+F)
@@ -2031,6 +2034,8 @@ pub struct JinraiApp {
     comfy_server_info: ComfyServerInfo,
     comfy_conn_status: SharedString,
     comfy_progress: Option<ComfyProgress>,
+    comfy_started_at: Option<Instant>,
+    comfy_is_remote: bool,
     comfy_url_input: Entity<InputState>,
     comfy_out_input: Entity<InputState>,
     comfy_max_mp_input: Entity<InputState>,
@@ -2896,6 +2901,7 @@ impl JinraiApp {
             edit_saved_draft: String::new(),
             last_cleared_prompt: String::new(),
             thinking_overrides: HashMap::new(),
+            error_details_expanded: std::collections::HashSet::new(),
             pending_validator_repairs: HashMap::new(),
             find_bar_open: false,
             find_regex: false,
@@ -3068,6 +3074,8 @@ impl JinraiApp {
             comfy_server_info: ComfyServerInfo::default(),
             comfy_conn_status: SharedString::default(),
             comfy_progress: None,
+            comfy_started_at: None,
+            comfy_is_remote: false,
             comfy_url_input,
             comfy_out_input,
             comfy_max_mp_input,
@@ -4330,6 +4338,106 @@ impl JinraiApp {
         self.send_prompt_from_text(target.content, false, window, cx);
     }
 
+    fn retry_turn_on_local(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        let Some(local_id) = self
+            .config
+            .providers
+            .llm
+            .iter()
+            .find(|p| p.is_local())
+            .map(|p| p.id.clone())
+        else {
+            self.status_text =
+                SharedString::from("No local/LAN LLM provider configured in Providers (Alt+A)");
+            cx.notify();
+            return;
+        };
+        self.switch_active_session_provider(&local_id, cx);
+        if self.selected_model.trim().is_empty() {
+            self.status_text = SharedString::from(
+                "Switched to Local provider — select a model then click Retry",
+            );
+            cx.notify();
+            return;
+        }
+        self.retry_failed_turn_by_id(turn_id, window, cx);
+    }
+
+    fn retry_comfy_turn_at_1mp(
+        &mut self,
+        user_turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        let Some(target) = self
+            .turns
+            .iter()
+            .find(|t| t.id == user_turn_id && t.role == "user")
+            .cloned()
+        else {
+            self.status_text = SharedString::from("Entry not found in this session");
+            cx.notify();
+            return;
+        };
+        let overrides = RenderOverrides {
+            megapixels: Some(1.0),
+            batch_count: Some(1),
+            ..RenderOverrides::default()
+        };
+        let prompt_for_comfy = if let Some((spec, arg)) = parse_slash_command(&target.content) {
+            match spec.cmd {
+                "/comfy" => arg,
+                "/render" => extract_latest_prompt_card(&self.turns).unwrap_or(arg),
+                _ => extract_latest_prompt_card(&self.turns)
+                    .unwrap_or_else(|| target.content.clone()),
+            }
+        } else {
+            extract_latest_prompt_card(&self.turns).unwrap_or_else(|| target.content.clone())
+        };
+        if prompt_for_comfy.trim().is_empty() {
+            self.retry_failed_turn_by_id(user_turn_id, window, cx);
+            return;
+        }
+        self.render_in_comfy(prompt_for_comfy, overrides, Some(target.id), cx);
+    }
+
+    fn dismiss_failed_turn_by_id(
+        &mut self,
+        user_turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        if self
+            .store
+            .delete_entry_by_user_turn_id(&sid, user_turn_id)
+            .is_ok()
+        {
+            self.turns = self.store.list_turns(&sid).unwrap_or_default();
+            self.sync_results_views(Some(window), cx);
+            self.status_text = SharedString::from("Dismissed failed entry");
+            cx.notify();
+        }
+    }
+
     fn start_edit_turn_by_id(
         &mut self,
         turn_id: &str,
@@ -4872,6 +4980,42 @@ impl JinraiApp {
             self.retry_failed_turn_by_id(turn_id, window, cx);
             return;
         }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-local/") {
+            self.retry_turn_on_local(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-comfy-1mp/") {
+            self.retry_comfy_turn_at_1mp(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://dismiss-err/") {
+            self.dismiss_failed_turn_by_id(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-err-details/") {
+            if !self.error_details_expanded.remove(turn_id) {
+                self.error_details_expanded.insert(turn_id.to_string());
+            }
+            self.sync_results_views(Some(window), cx);
+            cx.notify();
+            return;
+        }
+        if let Some(tab) = url.strip_prefix("jinrai://open-providers/") {
+            let which = if tab == "comfy" {
+                ProvidersModalTab::ComfyUi
+            } else {
+                ProvidersModalTab::Llm
+            };
+            self.open_providers_modal(which, Some(window), cx);
+            return;
+        }
+        if url == "jinrai://unlock-online" {
+            if !self.config.providers.global_online {
+                self.global_online_confirm_open = true;
+                cx.notify();
+            }
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
             self.request_delete_entry_by_id(turn_id, cx);
             return;
@@ -5079,6 +5223,7 @@ impl JinraiApp {
                                     app.turns =
                                         app.store.list_turns(&session_id).unwrap_or_default();
                                     app.thinking_overrides.clear();
+                                    app.error_details_expanded.clear();
                                     app.pending_validator_repairs.clear();
                                     app.last_prompt_tokens = None;
                                     app.sync_results_views(None, cx);
@@ -15174,6 +15319,7 @@ impl JinraiApp {
             }
             self.editing_turn = None;
             self.thinking_overrides.clear();
+            self.error_details_expanded.clear();
             self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
@@ -15254,6 +15400,7 @@ impl JinraiApp {
             self.clear_doc_panel(true, Some(window), cx);
             self.editing_turn = None;
             self.thinking_overrides.clear();
+            self.error_details_expanded.clear();
             self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
@@ -15720,9 +15867,22 @@ impl JinraiApp {
             .or(self.comfy_active_workflow.as_deref())
             .unwrap_or("");
         let Some(wf) = resolve_comfy_workflow(&self.comfy_workflows, wf_req) else {
-            self.status_text = SharedString::from(
-                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
-            );
+            let err_msg =
+                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
+            let session_id = self.active_session_id.clone();
+            if let Some(ref uid) = in_place_user_turn_id {
+                let _ = self
+                    .store
+                    .replace_error_note_for_user_turn(&session_id, uid, err_msg, "ComfyUI");
+                self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+            } else if let Ok(turn) =
+                self.store
+                    .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+            {
+                self.turns.push(turn);
+            }
+            self.sync_results_views(None, cx);
+            self.status_text = SharedString::from(err_msg);
             cx.notify();
             return;
         };
@@ -15763,6 +15923,9 @@ impl JinraiApp {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Some(cancel.clone());
         self.busy = true;
+        let is_remote_comfy = !is_local_or_lan_url(&comfy_url);
+        self.comfy_started_at = Some(Instant::now());
+        self.comfy_is_remote = is_remote_comfy;
         let init_progress = ComfyProgress {
             workflow: wf.stem.clone(),
             batch_index: 1,
@@ -15778,7 +15941,56 @@ impl JinraiApp {
         };
         self.status_text = SharedString::from(init_progress.format_status());
         self.comfy_progress = Some(init_progress);
+        self.sync_results_views(None, cx);
+        if self.results_autoscroll {
+            self.results_scroll.scroll_to_bottom();
+        }
         cx.notify();
+
+        // Friendly cold-start heartbeat for remote HTTPS ComfyUI servers (e.g. Modal):
+        // after 3s without execution steps, surface a clear waking-container indicator in Results & status bar.
+        if is_remote_comfy && !cfg!(test) {
+            let wf_tick_name = wf.stem.clone();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(1))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            let Some(ref prog) = app.comfy_progress else {
+                                return false;
+                            };
+                            if !app.busy || !app.comfy_is_remote {
+                                return false;
+                            }
+                            let elapsed = app
+                                .comfy_started_at
+                                .map(|t| t.elapsed().as_secs())
+                                .unwrap_or(0);
+                            if elapsed >= 3
+                                && prog.step.is_none()
+                                && matches!(
+                                    prog.stage.as_str(),
+                                    "queuing" | "re-rendering" | "connecting"
+                                )
+                            {
+                                app.status_text = SharedString::from(format!(
+                                    "ComfyUI ({wf_tick_name}): waking remote container… ({elapsed}s)"
+                                ));
+                                app.sync_results_views(None, cx);
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<ComfyProgress>();
         let wf_path = wf.path.clone();
@@ -15825,11 +16037,14 @@ impl JinraiApp {
                 app.busy = false;
                 app.cancel_flag = None;
                 app.comfy_progress = None;
+                app.comfy_started_at = None;
+                app.comfy_is_remote = false;
+                let model_tag = format!("ComfyUI ({wf_label})");
+                let mut comfy_fail_msg: Option<String> = None;
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
                         let md = format_rendered_images_markdown(&images, &clean_prompt);
-                        let model_tag = format!("ComfyUI ({wf_label})");
                         let was_in_place = in_place_user_turn_id.is_some();
                         if let Some(ref uid) = in_place_user_turn_id {
                             let _ = app.store.replace_assistant_reply_for_user_turn(
@@ -15864,14 +16079,42 @@ impl JinraiApp {
                         ));
                     }
                     Ok(Ok(_)) => {
-                        app.status_text = SharedString::from("ComfyUI produced no images");
+                        comfy_fail_msg = Some("ComfyUI finished without producing any images".to_string());
                     }
                     Ok(Err(err)) => {
-                        app.status_text = SharedString::from(format!("ComfyUI error: {err}"));
+                        comfy_fail_msg = Some(err.to_string());
                     }
                     Err(join_err) => {
-                        app.status_text = SharedString::from(format!("ComfyUI task error: {join_err}"));
+                        comfy_fail_msg = Some(format!("ComfyUI task error: {join_err}"));
                     }
+                }
+                if let Some(err_str) = comfy_fail_msg {
+                    let diag = diagnose_error(ErrorDomain::ComfyUi, &err_str);
+                    if let Some(ref uid) = in_place_user_turn_id {
+                        let _ = app.store.replace_error_note_for_user_turn(
+                            &session_id,
+                            uid,
+                            &err_str,
+                            &model_tag,
+                        );
+                        app.turns = app.store.list_turns(&session_id).unwrap_or_default();
+                    } else if let Ok(turn) = app.store.append_turn(
+                        &session_id,
+                        "error",
+                        &err_str,
+                        "",
+                        &model_tag,
+                    ) {
+                        app.turns.push(turn);
+                    }
+                    app.sync_results_views(None, cx);
+                    if in_place_user_turn_id.is_none() && app.results_autoscroll {
+                        app.results_scroll.scroll_to_bottom();
+                    }
+                    app.status_text = SharedString::from(format!(
+                        "{}: {}",
+                        model_tag, diag.headline
+                    ));
                 }
                 cx.notify();
             });
@@ -17938,23 +18181,101 @@ impl JinraiApp {
                     md.push_str("---\n\n");
                 }
             } else if t.role == "error" {
+                let is_comfy_err = t.model.starts_with("ComfyUI");
+                let domain = if is_comfy_err {
+                    ErrorDomain::ComfyUi
+                } else {
+                    ErrorDomain::Llm
+                };
+                let diag = diagnose_error(domain, &t.content);
                 let mlabel = if t.model.is_empty() {
-                    "provider"
+                    if is_comfy_err { "ComfyUI" } else { "provider" }
                 } else {
                     t.model.as_str()
                 };
-                let retry_link = if idx > 0 && self.turns[idx - 1].role == "user" {
-                    format!(" · [↻ Retry](jinrai://retry-turn/{})", self.turns[idx - 1].id)
+                let prev_user_id = if idx > 0 && self.turns[idx - 1].role == "user" {
+                    Some(self.turns[idx - 1].id.as_str())
                 } else {
-                    String::new()
+                    None
                 };
+
+                let mut actions: Vec<String> = Vec::new();
+                if let Some(uid) = prev_user_id {
+                    let retry_lbl = if is_comfy_err {
+                        "↻ Retry Render"
+                    } else {
+                        "↻ Retry"
+                    };
+                    actions.push(format!("[{retry_lbl}](jinrai://retry-turn/{uid})"));
+                    if is_comfy_err && diag.category == ErrorCategory::OutOfVram {
+                        actions.push(format!("[↻ Retry at 1mp](jinrai://retry-comfy-1mp/{uid})"));
+                    }
+                    if !is_comfy_err
+                        && !self.active_llm_provider().is_local()
+                        && self.config.providers.llm.iter().any(|p| p.is_local())
+                        && matches!(
+                            diag.category,
+                            ErrorCategory::RateLimited
+                                | ErrorCategory::QuotaExhausted
+                                | ErrorCategory::ModelUnavailable
+                                | ErrorCategory::ColdStartTimeout
+                                | ErrorCategory::HostUnreachable
+                                | ErrorCategory::AuthRejected
+                                | ErrorCategory::GlobalOnlineLocked
+                        )
+                    {
+                        actions.push(format!("[⇄ Retry on Local](jinrai://retry-local/{uid})"));
+                    }
+                }
+                if diag.category == ErrorCategory::GlobalOnlineLocked
+                    && !self.config.providers.global_online
+                {
+                    actions.push("[⚡ Unlock Online](jinrai://unlock-online)".to_string());
+                }
+                if matches!(
+                    diag.category,
+                    ErrorCategory::AuthRejected
+                        | ErrorCategory::HostUnreachable
+                        | ErrorCategory::MissingAssetOrNode
+                ) {
+                    if is_comfy_err {
+                        actions.push("[⚙ Comfy Settings](jinrai://open-providers/comfy)".to_string());
+                    } else {
+                        actions.push("[⚙ Open Providers](jinrai://open-providers/llm)".to_string());
+                    }
+                }
+                if let Some(uid) = prev_user_id {
+                    actions.push(format!("[✕ Dismiss](jinrai://dismiss-err/{uid})"));
+                }
+
+                if actions.is_empty() {
+                    md.push_str(&format!("`[{mlabel}]` · *unavailable*\n\n"));
+                } else {
+                    md.push_str(&format!(
+                        "`[{mlabel}]` · *unavailable* · {}\n\n",
+                        actions.join(" · ")
+                    ));
+                }
                 md.push_str(&format!(
-                    "`[{mlabel}]` · *unavailable*{retry_link}\n\n"
+                    "> **{}** — {} *(not included in context)*\n",
+                    diag.headline, diag.hint
                 ));
-                md.push_str(&format!(
-                    "> **Unavailable / Failed:** {} *(not included in context)*\n\n---\n\n",
-                    t.content.trim()
-                ));
+                if !diag.raw_details.is_empty() {
+                    if self.error_details_expanded.contains(&t.id) {
+                        md.push_str(&format!(
+                            "> [- Hide technical details](jinrai://toggle-err-details/{})\n>\n> `{}`\n\n---\n\n",
+                            t.id,
+                            diag.raw_details.replace('\n', " ")
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "> [+ Technical details](jinrai://toggle-err-details/{})\n\n---\n\n",
+                            t.id
+                        ));
+                    }
+                } else {
+                    md.push_str("\n---\n\n");
+                }
             } else {
                 let mlabel = if t.model.is_empty() {
                     "assistant"
@@ -18023,7 +18344,30 @@ impl JinraiApp {
         }
 
         if self.busy
+            && let Some(ref prog) = self.comfy_progress
+        {
+            let elapsed = self
+                .comfy_started_at
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(prog.elapsed_secs);
+            md.push_str(&format!("`[ComfyUI ({})]` *(rendering…)*\n\n", prog.workflow));
+            if self.comfy_is_remote
+                && elapsed >= 3
+                && prog.step.is_none()
+                && matches!(
+                    prog.stage.as_str(),
+                    "queuing" | "re-rendering" | "connecting"
+                )
+            {
+                md.push_str(&format!(
+                    "> **Waking remote ComfyUI container…** *({elapsed}s — cold starts can take 15–45s; press Esc to cancel)*\n"
+                ));
+            } else {
+                md.push_str(&format!("> *{}*\n", prog.format_status()));
+            }
+        } else if self.busy
             && streaming_in_place_id.is_none()
+            && self.comfy_progress.is_none()
             && (self.thinking_enabled
                 || !self.streaming_thinking.is_empty()
                 || !self.streaming_content.is_empty())
@@ -18420,6 +18764,13 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(format!(
+                                    "Shortcuts (Ctrl+/) • {}",
+                                    env!("JINRAI_BUILD_VERSION")
+                                ))
+                                .build(window, cx)
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_shortcuts_doc(window, cx);
                             }))
@@ -21228,6 +21579,12 @@ impl JinraiApp {
                                                 .font_bold()
                                                 .text_color(results_fg)
                                                 .child("jinr.ai"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(results_fg.opacity(0.62))
+                                                .child(env!("JINRAI_BUILD_VERSION")),
                                         ),
                                 )
                             })
@@ -24799,6 +25156,17 @@ impl JinraiApp {
                                                     .text_color(fg.opacity(0.78))
                                                     .truncate()
                                                     .child(subtitle),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(theme.secondary)
+                                                    .text_xs()
+                                                    .text_color(muted_fg)
+                                                    .flex_shrink_0()
+                                                    .child(env!("JINRAI_BUILD_VERSION")),
                                             ),
                                     ),
                             )
@@ -37553,7 +37921,7 @@ Launch Q3.
                     .store
                     .append_turn(&sid, "user", "Follow-up question", "", "")
                     .unwrap();
-                app.turns.extend([u_ok, a_ok, u_fail.clone(), e_fail, u_next]);
+                app.turns.extend([u_ok, a_ok, u_fail.clone(), e_fail.clone(), u_next]);
 
                 let ctx_msgs = build_llm_context_messages(&app.turns, None);
                 assert!(ctx_msgs.iter().any(|m| m.content == "Healthy question"));
@@ -37575,9 +37943,59 @@ Launch Q3.
                 );
 
                 let md_err = app.build_transcript_markdown();
-                assert!(md_err.contains("Unavailable / Failed:"));
+                assert!(md_err.contains("Provider timed out or temporarily overloaded"));
                 assert!(md_err.contains("not included in context"));
                 assert!(md_err.contains(&format!("jinrai://retry-turn/{}", u_fail.id)));
+                assert!(md_err.contains(&format!("jinrai://retry-local/{}", u_fail.id)));
+                assert!(md_err.contains(&format!("jinrai://dismiss-err/{}", u_fail.id)));
+                assert!(md_err.contains(&format!("jinrai://toggle-err-details/{}", e_fail.id)));
+                assert!(
+                    !md_err.contains("`Provider unavailable (HTTP 503)`"),
+                    "Raw details must stay collapsed until clicked"
+                );
+
+                // Toggle technical details ON -> raw error payload becomes visible
+                app.handle_markdown_link_click(
+                    &format!("jinrai://toggle-err-details/{}", e_fail.id),
+                    window,
+                    cx,
+                );
+                let md_err_expanded = app.build_transcript_markdown();
+                assert!(md_err_expanded.contains("Provider unavailable (HTTP 503)"));
+
+                // ComfyUI OOM error card surfaces [↻ Retry Render] + [↻ Retry at 1mp] + [✕ Dismiss]
+                let u_comfy = app
+                    .store
+                    .append_turn(&sid, "user", "/comfy dramatic volcano", "", "")
+                    .unwrap();
+                let e_comfy = app
+                    .store
+                    .append_turn(
+                        &sid,
+                        "error",
+                        "ComfyUI node 14 (KSampler): CUDA out of memory",
+                        "",
+                        "ComfyUI (moss-quality)",
+                    )
+                    .unwrap();
+                app.turns.extend([u_comfy.clone(), e_comfy]);
+                let md_comfy = app.build_transcript_markdown();
+                assert!(md_comfy.contains("ComfyUI ran out of GPU VRAM"));
+                assert!(md_comfy.contains(&format!("jinrai://retry-comfy-1mp/{}", u_comfy.id)));
+                assert!(md_comfy.contains(&format!("jinrai://dismiss-err/{}", u_comfy.id)));
+
+                // Clicking Dismiss removes BOTH the failed ComfyUI prompt and its error card in 1 click
+                app.handle_markdown_link_click(
+                    &format!("jinrai://dismiss-err/{}", u_comfy.id),
+                    window,
+                    cx,
+                );
+                assert!(!app.turns.iter().any(|t| t.id == u_comfy.id));
+
+                // 5. Monotonic Option A build version is non-zero and formatted `jinrai-v0.<phase>.<build>-<date>`
+                let ver = env!("JINRAI_BUILD_VERSION");
+                assert!(ver.starts_with("jinrai-v0.16."), "unexpected version: {ver}");
+                assert!(!ver.contains(".0-"), "monotonic build number must never be 0: {ver}");
             });
         })
         .unwrap();

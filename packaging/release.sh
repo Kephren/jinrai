@@ -6,7 +6,8 @@ set -euo pipefail
 # By default (zero arguments):
 #   1. Auto-detects <phase> from the highest completed `### Phase N ... ✅` in PLAN.md
 #      (falls back to Cargo.toml's current minor when PLAN.md is absent).
-#   2. Auto-computes <build>: resets to 0 when <phase> advances, else increments <build>+1.
+#   2. Auto-computes monotonic <build> from `git rev-list --count HEAD` (never resets to 0
+#      across phases; guaranteed strictly > previous build).
 #   3. Auto-stamps today's date (YYYY-MM-DD).
 #   4. Syncs Cargo.toml, Cargo.lock, Info.plist, jinrai.wxs, and PKGBUILD.
 #   5. Builds & installs locally (~/.local/bin/jinrai) + packages local platform installers.
@@ -30,6 +31,7 @@ if [[ $# -gt 0 && "$1" != --* ]]; then
 fi
 
 DATE_STR="$(date +%Y-%m-%d)"
+EXPLICIT_PHASE=""
 REMOTE="kephren"
 DO_BUILD=1
 DO_COMMIT=1
@@ -39,6 +41,10 @@ DO_WATCH=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --phase)
+      EXPLICIT_PHASE="$2"
+      shift 2
+      ;;
     --date)
       DATE_STR="$2"
       shift 2
@@ -103,22 +109,43 @@ PY
 fi
 
 IFS='.' read -r CUR_MAJ CUR_MIN CUR_PAT <<< "$CURRENT_VER"
+GIT_COUNT="$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || echo 0)"
+# If release.sh will create a version-bump commit, add +1 so the tagged commit's count matches exactly.
+TARGET_GIT_BUILD="$GIT_COUNT"
+if [[ "$DO_COMMIT" -eq 1 ]]; then
+  TARGET_GIT_BUILD=$((GIT_COUNT + 1))
+fi
+NEXT_MONOTONIC_BUILD=$((CUR_PAT + 1))
+if [[ "$TARGET_GIT_BUILD" -gt "$NEXT_MONOTONIC_BUILD" ]]; then
+  NEXT_MONOTONIC_BUILD="$TARGET_GIT_BUILD"
+fi
+if [[ "$NEXT_MONOTONIC_BUILD" -lt 1 ]]; then
+  NEXT_MONOTONIC_BUILD=1
+fi
+
+TARGET_PHASE="$CUR_MIN"
+if [[ -n "$EXPLICIT_PHASE" ]]; then
+  TARGET_PHASE="$EXPLICIT_PHASE"
+elif [[ -n "$PLAN_PHASE" && "$PLAN_PHASE" -gt "$CUR_MIN" ]]; then
+  TARGET_PHASE="$PLAN_PHASE"
+fi
+
 case "$MODE" in
   auto)
-    if [[ -n "$PLAN_PHASE" && "$PLAN_PHASE" -gt "$CUR_MIN" ]]; then
-      VERSION="${CUR_MAJ}.${PLAN_PHASE}.0"
-    else
-      VERSION="${CUR_MAJ}.${CUR_MIN}.$((CUR_PAT + 1))"
-    fi
+    VERSION="${CUR_MAJ}.${TARGET_PHASE}.${NEXT_MONOTONIC_BUILD}"
     ;;
   build|patch)
-    VERSION="${CUR_MAJ}.${CUR_MIN}.$((CUR_PAT + 1))"
+    VERSION="${CUR_MAJ}.${CUR_MIN}.${NEXT_MONOTONIC_BUILD}"
     ;;
   phase|minor)
-    VERSION="${CUR_MAJ}.$((CUR_MIN + 1)).0"
+    NEXT_MIN=$((CUR_MIN + 1))
+    if [[ -n "$EXPLICIT_PHASE" ]]; then
+      NEXT_MIN="$EXPLICIT_PHASE"
+    fi
+    VERSION="${CUR_MAJ}.${NEXT_MIN}.${NEXT_MONOTONIC_BUILD}"
     ;;
   major)
-    VERSION="$((CUR_MAJ + 1)).0.0"
+    VERSION="$((CUR_MAJ + 1)).0.${NEXT_MONOTONIC_BUILD}"
     ;;
   same|none)
     VERSION="$CURRENT_VER"
