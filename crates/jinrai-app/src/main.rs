@@ -29385,15 +29385,23 @@ impl JinraiApp {
         let thumbs_dir = self.thumbs_dir.clone();
         let thumb_px = self.config.comfyui.thumb_px;
 
+        let bottom_clearance = if self.zen_mode {
+            96.0
+        } else {
+            (self.prompt_height + 28.0).clamp(160.0, 340.0)
+        };
+
         div()
             .id("jinrai-ai-drawer-backdrop")
             .absolute()
             .inset_0()
             .bg(gpui_kit::black().opacity(0.28))
             .flex()
-            .items_start()
+            .items_end()
             .justify_center()
-            .pt(px(56.))
+            .px_4()
+            .pt(px(48.))
+            .pb(px(bottom_clearance))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
