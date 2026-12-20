@@ -68,7 +68,7 @@ impl JinraiApp {
                         ))
                     })
                     .child(Icon::new(icon).xsmall().text_color(icon_color))
-                    .child(div().text_sm().text_color(text_color).child(label)),
+                    .child(div().text_base().text_color(text_color).child(label)),
             )
     }
 
@@ -167,7 +167,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(if global_on {
                                                 online_amber
@@ -180,7 +180,7 @@ impl JinraiApp {
                     })
                     .child({
                         let btn = Button::new("providers-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Server))
                             .label("Providers")
                             .tooltip("Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)")
@@ -203,7 +203,7 @@ impl JinraiApp {
                     })
                     .child({
                         let btn = Button::new("skills-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::Sparkles))
                             .label("Skills")
                             .tooltip("Open Skills Manager (Alt+K)")
@@ -224,7 +224,7 @@ impl JinraiApp {
                     .gap_2()
                     .child({
                         let btn = Button::new("font-modal-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::ALargeSmall))
                             .label("Font")
                             .tooltip("Typography & Font settings (/font • Ctrl+= / - / 0 zoom)")
@@ -240,7 +240,7 @@ impl JinraiApp {
                     .child(
                         Button::new("toggle-theme")
                             .outline()
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .icon(Icon::new(if self.layout.dark_mode {
                                 IconName::Sun
                             } else {
@@ -277,7 +277,7 @@ impl JinraiApp {
                             .child(img(self.brand_logo.clone()).w(px(20.)).h(px(20.)))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .font_semibold()
                                     .text_color(theme.foreground)
                                     .child("jinr.ai"),
@@ -311,7 +311,7 @@ impl JinraiApp {
             .id(trigger_id)
             .test_support()
             .w_full()
-            .h(if small { px(28.) } else { px(26.) })
+            .h(if small { px(28.) } else { px(28.) })
             .px_2()
             .rounded_md()
             .bg(theme.background)
@@ -333,7 +333,7 @@ impl JinraiApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_base()
                     .truncate()
                     .text_color(if is_empty {
                         theme.muted_foreground
@@ -517,7 +517,7 @@ impl JinraiApp {
                                     .bg(rgb(0xf59e0b).opacity(0.16))
                                     .border_1()
                                     .border_color(rgb(0xf59e0b).opacity(0.6))
-                                    .text_sm()
+                                    .text_base()
                                     .text_color(rgb(0xf59e0b))
                                     .child("Online OFF"),
                             )
@@ -534,7 +534,7 @@ impl JinraiApp {
                                     div().w(px(86.)).child(
                                         Select::new(&self.llm.ctx_select)
                                             .id("ctx-select")
-                                            .small()
+                                            .small().text_base()
                                             .accessibility_label("Context size")
                                             .menu_width(px(104.)),
                                     ),
@@ -552,7 +552,7 @@ impl JinraiApp {
                                     div().w(px(66.)).child(
                                         Select::new(&self.llm.temp_select)
                                             .id("temp-select")
-                                            .small()
+                                            .small().text_base()
                                             .accessibility_label("Temperature")
                                             .menu_width(px(84.)),
                                     ),
@@ -570,7 +570,7 @@ impl JinraiApp {
                                     div().w(px(68.)).child(
                                         Select::new(&self.llm.rep_select)
                                             .id("rep-select")
-                                            .small()
+                                            .small().text_base()
                                             .accessibility_label("Repeat penalty")
                                             .menu_width(px(84.)),
                                     ),
@@ -737,7 +737,7 @@ impl JinraiApp {
             .px_1p5()
             .py_0p5()
             .rounded_sm()
-            .text_sm()
+            .text_base()
             .font_semibold()
             .text_color(gpu_color)
             .tooltip({
@@ -768,7 +768,7 @@ impl JinraiApp {
                     .test_support()
                     .aria_label(ctx_label.clone())
                     .ml_1()
-                    .text_sm()
+                    .text_base()
                     .text_color(if ctx_near_full { danger } else { muted_fg })
                     .child(ctx_label),
             )
@@ -790,7 +790,7 @@ impl JinraiApp {
                     div()
                         .id("jinrai-compacting-note")
                         .test_support()
-                        .text_sm()
+                        .text_base()
                         .italic()
                         .text_color(primary)
                         .child("Compacting…"),
@@ -808,7 +808,7 @@ impl JinraiApp {
             .when_some(self.llm.last_tok_per_sec, |el, tps| {
                 el.child(
                     div()
-                        .text_sm()
+                        .text_base()
                         .font_semibold()
                         .text_color(primary)
                         .child(format!("{tps:.1} tok/s")),
@@ -913,7 +913,7 @@ impl JinraiApp {
                                     format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
                                 };
                                 let btn = Button::new("doc-breadcrumb-pin-btn")
-                                    .small()
+                                    .large().h(px(28.)).px_2()
                                     .label(if is_pinned { "Pinned" } else { "Pin" })
                                     .tooltip(tip)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -953,7 +953,7 @@ impl JinraiApp {
                 .items_center()
                 .overflow_hidden()
                 .font_family(mono_font)
-                .text_sm()
+                .text_base()
                 .child(
                     div()
                         .flex_shrink_0()
@@ -986,7 +986,7 @@ impl JinraiApp {
                 .flex_1()
                 .min_w_0()
                 .font_family(mono_font)
-                .text_sm()
+                .text_base()
                 .font_medium()
                 .text_color(fg)
                 .whitespace_nowrap()
@@ -1109,7 +1109,7 @@ impl JinraiApp {
                                 Input::new(&self.rename_input)
                                     .id("rename-session-input")
                                     .aria_label("Rename session")
-                                    .small(),
+                                    .text_base(),
                             ),
                         )
                         .child(
@@ -1137,7 +1137,7 @@ impl JinraiApp {
                 );
             } else {
                 let btn = Button::new(SharedString::from(format!("sess-{sid}")))
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .label(sess.name.clone())
                     .w_full()
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1171,7 +1171,7 @@ impl JinraiApp {
                     .border_color(theme.border)
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child("SESSIONS"),

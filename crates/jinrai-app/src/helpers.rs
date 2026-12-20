@@ -521,13 +521,13 @@ pub(crate) fn build_code_block_action_bar(
         .items_center()
         .gap_1()
         .when_some(lang.filter(|l| !l.trim().is_empty()), |el, l| {
-            el.child(div().text_sm().text_color(muted_fg).px_1().child(l))
+            el.child(div().text_base().text_color(muted_fg).px_1().child(l))
         })
         .when(is_prompt_card, |el| {
             el.child(
                 Button::new(render_btn_id)
                     .ghost()
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .icon(Icon::new(IconName::Paintbrush))
                     .label("Render")
                     .tooltip("Render this prompt block in ComfyUI")
@@ -548,7 +548,7 @@ pub(crate) fn build_code_block_action_bar(
         .child(
             Button::new(btn_id)
                 .ghost()
-                .small()
+                .large().h(px(28.)).px_2()
                 .icon(Icon::new(IconName::Copy))
                 .label("Copy")
                 .tooltip("Copy code block to clipboard")
@@ -848,14 +848,25 @@ pub(crate) fn apply_jinrai_theme(
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    apply_jinrai_theme_with_fonts(dark_mode, follow_omarchy, font_size, "", "", window, cx);
+    apply_jinrai_theme_with_fonts(
+        dark_mode,
+        follow_omarchy,
+        font_size,
+        font_size,
+        "",
+        "",
+        window,
+        cx,
+    );
 }
 
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_jinrai_theme_with_fonts(
     dark_mode: bool,
     follow_omarchy: bool,
-    font_size: f32,
+    ui_font_size: f32,
+    prompt_font_size: f32,
     ui_font: &str,
     mono_font: &str,
     window: Option<&mut Window>,
@@ -867,7 +878,15 @@ pub(crate) fn apply_jinrai_theme_with_fonts(
         None
     };
     let palette = omarchy.unwrap_or_else(|| default_jinrai_palette(dark_mode));
-    apply_omarchy_palette(&palette, font_size, ui_font, mono_font, window, cx);
+    apply_omarchy_palette(
+        &palette,
+        ui_font_size,
+        prompt_font_size,
+        ui_font,
+        mono_font,
+        window,
+        cx,
+    );
 }
 
 
@@ -895,7 +914,8 @@ pub(crate) fn resolve_installed_font(requested: &str, installed: &[String]) -> O
 
 pub(crate) fn apply_omarchy_palette(
     palette: &OmarchyPalette,
-    font_size: f32,
+    ui_font_size: f32,
+    prompt_font_size: f32,
     ui_font: &str,
     mono_font: &str,
     mut window: Option<&mut Window>,
@@ -912,15 +932,16 @@ pub(crate) fn apply_omarchy_palette(
     let resolved_mono = resolve_installed_font(mono_font, &installed_fonts);
 
     let theme = Theme::global_mut(cx);
-    let base_px = font_size.clamp(10.0, 24.0);
-    // Sync GPUI's root rem so `.text_sm()` (0.875rem) and every `.small()` Input/Button/Select
-    // renders at EXACTLY `base_px` and scales 1:1 with `Ctrl+=` / `Ctrl+-` and Typography zoom!
+    let ui_px = ui_font_size.clamp(10.0, 28.0);
+    let prompt_px = prompt_font_size.clamp(10.0, 28.0);
+    // gpui_component::Root sets `window.set_rem_size(theme.font_size)` on every frame, so
+    // `1.0 rem` (`.text_base()`) is ALWAYS EXACTLY `ui_px` across the entire UI!
     if let Some(win) = window {
-        win.set_rem_size(px(base_px / 0.875));
+        win.set_rem_size(px(ui_px));
     }
-    theme.font_size = px(base_px);
-    // Keep Prompt Editor, Vim line numbers, diffs, raw view, and code blocks scaling in lockstep with base font zoom.
-    theme.mono_font_size = px((base_px * 0.94).round().clamp(10.0, 24.0));
+    theme.font_size = px(ui_px);
+    // Prompt / Editor / Code / Diffs use the exact independent Prompt font size (no shrink).
+    theme.mono_font_size = px(prompt_px);
     if let Some(fam) = resolved_ui {
         theme.font_family = SharedString::from(fam);
     }

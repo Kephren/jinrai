@@ -20,7 +20,7 @@ impl JinraiApp {
                 .test_support()
                 .size_full()
                 .p_4()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("Loading table…")
                 .into_any_element();
@@ -31,7 +31,7 @@ impl JinraiApp {
                 .test_support()
                 .size_full()
                 .p_4()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("Empty workbook.")
                 .into_any_element();
@@ -123,7 +123,7 @@ impl JinraiApp {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .text_color(if cfg.has_header { fg } else { muted_fg })
                                 .child("Header"),
                         ),
@@ -172,7 +172,7 @@ impl JinraiApp {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .text_color(if cfg.double_quoted { fg } else { muted_fg })
                                 .child("Quotes"),
                         ),
@@ -295,7 +295,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .text_sm()
+                    .text_base()
                     .font_family(mono_font.clone())
                     .text_color(muted_fg)
                     .child("#"),
@@ -362,7 +362,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .font_family(mono_font.clone())
                             .whitespace_nowrap()
                             .text_color(muted_fg)
@@ -387,7 +387,7 @@ impl JinraiApp {
                 div()
                     .px_3()
                     .py_4()
-                    .text_sm()
+                    .text_base()
                     .text_color(muted_fg)
                     .child("No data rows in this sheet yet. Ask AI to populate it with `/write`."),
             );
@@ -433,7 +433,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .text_sm()
+                            .text_base()
                             .font_family(mono_font.clone())
                             .text_color(if is_row_sel { primary } else { muted_fg })
                             .on_mouse_down(
@@ -586,6 +586,7 @@ impl JinraiApp {
             .px_2()
             .py_1()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_1p5()
@@ -595,8 +596,8 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .text_sm()
+                    .min_w(px(100.))
+                    .text_base()
                     .font_family(mono_font.clone())
                     .text_color(fg)
                     .truncate()
@@ -604,7 +605,7 @@ impl JinraiApp {
             )
             .child(
                 Button::new("table-copy-btn")
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .outline()
                     .icon(Icon::new(IconName::Copy))
                     .label(copy_label)
@@ -615,7 +616,7 @@ impl JinraiApp {
             )
             .when(table_writable, |bar| {
                 let pluck_btn = Button::new("table-pluck-btn")
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .icon(Icon::new(IconName::ArrowDownToLine))
                     .label(table_pluck_label)
                     .tooltip("Pluck selected row/column as raw values & =formulas into Prompt (Alt+Shift+E • or `/edit B2`, `/edit row 2`, `/edit col B`, `/edit A1:D4`)")
@@ -637,7 +638,7 @@ impl JinraiApp {
                         .flex_shrink_0()
                         .child(
                             Button::new("table-page-prev-btn")
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .outline()
                                 .disabled(page == 0)
                                 .label("«")
@@ -652,7 +653,7 @@ impl JinraiApp {
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .font_family(mono_font.clone())
                                 .text_color(muted_fg)
                                 .child(format!(
@@ -664,7 +665,7 @@ impl JinraiApp {
                         )
                         .child(
                             Button::new("table-page-next-btn")
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .outline()
                                 .disabled(page + 1 >= total_pages)
                                 .label("»")
@@ -746,7 +747,7 @@ impl JinraiApp {
                 .test_support()
                 .h(px(editor_h))
                 .p_2()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("Table sheet unavailable.")
                 .into_any_element();
@@ -757,7 +758,7 @@ impl JinraiApp {
         let active_row = te.active_row;
         let active_col = te.active_col;
         let allow_truncate = self.results.markdown_formatted;
-        let cell_px = self.config.ui.font_size;
+        let cell_px = self.config.ui.doc_font_size.clamp(10.0, 28.0);
 
         // Window around active row (up to 60 rows around cursor for instant 120 fps editing)
         let total_rows = sheet.rows.len();
@@ -810,7 +811,7 @@ impl JinraiApp {
                             .bg(primary.opacity(0.18))
                             .border_1()
                             .border_color(primary.opacity(0.5))
-                            .text_sm()
+                            .text_base()
                             .font_family(mono_font.clone())
                             .font_semibold()
                             .text_color(primary)
@@ -818,7 +819,7 @@ impl JinraiApp {
                     )
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .text_color(fg)
                             .truncate()
@@ -838,7 +839,7 @@ impl JinraiApp {
                     .flex_shrink_0()
                     .child(
                         Button::new("tbl-ed-add-row")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .label("+Row")
                             .tooltip("Insert blank row below active row")
@@ -848,7 +849,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("tbl-ed-del-row")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(active_row.is_none())
                             .label("−Row")
@@ -859,7 +860,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("tbl-ed-add-col")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .label("+Col")
                             .tooltip("Append new column")
@@ -869,7 +870,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("tbl-ed-paste")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .label("Paste")
                             .tooltip("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)")
@@ -889,7 +890,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("tbl-ed-undo")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(undo_count == 0)
                             .label(if undo_count > 0 {
@@ -904,7 +905,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("tbl-ed-ai-popup")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .icon(Icon::new(IconName::Sparkles))
                             .label("AI (Ctrl+I)")
@@ -917,7 +918,7 @@ impl JinraiApp {
                         let back_rel = stashed_rel.clone();
                         row.child(
                             Button::new("tbl-ed-stash-return")
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .outline()
                                 .label(format!("← {stashed_rel} ●"))
                                 .tooltip(format!(
@@ -930,7 +931,7 @@ impl JinraiApp {
                     })
                     .child(
                         Button::new("tbl-ed-save")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .primary()
                             .icon(Icon::new(IconName::Save))
                             .label("Save")
@@ -996,7 +997,7 @@ impl JinraiApp {
             }))
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .font_family(mono_font.clone())
                     .text_color(muted_fg)
                     .child("fx"),
@@ -1018,7 +1019,7 @@ impl JinraiApp {
                         Input::new(&self.doc.table_editor_cell_input)
                             .id("tbl-ed-cell-input")
                             .aria_label("Active table cell value")
-                            .small(),
+                            .text_base(),
                     ),
             );
 
@@ -1042,7 +1043,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .text_sm()
+                    .text_base()
                     .font_family(mono_font.clone())
                     .text_color(muted_fg)
                     .child("#"),
@@ -1053,7 +1054,7 @@ impl JinraiApp {
             let is_active = active_row.is_none() && active_col == ci;
             let mut label_el = div()
                 .min_w_0()
-                .text_sm()
+                .text_base()
                 .font_semibold()
                 .whitespace_nowrap()
                 .text_color(if is_active { primary } else { fg });
@@ -1129,7 +1130,7 @@ impl JinraiApp {
                         .flex()
                         .items_center()
                         .justify_end()
-                        .text_sm()
+                        .text_base()
                         .font_family(mono_font.clone())
                         .text_color(if is_r_active { primary } else { muted_fg })
                         .child((r_idx + 1).to_string()),
@@ -1342,7 +1343,7 @@ impl JinraiApp {
                 .test_support()
                 .size_full()
                 .p_4()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("No structured document open.")
                 .into_any_element();
@@ -1408,7 +1409,7 @@ impl JinraiApp {
                     } else {
                         danger.opacity(0.16)
                     })
-                    .text_sm()
+                    .text_base()
                     .font_semibold()
                     .text_color(if is_valid { primary } else { danger })
                     .cursor_pointer()
@@ -1441,7 +1442,7 @@ impl JinraiApp {
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_sm()
+                        .text_base()
                         .font_family(mono_font.clone())
                         .text_color(muted_fg)
                         .truncate()
@@ -1462,7 +1463,7 @@ impl JinraiApp {
             .when(total_pages > 1, |row| {
                 row.child(
                     Button::new("structured-page-prev-btn")
-                        .small()
+                        .large().h(px(28.)).px_2()
                         .outline()
                         .disabled(page == 0)
                         .label("«")
@@ -1478,14 +1479,14 @@ impl JinraiApp {
                 .child(
                     div()
                         .px_1()
-                        .text_sm()
+                        .text_base()
                         .font_family(mono_font.clone())
                         .text_color(muted_fg)
                         .child(format!("L{}–L{} / {}", start_idx + 1, end_idx, total_lines)),
                 )
                 .child(
                     Button::new("structured-page-next-btn")
-                        .small()
+                        .large().h(px(28.)).px_2()
                         .outline()
                         .disabled(page + 1 >= total_pages)
                         .label("»")
@@ -1501,7 +1502,7 @@ impl JinraiApp {
             })
             .child({
                 let pluck_btn = Button::new("structured-pluck-btn")
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .icon(Icon::new(IconName::ArrowDownToLine))
                     .label("Pluck")
                     .tooltip("Pluck highlighted node into Prompt editor — Ctrl+Enter validates & splices back (Alt+Shift+E)")
@@ -1516,7 +1517,7 @@ impl JinraiApp {
             })
             .child(
                 Button::new("structured-format-btn")
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .outline()
                     .icon(Icon::new(IconName::Sparkles))
                     .label("Format")
@@ -1640,7 +1641,7 @@ impl JinraiApp {
                         .bg(danger.opacity(0.10))
                         .border_b_1()
                         .border_color(danger.opacity(0.45))
-                        .text_sm()
+                        .text_base()
                         .font_family(mono_font.clone())
                         .text_color(danger)
                         .child(msg),
@@ -1680,7 +1681,7 @@ impl JinraiApp {
                 .test_support()
                 .size_full()
                 .p_4()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("No PDF loaded.")
                 .into_any_element();
@@ -1726,7 +1727,7 @@ impl JinraiApp {
                             .border_1()
                             .border_color(primary.opacity(0.45))
                             .bg(primary.opacity(0.12))
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .text_color(primary)
                             .child("Read-Only PDF"),
@@ -1735,7 +1736,7 @@ impl JinraiApp {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .text_sm()
+                            .text_base()
                             .text_color(muted_fg)
                             .truncate()
                             .child(if hint.is_empty() {
@@ -1754,7 +1755,7 @@ impl JinraiApp {
                     .when(can_image, |row| {
                         row.child(
                             Button::new("pdf-mode-toggle-btn")
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .outline()
                                 .icon(Icon::new(if showing_image {
                                     IconName::FileText
@@ -1780,7 +1781,7 @@ impl JinraiApp {
                     })
                     .child(
                         Button::new("pdf-page-prev-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(page_idx == 0)
                             .label("«")
@@ -1794,14 +1795,14 @@ impl JinraiApp {
                     .child(
                         div()
                             .px_1()
-                            .text_sm()
+                            .text_base()
                             .font_family(mono_font)
                             .text_color(fg.opacity(0.85))
                             .child(format!("{page_num} / {total}")),
                     )
                     .child(
                         Button::new("pdf-page-next-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(page_idx + 1 >= total)
                             .label("»")
@@ -1893,7 +1894,7 @@ impl JinraiApp {
                 .test_support()
                 .size_full()
                 .p_4()
-                .text_sm()
+                .text_base()
                 .text_color(muted_fg)
                 .child("No slide deck loaded.")
                 .into_any_element();
@@ -1912,7 +1913,7 @@ impl JinraiApp {
         let show_notes = self.doc.active_deck_show_notes;
 
         let notes_btn = Button::new("deck-toggle-notes-btn")
-            .small()
+            .large().h(px(28.)).px_2()
             .icon(Icon::new(IconName::FileText))
             .label(if has_notes { "Notes" } else { "Notes (0)" })
             .tooltip(if show_notes {
@@ -1951,7 +1952,7 @@ impl JinraiApp {
                             .border_1()
                             .border_color(primary.opacity(0.45))
                             .bg(primary.opacity(0.12))
-                            .text_sm()
+                            .text_base()
                             .font_semibold()
                             .text_color(primary)
                             .child(format!("Read-Only {}", deck.kind.label())),
@@ -1960,7 +1961,7 @@ impl JinraiApp {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .text_sm()
+                            .text_base()
                             .text_color(muted_fg)
                             .truncate()
                             .child(slide_title.to_string()),
@@ -1974,7 +1975,7 @@ impl JinraiApp {
                                 .border_1()
                                 .border_color(border)
                                 .bg(bg.opacity(0.6))
-                                .text_sm()
+                                .text_base()
                                 .text_color(muted_fg)
                                 .child(format!("{media_count} media")),
                         )
@@ -1993,7 +1994,7 @@ impl JinraiApp {
                     })
                     .child(
                         Button::new("deck-slide-prev-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(slide_idx == 0)
                             .label("«")
@@ -2011,14 +2012,14 @@ impl JinraiApp {
                     .child(
                         div()
                             .px_1()
-                            .text_sm()
+                            .text_base()
                             .font_family(mono_font)
                             .text_color(fg.opacity(0.85))
                             .child(format!("{slide_num} / {total}")),
                     )
                     .child(
                         Button::new("deck-slide-next-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .outline()
                             .disabled(slide_idx + 1 >= total)
                             .label("»")
@@ -2066,8 +2067,7 @@ impl JinraiApp {
         let has_ws = self.workspace.dir.is_some();
         let has_active_ws_doc = has_ws && self.workspace.active_doc.is_some();
 
-        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
-        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(10.0, 32.0);
+        let doc_px = self.config.ui.doc_font_size.clamp(10.0, 28.0);
         let doc_font_override = {
             let trimmed = self.config.ui.doc_font.trim();
             if trimmed.is_empty() {
@@ -2090,7 +2090,7 @@ impl JinraiApp {
             let tv = TextView::new(&self.doc.md_state)
                 .style(compact_markdown_table_style(
                     doc_px,
-                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                    Some(doc_px),
                 ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
@@ -2184,7 +2184,7 @@ impl JinraiApp {
                                 .flex_1()
                                 .min_w_0()
                                 .px_1()
-                                .text_sm()
+                                .text_base()
                                 .font_semibold()
                                 .text_color(fg)
                                 .truncate()
@@ -2203,7 +2203,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2226,7 +2226,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2249,7 +2249,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2272,7 +2272,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2295,7 +2295,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2318,7 +2318,7 @@ impl JinraiApp {
                                     div()
                                         .flex_shrink_0()
                                         .px_0p5()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(cx.theme().muted_foreground)
                                         .child("/"),
@@ -2370,7 +2370,7 @@ impl JinraiApp {
                                 if to_xlsx {
                                     el.child(
                                         Button::new("table-export-xlsx-btn")
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .outline()
                                             .label("→ .xlsx")
                                             .tooltip(format!("Export active table to {target_rel}"))
@@ -2381,7 +2381,7 @@ impl JinraiApp {
                                 } else {
                                     el.child(
                                         Button::new("table-export-csv-btn")
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .outline()
                                             .label("→ .csv")
                                             .tooltip(format!("Export active sheet to {target_rel}"))
@@ -2496,7 +2496,7 @@ impl JinraiApp {
                         .child(
                             div()
                                 .min_w_0()
-                                .text_sm()
+                                .text_base()
                                 .font_semibold()
                                 .text_color(fg)
                                 .truncate()
@@ -2512,7 +2512,7 @@ impl JinraiApp {
                                     row.child(
                                         Button::new("ws-approval-prev-btn")
                                             .outline()
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .label("←")
                                             .tooltip("Previous queued file diff")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2526,7 +2526,7 @@ impl JinraiApp {
                                     .child(
                                         Button::new("ws-approval-next-btn")
                                             .outline()
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .label("→")
                                             .tooltip("Next queued file diff")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2548,7 +2548,7 @@ impl JinraiApp {
                                         row.child(
                                             Button::new("ws-approval-edit-target-btn")
                                                 .outline()
-                                                .small()
+                                                .large().h(px(28.)).px_2()
                                                 .label(format!("Edit {target_rel}"))
                                                 .tooltip(format!(
                                                     "Stash unsaved draft ({ret_rel} ●) and switch editor to {target_rel}"
@@ -2570,7 +2570,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("ws-reject-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject")
                                         .tooltip("Reject proposed workspace edit (Alt+N)")
@@ -2581,7 +2581,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("ws-approve-btn")
                                         .primary()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve")
                                         .tooltip("Approve & write to disk (Alt+Y)")
@@ -2593,7 +2593,7 @@ impl JinraiApp {
                                     row.child(
                                         Button::new("ws-approve-all-btn")
                                             .primary()
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .label(format!("All ({total})"))
                                             .tooltip(
                                                 "Approve & write all queued files (Alt+Shift+Y)",
@@ -2630,7 +2630,7 @@ impl JinraiApp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_base()
                                 .font_medium()
                                 .text_color(fg)
                                 .truncate()
@@ -2645,7 +2645,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("doc-disk-reload-btn")
                                         .primary()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .label("Reload from Disk")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.reload_disk_conflict_file(window, cx);
@@ -2654,7 +2654,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("doc-disk-keep-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .label("Keep My Edits")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.keep_my_edits_for_disk_conflict(cx);
@@ -2669,7 +2669,7 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .p_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(fg.opacity(0.75))
                         .child("Parsing table off-thread…")
                         .into_any_element()
@@ -2678,7 +2678,7 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .p_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(fg.opacity(0.75))
                         .child("Extracting PDF pages off-thread…")
                         .into_any_element()
@@ -2687,7 +2687,7 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .p_4()
-                        .text_sm()
+                        .text_base()
                         .text_color(fg.opacity(0.75))
                         .child("Parsing slide deck off-thread…")
                         .into_any_element()
@@ -2776,7 +2776,7 @@ impl JinraiApp {
                                                 .border_1()
                                                 .border_color(primary.opacity(0.45))
                                                 .bg(primary.opacity(0.12))
-                                                .text_sm()
+                                                .text_base()
                                                 .font_semibold()
                                                 .text_color(primary)
                                                 .child("Read-Only HTML"),
@@ -2785,7 +2785,7 @@ impl JinraiApp {
                                             div()
                                                 .min_w_0()
                                                 .flex_1()
-                                                .text_sm()
+                                                .text_base()
                                                 .text_color(cx.theme().muted_foreground)
                                                 .truncate()
                                                 .child(title),
@@ -2794,7 +2794,7 @@ impl JinraiApp {
                                 .when(focused_sec, |row| {
                                     row.child(
                                         Button::new("html-show-all-btn")
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .outline()
                                             .label("Show All")
                                             .tooltip("Show all HTML sections (/page all)")
@@ -2820,7 +2820,7 @@ impl JinraiApp {
                         && self.results.markdown_formatted
                     {
                         let pluck_btn = Button::new("md-pluck-btn")
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .icon(Icon::new(IconName::ArrowDownToLine))
                             .label("Pluck")
                             .tooltip("Pluck focused Markdown section into Prompt editor (Alt+Shift+E)")
@@ -2851,7 +2851,7 @@ impl JinraiApp {
                                         div()
                                             .min_w_0()
                                             .flex_1()
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(fg)
                                             .truncate()
                                             .child(format!(
@@ -2873,7 +2873,7 @@ impl JinraiApp {
                                             })
                                             .child(
                                                 Button::new("md-show-all-btn")
-                                                    .small()
+                                                    .large().h(px(28.)).px_2()
                                                     .outline()
                                                     .label("Show All")
                                                     .tooltip("Show full Markdown document (/path all)")
@@ -2906,7 +2906,7 @@ impl JinraiApp {
                     .border_color(border)
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .text_color(fg.opacity(0.80))
                             .child(stats),
                     )
@@ -2922,7 +2922,7 @@ impl JinraiApp {
                         };
                         el.child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .text_color(fg.opacity(0.80))
                                 .child(if ctx_pack {
                                     format!("Context Pack • {mode_str}")

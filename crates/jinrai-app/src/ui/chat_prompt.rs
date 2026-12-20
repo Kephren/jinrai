@@ -17,7 +17,7 @@ impl JinraiApp {
         };
 
         let regex_btn = Button::new("find-regex")
-            .small()
+            .large().h(px(28.)).px_2()
             .label(".*")
             .tooltip("Regular expression")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -31,7 +31,7 @@ impl JinraiApp {
         };
 
         let case_btn = Button::new("find-case")
-            .small()
+            .large().h(px(28.)).px_2()
             .label("Aa")
             .tooltip("Match case")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -62,7 +62,7 @@ impl JinraiApp {
                     Input::new(&self.results.find_input)
                         .id("find-results-input")
                         .aria_label("Find in Results")
-                        .small(),
+                        .text_base(),
                 ),
             )
             .child(regex_btn)
@@ -73,7 +73,7 @@ impl JinraiApp {
                     .test_support()
                     .aria_label(count_text.clone())
                     .flex_1()
-                    .text_sm()
+                    .text_base()
                     .text_color(if self.results.find_error.is_some() {
                         theme.danger
                     } else {
@@ -84,7 +84,7 @@ impl JinraiApp {
             .child(
                 Button::new("find-open-global")
                     .outline()
-                    .small()
+                    .large().h(px(28.)).px_2()
                     .label("All Sessions")
                     .tooltip("Search across all sessions (Ctrl+Shift+F)")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -159,7 +159,7 @@ impl JinraiApp {
                     .flex_shrink_0()
                     .px_3()
                     .py_3()
-                    .text_sm()
+                    .text_base()
                     .text_color(theme.muted_foreground)
                     .child(msg),
             );
@@ -195,7 +195,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_sm()
+                    .text_base()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .child(format!("{label} ({count})"))
@@ -294,7 +294,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_base()
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
                                                 .truncate()
@@ -308,7 +308,7 @@ impl JinraiApp {
                                                     .py_0p5()
                                                     .rounded_sm()
                                                     .bg(theme.primary.opacity(0.16))
-                                                    .text_sm()
+                                                    .text_base()
                                                     .font_family(theme.mono_font_family.clone())
                                                     .text_color(theme.primary)
                                                     .child(format!("::{}", hit.node_addr)),
@@ -317,7 +317,7 @@ impl JinraiApp {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_sm()
+                                                .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child(format!(
                                                     "~{} tok",
@@ -341,7 +341,7 @@ impl JinraiApp {
                                                 .py_0p5()
                                                 .rounded_sm()
                                                 .cursor_pointer()
-                                                .text_sm()
+                                                .text_base()
                                                 .font_medium()
                                                 .bg(if is_pinned {
                                                     theme.primary.opacity(0.18)
@@ -378,7 +378,7 @@ impl JinraiApp {
                                         .when(selected, |el| {
                                             el.child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .font_semibold()
                                                     .text_color(theme.primary)
                                                     .child("Enter ↵"),
@@ -390,7 +390,7 @@ impl JinraiApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_sm()
+                                .text_base()
                                 .line_height(px(20.))
                                 .text_color(theme.muted_foreground)
                                 .child(styled_snippet),
@@ -518,7 +518,7 @@ impl JinraiApp {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_base()
                                                 .font_semibold()
                                                 .text_color(theme.foreground)
                                                 .truncate()
@@ -531,7 +531,7 @@ impl JinraiApp {
                                                 .py_0p5()
                                                 .rounded_sm()
                                                 .bg(role_bg)
-                                                .text_sm()
+                                                .text_base()
                                                 .text_color(role_fg)
                                                 .child(role_label),
                                         )
@@ -539,7 +539,7 @@ impl JinraiApp {
                                             el.child(
                                                 div()
                                                     .flex_shrink_0()
-                                                    .text_sm()
+                                                    .text_base()
                                                     .text_color(theme.muted_foreground)
                                                     .child("current"),
                                             )
@@ -549,7 +549,7 @@ impl JinraiApp {
                                     el.child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_sm()
+                                            .text_base()
                                             .font_semibold()
                                             .text_color(theme.primary)
                                             .child("Enter ↵"),
@@ -560,7 +560,7 @@ impl JinraiApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_sm()
+                                .text_base()
                                 .line_height(px(20.))
                                 .text_color(theme.muted_foreground)
                                 .child(styled_snippet),
@@ -600,13 +600,13 @@ impl JinraiApp {
                             Input::new(&self.results.global_search_input)
                                 .id("global-search-input")
                                 .aria_label("Global search across workspace files, sessions, and metadata")
-                                .small(),
+                                .text_base(),
                         ),
                     )
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_sm()
+                            .text_base()
                             .text_color(theme.muted_foreground)
                             .child(count_label),
                     )
@@ -664,8 +664,12 @@ impl JinraiApp {
             };
             let weak_for_copy = cx.weak_entity();
             let weak_for_link = cx.weak_entity();
-            TextView::new(state)
-                .style(compact_markdown_table_style(self.config.ui.font_size, None))
+            let results_doc_px = self.config.ui.doc_font_size.clamp(10.0, 28.0);
+            let tv = TextView::new(state)
+                .style(compact_markdown_table_style(
+                    results_doc_px,
+                    Some(results_doc_px),
+                ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
@@ -681,8 +685,13 @@ impl JinraiApp {
                 .selectable(true)
                 .scrollable(false)
                 .stream_fade(busy)
-                .w_full()
-                .into_any_element()
+                .w_full();
+            let mut results_wrap = div().w_full().text_size(px(results_doc_px));
+            let trimmed_doc_font = self.config.ui.doc_font.trim();
+            if !trimmed_doc_font.is_empty() {
+                results_wrap = results_wrap.font_family(SharedString::from(trimmed_doc_font.to_string()));
+            }
+            results_wrap.child(tv).into_any_element()
         };
 
         let scroll_for_track = self.results.scroll.clone();
@@ -750,7 +759,7 @@ impl JinraiApp {
                                         )
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_base()
                                                 .text_color(results_fg.opacity(0.62))
                                                 .child(env!("JINRAI_BUILD_VERSION")),
                                         ),
@@ -827,7 +836,7 @@ impl JinraiApp {
                         .child(
                             Button::new("ws-edit-open-ext")
                                 .ghost()
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .icon(Icon::new(IconName::ExternalLink))
                                 .label(if let Some(ref snip) = self.workspace.editing_snippet {
                                     let lbl = snip.display_label(self.doc.active_table.as_ref());
@@ -848,7 +857,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("ws-edit-save-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Save))
                                         .label("Save")
                                         .tooltip("Save to disk without exiting (:w)")
@@ -863,7 +872,7 @@ impl JinraiApp {
                                     row.child(
                                         Button::new("ws-edit-stash-return-btn")
                                             .outline()
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .label(format!("← {stashed_rel} ●"))
                                             .tooltip(format!(
                                                 "Stash current edits and return to unsaved draft: {stashed_rel}"
@@ -876,7 +885,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("ws-edit-discuss-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .label("Commit & Discuss")
                                         .tooltip("Commit to disk and return to chat referencing this file")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -959,7 +968,7 @@ impl JinraiApp {
                                 let primary = cx.theme().primary;
                                 el.child(
                                     div()
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(primary)
                                         .child(format!("Editing Entry #{num}")),
@@ -994,7 +1003,7 @@ impl JinraiApp {
                         let show_vim_block = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal;
                         let primary = cx.theme().primary;
                         let prompt_for_block = self.prompt.input.clone();
-                        let font_sz = self.config.ui.font_size;
+                        let font_sz = self.config.ui.prompt_font_size.clamp(10.0, 28.0);
 
                         div()
                             .id("jinrai-prompt-wrap")
@@ -1336,7 +1345,7 @@ impl JinraiApp {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_base()
                                         .font_family(cx.theme().mono_font_family.clone())
                                         .font_bold()
                                         .text_color(primary)
@@ -1347,13 +1356,13 @@ impl JinraiApp {
                                         Input::new(&self.prompt.vim_cmd_input)
                                             .id("vim-cmd-input")
                                             .aria_label("Vim Ex command")
-                                            .small(),
+                                            .text_base(),
                                     ),
                                 )
                                 .into_any_element()
                         } else {
                             div()
-                                .text_sm()
+                                .text_base()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .font_semibold()
                                 .text_color(primary)
@@ -1362,14 +1371,14 @@ impl JinraiApp {
                         })
                         .child(if is_cmd {
                             div()
-                                .text_sm()
+                                .text_base()
                                 .text_color(muted_fg)
                                 .child("Enter • Esc")
                                 .into_any_element()
                         } else {
                             Button::new("vim-help-btn")
                                 .ghost()
-                                .small()
+                                .large().h(px(28.)).px_2()
                                 .label("? Vim Help")
                                 .tooltip("Open Prompt Vim Reference (? in Normal mode or :help)")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1444,7 +1453,7 @@ impl JinraiApp {
                                     .id("jinrai-status")
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_base()
                                     .text_color(
                                         if self.comfy.progress.is_some()
                                             || self.lexicon.install_progress.is_some()
@@ -1469,7 +1478,7 @@ impl JinraiApp {
                                 el.child(
                                     Button::new("stop-btn")
                                         .danger()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Square))
                                         .label("Stop")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1481,7 +1490,7 @@ impl JinraiApp {
                                 el.child(
                                     Button::new("cancel-edit-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Cancel")
                                         .tooltip("Cancel entry edit & restore draft (Esc)")
@@ -1539,7 +1548,7 @@ impl JinraiApp {
                                     let forced = self.prompt.intent_override != IntentOverride::Auto;
                                     let lbl = live_intent.pill_label(forced);
                                     let btn = Button::new("jinrai-intent-pill")
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .label(lbl)
                                         .tooltip(
                                             "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
@@ -1563,7 +1572,7 @@ impl JinraiApp {
                                     })
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(cx.theme().muted_foreground.opacity(0.65))
                                             .px(px(1.0))
                                             .child("|"),
@@ -1573,7 +1582,7 @@ impl JinraiApp {
                             .child(
                                 Button::new("send-btn")
                                     .primary()
-                                    .small()
+                                    .large().h(px(28.)).px_2()
                                     .disabled(busy)
                                     .icon(Icon::new(if self.workspace.editing_file.is_some() {
                                         IconName::Save
@@ -1969,7 +1978,7 @@ impl JinraiApp {
                         div()
                             .min_w_0()
                             .font_family(mono_font.clone())
-                            .text_sm()
+                            .text_base()
                             .text_color(if is_missing { danger } else { fg })
                             .truncate()
                             .child(short),
@@ -1977,7 +1986,7 @@ impl JinraiApp {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_sm()
+                            .text_base()
                             .text_color(if is_missing { danger } else { muted_fg })
                             .child(if is_missing {
                                 "missing".to_string()
@@ -1992,7 +2001,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .px_0p5()
                             .rounded_sm()
-                            .text_sm()
+                            .text_base()
                             .text_color(muted_fg)
                             .hover(|s| s.text_color(danger))
                             .on_mouse_down(
@@ -2035,7 +2044,7 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_sm()
+                    .text_base()
                     .font_semibold()
                     .text_color(primary)
                     .child(Icon::new(IconName::Waypoints).xsmall().text_color(primary))
@@ -2052,7 +2061,7 @@ impl JinraiApp {
                         div()
                             .id("jinrai-pin-budget")
                             .test_support()
-                            .text_sm()
+                            .text_base()
                             .font_medium()
                             .text_color(if warn_budget { warning } else { muted_fg })
                             .child(budget_label),
@@ -2060,7 +2069,7 @@ impl JinraiApp {
                     .child(
                         Button::new("jinrai-pin-clear-btn")
                             .ghost()
-                            .small()
+                            .large().h(px(28.)).px_2()
                             .label("Clear")
                             .tooltip("Remove all pinned context items (/unpin all)")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2119,8 +2128,7 @@ impl JinraiApp {
             format!("{live_words} words • {live_lines} lines")
         };
 
-        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
-        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(11.0, 32.0);
+        let doc_px = self.config.ui.doc_font_size.clamp(10.0, 28.0);
         let doc_font_override = {
             let trimmed = self.config.ui.doc_font.trim();
             if trimmed.is_empty() {
@@ -2282,7 +2290,7 @@ impl JinraiApp {
             });
 
         let preview_btn = Button::new("zen-preview-btn")
-            .small()
+            .large().h(px(28.)).px_2()
             .icon(Icon::new(IconName::Columns2))
             .label("Preview")
             .tooltip("Toggle live Markdown preview split (Alt+D)")
@@ -2297,7 +2305,7 @@ impl JinraiApp {
         };
 
         let ai_btn = Button::new("zen-ai-btn")
-            .small()
+            .large().h(px(28.)).px_2()
             .icon(Icon::new(IconName::Sparkles))
             .label("AI (Ctrl+I)")
             .tooltip("Open floating AI Command Drawer (Ctrl+I)")
@@ -2328,7 +2336,7 @@ impl JinraiApp {
             let tv = TextView::new(&self.doc.md_state)
                 .style(compact_markdown_table_style(
                     doc_px,
-                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                    Some(doc_px),
                 ))
                 .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
                 .code_block_actions(move |block, _, cx| {
@@ -2433,7 +2441,7 @@ impl JinraiApp {
                                     .into_any_element()
                             } else {
                                 div()
-                                    .text_sm()
+                                    .text_base()
                                     .font_semibold()
                                     .text_color(fg.opacity(0.85))
                                     .child(active_label)
@@ -2446,7 +2454,7 @@ impl JinraiApp {
                                         .py_0p5()
                                         .rounded_sm()
                                         .bg(theme.warning.opacity(0.18))
-                                        .text_sm()
+                                        .text_base()
                                         .font_semibold()
                                         .text_color(theme.warning)
                                         .child("Modified"),
@@ -2474,7 +2482,7 @@ impl JinraiApp {
                                 div()
                                     .id("jinrai-zen-stats")
                                     .test_support()
-                                    .text_sm()
+                                    .text_base()
                                     .text_color(fg.opacity(0.75))
                                     .child(stats_str),
                             )
@@ -2483,7 +2491,7 @@ impl JinraiApp {
                             .child(
                                 Button::new("zen-exit-btn")
                                     .ghost()
-                                    .small()
+                                    .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Minimize2))
                                     .label("Exit Zen")
                                     .tooltip("Exit Focus / Zen Mode (Ctrl+Shift+Z / F11)")
@@ -2523,7 +2531,7 @@ impl JinraiApp {
                         .border_color(primary)
                         .child(
                             div()
-                                .text_sm()
+                                .text_base()
                                 .font_semibold()
                                 .text_color(fg)
                                 .child(title_lbl),
@@ -2536,7 +2544,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("zen-reject-btn")
                                         .outline()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject (Alt+N)")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2550,7 +2558,7 @@ impl JinraiApp {
                                 .child(
                                     Button::new("zen-approve-btn")
                                         .primary()
-                                        .small()
+                                        .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve (Alt+Y)")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2565,7 +2573,7 @@ impl JinraiApp {
                                     row.child(
                                         Button::new("zen-approve-all-btn")
                                             .primary()
-                                            .small()
+                                            .large().h(px(28.)).px_2()
                                             .label(format!("Approve All ({total})"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.approve_all_pending_ws_approvals(
@@ -2606,7 +2614,7 @@ impl JinraiApp {
                                         .gap_1()
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_base()
                                                 .font_family(theme.mono_font_family.clone())
                                                 .font_bold()
                                                 .text_color(primary)
@@ -2617,14 +2625,14 @@ impl JinraiApp {
                                                 Input::new(&self.prompt.vim_cmd_input)
                                                     .id("zen-vim-cmd-input")
                                                     .aria_label("Vim Ex command")
-                                                    .small(),
+                                                    .text_base(),
                                             ),
                                         )
                                         .into_any_element()
                                 } else {
                                     div()
                                         .flex_shrink_0()
-                                        .text_sm()
+                                        .text_base()
                                         .font_family(theme.mono_font_family.clone())
                                         .font_semibold()
                                         .text_color(primary)
@@ -2638,7 +2646,7 @@ impl JinraiApp {
                                     .test_support()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_base()
                                     .text_color(fg.opacity(0.84))
                                     .truncate()
                                     .child(self.status_text.clone()),
@@ -2647,7 +2655,7 @@ impl JinraiApp {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_sm()
+                            .text_base()
                             .text_color(muted_fg)
                             .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
                     ),

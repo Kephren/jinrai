@@ -1554,15 +1554,16 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
             Some("65536 ✦")
         );
 
-        // Zooming base font also updates theme.mono_font_size in lockstep!
+        // Global zoom scales UI, Prompt, and Document sizes together cleanly (no 0.94x shrink!)
         app_entity.update(cx, |app, cx| {
             app.adjust_font_size(Some(4.0), window, cx);
         });
         window.render_frame(cx);
         assert_eq!(cx.theme().font_size, px(18.0));
-        assert_eq!(cx.theme().mono_font_size, px(17.0));
+        assert_eq!(cx.theme().mono_font_size, px(18.0));
+        assert_eq!(app_entity.read(cx).config.ui.doc_font_size, 18.0);
 
-        // /font opens Typography modal; adjust Document Scale & pick custom fonts
+        // /font opens Typography modal; adjust each of the 3 independent sizes & pick custom fonts
         app_entity.update(cx, |app, cx| {
             app.set_prompt_text_at("/font".to_string(), 5, true, window, cx);
             app.send_prompt(window, cx);
@@ -1571,10 +1572,14 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
         assert!(app_entity.read(cx).overlays.font_modal_open);
         assert!(window.find("jinrai-font-panel").visible());
 
-        window.click("doc-scale-inc", cx);
-        window.click("doc-scale-inc", cx);
+        window.click("doc-font-size-inc", cx);
+        window.click("doc-font-size-inc", cx);
+        window.click("prompt-font-size-dec", cx);
         window.render_frame(cx);
-        assert!((app_entity.read(cx).config.ui.doc_font_scale - 1.10).abs() < 1e-4);
+        assert_eq!(app_entity.read(cx).config.ui.font_size, 18.0);
+        assert_eq!(app_entity.read(cx).config.ui.prompt_font_size, 17.0);
+        assert_eq!(app_entity.read(cx).config.ui.doc_font_size, 20.0);
+        assert_eq!(cx.theme().mono_font_size, px(17.0));
 
         app_entity.update(cx, |app, cx| {
             app.confirm_picker_item(
@@ -1601,10 +1606,11 @@ fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext)
     })
     .unwrap();
 
-    // Reload config.toml from disk to verify persistence
+    // Reload config.toml from disk to verify persistence of all 3 independent font sizes
     let reloaded = JinraiConfig::load_or_create(&cfg_path).unwrap();
     assert_eq!(reloaded.ui.font_size, 18.0);
-    assert!((reloaded.ui.doc_font_scale - 1.10).abs() < 1e-4);
+    assert_eq!(reloaded.ui.prompt_font_size, 17.0);
+    assert_eq!(reloaded.ui.doc_font_size, 20.0);
     assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
     assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
 

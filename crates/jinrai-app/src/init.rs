@@ -10,7 +10,7 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        window.set_rem_size(px(config.ui.font_size.clamp(10.0, 24.0) / 0.875));
+        window.set_rem_size(px(config.ui.font_size.clamp(10.0, 28.0)));
         let default_sess = store
             .ensure_default_session()
             .expect("failed to initialize default Jinrai session");

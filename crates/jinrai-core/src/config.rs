@@ -62,14 +62,21 @@ pub struct UiConfig {
     pub theme_mode: String,
     /// Automatically tint UI with ~/.config/omarchy/current/theme/colors.toml when present
     pub follow_omarchy_theme: bool,
+    /// UI font size in px (applies uniformly to all UI controls, bars, menus, status, search)
     pub font_size: f32,
+    /// Prompt / Editor / Code font size in px (0.0 migrates from `font_size`)
+    #[serde(default)]
+    pub prompt_font_size: f32,
+    /// Document / Results prose font size in px (0.0 migrates from `font_size * doc_font_scale`)
+    #[serde(default)]
+    pub doc_font_size: f32,
     /// Optional UI font family override (empty = system default)
     pub ui_font: String,
     /// Optional Prompt/Code/Vim monospace font family override (empty = system mono)
     pub mono_font: String,
     /// Optional Document Column prose font family override (empty = match UI font)
     pub doc_font: String,
-    /// Relative scale multiplier for Document Column reading size (e.g. 1.0, 1.15)
+    /// Legacy relative scale multiplier kept only for seamless migration of older config.toml files
     pub doc_font_scale: f32,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -93,6 +100,8 @@ impl Default for UiConfig {
             theme_mode: "dark".to_string(),
             follow_omarchy_theme: true,
             font_size: 14.0,
+            prompt_font_size: 14.0,
+            doc_font_size: 14.0,
             ui_font: String::new(),
             mono_font: String::new(),
             doc_font: String::new(),
@@ -108,6 +117,27 @@ impl Default for UiConfig {
             session_sort_asc: false,
             dataspace_arrows: "tabs".to_string(),
         }
+    }
+}
+
+impl UiConfig {
+    /// Normalizes the 3 independent font sizes (UI, Prompt, Document) and seamlessly migrates
+    /// older configs that only specified `font_size` + `doc_font_scale`.
+    pub fn normalize_fonts(&mut self) {
+        self.font_size = self.font_size.clamp(10.0, 28.0);
+        if self.prompt_font_size <= 0.0 {
+            self.prompt_font_size = self.font_size;
+        }
+        self.prompt_font_size = self.prompt_font_size.clamp(10.0, 28.0);
+        if self.doc_font_size <= 0.0 {
+            let scale = if self.doc_font_scale > 0.0 {
+                self.doc_font_scale.clamp(0.75, 2.0)
+            } else {
+                1.0
+            };
+            self.doc_font_size = (self.font_size * scale).round();
+        }
+        self.doc_font_size = self.doc_font_size.clamp(10.0, 28.0);
     }
 }
 
@@ -253,11 +283,13 @@ impl JinraiConfig {
                 .with_context(|| format!("failed to read {}", path.display()))?;
             let mut cfg: JinraiConfig = toml::from_str(&raw)
                 .with_context(|| format!("failed to parse TOML in {}", path.display()))?;
+            cfg.ui.normalize_fonts();
             cfg.providers.normalize(&cfg.ollama.default_url);
             cfg.providers.normalize_comfy(&cfg.comfyui);
             return Ok(cfg);
         }
         let mut cfg = Self::default();
+        cfg.ui.normalize_fonts();
         cfg.providers.normalize(&cfg.ollama.default_url);
         cfg.providers.normalize_comfy(&cfg.comfyui);
         cfg.save(path)?;

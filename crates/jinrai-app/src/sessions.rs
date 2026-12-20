@@ -1228,6 +1228,7 @@ impl JinraiApp {
             self.layout.dark_mode,
             self.config.ui.follow_omarchy_theme,
             self.config.ui.font_size,
+            self.config.ui.prompt_font_size,
             &self.config.ui.ui_font,
             &self.config.ui.mono_font,
             window,
@@ -1249,15 +1250,78 @@ impl JinraiApp {
     }
 
 
+    /// Global zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`): scales UI, Prompt, and Document font sizes together.
     pub(crate) fn adjust_font_size(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match delta {
-            Some(d) => (self.config.ui.font_size + d).clamp(10.0, 24.0),
-            None => 14.0,
-        };
-        self.config.ui.font_size = next;
+        match delta {
+            Some(d) => {
+                self.config.ui.font_size = (self.config.ui.font_size + d).clamp(10.0, 28.0);
+                self.config.ui.prompt_font_size =
+                    (self.config.ui.prompt_font_size + d).clamp(10.0, 28.0);
+                self.config.ui.doc_font_size =
+                    (self.config.ui.doc_font_size + d).clamp(10.0, 28.0);
+            }
+            None => {
+                self.config.ui.font_size = 14.0;
+                self.config.ui.prompt_font_size = 14.0;
+                self.config.ui.doc_font_size = 14.0;
+            }
+        }
         self.apply_current_theme(Some(window), cx);
         self.persist_config();
-        self.status_text = SharedString::from(format!("Font size: {:.0}px", next));
+        self.status_text = SharedString::from(format!(
+            "Fonts — UI {:.0}px • Prompt {:.0}px • Document {:.0}px",
+            self.config.ui.font_size,
+            self.config.ui.prompt_font_size,
+            self.config.ui.doc_font_size
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_ui_font_size(
+        &mut self,
+        delta: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.ui.font_size = match delta {
+            Some(d) => (self.config.ui.font_size + d).clamp(10.0, 28.0),
+            None => 14.0,
+        };
+        self.apply_current_theme(Some(window), cx);
+        self.persist_config();
+        self.status_text = SharedString::from(format!("UI font size: {:.0}px", self.config.ui.font_size));
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_prompt_font_size(
+        &mut self,
+        delta: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.config.ui.prompt_font_size = match delta {
+            Some(d) => (self.config.ui.prompt_font_size + d).clamp(10.0, 28.0),
+            None => 14.0,
+        };
+        self.apply_current_theme(Some(window), cx);
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Prompt font size: {:.0}px",
+            self.config.ui.prompt_font_size
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn adjust_doc_font_size(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        self.config.ui.doc_font_size = match delta {
+            Some(d) => (self.config.ui.doc_font_size + d).clamp(10.0, 28.0),
+            None => 14.0,
+        };
+        self.persist_config();
+        self.status_text = SharedString::from(format!(
+            "Document font size: {:.0}px",
+            self.config.ui.doc_font_size
+        ));
         cx.notify();
     }
 
@@ -1304,19 +1368,6 @@ impl JinraiApp {
                 self.overlays.installed_fonts = cx.text_system().all_font_names();
             }
         }
-        cx.notify();
-    }
-
-
-    pub(crate) fn adjust_doc_font_scale(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
-        let next = match delta {
-            Some(d) => ((self.config.ui.doc_font_scale + d) * 100.0).round() / 100.0,
-            None => 1.0,
-        }
-        .clamp(0.85, 1.5);
-        self.config.ui.doc_font_scale = next;
-        self.persist_config();
-        self.status_text = SharedString::from(format!("Document font scale: {:.0}%", next * 100.0));
         cx.notify();
     }
 

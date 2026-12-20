@@ -1035,6 +1035,7 @@ fn main() {
                 want_dark,
                 config.ui.follow_omarchy_theme,
                 config.ui.font_size,
+                config.ui.prompt_font_size,
                 &config.ui.ui_font,
                 &config.ui.mono_font,
                 None,
