@@ -5,7 +5,37 @@
 # Jinrai (`jinr.ai`)
 
 > **迅雷 (*Jinrai*)** — *Thunderclap speed. Local-first, private, and built to fly.*  
-> A native GPU-accelerated local-first AI workstation for **Ollama**, **External LLM Providers** *(opt-in via Global Online)*, **Planning Workspaces**, and **LAN/Remote ComfyUI Diffusion**, written in **Rust + GPUI**.
+> A native GPU-accelerated local-first AI workstation for **Ollama**, **External LLM Providers** *(opt-in via Global Online)*, **Planning Workspaces**, and **Local/LAN/Remote ComfyUI Diffusion**, written in **Rust + GPUI**.
+
+---
+
+## Table of Contents
+
+- [Why Jinrai?](#why-jinrai)
+- [Screenshots](#screenshots)
+- [How Jinrai Works — Visual Guides & Real-World Workflows](#how-jinrai-works--visual-guides--real-world-workflows)
+  - [1. Local-First Privacy Gate & Hybrid Provider Routing](#1-local-first-privacy-gate--hybrid-provider-routing)
+  - [2. Safe Document Editing, Cross-LLM Normalization & 1-Shot Validator Repair](#2-safe-document-editing-cross-llm-normalization--1-shot-validator-repair)
+  - [3. 2D Multidimensional Dataspace Navigation (`Alt+Arrows`)](#3-2d-multidimensional-dataspace-navigation-altarrows-across-every-format)
+  - [4. Image Creation, Prompt Cards & Local/Remote ComfyUI Diffusion](#4-image-creation-prompt-cards--localremote-comfyui-diffusion)
+- [Core Capabilities](#core-capabilities)
+  - [1. Sessions, Providers, Telemetry & Instant Search](#1-sessions-providers-telemetry--instant-search)
+  - [2. Prompt Power-User Engine & Modal Vim](#2-prompt-power-user-engine--modal-vim)
+  - [3. Local Planning Workspaces & Document Column](#3-local-planning-workspaces--document-column)
+  - [4. Local, LAN & Remote ComfyUI Diffusion](#4-local-lan--remote-comfyui-diffusion)
+  - [5. Private Web Search & Extensible Skills](#5-private-web-search--extensible-skills)
+  - [6. Native Themes, Typography & Omarchy Sync](#6-native-themes-typography--omarchy-sync)
+- [Detailed Usage Examples](#detailed-usage-examples)
+  - [Chat, Providers & Prompt Power Tools](#chat-providers--prompt-power-tools)
+  - [Planning Workspaces, Unified Dataspace & Multi-Format Editing](#planning-workspaces-unified-dataspace--multi-format-editing)
+  - [Image Creation & ComfyUI Diffusion](#image-creation--comfyui-diffusion)
+- [Reference](#reference)
+  - [Slash Commands](#slash-commands)
+  - [Keyboard Shortcuts](#keyboard-shortcuts)
+  - [Storage & Configuration](#storage--configuration)
+- [Building & Installing](#building--installing)
+- [Architecture](#architecture)
+- [License](#license)
 
 ---
 
@@ -30,36 +60,43 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
   <img src="assets/screenshots/dogfooding-banner.png" alt="Jinrai dogfooding — ComfyUI rendering the Jinr.ai banner alongside design_concept.md" width="100%" />
 </p>
 
-### Planning Workspaces, Collapsible Thinking & Modal Prompt Vim
-*Full-height Document Column (`architecture.md`), syntax-highlighted code blocks, expandable Thinking traces, and Modal Vim with line numbers (brightened on the active cursor line) and block cursor:*
+### Local-First Privacy Gate & Unified Providers Modal (`Alt+A` / `Alt+G`)
+*Top-left Global `Online` switch defaulting to `Local Only` (showing the `Online OFF` lock badge when an external provider is selected), 2-tab `Providers & Credentials` modal (`LLM Providers` | `ComfyUI / Diffusion`), Browser OAuth 2.0 PKCE, and `0600` `secrets.toml` credential isolation:*
 
 <p align="center">
-  <img src="assets/screenshots/workspace-vim.png" alt="Jinrai Planning Workspace, Rust syntax highlighting, and Modal Vim line numbers" width="100%" />
+  <img src="assets/screenshots/providers-online.png" alt="Jinrai Unified Providers and Credentials modal with Local-Only privacy gate and Google Gemini preset" width="100%" />
+</p>
+
+### Planning Workspaces, Collapsible Thinking, Live Intent Pill & Modal Prompt Vim
+*Full-height Document Column (`architecture.md`), partitioned Provider/Model + ComfyUI bar, expandable Thinking traces, live `⌘ /yank` Intent Pill beside Send, and Modal Vim with line numbers and block cursor:*
+
+<p align="center">
+  <img src="assets/screenshots/workspace-vim.png" alt="Jinrai Planning Workspace, Rust syntax highlighting, live Intent Pill, and Modal Vim line numbers" width="100%" />
 </p>
 
 ### High-Performance CSV & Excel Table Engine (`.csv`, `.tsv`, `.xlsx`)
-*Windowed grid viewer with auto-detected delimiter/header/quote controls, typed column keys, live Column Summary Bar (`count / sum / avg / min / max`), 1-click `→ .xlsx` export, and budgeted local-LLM analysis:*
+*Tight single-line (`nowrap`) windowed grid preview with clickable `Header`/`Quotes` switches, live Column Summary Bar (`count / sum / avg / min / max`), 1-click `→ .xlsx` export, and compact Results tables with inline `Copy CSV` & `↓ Save .csv` actions:*
 
 <p align="center">
-  <img src="assets/screenshots/table-engine.png" alt="Jinrai CSV & Excel Table Engine with delimited controls, live column summary stats, and local LLM margin analysis" width="100%" />
+  <img src="assets/screenshots/table-engine.png" alt="Jinrai CSV & Excel Table Engine with delimited controls, live column summary stats, and Copy CSV Results table" width="100%" />
 </p>
 
-### Structured Data & Multidimensional Dataspace Indexing (`JSON`, `YAML`, `TOML`, `XML`)
-*Line-numbered syntax viewer with live `Valid JSON ✓` badge, inline Dataspace Breadcrumb (`pricing_model.json / company`), `Pluck` (`Alt+Shift+E`) & `Format` toolbar controls, and snippet-only surgical `jinrai-splice` edits:*
+### Structured Data & Unified `file::path` Dataspace Indexing (`JSON`, `YAML`, `TOML`, `XML`)
+*Line-numbered syntax viewer with live `Valid JSON ✓` badge, inline Dataspace Breadcrumb (`pricing_model.json / company (L2)`), `Pluck` (`Alt+Shift+E`) & `Format` toolbar controls, and snippet-only surgical `jinrai-splice` edits addressed via `pricing_model.json::pricing.tiers[1].annual`:*
 
 <p align="center">
-  <img src="assets/screenshots/structured-dataspace.png" alt="Jinrai Structured Data viewer with Dataspace Breadcrumb, line numbers, Pluck & Format buttons, and surgical jinrai-splice block" width="100%" />
+  <img src="assets/screenshots/structured-dataspace.png" alt="Jinrai Structured Data viewer with Dataspace Breadcrumb, unified file::path syntax, and surgical jinrai-splice block" width="100%" />
 </p>
 
 ### Instant Global FTS5 Search Across All Sessions (`Ctrl+Shift+F`)
-*Sub-millisecond SQLite FTS5 search with highlighted match snippets, session/model badges, and home-row `Ctrl+J` / `Ctrl+K` navigation:*
+*Sub-millisecond SQLite FTS5 search with highlighted match snippets across multiple sessions, model badges, and home-row `Ctrl+J` / `Ctrl+K` navigation:*
 
 <p align="center">
   <img src="assets/screenshots/global-search.png" alt="Jinrai Global FTS5 Search across all sessions" width="100%" />
 </p>
 
 ### Zero-Scroll Keyboard Shortcuts Cheatsheet (`Ctrl+/`)
-*Unified keyboard layout across Ctrl, Ctrl+Shift, Alt, and Vim:*
+*Searchable 4-rule keyboard layout with monotonic build version badge, 2D `Alt+Arrows` Dataspace navigation, and Vim cheatsheet toggle:*
 
 <p align="center">
   <img src="assets/screenshots/shortcuts-cheatsheet.png" alt="Jinrai Keyboard Shortcuts cheatsheet modal" width="100%" />
@@ -88,7 +125,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 - **Modal Prompt Vim (`/vim`):** Normal (solid block cursor), Insert (bar cursor), Visual (`v`/`V`), and focused Ex (`:`) command bar with line numbers (brightened on the active cursor line), count prefixes (`2dd`, `5j`), `W`/`B`/`E` WORD motions, `gg`/`G`/`5G`, text objects (`iw`/`aw`/`i"`/`a(`/`i{`), clipboard-synced yank/paste, context-aware `Ctrl+R` redo, `Ctrl+[` = `Esc`, and `Ctrl+W`/`Ctrl+U` Insert deletions. Press `?` in Normal mode or `:help` for the Vim cheatsheet.
 
 ### 3. Local Planning Workspaces & Document Column
-- **Per-Session Folder Attachment (`Alt+W`):** Pick any local folder via your OS file dialog, create new folders or Markdown files, and switch documents with `Ctrl+P` or `Alt+[` / `Alt+]`.
+- **Per-Session Folder Attachment (`Alt+W`):** Pick any local folder via your OS file dialog, create new folders or Markdown files, and switch documents with `Ctrl+P` or `Alt+Left` / `Alt+Right`.
 - **Canonical Path Jail & Rolling Backups:** Workspace file operations are strictly confined to the attached folder, blocking path traversal and hidden/code files outside your docs, and saving timestamped backups under `.jinrai-backups/` before every write.
 - **Two Edit Modes & Multi-File Approval Queue:**
   - **Approval / Diff (default):** LLM edits to one or multiple files in a single prompt appear in an inline **Approval Queue** (`1 of N`) inside the Document Column—step with `←` / `→`, press `Alt+Y` to approve the active diff, `Alt+Shift+Y` to approve all queued diffs at once, or `Alt+N` to reject.
@@ -185,15 +222,18 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 
 ## Detailed Usage Examples
 
-### Working with Ollama & Results
-- **Ask, iterate, and pull results back into the prompt:**
-  1. Type a prompt and press `Ctrl+Enter` to stream a response.
-  2. Toggle **Brief** (`Ctrl+Shift+H`) to collapse long `<think>` blocks into clickable expandable summaries showing live elapsed seconds while thinking and word/token counts when done.
-  3. Press `Ctrl+Shift+↑` to pull the latest snippet (or latest reply) straight into your Prompt input for fast refinement, or `Ctrl+Shift+Y` to copy it to your clipboard.
-  4. Made a typo in your last prompt? Press `Ctrl+Shift+E` to edit it in place and hit `Ctrl+Enter` to re-run without cluttering the thread.
-  5. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
+### Chat, Providers & Prompt Power Tools
 
-### Exploring Words with the Offline Lexicon Workbench
+#### Working with Local & Cloud AI Models & Results
+- **Ask, iterate, and pull results back into the prompt:**
+  1. Pick your session's **Provider** and **Model** (`Alt+M`)—each session remembers the last model you selected for **every provider** you use, and hides retired/`limit: 0` cloud models automatically.
+  2. Type a prompt and press `Ctrl+Enter` to stream a response. If an API call fails, Jinrai shows a plain-English zero-context error card right beneath your prompt with 1-click **`[↻ Retry]`**, **`[⇄ Retry on Local]`**, or **`[✕ Dismiss]`** so failed calls never waste context tokens.
+  3. Toggle **Brief** (`Ctrl+Shift+H`) to collapse long `<think>` blocks into clickable expandable summaries showing live elapsed seconds while thinking and word/token counts when done.
+  4. Press `Ctrl+Shift+↑` to pull the latest snippet (or latest reply) straight into your Prompt input for fast refinement, or `Ctrl+Shift+Y` to copy it to your clipboard.
+  5. Made a typo in your last prompt? Press `Ctrl+Shift+E` to edit it in place and hit `Ctrl+Enter` to re-run without cluttering the thread.
+  6. When a session gets long, press `Ctrl+Shift+K` (or run `/compact`) to summarize older turns and free context window.
+
+#### Exploring Words with the Offline Lexicon Workbench
 1. **Test a word outside your prompt (scratch lookup + fuzzy spelling recovery):**
    - Place your cursor on blank space (or an empty Prompt) and press `Alt+L` (or `K` in Vim Normal mode).
    - Because there is no word under the cursor, the search input inside the Lexicon popover auto-focuses. Type any word (e.g., `resilient`) and press `Enter` to view its definitions and synonyms instantly (`<1 ms` local SQLite).
@@ -211,7 +251,31 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      - If you opened Lexicon on a word in your Prompt and stayed on it, `Enter` replaces that word in place while preserving capitalization (`Bright` → `Luminous`).
      - If you opened on blank space or hopped/searched a scratch word, `Enter` inserts the chosen word cleanly at your cursor.
 
-### Creating Multiple Files & Reviewing the Approval Queue
+#### Private Web Search & Photo Lookup
+1. Enable **Search** (`Ctrl+Shift+W`) for the current session (works completely independently of Global `Online`).
+2. Run a direct web search + page extraction + AI synthesis by typing your query and pressing `Ctrl+Shift+Enter`, or using `/web`:
+   ```text
+   /web latest Rust 2024 edition release notes
+   ```
+3. Pull real, free-license Wikipedia/Wikimedia Commons photos without triggering diffusion:
+   ```text
+   /pic Mount Fuji snow cap sunrise
+   ```
+
+#### Modal Vim Workflow in the Prompt
+1. Enable Vim mode via `/vim` or the right-rail `>_` icon (line numbers appear automatically, with the cursor line highlighted).
+2. Navigate with `h`/`j`/`k`/`l`, `w`/`b`/`e`, `W`/`B`/`E`, `gg`/`G`/`5G`, `%`, and `f{c}`/`t{c}`.
+3. Edit with counts and text objects (`2dd`, `ciw`, `da"`, `ci(`, `yy`, `p`), undo with `u`, and redo with `Ctrl+R` (in Normal mode) or `U`.
+4. Press `:` to focus the Ex command bar:
+   ```text
+   :%s/old term/new term/g
+   :wq
+   ```
+5. Press `Ctrl+Enter` from *any* mode (Normal, Insert, or Visual) to submit immediately, or press `?` in Normal mode for the Vim reference sheet.
+
+### Planning Workspaces, Unified Dataspace & Multi-Format Editing
+
+#### Creating Multiple Files & Reviewing the Approval Queue
 1. Attach a workspace folder with `Alt+W`.
 2. **Batch-create blank files in one command:**
    ```text
@@ -229,7 +293,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Press `Alt+Y` (or click **Approve**) to write the current file and advance to the next diff, `Alt+N` (or **Reject**) to skip a single file, or `Alt+Shift+Y` (or click **All (N)**) to approve and save every remaining file at once (all writes keep rolling `.jinrai-backups/`).
    - *(Tip: The same approval queue bar also works in Focus / Zen Mode and inside the `Ctrl+I` AI Drawer.)*
 
-### Business Planning & Short Story Scaffolds (`/scaffold`)
+#### Business Planning & Short Story Scaffolds (`/scaffold`)
 1. **Short Story workflow:**
    - Attach an empty folder (`Alt+W`) and run `/scaffold story`.
    - Jinrai creates `style-guide.md` (with `Target words: 3500` and `Register: Prose`), `premise.md`, `characters.md`, `beats.md`, and opens `draft.md`.
@@ -240,7 +304,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Jinrai creates `01-executive-summary.md`, `02-market-icp.md`, `03-product-moat.md`, `04-go-to-market.md`, `05-financials.csv`, `assumptions.yaml`, and `glossary.md`, opening `01-executive-summary.md`.
    - Whenever you chat or run `/write` in this workspace, Jinrai automatically KV-cache-pins `assumptions.yaml`, `01-executive-summary.md`, and `glossary.md` in a stable prefix so every downstream section stays consistent with your numbers and terminology.
 
-### Working with CSV & Excel Spreadsheets (`.csv`, `.tsv`, `.xlsx`)
+#### Working with CSV & Excel Spreadsheets (`.csv`, `.tsv`, `.xlsx`)
 1. **Inspecting & configuring delimited files (`.csv` / `.tsv`):**
    - Attach a workspace (`Alt+W`) containing CSV/TSV files (or run `/scaffold business` which creates `05-financials.csv`), then press `Ctrl+P` and open a `.csv` or `.tsv` file.
    - Jinrai auto-detects the delimiter (`,`, `Tab`, `|`, `;`), double-quote handling, and whether row 1 is a header, then renders a windowed interactive grid in the Document Column.
@@ -278,7 +342,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      - **Rectangular range (`/yank Projections.range[A1:D4]`):** pulls a clean tab-separated raw grid.
    - Edit with full Prompt / Vim controls and press **`Ctrl+Enter`** (`:wq`) to commit back to `.xlsx` / `.csv` / `.tsv` with a rolling `.jinrai-backups/` backup and instant live grid reload (`Ctrl+S`/`:w` saves in place, `Ctrl+L`/`:q!` discards).
 
-### Navigating & Section-Splicing Markdown Documents (`.md`)
+#### Navigating & Section-Splicing Markdown Documents (`.md`)
 1. **Inline Markdown Dataspace Breadcrumb & `/go`:**
    - Open any Markdown file with `#` headings (`Ctrl+P`). The Document Column header automatically shows the **Dataspace Breadcrumb** (`[ design_concept.md ▼ ] / [ All sections (4) ▼ ]`, cleanly ignoring `# comments` inside fenced code blocks).
    - Step between headings with `Alt+Left` / `Alt+Right` (`⌘+⌥+←`/`→` on macOS), pick any heading from the dropdown, or jump with `/go`:
@@ -293,7 +357,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Press **`Alt+Shift+E`** on the focused section—or run `/yank notes.md::section[dark-mode]` to jump and pluck in one command—to pull ONLY that section into the Prompt editor while keeping the rest of the file untouched.
    - Press **`Ctrl+Enter`** (`:wq`) to splice the edited section cleanly back into the full file on disk (preserving surrounding sections, blank separators, and rolling `.jinrai-backups/`).
 
-### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
+#### Navigating & Surgically Editing Structured Data (`JSON`, `YAML`, `TOML`, `XML`)
 1. **Open any structured file & navigate its Dataspace Breadcrumb:**
    - Attach your Workspace (`Alt+W`) and open a `.json`, `.yaml` / `.yml`, `.toml`, or `.xml` file (`Ctrl+P` or `Alt+Up` then `Alt+Left`/`Alt+Right`).
    - The Document Column displays a windowed 300-line monospace viewer with right-aligned line numbers, lightweight syntax coloring, a live validation pill (`Valid JSON ✓` or red `JSON error at L14:9`), and the **Dataspace Breadcrumb** right in the header bar: `[ pricing_model.json ▼ ] / [ pricing.tiers[1] (L12–L18) ▼ ]`.
@@ -340,7 +404,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Ollama emits a surgical ```` ```jinrai-splice path="..." target="..." ```` block. Jinrai validates the spliced document locally (auto-preserving YAML/TOML scalar indentation and blocking malformed syntax), skips no-op edits cleanly (`Already up to date: <target>`), and opens a crisp unified diff in the **Approval Queue**.
    - Press **`Alt+Y`** to commit (or **`Alt+N`** to reject)—Column 2 immediately reloads, re-indexes, and **auto-jumps to highlight the updated line**.
 
-### Reading & Querying PDFs and HTML Reports (`.pdf`, `.html`, `.htm` — Read-Only)
+#### Reading & Querying PDFs and HTML Reports (`.pdf`, `.html`, `.htm` — Read-Only)
 1. **Page-by-page PDF reading & visual previews:**
    - Open any `.pdf` in your attached Workspace (`Ctrl+P`, e.g., `executive_summary.pdf`). PDFs larger than 512 KiB parse automatically off the UI thread so the window never stutters.
    - Use **`Alt+Left` / `Alt+Right`** (`⌘+⌥+←`/`→` on macOS), the inline **Dataspace Breadcrumb** (`[ executive_summary.pdf ▼ ] / [ Page 1 / 3 ▼ ]`), the **`«` / `»`** toolbar buttons, or **`/go`** commands to navigate:
@@ -363,7 +427,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      ```
    - For large multi-page PDFs or long HTML docs, Jinrai never dumps the entire file raw into context—it injects a compact Page/Section Index plus **only** the explicitly requested pages/sections (or your active visible page + top keyword-matched pages). Read-only PDF/HTML files are strictly protected against accidental overwrites (`Alt+E` and LLM writes are blocked).
 
-### Exporting Polished HTML & Print-Ready PDFs (`/export <pdf|html|md>`)
+#### Exporting Polished HTML & Print-Ready PDFs (`/export <pdf|html|md>`)
 1. **1-click Export Picker from the Document Column:**
    - Open any Workspace document (`.md`, `.csv`, `.tsv`, `.xlsx`, `.json`, `.yaml`, `.toml`, `.xml`, `.pptx`, `.odp`, or `.html`) via `Ctrl+P`, then click the **Export** (`↓`) icon button in the Document Column header bar.
    - Choose a format and preset (`PDF — Business Plan (Cover + TOC)`, `PDF — Manuscript (Submission Serif)`, `HTML — Standalone`, or `Compile entire project (all)`).
@@ -392,7 +456,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
      /export md book.md
      ```
 
-### Reviewing & Critiquing Read-Only Slide Decks (`.pptx`, `.odp`)
+#### Reviewing & Critiquing Read-Only Slide Decks (`.pptx`, `.odp`)
 1. **Open any PowerPoint (`.pptx`) or OpenDocument Presentation (`.odp`) in your Workspace:**
    - Press `Ctrl+P` and select a presentation (for example `investor_deck.pptx` or `product_roadmap.odp`).
    - Compact decks parse in `<5 ms`; larger media-heavy decks extract off-thread via `spawn_blocking` so scrolling and typing never hitch.
@@ -414,7 +478,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Jinrai injects a compact Slide Index plus **only** the addressed slides (with bullets, tables, media list, and speaker notes) so large decks never bloat VRAM, while blocking accidental overwrites on read-only `.pptx`/`.odp` files.
    - Click the Document Column **Export** (`↓`) button or run `/export pdf business` to compile all slides + speaker notes into a print-ready multi-page PDF handout with page breaks between slides.
 
-### Unified 2D Dataspace Navigation, Live Intent Pill & Non-Disruptive Draft Stashing
+#### Unified 2D Dataspace Navigation, Live Intent Pill & Non-Disruptive Draft Stashing
 1. **Navigate any file in 2D (`Alt+Arrows` on Linux/Windows, `⌘+⌥+Arrows` on macOS):**
    - **Breadth (`Alt+Left` / `Alt+Right`)** steps across siblings at your current depth:
      - **Depth 0 (Files):** previous / next file in the workspace.
@@ -434,7 +498,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    - Press **`Alt+Y`** (Approve) or **`Alt+N`** (Reject) — `pricing.json` writes to disk and Column 2 **automatically snaps right back to `notes.md`**.
    - Prefer to manually edit `pricing.json` instead? Click **`Edit pricing.json`** in the approval bar (or `/yank pricing.json::...`). Jinrai automatically stashes your unsaved `notes.md` draft in memory, marks it with **`●`** in `Ctrl+P`, and shows a 1-click **`← notes.md ●`** chip in the editor header to swap right back without losing a single keystroke.
 
-### Interactive Prompt Table Editor, Universal Delimited Paste & `Ctrl+I` While Editing
+#### Interactive Prompt Table Editor, Universal Delimited Paste & `Ctrl+I` While Editing
 1. **Inspect & Copy in the Document Column (Strictly Copy-Only Preview):**
    - Open any `.csv`, `.tsv`, or `.xlsx` via `Ctrl+P` (e.g., `business_plan_budget.xlsx` or `revenue_model.csv`).
    - Click any cell, row `#`, or column header to inspect its full value/formula and summary stats, then click **Copy** in the bottom summary bar to copy that cell, row, or full sheet as spreadsheet-ready TSV.
@@ -451,7 +515,7 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 4. **Tight LLM Tables in Results (`Copy CSV` & `Save .csv`):**
    - When Ollama replies with a Markdown table in Results, Jinrai renders it with tight single-line (`nowrap`) rows, **zero data truncation**, and smooth horizontal scrolling, plus inline **Copy CSV** and **Save `.csv`** links right on the reply header.
 
-### Drafting & Editing Docs in a Planning Workspace
+#### Drafting & Editing Docs in a Planning Workspace
 1. Press `Alt+W` (or click **Workspace**) and choose a folder (e.g., `~/Documents/project-notes`).
 2. Press `Ctrl+P` to pick a file (e.g., `architecture.md`), or type `/new roadmap.md` to create a new document.
 3. Ask Ollama to update the open document in natural language or explicitly with `/write`:
@@ -465,26 +529,29 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 4. Inspect the unified diff right in the Document Column and press `Alt+Y` to apply (or `Alt+N` to reject).
 5. To make manual edits yourself with live Markdown preview, press `Alt+E` (loads the file into Prompt), edit with or without Vim mode, press `:w` / `Ctrl+S` to save while staying in editor mode, or `Ctrl+Enter` / `:wq` to commit and return to chat. If you haven't made any edits yet, pressing `Alt+E` a second time acts as a quick undo—clearing the prompt and exiting editor mode (if you *have* made unsaved edits, `Alt+E` warns you in the status bar and reminds you to use `Ctrl+L` to discard).
 
-### Writing a Novel or Long-Form Book
+#### Writing a Novel or Long-Form Book
 1. Attach an empty or existing folder with `Alt+W`, then run `/manuscript init` to scaffold `bible/` (`style-guide.md`, `characters.md`, `world.md`, `glossary.md`), `outline/` (`plot.md`, `summaries.md`), and `chapters/01-opening.md`.
 2. Write directly in `chapters/*.md` (`Alt+E` to edit in Prompt with live Markdown preview and Vim/`Alt+L` Thesaurus), or ask Ollama to draft/revise scenes—Jinrai automatically sends the KV-cache-ordered **Context Pack** (`style-guide` + rolling `summaries` + only the `bible/` entries mentioned in the current chapter).
 3. Run `/radar` anytime for instant zero-token prose diagnostics (word echoes, filter words, `-ly` adverbs, cadence streaks, dialogue %, and banned words from `style-guide.md`).
 4. Run `/summarize` when finishing a chapter to append/update its rolling summary in `outline/summaries.md`.
 5. Run `/continuity <name or item>` to trace every mention across `bible/`, `outline/`, and `chapters/`, or `/export md book.md` to stitch all chapters into one Markdown file.
 
-### Crafting & Rendering Images with LAN ComfyUI
+### Image Creation & ComfyUI Diffusion
+
+#### Crafting & Rendering Images with Local, LAN & Remote ComfyUI
 1. Put one or more API-format workflow JSON files into `~/.config/jinrai/comfy-workflows/` (for example `moss-turbo.json` and `moss-quality.json`).
-2. Press `Alt+G` (or click **ComfyUI**), enter your LAN ComfyUI URL (e.g., `http://192.168.1.50:8188`), click **Test**, pick your default workflow, batch size, and resolution cap, then toggle **Diffusion** ON (`Ctrl+Shift+G`).
-3. **Draft a render snippet with Ollama (without rendering yet):**
+2. Press `Alt+G` (or click **Providers → ComfyUI / Diffusion**), configure your Local, LAN, Tailscale, Comfy Cloud, or Remote HTTPS server preset (with optional Bearer / Basic / Custom Header auth), click **Test**, pick your default workflow, batch size, and resolution cap, then toggle **Diffusion** ON (`Ctrl+Shift+G`). You can switch ComfyUI servers anytime directly from the Model Bar.
+3. **Draft a render snippet with any LLM (without rendering yet):**
    ```text
    /draft stormy mountain peak at night with electric blue lightning
    ```
+   Click **`[◈ Render]`**, **`[↑ Pull]`**, or **`[⧉ Copy]`** directly on the assistant turn header in Results.
 4. **Render the latest snippet with on-the-fly overrides:**
    ```text
    /render 2mp 16:9 x2 seed=424242 moss-quality
    ```
-   Or press `Alt+Shift+Enter` (or click the **Render** button on any snippet block) to render immediately using the session's selected workflow.
-5. **Send a literal prompt directly to ComfyUI (skipping Ollama completely):**
+   Or press `Alt+Shift+Enter` to render immediately using the session's selected workflow.
+5. **Send a literal prompt directly to ComfyUI (skipping the LLM completely):**
    Type your visual caption and press `Alt+Enter`, or use:
    ```text
    /comfy A 35mm night photograph of a cedar ramen shop in pouring rain
@@ -499,31 +566,11 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
    Update the prompt for moss-turbo_20261217_091533_01.png to golden hour fog over alpine pines
    ```
 
-### Private Web Search & Photo Lookup
-1. Enable **Online** (`Ctrl+Shift+W`) for the current session.
-2. Run a direct web search + page extraction + Ollama synthesis by typing your query and pressing `Ctrl+Shift+Enter`, or using `/web`:
-   ```text
-   /web latest Rust 2024 edition release notes
-   ```
-3. Pull real, free-license Wikipedia/Wikimedia Commons photos without triggering diffusion:
-   ```text
-   /pic Mount Fuji snow cap sunrise
-   ```
-
-### Modal Vim Workflow in the Prompt
-1. Enable Vim mode via `/vim` or the right-rail `>_` icon (line numbers appear automatically, with the cursor line highlighted).
-2. Navigate with `h`/`j`/`k`/`l`, `w`/`b`/`e`, `W`/`B`/`E`, `gg`/`G`/`5G`, `%`, and `f{c}`/`t{c}`.
-3. Edit with counts and text objects (`2dd`, `ciw`, `da"`, `ci(`, `yy`, `p`), undo with `u`, and redo with `Ctrl+R` (in Normal mode) or `U`.
-4. Press `:` to focus the Ex command bar:
-   ```text
-   :%s/old term/new term/g
-   :wq
-   ```
-5. Press `Ctrl+Enter` from *any* mode (Normal, Insert, or Visual) to submit immediately, or press `?` in Normal mode for the Vim reference sheet.
-
 ---
 
-## Slash Commands
+## Reference
+
+### Slash Commands
 
 Type `/` in the Prompt for live autocomplete:
 
@@ -563,7 +610,7 @@ Type `/` in the Prompt for live autocomplete:
 
 ---
 
-## Keyboard Shortcuts
+### Keyboard Shortcuts
 
 Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on macOS) anytime inside the app for the searchable, fuzzy-filterable cheatsheet:
 
@@ -572,7 +619,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 - **`Alt` (`⌥ Option` on macOS)** — Model Bar, Pickers, Modals & Workspace (`Alt+Shift` resets to Auto)
 - **Home-row Vim/Linux** — `Ctrl+J`/`Ctrl+K` in all popups & pickers, `Ctrl+[` = `Esc`, `Ctrl+W`/`Ctrl+U`/`Ctrl+R`/`Ctrl+Space` stay on `Ctrl` on macOS too so Vim & terminal muscle memory works identically everywhere
 
-### Prompt, Send & Navigation (`Ctrl`)
+#### Prompt, Send & Navigation (`Ctrl`)
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send prompt (or Commit doc / Update entry) |
@@ -597,7 +644,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Ctrl+Shift+V` | Paste into Prompt or active input |
 | `/` | Open live slash-command autocomplete in Prompt |
 
-### Search, Panels & App (`Ctrl`)
+#### Search, Panels & App (`Ctrl`)
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+F` | Find in active session Results (`.*` regex, `Aa` case) |
@@ -615,7 +662,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Ctrl+/` | Open / close Keyboard Shortcuts cheatsheet |
 | `Ctrl+Q` | Quit Jinr.ai |
 
-### Toggles, Sessions & Latest Result (`Ctrl+Shift`)
+#### Toggles, Sessions & Latest Result (`Ctrl+Shift`)
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Shift+M` | Toggle Formatted / Table Grid / Structured vs Raw view |
@@ -636,7 +683,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 | `Ctrl+Shift+Backspace` | Delete active session (with confirmation) |
 | `F2` | Rename active session inline |
 
-### Model Bar, Modals & Workspace (`Alt`)
+#### Model Bar, Modals & Workspace (`Alt`)
 | Shortcut | Action |
 | --- | --- |
 | `Alt+A` | Open Unified Providers modal (LLM Providers tab) |
@@ -668,7 +715,7 @@ Jinrai uses a conflict-free **4-rule layout**—press `Ctrl+/` (or `⌘+/` on ma
 
 ---
 
-## Storage & Configuration
+### Storage & Configuration
 
 Jinrai separates human-readable configuration from fast indexed session history (using standard OS directories via `directories::ProjectDirs`):
 
