@@ -899,12 +899,9 @@ impl JinraiApp {
             s.collage_mode = enabled;
         }
         if enabled {
-            self.refresh_deck_items();
+            self.refresh_deck_items_async(cx);
             self.deck.selects_dirty = true;
-            self.status_text = SharedString::from(format!(
-                "Collage layout ON — Deck ({} renders) + Document",
-                self.deck.items.len()
-            ));
+            self.status_text = SharedString::from("Collage layout ON — Deck + Document");
         } else {
             self.status_text = SharedString::from("Conversation layout");
         }
@@ -1600,7 +1597,9 @@ impl JinraiApp {
             self.workspace.editing_file = None;
             self.refresh_workspace_files();
             self.refresh_pinned_context_cache();
-            self.refresh_deck_items();
+            if self.layout.collage_mode {
+                self.refresh_deck_items_async(cx);
+            }
             self.trigger_workspace_index_sync(cx);
             if let Some(rel) = self.workspace.active_doc.clone() {
                 self.restore_workspace_doc(&rel, Some(window), cx);
@@ -1691,7 +1690,9 @@ impl JinraiApp {
             self.workspace.panel_open = false;
             self.refresh_workspace_files();
             self.clear_doc_panel(true, Some(window), cx);
-            self.refresh_deck_items();
+            if self.layout.collage_mode {
+                self.refresh_deck_items_async(cx);
+            }
             self.prompt.editing_turn = None;
             self.results.thinking_overrides.clear();
             self.results.error_details_expanded.clear();
@@ -1734,7 +1735,9 @@ impl JinraiApp {
                 self.refresh_pinned_context_cache();
                 self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
-                self.refresh_deck_items();
+                if self.layout.collage_mode {
+                    self.refresh_deck_items_async(cx);
+                }
                 self.prompt.editing_turn = None;
                 self.llm.last_tok_per_sec = None;
                 self.llm.last_prompt_tokens = None;
@@ -1841,7 +1844,9 @@ impl JinraiApp {
         }
         self.apply_model_profile_for_active_model();
         self.apply_session_layout(&next);
-        self.refresh_deck_items();
+        if self.layout.collage_mode {
+            self.refresh_deck_items_async(cx);
+        }
         self.prompt.editing_turn = None;
         self.llm.last_tok_per_sec = None;
         self.llm.last_prompt_tokens = None;

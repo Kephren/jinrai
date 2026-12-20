@@ -12,9 +12,12 @@ use std::time::UNIX_EPOCH;
 
 use crate::comfy::{COMFY_DEFAULT_ASPECT_RATIOS, expand_tilde_path};
 use crate::prompt_engine::sanitize_session_folder;
-use crate::thumbs::ensure_thumbnail;
+use crate::thumbs::lookup_cached_thumbnail;
 
 pub const DECK_TRASH_DIR_NAME: &str = ".trash";
+/// Number of newest items whose PNG header metadata is eagerly parsed during a scan;
+/// older items are parsed lazily as the user paginates or inspects them.
+pub const DECK_EAGER_META_LIMIT: usize = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeckScope {
@@ -77,8 +80,9 @@ pub struct PngComfyMeta {
 pub struct DeckItem {
     /// Absolute path on disk (inside `output_dir/<Session>/` or `output_dir/.trash/`).
     pub path: PathBuf,
-    /// Fast cached thumbnail path for Grid view (falls back to `path`).
-    pub thumb_path: PathBuf,
+    /// Pre-generated disk thumbnail path for Grid view, or `None` while lazy background
+    /// thumbnail generation is pending (never blocks the UI thread decoding full PNGs!).
+    pub thumb_path: Option<PathBuf>,
     /// Stable relative key under `output_dir` (e.g. `Test/moss_20261220_01.png`), used for SQLite stars.
     pub rel_key: String,
     /// Original session folder name (parsed from parent dir or `.trash/<Session>__<file>`).
@@ -88,6 +92,7 @@ pub struct DeckItem {
     pub size_bytes: u64,
     pub starred: bool,
     pub in_trash: bool,
+    pub meta_loaded: bool,
     pub meta: PngComfyMeta,
 }
 
@@ -540,7 +545,19 @@ pub fn scan_deck_items(
         }
     }
 
-    let mut items = Vec::with_capacity(raw_files.len());
+    // Phase 1: Pure `stat()` pass only (zero file reads, zero image decodes!) so sorting
+    // newest-first across thousands of renders finishes in a few milliseconds.
+    struct RawEntry {
+        abs_path: PathBuf,
+        rel_key: String,
+        sess_folder: String,
+        filename: String,
+        mtime_secs: u64,
+        size_bytes: u64,
+        starred: bool,
+        in_trash: bool,
+    }
+    let mut entries = Vec::with_capacity(raw_files.len());
     for (abs_path, rel_key, sess_folder, in_trash) in raw_files {
         let starred = starred_keys.contains(&rel_key);
         if scope == DeckScope::Starred && !starred {
@@ -556,39 +573,65 @@ pub fn scan_deck_items(
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let size_bytes = fs_meta.len();
-        let cache_key = (abs_path.clone(), mtime_secs, size_bytes);
-        let comfy_meta = meta_cache
-            .entry(cache_key)
-            .or_insert_with(|| extract_png_comfy_meta(&abs_path))
-            .clone();
-        let thumb_path = thumbs_dir
-            .and_then(|td| ensure_thumbnail(&abs_path, td, thumb_px.clamp(160, 480)).ok())
-            .unwrap_or_else(|| abs_path.clone());
         let filename = abs_path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-
-        items.push(DeckItem {
-            path: abs_path,
-            thumb_path,
+        entries.push(RawEntry {
+            abs_path,
             rel_key,
-            session_folder: sess_folder,
+            sess_folder,
             filename,
             mtime_secs,
             size_bytes,
             starred,
             in_trash,
-            meta: comfy_meta,
         });
     }
 
-    items.sort_by(|a, b| {
+    entries.sort_by(|a, b| {
         b.mtime_secs
             .cmp(&a.mtime_secs)
             .then_with(|| b.filename.cmp(&a.filename))
     });
+
+    // Phase 2: Check disk thumbnail cache ONLY (never decode/resize images here!) and
+    // parse PNG tEXt metadata eagerly ONLY for the newest `DECK_EAGER_META_LIMIT` items
+    // (plus anything already cached). Older items hydrate lazily on pagination/inspect.
+    let clamped_px = thumb_px.clamp(160, 480);
+    let mut items = Vec::with_capacity(entries.len());
+    for (idx, e) in entries.into_iter().enumerate() {
+        let cache_key = (e.abs_path.clone(), e.mtime_secs, e.size_bytes);
+        let (meta_loaded, comfy_meta) = if let Some(cached) = meta_cache.get(&cache_key) {
+            (true, cached.clone())
+        } else if idx < DECK_EAGER_META_LIMIT {
+            let parsed = extract_png_comfy_meta(&e.abs_path);
+            meta_cache.insert(cache_key, parsed.clone());
+            (true, parsed)
+        } else {
+            (false, PngComfyMeta::default())
+        };
+
+        let thumb_path = thumbs_dir
+            .and_then(|td| lookup_cached_thumbnail(&e.abs_path, td, clamped_px))
+            .or_else(|| (e.size_bytes <= 150_000).then(|| e.abs_path.clone()));
+
+        items.push(DeckItem {
+            path: e.abs_path,
+            thumb_path,
+            rel_key: e.rel_key,
+            session_folder: e.sess_folder,
+            filename: e.filename,
+            mtime_secs: e.mtime_secs,
+            size_bytes: e.size_bytes,
+            starred: e.starred,
+            in_trash: e.in_trash,
+            meta_loaded,
+            meta: comfy_meta,
+        });
+    }
+
     items
 }
 
@@ -893,5 +936,42 @@ mod tests {
         let ar = parse_deck_matrix_args("ar 1:1,16:9").unwrap();
         assert_eq!(ar.axis, MatrixAxis::AspectRatios);
         assert_eq!(ar.values, vec!["1:1 (Square)", "16:9 (Widescreen)"]);
+    }
+
+    #[test]
+    fn scan_deck_items_is_lazy_beyond_eager_limit_and_never_decodes_thumbnails() {
+        let dir = TempDir::new().unwrap();
+        let out_dir = dir.path().join("renders");
+        let thumbs_dir = dir.path().join("thumbs");
+        let sess_dir = out_dir.join("AllTest");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        std::fs::create_dir_all(&thumbs_dir).unwrap();
+
+        let g = r#"{"3":{"class_type":"KSampler","inputs":{"seed":7,"steps":10}}}"#;
+        let mut big_png = make_synthetic_png_with_comfy_text(1024, 1024, g);
+        // Pad > 150 KB so small-file bypass does not trigger
+        big_png.resize(160_000, 0);
+        for i in 0..30 {
+            let p = sess_dir.join(format!("img_{i:02}.png"));
+            std::fs::write(&p, &big_png).unwrap();
+        }
+
+        let mut cache = HashMap::new();
+        let stars = HashSet::new();
+        let items = scan_deck_items(
+            &out_dir.to_string_lossy(),
+            "AllTest",
+            DeckScope::All,
+            &stars,
+            Some(&thumbs_dir),
+            320,
+            &mut cache,
+        );
+        assert_eq!(items.len(), 30);
+        assert!(items[..DECK_EAGER_META_LIMIT].iter().all(|i| i.meta_loaded));
+        assert!(items[DECK_EAGER_META_LIMIT..].iter().all(|i| !i.meta_loaded));
+        // Must NEVER have generated thumbnails synchronously during scan!
+        assert!(items.iter().all(|i| i.thumb_path.is_none()));
+        assert_eq!(std::fs::read_dir(&thumbs_dir).unwrap().count(), 0);
     }
 }

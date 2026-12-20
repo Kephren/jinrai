@@ -701,7 +701,9 @@ impl JinraiApp {
                             app.turns.push(turn);
                         }
                         app.refresh_predictive_sources();
-                        app.refresh_deck_items();
+                        if app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
                         app.sync_results_views(None, cx);
                         if !was_in_place && app.results.autoscroll {
                             app.results.scroll.scroll_to_bottom();
@@ -1068,8 +1070,8 @@ impl JinraiApp {
                     .update(cx, |app, cx| {
                         app.status_text = SharedString::from(prog.format_status());
                         app.comfy.progress = Some(prog);
-                        if did_save {
-                            app.refresh_deck_items();
+                        if did_save && app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
                         }
                         cx.notify();
                     })
@@ -1097,7 +1099,7 @@ impl JinraiApp {
                             app.turns.push(turn);
                         }
                         app.refresh_predictive_sources();
-                        app.refresh_deck_items();
+                        app.refresh_deck_items_async(cx);
                         if images.len() >= 2 {
                             app.deck.compare_a = Some(images[0].path.clone());
                             app.deck.compare_b = Some(images[1].path.clone());

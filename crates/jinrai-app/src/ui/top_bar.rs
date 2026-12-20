@@ -893,12 +893,7 @@ impl JinraiApp {
                     .icon(Icon::new(IconName::RefreshCw))
                     .tooltip("Refresh Deck renders from disk")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_deck_items();
-                        this.status_text = SharedString::from(format!(
-                            "Deck refreshed ({} renders)",
-                            this.deck.items.len()
-                        ));
-                        cx.notify();
+                        this.refresh_deck_items_async(cx);
                     }));
 
                 div()

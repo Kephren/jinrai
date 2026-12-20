@@ -1224,6 +1224,9 @@ impl JinraiApp {
                 compare_a: None,
                 compare_b: None,
                 confirm_empty_trash: false,
+                visible_limit: 24,
+                loading: false,
+                scan_seq: 0,
                 scroll: ScrollHandle::new(),
                 matrix_axis: MatrixAxis::Seeds,
                 matrix_seed_count: 3,
@@ -1259,7 +1262,9 @@ impl JinraiApp {
 
         app.refresh_workspace_files();
         app.refresh_pinned_context_cache();
-        app.refresh_deck_items();
+        if app.layout.collage_mode {
+            app.refresh_deck_items_async(cx);
+        }
         app.trigger_workspace_index_sync(cx);
         app.start_workspace_disk_watcher(cx);
         app.ensure_lexicon_loaded();

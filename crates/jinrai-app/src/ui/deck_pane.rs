@@ -1,5 +1,7 @@
 use crate::*;
 
+const DECK_PAGE_SIZE: usize = 24;
+
 const DECK_MATRIX_AR_OPTIONS: &[&str] = &[
     "1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4", "21:9",
 ];
@@ -55,8 +57,8 @@ impl JinraiApp {
         });
     }
 
-    /// Re-scans the Deck's active scope from `comfyui.output_dir`, updates `trash_count`,
-    /// preserves Inspect/Compare selections when files still exist, and marks selects dirty.
+    /// Fast synchronous scan (pure `stat` + disk cache lookup only; NEVER decodes images!).
+    /// Used on initial load and in deterministic unit tests.
     pub(crate) fn refresh_deck_items(&mut self) {
         let prev_selected_path = self
             .deck
@@ -69,6 +71,9 @@ impl JinraiApp {
         let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
         let thumbs_dir = self.thumbs_dir.as_deref();
 
+        self.deck.scan_seq = self.deck.scan_seq.wrapping_add(1);
+        self.deck.loading = false;
+        self.deck.visible_limit = DECK_PAGE_SIZE;
         self.deck.trash_count = count_deck_trash(&out_dir);
         self.deck.items = scan_deck_items(
             &out_dir,
@@ -79,7 +84,10 @@ impl JinraiApp {
             thumb_px,
             &mut self.deck.meta_cache,
         );
+        self.reconcile_deck_selections(prev_selected_path);
+    }
 
+    fn reconcile_deck_selections(&mut self, prev_selected_path: Option<PathBuf>) {
         // Preserve Inspect selection by path if still present; otherwise clamp cleanly.
         self.deck.selected_idx = prev_selected_path
             .and_then(|p| self.deck.items.iter().position(|it| it.path == p))
@@ -98,6 +106,179 @@ impl JinraiApp {
         }
         self.deck.confirm_empty_trash = false;
         self.deck.selects_dirty = true;
+    }
+
+    /// Non-blocking Deck refresh: runs directory traversal & initial PNG header scan off the
+    /// GPUI UI thread, then lazily generates missing thumbnails ONLY for the visible page
+    /// (`0..visible_limit`) in tiny batches of 4 so even thousands of renders in `All` stay instant.
+    pub(crate) fn refresh_deck_items_async(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            self.refresh_deck_items();
+            cx.notify();
+            return;
+        }
+
+        let prev_selected_path = self
+            .deck
+            .selected_idx
+            .and_then(|i| self.deck.items.get(i))
+            .map(|it| it.path.clone());
+        self.deck.scan_seq = self.deck.scan_seq.wrapping_add(1);
+        let seq = self.deck.scan_seq;
+        self.deck.loading = true;
+        self.deck.visible_limit = DECK_PAGE_SIZE;
+        self.deck.confirm_empty_trash = false;
+        self.deck.selects_dirty = true;
+
+        let sess_name = self.active_session_name();
+        let out_dir = self.config.comfyui.output_dir.clone();
+        let scope = self.deck.scope;
+        let stars = self.deck.stars.clone();
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
+        let mut meta_cache_snapshot = self.deck.meta_cache.clone();
+        let rt = self.rt.clone();
+
+        let handle = rt.spawn_blocking(move || {
+            let trash_count = count_deck_trash(&out_dir);
+            let items = scan_deck_items(
+                &out_dir,
+                &sess_name,
+                scope,
+                &stars,
+                thumbs_dir.as_deref(),
+                thumb_px,
+                &mut meta_cache_snapshot,
+            );
+            (trash_count, items, meta_cache_snapshot)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let Ok((trash_count, items, updated_cache)) = handle.await else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                if app.deck.scan_seq != seq {
+                    return;
+                }
+                app.deck.loading = false;
+                app.deck.trash_count = trash_count;
+                app.deck.items = items;
+                app.deck.meta_cache = updated_cache;
+                app.reconcile_deck_selections(prev_selected_path);
+                app.status_text = SharedString::from(format!(
+                    "Deck · {} ({} {})",
+                    app.deck.scope.label(),
+                    app.deck.items.len(),
+                    if app.deck.items.len() == 1 { "render" } else { "renders" }
+                ));
+                app.hydrate_visible_deck_items(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Lazily hydrates missing thumbnails and PNG metadata ONLY for the currently visible
+    /// paginated slice (`0..visible_limit`), streaming updates in batches of 4 from a background
+    /// thread so the UI thread never stalls or triggers an OS unresponsive-app kill.
+    pub(crate) fn hydrate_visible_deck_items(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let Some(thumbs_dir) = self.thumbs_dir.clone() else {
+            return;
+        };
+        let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
+        let visible_end = self.deck.items.len().min(self.deck.visible_limit);
+        let mut work: Vec<(PathBuf, u64, u64, bool, bool)> = Vec::new();
+        for item in &self.deck.items[..visible_end] {
+            let need_thumb = item.thumb_path.is_none();
+            let need_meta = !item.meta_loaded;
+            if need_thumb || need_meta {
+                work.push((
+                    item.path.clone(),
+                    item.mtime_secs,
+                    item.size_bytes,
+                    need_thumb,
+                    need_meta,
+                ));
+            }
+        }
+        if work.is_empty() {
+            return;
+        }
+
+        let seq = self.deck.scan_seq;
+        let rt = self.rt.clone();
+        let (tx, mut rx) =
+            mpsc::unbounded_channel::<Vec<(PathBuf, u64, u64, Option<PathBuf>, Option<PngComfyMeta>)>>();
+
+        rt.spawn_blocking(move || {
+            for chunk in work.chunks(4) {
+                let mut batch = Vec::with_capacity(chunk.len());
+                for (path, mtime, size, need_thumb, need_meta) in chunk {
+                    let thumb = if *need_thumb {
+                        ensure_thumbnail(path, &thumbs_dir, thumb_px).ok()
+                    } else {
+                        None
+                    };
+                    let meta = if *need_meta {
+                        Some(extract_png_comfy_meta(path))
+                    } else {
+                        None
+                    };
+                    batch.push((path.clone(), *mtime, *size, thumb, meta));
+                }
+                if tx.send(batch).is_err() {
+                    break;
+                }
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(batch) = rx.recv().await {
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if app.deck.scan_seq != seq {
+                            return false;
+                        }
+                        let mut changed = false;
+                        for (path, mtime, size, thumb, meta) in batch {
+                            if let Some(m) = meta.clone() {
+                                app.deck.meta_cache.insert((path.clone(), mtime, size), m);
+                            }
+                            if let Some(item) = app.deck.items.iter_mut().find(|it| it.path == path) {
+                                if let Some(tp) = thumb {
+                                    item.thumb_path = Some(tp);
+                                    changed = true;
+                                }
+                                if let Some(m) = meta {
+                                    item.meta = m;
+                                    item.meta_loaded = true;
+                                    changed = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_more_deck_items(&mut self, cx: &mut Context<Self>) {
+        self.deck.visible_limit = self.deck.visible_limit.saturating_add(DECK_PAGE_SIZE);
+        self.hydrate_visible_deck_items(cx);
+        cx.notify();
     }
 
     pub(crate) fn set_deck_view(&mut self, view: DeckViewMode, cx: &mut Context<Self>) {
@@ -121,17 +302,11 @@ impl JinraiApp {
     pub(crate) fn set_deck_scope(&mut self, scope: DeckScope, cx: &mut Context<Self>) {
         self.deck.scope = scope;
         self.deck.confirm_empty_trash = false;
-        self.refresh_deck_items();
         if scope == DeckScope::Trash && self.deck.view == DeckViewMode::Matrix {
             self.deck.view = DeckViewMode::Grid;
         }
-        self.status_text = SharedString::from(format!(
-            "Deck scope: {} ({} {})",
-            scope.label(),
-            self.deck.items.len(),
-            if self.deck.items.len() == 1 { "render" } else { "renders" }
-        ));
-        cx.notify();
+        self.deck.scroll.scroll_to_item(0);
+        self.refresh_deck_items_async(cx);
     }
 
     pub(crate) fn ensure_default_compare_slots(&mut self) {
@@ -186,6 +361,7 @@ impl JinraiApp {
             self.deck.stars.remove(rel_key);
         }
         self.refresh_deck_items();
+        self.hydrate_visible_deck_items(cx);
         self.status_text = SharedString::from(if next {
             "Starred render ★"
         } else {
@@ -195,7 +371,15 @@ impl JinraiApp {
     }
 
     pub(crate) fn select_deck_item_inspect(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx < self.deck.items.len() {
+        if let Some(item) = self.deck.items.get_mut(idx) {
+            if !item.meta_loaded {
+                let parsed = extract_png_comfy_meta(&item.path);
+                self.deck
+                    .meta_cache
+                    .insert((item.path.clone(), item.mtime_secs, item.size_bytes), parsed.clone());
+                item.meta = parsed;
+                item.meta_loaded = true;
+            }
             self.deck.selected_idx = Some(idx);
             self.deck.view = DeckViewMode::Inspect;
             self.deck.selects_dirty = true;
@@ -241,6 +425,7 @@ impl JinraiApp {
                     self.deck.compare_b = None;
                 }
                 self.refresh_deck_items();
+                self.hydrate_visible_deck_items(cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -266,6 +451,7 @@ impl JinraiApp {
                     .and_then(|s| s.to_str())
                     .unwrap_or("image");
                 self.refresh_deck_items();
+                self.hydrate_visible_deck_items(cx);
                 if self.deck.items.is_empty() && self.deck.view == DeckViewMode::Inspect {
                     self.deck.view = DeckViewMode::Grid;
                     self.deck.selects_dirty = true;
@@ -285,6 +471,7 @@ impl JinraiApp {
             Ok(n) => {
                 self.deck.confirm_empty_trash = false;
                 self.refresh_deck_items();
+                self.hydrate_visible_deck_items(cx);
                 self.status_text = SharedString::from(format!(
                     "Emptied Deck Trash ({n} {} permanently deleted)",
                     if n == 1 { "render" } else { "renders" }
@@ -379,7 +566,7 @@ impl JinraiApp {
             .thumbs_dir
             .as_deref()
             .and_then(|td| lookup_cached_thumbnail(path, td, self.config.comfyui.thumb_px))
-            .unwrap_or_else(|| path.to_path_buf());
+            .or_else(|| (size_bytes <= 150_000).then(|| path.to_path_buf()));
         Some(DeckItem {
             path: path.to_path_buf(),
             thumb_path,
@@ -390,6 +577,7 @@ impl JinraiApp {
             size_bytes,
             starred,
             in_trash,
+            meta_loaded: true,
             meta,
         })
     }
@@ -463,7 +651,7 @@ impl JinraiApp {
         if !self.layout.collage_mode {
             self.set_collage_mode(true, cx);
         } else {
-            self.refresh_deck_items();
+            self.refresh_deck_items_async(cx);
         }
         if trimmed.is_empty() {
             self.set_deck_view(DeckViewMode::Grid, cx);
@@ -657,6 +845,20 @@ impl JinraiApp {
             root = root.child(trash_bar);
         }
 
+        if self.deck.loading && self.deck.items.is_empty() {
+            return root.child(
+                div()
+                    .flex_1()
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child("Scanning renders…"),
+            );
+        }
+
         if self.deck.items.is_empty() {
             let empty_msg = match self.deck.scope {
                 DeckScope::Session => "No renders in this session yet — render with /comfy, /render, or Deck → Matrix.",
@@ -688,6 +890,9 @@ impl JinraiApp {
         }
 
         let cols = if self.layout.doc_width >= 600.0 { 3 } else { 2 };
+        let total_items = self.deck.items.len();
+        let visible_count = total_items.min(self.deck.visible_limit);
+        let visible_items = &self.deck.items[..visible_count];
         let mut grid_rows = div()
             .id("jinrai-deck-grid-scroll")
             .flex_1()
@@ -700,7 +905,7 @@ impl JinraiApp {
             .flex_col()
             .gap_2();
 
-        for (row_idx, chunk) in self.deck.items.chunks(cols).enumerate() {
+        for (row_idx, chunk) in visible_items.chunks(cols).enumerate() {
             let mut row = div().w_full().flex().flex_row().gap_2();
             for (col_idx, item) in chunk.iter().enumerate() {
                 let idx = row_idx * cols + col_idx;
@@ -758,12 +963,25 @@ impl JinraiApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_deck_item_inspect(idx, cx);
                             }))
-                            .child(
-                                img(item.thumb_path.clone())
+                            .child(if let Some(ref thumb) = item.thumb_path {
+                                img(thumb.clone())
                                     .w_full()
                                     .h_full()
-                                    .object_fit(gpui_kit::gpui::ObjectFit::Cover),
-                            )
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Cover)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Image)
+                                            .large()
+                                            .text_color(muted_fg.opacity(0.4)),
+                                    )
+                                    .into_any_element()
+                            })
                             .when(is_a || is_b, |el| {
                                 let badge = match (is_a, is_b) {
                                     (true, true) => "A/B",
@@ -913,6 +1131,39 @@ impl JinraiApp {
             grid_rows = grid_rows.child(row);
         }
 
+        if visible_count < total_items {
+            let remaining = total_items - visible_count;
+            let next_batch = remaining.min(DECK_PAGE_SIZE);
+            grid_rows = grid_rows.child(
+                div()
+                    .id("jinrai-deck-load-more-bar")
+                    .test_support()
+                    .w_full()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(format!("Showing {visible_count} of {total_items}")),
+                    )
+                    .child(
+                        Button::new("deck-load-more-btn")
+                            .outline()
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .label(format!("Load {next_batch} more"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_more_deck_items(cx);
+                            })),
+                    ),
+            );
+        }
+
         root.child(grid_rows)
     }
 
@@ -954,11 +1205,10 @@ impl JinraiApp {
         let item_for_rerender = item.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
-        let preview_src = if item.size_bytes <= 4_000_000 {
-            item.path.clone()
-        } else {
-            item.thumb_path.clone()
-        };
+        let preview_src = item
+            .thumb_path
+            .clone()
+            .or_else(|| (item.size_bytes <= 2_500_000).then(|| item.path.clone()));
 
         div()
             .id("jinrai-deck-inspect")
@@ -1157,12 +1407,19 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                img(preview_src)
+                            .child(if let Some(src) = preview_src {
+                                img(src)
                                     .w_full()
                                     .h_full()
-                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain),
-                            ),
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("Generating preview…")
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         div()
@@ -1233,11 +1490,10 @@ impl JinraiApp {
             if let Some(it) = item {
                 let rel_key = it.rel_key.clone();
                 let it_pull = it.clone();
-                let preview = if it.size_bytes <= 4_000_000 {
-                    it.path.clone()
-                } else {
-                    it.thumb_path.clone()
-                };
+                let preview = it
+                    .thumb_path
+                    .clone()
+                    .or_else(|| (it.size_bytes <= 2_500_000).then(|| it.path.clone()));
                 box_el = box_el
                     .child(
                         div()
@@ -1311,12 +1567,19 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                img(preview)
+                            .child(if let Some(src) = preview {
+                                img(src)
                                     .w_full()
                                     .h_full()
-                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain),
-                            ),
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("Generating preview…")
+                                    .into_any_element()
+                            }),
                     );
             } else {
                 box_el = box_el.child(
