@@ -1082,7 +1082,40 @@ impl JinraiApp {
                                             return;
                                         }
                                         "r" => {
-                                            this.cycle_lexicon_register(cx);
+                                            if this.lexicon.web_mode {
+                                                this.cycle_lexicon_web_texture(cx);
+                                            } else {
+                                                this.cycle_lexicon_register(cx);
+                                            }
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "w" => {
+                                            this.toggle_lexicon_web_mode(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "t" if this.lexicon.web_mode => {
+                                            this.cycle_lexicon_web_texture(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "s" => {
+                                            this.roll_lexicon_spark(SparkCategory::All, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "right" if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() => {
+                                            this.step_into_lexicon_web_node(
+                                                this.lexicon.selected_idx,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "left" if !this.lexicon.history.is_empty() => {
+                                            this.lexicon_go_back(window, cx);
                                             cx.stop_propagation();
                                             return;
                                         }
@@ -1751,6 +1784,8 @@ impl JinraiApp {
                         this.submit_lexicon_search(window, cx);
                     } else if !this.lexicon.suggestions.is_empty() {
                         this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
+                    } else if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
+                        this.accept_lexicon_web_node(this.lexicon.selected_idx, window, cx);
                     } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
                         this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
                     }

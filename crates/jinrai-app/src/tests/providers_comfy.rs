@@ -1420,5 +1420,217 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase21-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let lex_db_path = tmp_dir.join("lexicon.db");
+
+    // Seed an offline mini lexicon.db for Associative Word-Web testing
+    {
+        let mut lex = LexiconStore::create_fresh(&lex_db_path).unwrap();
+        let oewn = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LexicalResource>
+  <Lexicon id="oewn" language="en">
+    <LexicalEntry id="e1">
+      <Lemma writtenForm="storm" partOfSpeech="n"/>
+      <Sense id="s1" synset="ss-storm"/>
+    </LexicalEntry>
+    <LexicalEntry id="e2">
+      <Lemma writtenForm="lantern" partOfSpeech="n"/>
+      <Sense id="s2" synset="ss-lantern"/>
+    </LexicalEntry>
+    <LexicalEntry id="e3">
+      <Lemma writtenForm="salt" partOfSpeech="n"/>
+      <Sense id="s3" synset="ss-salt"/>
+    </LexicalEntry>
+    <Synset id="ss-storm" partOfSpeech="n">
+      <Definition>A violent wind and rain tempest across dark sea</Definition>
+    </Synset>
+    <Synset id="ss-lantern" partOfSpeech="n">
+      <Definition>A warm glowing brass light carried in shadow</Definition>
+    </Synset>
+    <Synset id="ss-salt" partOfSpeech="n">
+      <Definition>Coarse crystalline mineral grit with rough coastal texture</Definition>
+    </Synset>
+  </Lexicon>
+</LexicalResource>"#;
+        lex.import_oewn_reader(oewn.as_bytes()).unwrap();
+        lex.import_moby_reader("storm,gale,beacon\nbeacon,lantern,salt\n".as_bytes())
+            .unwrap();
+        lex.create_indexes().unwrap();
+    }
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(760.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Attach Workspace + point Lexicon at our temp lexicon.db
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.lexicon.db_path = lex_db_path.clone();
+            app.lexicon.store = LexiconStore::open_readonly(&lex_db_path).ok();
+
+            // 1. Offline `/spark visual` creates a 0-token Spark card with inline action links
+            app.run_offline_spark_turn(SparkCategory::Visual, Some(window), cx);
+            let md = app.build_transcript_markdown();
+            assert!(md.contains("jinrai://spark-reroll/visual"));
+            assert!(md.contains("jinrai://spark-pull/"));
+            assert!(md.contains("jinrai://board-add-turn/"));
+
+            let spark_tid = app.turns.last().unwrap().id.clone();
+            app.handle_markdown_link_click(&format!("jinrai://spark-pull/{spark_tid}"), window, cx);
+            assert!(!app.prompt.input.read(cx).value().trim().is_empty());
+
+            // 2. Lexicon Associative Word-Web + Sensory Texture + inline Spark card
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("storm", window, cx));
+            app.open_lexicon_at_cursor(window, cx);
+            app.toggle_lexicon_web_mode(cx);
+            assert!(app.lexicon.web_mode);
+            assert!(app.lexicon.web_nodes.iter().any(|n| n.word == "lantern"));
+
+            // Cycle to Visual texture -> "lantern" floats to top!
+            app.cycle_lexicon_web_texture(cx);
+            assert_eq!(app.lexicon.web_texture, SensoryTexture::Visual);
+            assert_eq!(app.lexicon.web_nodes[0].word, "lantern");
+
+            // Step deeper into "lantern", verify history trail, then step back
+            app.step_into_lexicon_web_node(0, window, cx);
+            assert_eq!(app.lexicon.history, vec!["storm".to_string()]);
+            app.lexicon_go_back(window, cx);
+            assert!(app.lexicon.history.is_empty());
+
+            // Roll inline offline Spark inside Lexicon
+            app.roll_lexicon_spark(SparkCategory::Palette, cx);
+            assert!(app.lexicon.spark_card.is_some());
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("lexicon-web-trail").is_some());
+        assert!(window.try_find("lexicon-spark-card").is_some());
+
+        // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)
+        app_entity.update(cx, |app, cx| {
+            app.lexicon.open = false;
+            let sid = app.active_session_id.clone();
+
+            // Seed a Diverge turn and verify inline Pull / Branch / Board links
+            let diverge_md = "### 1. Unconventional — Tidal Clockwork\nThe lighthouse only glows at low tide.\n\n\
+                              ### 2. Minimal / Grounded — Wet Slate\nOne oil wick behind cracked salt glass.\n\n\
+                              ### 3. Contrarian / Subversive — Wreckers' Lure\nBuilt to draw ships onto the reef.\n\n\
+                              ### 4. Visual / Sensory — Amber Spray\nSodium light slicing salt mist.";
+            let _du = app.store.append_turn(&sid, "user", "/diverge lighthouse", "", "").unwrap();
+            let da = app
+                .store
+                .append_turn(&sid, "assistant", diverge_md, "", "gemma4:latest")
+                .unwrap();
+            app.turns.push(_du);
+            app.turns.push(da.clone());
+            let md = app.build_transcript_markdown();
+            assert!(md.contains(&format!("jinrai://diverge-pull/{}/2", da.id)));
+            assert!(md.contains(&format!("jinrai://diverge-branch/{}/3", da.id)));
+            assert!(md.contains(&format!("jinrai://diverge-board/{}/1", da.id)));
+
+            // Click Pull on Angle #2
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.handle_markdown_link_click(
+                &format!("jinrai://diverge-pull/{}/2", da.id),
+                window,
+                cx,
+            );
+            assert!(app.prompt.input.read(cx).value().contains("Wet Slate"));
+
+            // Click + Board on Angle #1 -> creates moodboard.md with snippet
+            app.handle_markdown_link_click(
+                &format!("jinrai://diverge-board/{}/1", da.id),
+                window,
+                cx,
+            );
+            let board_txt = std::fs::read_to_string(ws_dir.join(MOODBOARD_FILENAME)).unwrap();
+            assert!(board_txt.contains("Tidal Clockwork"));
+
+            // Seed a Mood Strip turn and verify Render All 3 + per-frame Pull link
+            let mood_md = "### Frame 1 — Establishing\n```prompt\nWide misty harbor at dawn.\n```\n\n\
+                           ### Frame 2 — Focal Detail\n```prompt\nMacro brass astrolabe crusted with salt.\n```\n\n\
+                           ### Frame 3 — Atmosphere\n```prompt\nDiagonal golden shaft through coastal spray.\n```";
+            let _mu = app.store.append_turn(&sid, "user", "/mood harbor", "", "").unwrap();
+            let ma = app
+                .store
+                .append_turn(&sid, "assistant", mood_md, "", "gemma4:latest")
+                .unwrap();
+            app.turns.push(_mu);
+            app.turns.push(ma.clone());
+            let md2 = app.build_transcript_markdown();
+            assert!(md2.contains(&format!("jinrai://mood-render-all/{}", ma.id)));
+            assert!(md2.contains(&format!("jinrai://mood-pull/{}/2", ma.id)));
+
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.handle_markdown_link_click(&format!("jinrai://mood-pull/{}/2", ma.id), window, cx);
+            assert!(app.prompt.input.read(cx).value().contains("Macro brass astrolabe"));
+
+            // 4. `/board add`, `/board palette`, `/board pin`
+            app.handle_board_slash_command("add Keep sodium amber highlights", Some(window), cx);
+            app.handle_board_slash_command("palette #1e2a32,#c89b3c Harbor", Some(window), cx);
+            app.handle_board_slash_command("pin", Some(window), cx);
+            assert_eq!(app.workspace.active_doc.as_deref(), Some(MOODBOARD_FILENAME));
+            assert!(
+                app.workspace
+                    .pinned_context
+                    .iter()
+                    .any(|p| p.rel_path == MOODBOARD_FILENAME)
+            );
+            let board_txt2 = std::fs::read_to_string(ws_dir.join(MOODBOARD_FILENAME)).unwrap();
+            assert!(board_txt2.contains("Keep sodium amber highlights"));
+            assert!(board_txt2.contains("`#1E2A32` · `#C89B3C`"));
+
+            // 5. Clicking Diverge Branch forks a new session seeded with Angle #3!
+            let orig_sid = app.active_session_id.clone();
+            app.handle_markdown_link_click(
+                &format!("jinrai://diverge-branch/{}/3", da.id),
+                window,
+                cx,
+            );
+            assert_ne!(app.active_session_id, orig_sid);
+            assert!(app.prompt.input.read(cx).value().contains("Wreckers' Lure"));
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 
 

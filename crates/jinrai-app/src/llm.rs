@@ -1967,6 +1967,7 @@ impl JinraiApp {
         let Some(SlashPromptPrep {
             force_ws_write,
             mut auto_render_after_draw,
+            auto_render_mood_strip,
             mut draw_render_overrides,
             mut extra_system_prompt,
             mut web_search_query,
@@ -2665,6 +2666,17 @@ impl JinraiApp {
                                         comfy_splice_anchor,
                                         cx,
                                     );
+                                    return;
+                                }
+                            }
+                            if auto_render_mood_strip && app.comfy.diffusion_enabled {
+                                let frames = extract_mood_frames(&content);
+                                if !frames.is_empty() {
+                                    app.sync_results_views(None, cx);
+                                    if splice_tid.is_none() && app.results.autoscroll {
+                                        app.results.scroll.scroll_to_bottom();
+                                    }
+                                    app.run_mood_strip_renders(frames, cx);
                                     return;
                                 }
                             }

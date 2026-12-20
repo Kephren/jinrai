@@ -123,6 +123,26 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         needs_arg: false,
     },
     SlashCommandSpec {
+        cmd: "/diverge",
+        description: "Generate 4 contrasting creative lenses (/diverge [--story|--visual|--product] <idea>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/spark",
+        description: "Offline creative spark / constraint / palette (/spark [constraint|visual|story|palette|all])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/mood",
+        description: "Draft a 3-frame visual mood strip storyboard (/mood [--go] <concept>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/board",
+        description: "Open or add to Workspace Mood/Idea Board (/board [open|add <note>|palette #hex,...|pin])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
         cmd: "/manuscript",
         description: "Show manuscript stats & chapter overview",
         needs_arg: false,

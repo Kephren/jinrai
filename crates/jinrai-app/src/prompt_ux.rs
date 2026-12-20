@@ -122,6 +122,8 @@ impl JinraiApp {
         if self.lexicon.open {
             let len = if !self.lexicon.suggestions.is_empty() {
                 self.lexicon.suggestions.len()
+            } else if self.lexicon.web_mode {
+                self.lexicon.web_nodes.len()
             } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
                 self.lexicon.candidates.len()
             } else {
@@ -2597,6 +2599,9 @@ impl JinraiApp {
         self.lexicon.suggestions.clear();
         self.lexicon.sentence = sentence;
         self.lexicon.tab_full_def = false;
+        self.lexicon.web_mode = false;
+        self.lexicon.web_nodes.clear();
+        self.lexicon.spark_card = None;
         self.lexicon.ai_picks.clear();
         self.lexicon.ai_note = None;
         self.lexicon.ai_busy = false;
@@ -2708,6 +2713,8 @@ impl JinraiApp {
             self.lookup_lexicon_word_scratch(typed, true, window, cx);
         } else if !self.lexicon.suggestions.is_empty() {
             self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
+        } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
+            self.accept_lexicon_web_node(self.lexicon.selected_idx, window, cx);
         } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
             self.accept_lexicon_synonym(self.lexicon.selected_idx, window, cx);
         }
@@ -2769,7 +2776,95 @@ impl JinraiApp {
                 self.lexicon.scroll.scroll_to_item(0);
             }
         }
+        if self.lexicon.web_mode {
+            self.refresh_lexicon_word_web();
+        }
         cx.notify();
+    }
+
+    pub(crate) fn refresh_lexicon_word_web(&mut self) {
+        self.lexicon.web_nodes.clear();
+        let Some(word) = self.active_lexicon_word() else {
+            return;
+        };
+        if let Some(st) = self.lexicon.store.as_ref() {
+            self.lexicon.web_nodes = st.word_web(&word, self.lexicon.web_texture, 32);
+        }
+        self.lexicon.selected_idx = 0;
+        self.lexicon.scroll.scroll_to_item(0);
+    }
+
+    pub(crate) fn toggle_lexicon_web_mode(&mut self, cx: &mut Context<Self>) {
+        self.lexicon.web_mode = !self.lexicon.web_mode;
+        if self.lexicon.web_mode {
+            self.lexicon.tab_full_def = false;
+            self.refresh_lexicon_word_web();
+            self.status_text = SharedString::from(format!(
+                "Word-Web ON ({} texture — → walk deeper, ←/b back, t texture)",
+                self.lexicon.web_texture.label()
+            ));
+        } else {
+            self.lexicon.selected_idx = 0;
+            self.status_text = SharedString::from("Lexicon Synonyms");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_lexicon_web_texture(&mut self, cx: &mut Context<Self>) {
+        self.lexicon.web_texture = self.lexicon.web_texture.next();
+        if self.lexicon.web_mode {
+            self.refresh_lexicon_word_web();
+        }
+        self.status_text = SharedString::from(format!(
+            "Word-Web texture: {}",
+            self.lexicon.web_texture.label()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn next_spark_seed(&mut self) -> u64 {
+        self.lexicon.spark_counter = self.lexicon.spark_counter.wrapping_add(1);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        nanos ^ self.lexicon.spark_counter.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+
+    pub(crate) fn roll_lexicon_spark(&mut self, cat: SparkCategory, cx: &mut Context<Self>) {
+        let seed = self.next_spark_seed();
+        let spark = roll_spark(cat, seed);
+        self.status_text = SharedString::from(format!(
+            "✦ {}: {}",
+            spark.category.label(),
+            spark.title
+        ));
+        self.lexicon.spark_card = Some(spark);
+        cx.notify();
+    }
+
+    pub(crate) fn accept_lexicon_web_node(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.lexicon.web_nodes.get(idx).cloned() else {
+            return;
+        };
+        self.apply_lexicon_word(&node.word, window, cx);
+    }
+
+    pub(crate) fn step_into_lexicon_web_node(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(node) = self.lexicon.web_nodes.get(idx).cloned() else {
+            return;
+        };
+        self.lookup_lexicon_word_scratch(node.word, true, window, cx);
     }
 
 

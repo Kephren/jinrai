@@ -638,6 +638,36 @@ impl JinraiApp {
         );
     }
 
+    pub(crate) fn add_deck_item_to_moodboard(
+        &mut self,
+        item: &DeckItem,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from(
+                "Attach a Workspace folder first (Alt+W) to save visuals to moodboard.md",
+            );
+            cx.notify();
+            return;
+        };
+        let caption = item.summary_line();
+        match append_moodboard_visual(&root, &item.path, &caption, &item.meta.prompt_text) {
+            Ok(_) => {
+                self.refresh_workspace_files();
+                if self.workspace.active_doc.as_deref() == Some(MOODBOARD_FILENAME) {
+                    self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+                }
+                self.status_text =
+                    SharedString::from(format!("Added `{}` to {MOODBOARD_FILENAME}", item.filename));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Moodboard update failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn rerender_deck_item(
         &mut self,
         item: &DeckItem,
@@ -1461,6 +1491,25 @@ impl JinraiApp {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
                                 )
+                                .when(self.workspace.dir.is_some(), |r| {
+                                    let item_for_board = item.clone();
+                                    r.child(
+                                        Button::new("deck-inspect-board")
+                                            .outline()
+                                            .large()
+                                            .h(px(28.))
+                                            .px_2()
+                                            .label("+ Board")
+                                            .tooltip("Pin render & prompt into moodboard.md")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.add_deck_item_to_moodboard(
+                                                    &item_for_board,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
                                 .child(
                                     Button::new("deck-inspect-rerender")
                                         .primary()

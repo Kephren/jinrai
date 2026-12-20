@@ -1155,4 +1155,223 @@ impl JinraiApp {
         .detach();
     }
 
+    /// Runs a sequential 3-frame Concept-to-Mood-Strip render through ComfyUI, cleaning VRAM
+    /// at the end of the strip, refreshing Deck live after each frame, and appending the strip
+    /// to Results.
+    pub(crate) fn run_mood_strip_renders(
+        &mut self,
+        frames: Vec<MoodFrame>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.llm.busy || self.comfy.progress.is_some() {
+            self.status_text = SharedString::from("Wait for current generation to finish first");
+            cx.notify();
+            return;
+        }
+        if !self.comfy.diffusion_enabled {
+            self.status_text =
+                SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to render a Mood Strip");
+            cx.notify();
+            return;
+        }
+        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
+            self.status_text = SharedString::from(
+                "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
+            );
+            cx.notify();
+            return;
+        };
+        let frames: Vec<MoodFrame> = frames.into_iter().take(4).collect();
+        if frames.is_empty() {
+            return;
+        }
+
+        if !self.layout.collage_mode {
+            self.set_collage_mode(true, cx);
+        }
+
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let global_online = self.config.providers.global_online;
+
+        let total_jobs = frames.len() as u8;
+        let jobs: Vec<(String, ComfyPatchOptions)> = frames
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| {
+                (
+                    f.title.clone(),
+                    ComfyPatchOptions {
+                        prompt: f.prompt.clone(),
+                        negative_prompt: None,
+                        seed: None,
+                        megapixels: self.config.comfyui.megapixels.map(f64::from),
+                        aspect_ratio: self.config.comfyui.aspect_ratio.clone(),
+                        max_mp: f64::from(self.config.comfyui.max_mp),
+                        steps: self.config.comfyui.steps,
+                        cfg: self.config.comfyui.cfg.map(f64::from),
+                        sampler_name: self.config.comfyui.sampler_name.clone(),
+                        scheduler: self.config.comfyui.scheduler.clone(),
+                        clean_cache: Some(idx + 1 == frames.len()),
+                        valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+                    },
+                )
+            })
+            .collect();
+
+        let combined_prompt = frames
+            .iter()
+            .map(|f| format!("Frame {} ({}): {}", f.index, f.title, f.prompt))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.llm.cancel_flag = Some(cancel.clone());
+        self.llm.busy = true;
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
+        let init_prog = ComfyProgress {
+            workflow: format!("Mood Strip · {}", wf.stem),
+            batch_index: 1,
+            batch_total: total_jobs,
+            stage: "queuing".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        cx.notify();
+
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<(ComfyProgress, bool)>();
+        let rt = self.rt.clone();
+        let wf_path = wf.path.clone();
+        let wf_stem = wf.stem.clone();
+
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
+            let mut all_images = Vec::new();
+            for (idx, (title, opts)) in jobs.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let tx_inner = progress_tx.clone();
+                let label = format!("Mood Strip · {title}");
+                let imgs = client
+                    .run_batch(
+                        &wf_path,
+                        &wf_stem,
+                        &opts,
+                        1,
+                        &out_root,
+                        &session_name,
+                        thumb_px,
+                        &cancel,
+                        |mut prog| {
+                            prog.workflow = label.clone();
+                            prog.batch_index = (idx + 1) as u8;
+                            prog.batch_total = total_jobs;
+                            let _ = tx_inner.send((prog, false));
+                        },
+                    )
+                    .await?;
+                all_images.extend(imgs);
+                let _ = progress_tx.send((
+                    ComfyProgress {
+                        workflow: label,
+                        batch_index: (idx + 1) as u8,
+                        batch_total: total_jobs,
+                        stage: "saved".to_string(),
+                        step: None,
+                        max_steps: None,
+                        elapsed_secs: 0,
+                    },
+                    true,
+                ));
+            }
+            Ok::<_, anyhow::Error>(all_images)
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some((prog, did_save)) = progress_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.comfy.progress = Some(prog);
+                        if did_save && app.layout.collage_mode {
+                            app.refresh_deck_items_async(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.llm.busy = false;
+                app.llm.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                let model_tag = "ComfyUI Mood Strip";
+                match res {
+                    Ok(Ok(images)) if !images.is_empty() => {
+                        let count = images.len();
+                        let md = format_rendered_images_markdown(&images, &combined_prompt);
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "assistant", &md, "", model_tag)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.refresh_predictive_sources();
+                        app.refresh_deck_items_async(cx);
+                        app.sync_results_views(None, cx);
+                        if app.results.autoscroll {
+                            app.results.scroll.scroll_to_bottom();
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "Mood Strip rendered {count} frames — open in Deck"
+                        ));
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text =
+                            SharedString::from("Mood Strip cancelled or produced no images");
+                    }
+                    Ok(Err(err)) => {
+                        let err_str = err.to_string();
+                        let diag = diagnose_error(ErrorDomain::ComfyUi, &err_str);
+                        if let Ok(turn) =
+                            app.store
+                                .append_turn(&session_id, "error", &err_str, "", model_tag)
+                        {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        app.status_text =
+                            SharedString::from(format!("{model_tag}: {}", diag.headline));
+                    }
+                    Err(join_err) => {
+                        app.status_text =
+                            SharedString::from(format!("Mood Strip task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
 }

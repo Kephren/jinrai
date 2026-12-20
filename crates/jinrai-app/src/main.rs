@@ -37,31 +37,33 @@ use gpui_kit::{
     px, rgb, size,
 };
 use jinrai_core::{
-    BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS,
-    COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions, ColumnType, ComfyAuthMode,
-    ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig, ComfyServerInfo,
-    ComfyWorkflowSummary, CompletionItem,
-    DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry,
-    DeckScope, DelimitedConfig, DiffSummary, ErrorCategory,
+    BoardCommand, BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS,
+    COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions,
+    ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
+    ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark, DEFAULT_LOCAL_PROVIDER_ID,
+    DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry, DeckScope, DelimitedConfig,
+    DiffSummary, DivergeCard, ErrorCategory,
     ErrorDomain, ExportFormat, FileStatStamp, GuardStatus, GuardTripReason,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWorkbook, MAX_WORKSPACE_PINS, ManuscriptStats, MarkdownSection, MatrixAxis, MatrixRunSpec,
-    ModelProbeOutcome, ModelSamplingProfile, OllamaClient, OllamaModelInfo, OmarchyPalette,
-    OnlineClient, PIN_BUDGET_WARN_RATIO, PngComfyMeta, PredictiveContext, ProjectScaffoldKind,
-    PromptIntent,
+    LoadedWorkbook, MAX_WORKSPACE_PINS, MOODBOARD_FILENAME, ManuscriptStats, MarkdownSection,
+    MatrixAxis, MatrixRunSpec, ModelProbeOutcome, ModelSamplingProfile, MoodFrame,
+    OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
+    PngComfyMeta, PredictiveContext, ProjectScaffoldKind, PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
-    RenderOverrides, ResolvedPin, SearchHit, SecretsStore, SessionRecord, SkillEntry,
-    SlashCommandSpec, StreamDelta, StreamGuard, StructuredFormat, StructuredTargetSlice,
-    StructuredValidation, SuggestionSource, TableFileKind, TableSheet, TableSnippetTarget,
-    TurnRecord, VimEffect, VimEngine, VimExAction, VimMode, WEB_FETCH_MAX_CHARS,
-    WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode, WorkspacePin, WorkspaceSearchHit,
-    analyze_manuscript, analyze_prose, analyze_structured_doc, api_key_fingerprint,
-    apply_structured_splice, apply_table_patch, apply_table_snippet, auto_feature_skills,
-    build_ai_fit_prompt, build_chapter_summary_prompt, build_compaction_messages,
-    build_deck_context_for_llm, build_draw_system_prompt, build_effective_skill_system_message,
-    build_html_context_for_llm, build_lexicon_nuance_prompt, build_manuscript_context_pack,
+    RenderOverrides, ResolvedPin, SearchHit, SecretsStore, SensoryTexture, SessionRecord,
+    SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
+    StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
+    TableSnippetTarget, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
+    WEB_FETCH_MAX_CHARS, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
+    WorkspacePin, WorkspaceSearchHit, analyze_manuscript, analyze_prose, analyze_structured_doc,
+    api_key_fingerprint, append_moodboard_note, append_moodboard_palette, append_moodboard_snippet,
+    append_moodboard_visual, apply_structured_splice, apply_table_patch, apply_table_snippet,
+    auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
+    build_compaction_messages, build_deck_context_for_llm, build_diverge_system_prompt,
+    build_draw_system_prompt, build_effective_skill_system_message, build_html_context_for_llm,
+    build_lexicon_nuance_prompt, build_manuscript_context_pack, build_mood_strip_system_prompt,
     build_pdf_context_for_llm, build_pinned_context_system_message,
     build_prompt_draft_system_prompt, build_structured_context_for_llm,
     build_table_context_for_llm, build_validator_repair_prompt, build_workspace_system_prompt,
@@ -69,11 +71,12 @@ use jinrai_core::{
     create_empty_workspace_files, default_comfy_workflows_dir, default_lexicon_db_path,
     default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_workspace_stamps, discover_user_skills,
-    empty_deck_trash, enforce_global_online_gate, ensure_fresh_oauth_credential, ensure_thumbnail,
-    estimate_reading_minutes, excel_col_letter, expand_tilde_path, export_manuscript_markdown,
-    export_workbook_to_path, export_workspace_document, extract_best_snippet,
-    extract_dataspace_addresses, extract_file_proposals, extract_file_proposals_with_fallback,
-    extract_latest_prompt_card, extract_local_file_paths, extract_markdown_tables_as_csv,
+    empty_deck_trash, enforce_global_online_gate, ensure_fresh_oauth_credential, ensure_moodboard,
+    ensure_thumbnail, estimate_reading_minutes, excel_col_letter, expand_tilde_path,
+    export_manuscript_markdown, export_workbook_to_path, export_workspace_document,
+    extract_best_snippet, extract_dataspace_addresses, extract_diverge_cards,
+    extract_file_proposals, extract_file_proposals_with_fallback, extract_latest_prompt_card,
+    extract_local_file_paths, extract_markdown_tables_as_csv, extract_mood_frames,
     extract_png_comfy_meta, extract_prompt_cards,
     extract_sentence_at_cursor, extract_session_turn_images, extract_session_vocab,
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
@@ -87,16 +90,16 @@ use jinrai_core::{
     list_comfy_workflows, list_provider_models, list_workspace_files, load_deck_file,
     load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
     lookup_cached_thumbnail, match_word_case, model_family_hint, normalize_assistant_output,
-    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_deck_matrix_args, parse_export_args,
-    parse_hex_rgb,
-    parse_html_document, parse_image_prompt_update, parse_pasted_delimited_grid,
+    ollama::DEFAULT_OLLAMA_URL, parse_ai_fit_response, parse_board_args, parse_deck_matrix_args,
+    parse_diverge_args, parse_export_args, parse_hex_rgb,
+    parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
     probe_provider_models_batch, provider_browser_auth_kind, provider_capabilities,
     provider_console_key_url, read_style_guide, read_workspace_file, relative_luminance,
     render_pdf_page_image, repeat_penalty_warning, resolve_comfy_workflow,
     resolve_structured_targets, resolve_workspace_path, resolve_workspace_pin,
-    restore_trashed_deck_image, run_browser_oauth_pkce, scaffold_manuscript_workspace,
+    restore_trashed_deck_image, roll_spark, run_browser_oauth_pkce, scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
     splice_markdown_section, stream_provider_chat, strip_file_anchor, suggest_completions,
@@ -486,6 +489,8 @@ impl Render for JinraiApp {
                         this.submit_lexicon_search(window, cx);
                     } else if !this.lexicon.suggestions.is_empty() {
                         this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
+                    } else if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
+                        this.accept_lexicon_web_node(this.lexicon.selected_idx, window, cx);
                     } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
                         this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
                     }
@@ -497,6 +502,7 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
                 if this.lexicon.open {
+                    this.lexicon.web_mode = false;
                     this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                     cx.stop_propagation();
                     cx.notify();

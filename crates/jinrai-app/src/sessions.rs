@@ -601,6 +601,121 @@ impl JinraiApp {
             self.fork_session_at_turn_by_id(turn_id, window, cx);
             return;
         }
+        if let Some(cat_slug) = url.strip_prefix("jinrai://spark-reroll/") {
+            self.run_offline_spark_turn(SparkCategory::parse(cat_slug), Some(window), cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://spark-pull/") {
+            if let Some(t) = self.turns.iter().find(|t| t.id == turn_id) {
+                let text = t.content.trim().to_string();
+                self.pull_text_into_prompt(text, "Pulled Spark into Prompt", window, cx);
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://board-add-turn/") {
+            if let Some(t) = self.turns.iter().find(|t| t.id == turn_id) {
+                let txt = t.content.clone();
+                self.add_snippet_to_moodboard("Pinned Note", &txt, Some(window), cx);
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://diverge-pull/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(card) = self.find_diverge_card(tid, idx)
+            {
+                let label = format!("Pulled angle #{idx} into Prompt");
+                self.pull_text_into_prompt(card.prompt_text(), label, window, cx);
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://diverge-branch/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(card) = self.find_diverge_card(tid, idx)
+            {
+                let seed = card.prompt_text();
+                self.fork_session_at_turn_by_id(tid, window, cx);
+                self.pull_text_into_prompt(
+                    format!("Let's explore this direction further:\n\n{seed}"),
+                    format!("Branched session for angle #{idx}"),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://diverge-draw/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(card) = self.find_diverge_card(tid, idx)
+            {
+                if !self.comfy.diffusion_enabled {
+                    self.status_text =
+                        SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to draw this angle");
+                    cx.notify();
+                    return;
+                }
+                let draw_cmd = format!("/draw {}", card.prompt_text());
+                self.prompt.input.update(cx, |ed, cx| ed.set_value(draw_cmd, window, cx));
+                self.send_prompt(window, cx);
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://diverge-board/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(card) = self.find_diverge_card(tid, idx)
+            {
+                self.add_snippet_to_moodboard(&card.heading, &card.body, Some(window), cx);
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://mood-render-all/") {
+            if let Some(t) = self.turns.iter().find(|t| t.id == turn_id) {
+                let frames = extract_mood_frames(&t.content);
+                if !frames.is_empty() {
+                    self.run_mood_strip_renders(frames, cx);
+                }
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://mood-pull/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(frame) = self.find_mood_frame(tid, idx)
+            {
+                self.pull_text_into_prompt(
+                    frame.prompt,
+                    format!("Pulled Frame {idx} prompt into Prompt"),
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://mood-render/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(frame) = self.find_mood_frame(tid, idx)
+            {
+                if !self.comfy.diffusion_enabled {
+                    self.status_text =
+                        SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to render frames");
+                    cx.notify();
+                    return;
+                }
+                self.render_in_comfy(frame.prompt, RenderOverrides::default(), None, cx);
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://mood-board/") {
+            if let Some((tid, idx)) = parse_turn_and_index_link(rest)
+                && let Some(frame) = self.find_mood_frame(tid, idx)
+            {
+                self.add_snippet_to_moodboard(
+                    &format!("Frame {} — {}", frame.index, frame.title),
+                    &frame.prompt,
+                    Some(window),
+                    cx,
+                );
+            }
+            return;
+        }
         if let Some(turn_id) = url.strip_prefix("jinrai://retry-comfy-1mp/") {
             self.retry_comfy_turn_at_1mp(turn_id, window, cx);
             return;
@@ -2128,15 +2243,45 @@ impl JinraiApp {
                 let rendered_img_prompt = split_rendered_image_prompt(mlabel, &t.content);
                 let has_prompt_card = rendered_img_prompt.is_none()
                     && !extract_prompt_cards(&t.content).is_empty();
+                let is_spark_turn = mlabel.starts_with("Spark");
+                let mood_frames = if rendered_img_prompt.is_none() && !is_spark_turn {
+                    extract_mood_frames(&t.content)
+                } else {
+                    Vec::new()
+                };
+                let diverge_cards =
+                    if rendered_img_prompt.is_none() && !is_spark_turn && mood_frames.is_empty() {
+                        extract_diverge_cards(&t.content)
+                    } else {
+                        Vec::new()
+                    };
                 let pending_repair = self.results.pending_validator_repairs.get(&t.id);
                 let mut actions: Vec<String> = Vec::new();
+                if is_spark_turn {
+                    let cat_slug = mlabel
+                        .strip_prefix("Spark (")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or("all");
+                    actions.push(format!("[↻ Roll Again](jinrai://spark-reroll/{cat_slug})"));
+                    actions.push(format!("[↑ Pull](jinrai://spark-pull/{})", t.id));
+                    if self.workspace.dir.is_some() {
+                        actions.push(format!("[+ Board](jinrai://board-add-turn/{})", t.id));
+                    }
+                }
+                if mood_frames.len() >= 2 {
+                    actions.push(format!(
+                        "[🎨 Render All {}](jinrai://mood-render-all/{})",
+                        mood_frames.len(),
+                        t.id
+                    ));
+                }
                 if has_md_table {
                     actions.push(format!("[⧉ Copy CSV](jinrai://copy-csv/{})", t.id));
                     if self.workspace.dir.is_some() {
                         actions.push(format!("[↓ Save .csv](jinrai://save-csv/{})", t.id));
                     }
                 }
-                if has_prompt_card {
+                if has_prompt_card && mood_frames.len() < 2 {
                     actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
                     actions.push(format!("[↑ Pull](jinrai://pull-card/{})", t.id));
                     actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
@@ -2144,7 +2289,9 @@ impl JinraiApp {
                 if pending_repair.is_some() {
                     actions.push(format!("[↻ Retry Repair](jinrai://retry-repair/{})", t.id));
                 }
-                actions.push(format!("[⑂ Fork](jinrai://fork-turn/{})", t.id));
+                if !is_spark_turn {
+                    actions.push(format!("[⑂ Fork](jinrai://fork-turn/{})", t.id));
+                }
                 if actions.is_empty() {
                     md.push_str(&format!("`[{mlabel}]`\n\n"));
                 } else {
@@ -2193,6 +2340,53 @@ impl JinraiApp {
                     }
                 } else {
                     md.push_str(&normalize_image_caption_breaks(&t.content));
+                    if mood_frames.len() >= 2 {
+                        md.push_str("\n\n");
+                        for f in &mood_frames {
+                            let mut row = vec![
+                                format!("[↑ Pull](jinrai://mood-pull/{}/{})", t.id, f.index),
+                                format!("[🎨 Render](jinrai://mood-render/{}/{})", t.id, f.index),
+                            ];
+                            if self.workspace.dir.is_some() {
+                                row.push(format!(
+                                    "[+ Board](jinrai://mood-board/{}/{})",
+                                    t.id, f.index
+                                ));
+                            }
+                            md.push_str(&format!(
+                                "> **Frame {} ({})** · {}\n",
+                                f.index,
+                                f.title,
+                                row.join(" · ")
+                            ));
+                        }
+                    } else if diverge_cards.len() >= 2 {
+                        md.push_str("\n\n");
+                        for c in &diverge_cards {
+                            let mut row = vec![
+                                format!("[↑ Pull](jinrai://diverge-pull/{}/{})", t.id, c.index),
+                                format!("[⑂ Branch](jinrai://diverge-branch/{}/{})", t.id, c.index),
+                            ];
+                            if self.comfy.diffusion_enabled {
+                                row.push(format!(
+                                    "[🎨 Draw](jinrai://diverge-draw/{}/{})",
+                                    t.id, c.index
+                                ));
+                            }
+                            if self.workspace.dir.is_some() {
+                                row.push(format!(
+                                    "[+ Board](jinrai://diverge-board/{}/{})",
+                                    t.id, c.index
+                                ));
+                            }
+                            md.push_str(&format!(
+                                "> **{}. {}** · {}\n",
+                                c.index,
+                                c.heading,
+                                row.join(" · ")
+                            ));
+                        }
+                    }
                 }
                 if let Some(rep) = pending_repair {
                     md.push_str(&format!(
@@ -2410,4 +2604,178 @@ impl JinraiApp {
         format!("{view} • {lines} lines • {words} words{read_part}{target_part} • ~{est_tok} tok")
     }
 
+    pub(crate) fn find_diverge_card(&self, turn_id: &str, idx: usize) -> Option<DivergeCard> {
+        let turn = self.turns.iter().find(|t| t.id == turn_id)?;
+        extract_diverge_cards(&turn.content)
+            .into_iter()
+            .find(|c| c.index == idx)
+    }
+
+    pub(crate) fn find_mood_frame(&self, turn_id: &str, idx: usize) -> Option<MoodFrame> {
+        let turn = self.turns.iter().find(|t| t.id == turn_id)?;
+        extract_mood_frames(&turn.content)
+            .into_iter()
+            .find(|f| f.index == idx)
+    }
+
+    /// Rolls an instant 0-token offline Creative Spark and appends it cleanly into Results.
+    pub(crate) fn run_offline_spark_turn(
+        &mut self,
+        category: SparkCategory,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let seed = self.next_spark_seed();
+        let spark = roll_spark(category, seed);
+        let sid = self.active_session_id.clone();
+        let cmd_text = if category == SparkCategory::All {
+            "/spark".to_string()
+        } else {
+            format!("/spark {}", category.slug())
+        };
+        if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_text, "", "") {
+            self.turns.push(u);
+        }
+        let model_tag = format!("Spark ({})", category.slug());
+        if let Ok(a) = self
+            .store
+            .append_turn(&sid, "assistant", &spark.to_markdown(), "", &model_tag)
+        {
+            self.turns.push(a);
+        }
+        self.sync_results_views(window, cx);
+        if self.results.autoscroll {
+            self.results.scroll.scroll_to_bottom();
+        }
+        self.status_text = SharedString::from(format!(
+            "✦ {} — {}",
+            spark.category.label(),
+            spark.title
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn add_snippet_to_moodboard(
+        &mut self,
+        title: &str,
+        text: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from(
+                "Attach a Workspace folder first (Alt+W) to save items to moodboard.md",
+            );
+            cx.notify();
+            return;
+        };
+        match append_moodboard_snippet(&root, title, text) {
+            Ok(_) => {
+                self.refresh_workspace_files();
+                if self.workspace.active_doc.as_deref() == Some(MOODBOARD_FILENAME) {
+                    self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+                }
+                self.status_text =
+                    SharedString::from(format!("Saved `{title}` to {MOODBOARD_FILENAME}"));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Moodboard update failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn handle_board_slash_command(
+        &mut self,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from(
+                "Attach a Workspace folder first (Alt+W) to use /board (moodboard.md)",
+            );
+            cx.notify();
+            return;
+        };
+        match parse_board_args(raw_arg) {
+            BoardCommand::Open => match ensure_moodboard(&root) {
+                Ok(_) => {
+                    self.refresh_workspace_files();
+                    if !self.layout.doc_col_open && !self.layout.collage_mode {
+                        self.layout.doc_col_open = true;
+                        self.persist_session_layout();
+                    }
+                    self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+                    self.status_text = SharedString::from(format!("Opened {MOODBOARD_FILENAME}"));
+                }
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Moodboard error: {err}"));
+                }
+            },
+            BoardCommand::Pin => match ensure_moodboard(&root) {
+                Ok(_) => {
+                    self.refresh_workspace_files();
+                    if let Some(pin) = WorkspacePin::parse(MOODBOARD_FILENAME) {
+                        let already = self
+                            .workspace
+                            .pinned_context
+                            .iter()
+                            .any(|p| p.same_target(&pin));
+                        if !already {
+                            self.toggle_workspace_pin(pin, cx);
+                        } else {
+                            self.status_text = SharedString::from(format!(
+                                "{MOODBOARD_FILENAME} is already pinned in Context Tray"
+                            ));
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Moodboard error: {err}"));
+                }
+            },
+            BoardCommand::AddNote(note) => match append_moodboard_note(&root, &note) {
+                Ok(_) => {
+                    self.refresh_workspace_files();
+                    if !self.layout.doc_col_open && !self.layout.collage_mode {
+                        self.layout.doc_col_open = true;
+                        self.persist_session_layout();
+                    }
+                    self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+                    self.status_text =
+                        SharedString::from(format!("Added note to {MOODBOARD_FILENAME}"));
+                }
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Moodboard error: {err}"));
+                }
+            },
+            BoardCommand::AddPalette { name, hex_colors } => {
+                match append_moodboard_palette(&root, &name, &hex_colors, "") {
+                    Ok(_) => {
+                        self.refresh_workspace_files();
+                        if !self.layout.doc_col_open && !self.layout.collage_mode {
+                            self.layout.doc_col_open = true;
+                            self.persist_session_layout();
+                        }
+                        self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+                        self.status_text = SharedString::from(format!(
+                            "Added palette '{name}' to {MOODBOARD_FILENAME}"
+                        ));
+                    }
+                    Err(err) => {
+                        self.status_text = SharedString::from(format!("Moodboard error: {err}"));
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+}
+
+fn parse_turn_and_index_link(rest: &str) -> Option<(&str, usize)> {
+    let (tid, idx_s) = rest.rsplit_once('/')?;
+    let idx = idx_s.trim().parse::<usize>().ok()?;
+    (!tid.is_empty()).then_some((tid, idx))
 }

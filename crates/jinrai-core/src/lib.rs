@@ -1,5 +1,6 @@
 pub mod comfy;
 pub mod config;
+pub mod creative;
 pub mod dataspace;
 pub mod error_ux;
 pub mod export;
@@ -40,6 +41,13 @@ pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
     WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
 };
+pub use creative::{
+    BoardCommand, CreativeSpark, DivergeCard, DivergePreset, DivergeRequest, MOODBOARD_FILENAME,
+    MoodFrame, MoodRequest, SparkCategory, append_moodboard_note, append_moodboard_palette,
+    append_moodboard_snippet, append_moodboard_visual, build_diverge_system_prompt,
+    build_mood_strip_system_prompt, ensure_moodboard, extract_diverge_cards, extract_mood_frames,
+    parse_board_args, parse_diverge_args, parse_mood_args, roll_spark,
+};
 pub use dataspace::{
     DataspaceAddress, DataspaceSegment, IntentOverride, PromptIntent, classify_prompt_intent,
     extract_dataspace_addresses, format_dataspace_ident, is_bare_dataspace_ident,
@@ -60,9 +68,9 @@ pub use gallery::{
 };
 pub use lexicon::{
     LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,
-    LexiconStore, LexiconSynonym, build_ai_fit_prompt, build_lexicon_nuance_prompt,
-    default_lexicon_db_path, extract_sentence_at_cursor, install_lexicon, match_word_case,
-    parse_ai_fit_response, word_span_at_cursor,
+    LexiconStore, LexiconSynonym, SensoryTexture, WordWebNode, build_ai_fit_prompt,
+    build_lexicon_nuance_prompt, default_lexicon_db_path, extract_sentence_at_cursor,
+    install_lexicon, match_word_case, parse_ai_fit_response, word_span_at_cursor,
 };
 pub use manuscript::{
     ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats,

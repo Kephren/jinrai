@@ -94,6 +94,58 @@ impl LexiconRegister {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SensoryTexture {
+    #[default]
+    All,
+    Visual,
+    Tactile,
+    Atmospheric,
+    Archaic,
+}
+
+impl SensoryTexture {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Visual => "Visual",
+            Self::Tactile => "Tactile",
+            Self::Atmospheric => "Atmospheric",
+            Self::Archaic => "Archaic",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Visual,
+            Self::Visual => Self::Tactile,
+            Self::Tactile => Self::Atmospheric,
+            Self::Atmospheric => Self::Archaic,
+            Self::Archaic => Self::All,
+        }
+    }
+
+    pub fn from_label(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "visual" => Self::Visual,
+            "tactile" => Self::Tactile,
+            "atmospheric" => Self::Atmospheric,
+            "archaic" => Self::Archaic,
+            _ => Self::All,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordWebNode {
+    pub word: String,
+    /// `1` = direct neighbor, `2` = lateral associative leap via `via`.
+    pub hop: u8,
+    pub via: Option<String>,
+    pub gloss_hint: Option<String>,
+    pub texture_match: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct LexiconStatus {
     pub installed: bool,
@@ -631,6 +683,208 @@ impl LexiconStore {
             tucked_colloquial,
             antonyms,
         }
+    }
+
+    /// Offline Associative Word-Web (Phase 21): walks 1-hop & lateral 2-hop concept leaps
+    /// across `moby` + `relations` + `senses` in `<2 ms`, optionally filtered/boosted by
+    /// [`SensoryTexture`] (`Visual`, `Tactile`, `Atmospheric`, `Archaic`).
+    pub fn word_web(
+        &self,
+        seed_word: &str,
+        texture: SensoryTexture,
+        limit: usize,
+    ) -> Vec<WordWebNode> {
+        let trimmed = seed_word.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let seed_lower = trimmed.to_lowercase();
+        let canonical = lemmatize_candidates(&seed_lower)
+            .into_iter()
+            .find(|c| self.has_word(c))
+            .unwrap_or_else(|| seed_lower.clone());
+
+        // Helper: fetch direct associative neighbors (Moby + non-antonym relations) for a word.
+        let fetch_neighbors = |w: &str, max_n: usize| -> Vec<String> {
+            let mut out = Vec::new();
+            let mut seen = HashSet::new();
+            if let Ok(mut stmt) = self.conn.prepare_cached(
+                "SELECT target FROM relations WHERE word_lower = ?1 AND rel != 'ant' LIMIT 48",
+            ) && let Ok(rows) = stmt.query_map(params![w], |r| r.get::<_, String>(0))
+            {
+                for t in rows.flatten() {
+                    let tl = t.trim().to_lowercase();
+                    if !tl.is_empty() && tl != w && seen.insert(tl) {
+                        out.push(t.trim().to_string());
+                        if out.len() >= max_n {
+                            return out;
+                        }
+                    }
+                }
+            }
+            if let Ok(csv) = self.conn.query_row(
+                "SELECT synonyms FROM moby WHERE word_lower = ?1",
+                params![w],
+                |r| r.get::<_, String>(0),
+            ) {
+                for tok in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let tl = tok.to_lowercase();
+                    if tl != w && seen.insert(tl) {
+                        out.push(tok.to_string());
+                        if out.len() >= max_n {
+                            break;
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let mut candidates: Vec<(String, u8, Option<String>)> = Vec::new();
+        let mut seen_all: HashSet<String> = HashSet::new();
+        seen_all.insert(seed_lower);
+        seen_all.insert(canonical.clone());
+
+        let hop1 = fetch_neighbors(&canonical, 42);
+        for w in &hop1 {
+            let wl = w.to_lowercase();
+            if seen_all.insert(wl) {
+                candidates.push((w.clone(), 1, None));
+            }
+        }
+
+        // Hop 2: sample up to 8 diverse single-word hop-1 pivots for lateral associative leaps
+        let mut pivots_used = 0usize;
+        for pivot in &hop1 {
+            if pivots_used >= 8 {
+                break;
+            }
+            if pivot.contains(' ') {
+                continue;
+            }
+            let pl = pivot.to_lowercase();
+            let hop2 = fetch_neighbors(&pl, 14);
+            if hop2.is_empty() {
+                continue;
+            }
+            pivots_used += 1;
+            let mut added_from_pivot = 0usize;
+            for w2 in hop2 {
+                let w2l = w2.to_lowercase();
+                if seen_all.insert(w2l) {
+                    candidates.push((w2, 2, Some(pivot.clone())));
+                    added_from_pivot += 1;
+                    if added_from_pivot >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let texture_keywords: &[&str] = match texture {
+            SensoryTexture::All => &[],
+            SensoryTexture::Visual => &[
+                "light", "glow", "shadow", "color", "colour", "bright", "dark", "shimmer",
+                "gleam", "pale", "vivid", "flash", "mist", "mirror", "hue", "prism", "flame",
+                "glass", "radiant", "luminous", "dim", "tint", "glint", "spark", "beam",
+                "luster", "lustre", "shine", "glare", "silhouette", "dusk", "gilded", "crimson",
+                "amber", "silver", "golden", "translucent", "visible", "sight", "eye",
+            ],
+            SensoryTexture::Tactile => &[
+                "rough", "smooth", "cold", "warm", "sharp", "soft", "heavy", "damp", "wet",
+                "dry", "grit", "grain", "metal", "wood", "stone", "velvet", "silk", "coarse",
+                "brittle", "rust", "wax", "salt", "frost", "ember", "iron", "brass", "leather",
+                "touch", "feel", "surface", "texture", "crust", "slick", "crisp", "dense",
+                "burn", "chill", "hard", "fragile", "woven", "tactile",
+            ],
+            SensoryTexture::Atmospheric => &[
+                "quiet", "hush", "echo", "wind", "rain", "fog", "storm", "dusk", "dawn",
+                "twilight", "silence", "murmur", "hum", "drift", "still", "hollow", "distant",
+                "mist", "haunt", "somber", "sombre", "serene", "vast", "solitude", "tempest",
+                "gale", "breeze", "chill", "aura", "mood", "weather", "sky", "sea", "tide",
+                "night", "air", "cloud", "thunder", "whisper", "brooding",
+            ],
+            SensoryTexture::Archaic => &[
+                "archaic", "literary", "poetic", "dated", "elevated", "obsolete", "rare",
+                "ancient", "old ", "myth", "folklore", "medieval", "antique", "herald",
+            ],
+        };
+
+        let mut scored: Vec<(i32, WordWebNode)> = Vec::with_capacity(candidates.len());
+        for (word, hop, via) in candidates {
+            let wl = word.to_lowercase();
+            let (gloss_hint, reg_tags) = self
+                .conn
+                .query_row(
+                    "SELECT gloss, register_tags FROM senses WHERE word_lower = ?1 LIMIT 1",
+                    params![&wl],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .map(|(g, t)| (Some(g), t))
+                .unwrap_or((None, String::new()));
+
+            let haystack = format!(
+                "{} {} {}",
+                wl,
+                gloss_hint.as_deref().unwrap_or("").to_lowercase(),
+                reg_tags.to_lowercase()
+            );
+            let mut hits = 0i32;
+            for kw in texture_keywords {
+                if haystack.contains(kw) {
+                    hits += 1;
+                }
+            }
+            if texture == SensoryTexture::Archaic
+                && LITERARY_TAGS.iter().any(|t| reg_tags.to_lowercase().contains(t))
+            {
+                hits += 2;
+            }
+            let texture_match = texture != SensoryTexture::All && hits > 0;
+            // Base score: favor texture matches heavily when a texture lens is active,
+            // keep a healthy mix of 1-hop & 2-hop leaps, and favor concise evocative words.
+            let mut score = if texture == SensoryTexture::All {
+                if hop == 1 { 12 } else { 9 }
+            } else if texture_match {
+                40 + hits * 10 + if hop == 1 { 4 } else { 2 }
+            } else {
+                if hop == 1 { 6 } else { 3 }
+            };
+            if gloss_hint.is_some() {
+                score += 3;
+            }
+            if word.contains(' ') {
+                score -= 4;
+            }
+            let short_gloss = gloss_hint.map(|g| {
+                let clean = g.trim();
+                if clean.chars().count() > 64 {
+                    format!("{}…", clean.chars().take(64).collect::<String>())
+                } else {
+                    clean.to_string()
+                }
+            });
+            scored.push((
+                score,
+                WordWebNode {
+                    word,
+                    hop,
+                    via,
+                    gloss_hint: short_gloss,
+                    texture_match,
+                },
+            ));
+        }
+
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.word.cmp(&b.1.word)));
+
+        // When a specific sensory texture has matches, surface texture matches first
+        // (and fill remaining slots with best neighbors so the web is never barren).
+        scored
+            .into_iter()
+            .take(limit)
+            .map(|(_, node)| node)
+            .collect()
     }
 
     /// Fast `<2 ms` fuzzy / misspelling & prefix word suggestions verified to exist in `lexicon.db`.
@@ -2078,5 +2332,59 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].0, "luminous");
         assert_eq!(parsed[1].0, "gleaming");
+    }
+
+    #[test]
+    fn associative_word_web_walks_two_hops_and_scores_sensory_texture() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("lexicon.db");
+        let mut store = LexiconStore::create_fresh(&db).unwrap();
+
+        let oewn = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LexicalResource>
+  <Lexicon id="oewn" language="en">
+    <LexicalEntry id="e1">
+      <Lemma writtenForm="storm" partOfSpeech="n"/>
+      <Sense id="s1" synset="ss-storm"/>
+    </LexicalEntry>
+    <LexicalEntry id="e2">
+      <Lemma writtenForm="lantern" partOfSpeech="n"/>
+      <Sense id="s2" synset="ss-lantern"/>
+    </LexicalEntry>
+    <LexicalEntry id="e3">
+      <Lemma writtenForm="salt" partOfSpeech="n"/>
+      <Sense id="s3" synset="ss-salt"/>
+    </LexicalEntry>
+    <Synset id="ss-storm" partOfSpeech="n">
+      <Definition>A violent wind and rain tempest across dark sea</Definition>
+    </Synset>
+    <Synset id="ss-lantern" partOfSpeech="n">
+      <Definition>A warm glowing brass light carried in shadow</Definition>
+    </Synset>
+    <Synset id="ss-salt" partOfSpeech="n">
+      <Definition>Coarse crystalline mineral grit with rough coastal texture</Definition>
+    </Synset>
+  </Lexicon>
+</LexicalResource>"#;
+        let moby = "storm,gale,beacon\nbeacon,lantern,salt\n";
+        store.import_oewn_reader(oewn.as_bytes()).unwrap();
+        store.import_moby_reader(moby.as_bytes()).unwrap();
+        store.create_indexes().unwrap();
+
+        // 2-hop associative web from "storm" reaches "lantern" and "salt" via "beacon"
+        let all_nodes = store.word_web("storm", SensoryTexture::All, 20);
+        assert!(all_nodes.iter().any(|n| n.word == "beacon" && n.hop == 1));
+        assert!(all_nodes.iter().any(|n| n.word == "lantern" && n.hop == 2 && n.via.as_deref() == Some("beacon")));
+        assert!(all_nodes.iter().any(|n| n.word == "salt" && n.hop == 2));
+
+        // Visual texture ranks "lantern" (warm glowing light) to the very top!
+        let vis = store.word_web("storm", SensoryTexture::Visual, 10);
+        assert_eq!(vis[0].word, "lantern");
+        assert!(vis[0].texture_match);
+
+        // Tactile texture ranks "salt" (coarse grit, rough texture) to the very top!
+        let tac = store.word_web("storm", SensoryTexture::Tactile, 10);
+        assert_eq!(tac[0].word, "salt");
+        assert!(tac[0].texture_match);
     }
 }

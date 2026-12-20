@@ -580,18 +580,42 @@ impl JinraiApp {
         let has_history = !self.lexicon.history.is_empty();
         let has_entry = self.lexicon.entry.as_ref().is_some_and(|e| !e.is_empty());
 
-        let register_btn = Button::new("lexicon-register-btn")
-            .large().h(px(28.)).px_2()
-            .outline()
-            .label(self.lexicon.register.label())
-            .tooltip(format!(
-                "Register lens: {} — press 'r' to cycle",
-                self.lexicon.register.description()
-            ))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.cycle_lexicon_register(cx);
-                this.refocus_lexicon_popover(window, cx);
-            }));
+        let register_btn = if self.lexicon.web_mode {
+            Button::new("lexicon-texture-btn")
+                .large().h(px(28.)).px_2()
+                .outline()
+                .label(self.lexicon.web_texture.label())
+                .tooltip("Sensory texture lens (All / Visual / Tactile / Atmospheric / Archaic) — press 't' or 'r' to cycle")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cycle_lexicon_web_texture(cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }))
+        } else {
+            Button::new("lexicon-register-btn")
+                .large().h(px(28.)).px_2()
+                .outline()
+                .label(self.lexicon.register.label())
+                .tooltip(format!(
+                    "Register lens: {} — press 'r' to cycle",
+                    self.lexicon.register.description()
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.cycle_lexicon_register(cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }))
+        };
+
+        let web_btn = {
+            let b = Button::new("lexicon-web-btn")
+                .large().h(px(28.)).px_2()
+                .label("Web")
+                .tooltip("Toggle offline Associative Word-Web (press 'w' • → walk deeper • ← back • t texture)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_lexicon_web_mode(cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }));
+            if self.lexicon.web_mode { b.primary() } else { b.outline() }
+        };
 
         let tab_btn = Button::new("lexicon-tab-btn")
             .large().h(px(28.)).px_2()
@@ -603,6 +627,7 @@ impl JinraiApp {
             })
             .tooltip("Toggle Sense-Glossed Thesaurus / Full Definitions & Etymology (Tab)")
             .on_click(cx.listener(|this, _, window, cx| {
+                this.lexicon.web_mode = false;
                 this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
                 this.refocus_lexicon_popover(window, cx);
                 cx.notify();
@@ -645,6 +670,105 @@ impl JinraiApp {
             .overflow_y_scroll()
             .track_scroll(&self.lexicon.scroll)
             .pr_3();
+
+        // Optional inline offline Creative Spark card (triggered with 's' hotkey — zero tokens!)
+        if let Some(ref spark) = self.lexicon.spark_card {
+            let pull_txt = spark.prompt_text();
+            let spark_cat = spark.category;
+            let hexes = spark.hex_colors.clone();
+            body = body.child(
+                div()
+                    .id("lexicon-spark-card")
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_sm()
+                    .bg(theme.primary.opacity(0.10))
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.45))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .truncate()
+                                    .child(format!("✦ {} — {}", spark.category.label(), spark.title)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .child(
+                                        Button::new("lexicon-spark-reroll")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::RefreshCw))
+                                            .tooltip("Roll another Spark (press 's')")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.roll_lexicon_spark(spark_cat, cx);
+                                                this.refocus_lexicon_popover(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lexicon-spark-pull")
+                                            .outline()
+                                            .large().h(px(24.)).px_2()
+                                            .label("Pull")
+                                            .tooltip("Insert this Spark into Prompt")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.lexicon.open = false;
+                                                this.pull_text_into_prompt(
+                                                    pull_txt.clone(),
+                                                    "Inserted Spark into Prompt",
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lexicon-spark-close")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.lexicon.spark_card = None;
+                                                this.refocus_lexicon_popover(window, cx);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(theme.foreground)
+                            .child(spark.body.clone()),
+                    )
+                    .when(!hexes.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child(hexes.join("  ·  ")),
+                        )
+                    }),
+            );
+        }
 
         if !has_store {
             body = body.child(
@@ -852,6 +976,186 @@ impl JinraiApp {
                                         .text_base()
                                         .text_color(theme.primary)
                                         .child("Look up →"),
+                                ),
+                        );
+                    }
+                }
+            } else if self.lexicon.web_mode {
+                // Phase 21: Offline Associative Word-Web (1-hop & 2-hop leaps + sensory texture lens)
+                let mut trail: Vec<String> = self.lexicon.history.clone();
+                if !entry.word.is_empty() {
+                    trail.push(entry.word.clone());
+                }
+                if !trail.is_empty() {
+                    let trail_text = trail.join(" → ");
+                    body = body.child(
+                        div()
+                            .id("lexicon-web-trail")
+                            .test_support()
+                            .flex_shrink_0()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.secondary)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(theme.primary)
+                                    .truncate()
+                                    .child(trail_text),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_base()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("Texture: {}", self.lexicon.web_texture.label())),
+                            ),
+                    );
+                }
+
+                if self.lexicon.web_nodes.is_empty() {
+                    body = body.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_2()
+                            .text_base()
+                            .text_color(theme.muted_foreground)
+                            .child("No associative web links found for this word — try another seed word."),
+                    );
+                } else {
+                    for (idx, node) in self.lexicon.web_nodes.iter().enumerate() {
+                        let is_sel = idx == self.lexicon.selected_idx;
+                        let row_bg = if is_sel {
+                            theme.primary.opacity(0.18)
+                        } else {
+                            theme.background
+                        };
+                        let badge = if let Some(ref via) = node.via {
+                            format!("via {via}")
+                        } else {
+                            "1-hop".to_string()
+                        };
+                        let hop_word = node.word.clone();
+                        body = body.child(
+                            div()
+                                .id(SharedString::from(format!("lexicon-web-node-{idx}")))
+                                .test_support()
+                                .flex_shrink_0()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(row_bg)
+                                .border_1()
+                                .border_color(if is_sel {
+                                    theme.primary
+                                } else {
+                                    theme.border.opacity(0.35)
+                                })
+                                .hover(|s| s.bg(theme.list_hover))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.accept_lexicon_web_node(idx, window, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(if node.texture_match {
+                                                    theme.primary
+                                                } else {
+                                                    theme.foreground
+                                                })
+                                                .child(node.word.clone()),
+                                        )
+                                        .when_some(node.gloss_hint.as_ref(), |el, g| {
+                                            el.child(
+                                                div()
+                                                    .min_w_0()
+                                                    .text_base()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(format!("— {g}")),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .px_1()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if node.texture_match {
+                                                    theme.primary.opacity(0.18)
+                                                } else {
+                                                    theme.muted
+                                                })
+                                                .text_base()
+                                                .text_color(if node.texture_match {
+                                                    theme.primary
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("lexicon-web-step-{idx}")))
+                                                .test_support()
+                                                .px_1()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(theme.secondary)
+                                                .hover(|s| s.bg(theme.primary.opacity(0.24)))
+                                                .text_base()
+                                                .text_color(theme.primary)
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.lookup_lexicon_word_scratch(
+                                                            hop_word.clone(),
+                                                            true,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                        this.refocus_lexicon_popover(window, cx);
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child("→"),
+                                        ),
                                 ),
                         );
                     }
@@ -1227,6 +1531,7 @@ impl JinraiApp {
                             .gap_1()
                             .flex_shrink_0()
                             .child(register_btn)
+                            .child(web_btn)
                             .child(tab_btn)
                             .child(ask_ai_btn)
                             .child(ai_btn)
@@ -1311,8 +1616,10 @@ impl JinraiApp {
                     .text_color(theme.muted_foreground)
                     .child(if !self.lexicon.suggestions.is_empty() {
                         "↑↓ / Ctrl+J/K select spelling • Enter look up & list synonyms • Esc close"
+                    } else if self.lexicon.web_mode {
+                        "↑↓ select • Enter insert • → walk deeper • ←/b back • t texture • s Spark • w Synonyms • Esc close"
                     } else if !self.lexicon.replace_span {
-                        "↑↓ / Ctrl+J/K select • Enter insert • → hop • / search • b back • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
+                        "↑↓ select • Enter insert • → hop • w Web • s Spark • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
                     } else {
                         "↑↓ / Ctrl+J/K select • Enter replace • → hop • / search • Tab Def/Syn • r reg • n Ask AI • a AI Fit • Esc close"
                     }),

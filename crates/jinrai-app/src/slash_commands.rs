@@ -3,6 +3,7 @@ use crate::*;
 pub(crate) struct SlashPromptPrep {
     pub(crate) force_ws_write: bool,
     pub(crate) auto_render_after_draw: bool,
+    pub(crate) auto_render_mood_strip: bool,
     pub(crate) draw_render_overrides: RenderOverrides,
     pub(crate) extra_system_prompt: Option<String>,
     pub(crate) web_search_query: Option<String>,
@@ -22,6 +23,7 @@ impl JinraiApp {
     ) -> Option<SlashPromptPrep> {
         let mut force_ws_write = false;
         let mut auto_render_after_draw = false;
+        let mut auto_render_mood_strip = false;
         let draw_render_overrides = RenderOverrides::default();
         let mut extra_system_prompt: Option<String> = None;
         let mut web_search_query: Option<String> = None;
@@ -151,6 +153,42 @@ impl JinraiApp {
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_draw_system_prompt().to_string());
                     *prompt = arg;
+                }
+                "/diverge" => {
+                    let req = parse_diverge_args(&arg);
+                    if req.seed.is_empty() {
+                        self.status_text = SharedString::from(
+                            "Usage: /diverge [--story | --visual | --product] <idea>",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_diverge_system_prompt(req.preset));
+                    *prompt = format!("/diverge ({}) {}", req.preset.flag_name(), req.seed);
+                }
+                "/mood" => {
+                    let req = parse_mood_args(&arg);
+                    if req.concept.is_empty() {
+                        self.status_text = SharedString::from("Usage: /mood [--go] <concept>");
+                        cx.notify();
+                        return None;
+                    }
+                    if req.auto_render && !self.comfy.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /mood --go",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    auto_render_mood_strip = req.auto_render;
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_mood_strip_system_prompt());
+                    *prompt = if req.auto_render {
+                        format!("/mood --go {}", req.concept)
+                    } else {
+                        format!("/mood {}", req.concept)
+                    };
                 }
                 "/draft" => {
                     if arg.is_empty() {
@@ -602,6 +640,15 @@ impl JinraiApp {
                             self.handle_deck_slash_command(&arg, Some(window), cx);
                             return None;
                         }
+                        "/spark" => {
+                            let cat = SparkCategory::parse(&arg);
+                            self.run_offline_spark_turn(cat, Some(window), cx);
+                            return None;
+                        }
+                        "/board" => {
+                            self.handle_board_slash_command(&arg, Some(window), cx);
+                            return None;
+                        }
                         "/yank" => {
                             self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
                             return None;
@@ -970,6 +1017,7 @@ impl JinraiApp {
         Some(SlashPromptPrep {
             force_ws_write,
             auto_render_after_draw,
+            auto_render_mood_strip,
             draw_render_overrides,
             extra_system_prompt,
             web_search_query,
