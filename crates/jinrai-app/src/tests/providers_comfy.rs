@@ -1295,7 +1295,7 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         assert!(window.try_find("jinrai-deck-grid").is_some());
         assert!(window.try_find("jinrai-collage-doc-breadcrumb-bar").is_some());
         let count_el = window.try_find("jinrai-deck-count").expect("Deck header count");
-        assert_eq!(count_el.label(), Some("2/2"));
+        assert_eq!(count_el.label(), Some("[1-2]/2"));
 
         // 3. Star first image, switch Scope -> Starred (1 item) -> Session (2 items)
         app_entity.update(cx, |app, cx| {

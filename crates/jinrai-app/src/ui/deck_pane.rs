@@ -279,9 +279,9 @@ impl JinraiApp {
         if self.layout.doc_width >= 600.0 { 3 } else { 2 }
     }
 
-    /// Computes the right-justified `<last_visible>/<total>` indicator shown in the Deck header.
-    /// In Grid mode this tracks the index of the last visible card in the viewport so scrolling
-    /// all the way to the bottom displays `<total>/<total>`.
+    /// Computes the right-justified `[first_visible-last_visible]/<total>` indicator shown in
+    /// the Deck header. In Grid mode this tracks the visible card range in the viewport so
+    /// scrolling to the bottom displays `[...-<total>]/<total>`.
     pub(crate) fn deck_visible_counter_label(&self) -> Option<String> {
         let total = self.deck.items.len();
         if total == 0 {
@@ -289,7 +289,7 @@ impl JinraiApp {
         }
         if self.deck.view == DeckViewMode::Inspect {
             let cur = (self.deck.selected_idx.unwrap_or(0) + 1).min(total);
-            return Some(format!("{cur}/{total}"));
+            return Some(format!("[{cur}]/{total}"));
         }
         let cols = self.deck_grid_cols();
         let loaded = total.min(self.deck.visible_limit);
@@ -299,18 +299,31 @@ impl JinraiApp {
         let dist_from_bottom = (max_y - scrolled_down).max(0.0);
         let viewport_h = self.deck.grid_viewport_h.get();
 
-        let last_visible = if max_y <= 1.0 || dist_from_bottom <= 4.0 {
-            loaded
+        let (first_visible, last_visible) = if max_y <= 1.0 {
+            (1usize, loaded)
         } else if viewport_h > 10.0 {
             let loaded_rows = loaded.div_ceil(cols).max(1);
             let row_h = ((max_y + viewport_h - 16.0).max(1.0)) / (loaded_rows as f32);
-            let bottom_y = (scrolled_down + viewport_h - 8.0).max(0.0);
-            let last_row = ((bottom_y / row_h).ceil() as usize).clamp(1, loaded_rows);
-            (last_row * cols).min(loaded)
+            let top_y = (scrolled_down - 8.0).max(0.0);
+            let first_row = ((top_y / row_h).floor() as usize).min(loaded_rows - 1);
+            let first = (first_row * cols + 1).min(loaded);
+            let last = if dist_from_bottom <= 4.0 {
+                loaded
+            } else {
+                let bottom_y = (scrolled_down + viewport_h - 8.0).max(0.0);
+                let last_row = ((bottom_y / row_h).ceil() as usize).clamp(first_row + 1, loaded_rows);
+                (last_row * cols).min(loaded)
+            };
+            (first, last)
         } else {
-            (cols * 2).min(loaded)
+            (1usize, (cols * 2).min(loaded))
         };
-        Some(format!("{last_visible}/{total}"))
+
+        if first_visible == last_visible {
+            Some(format!("[{first_visible}]/{total}"))
+        } else {
+            Some(format!("[{first_visible}-{last_visible}]/{total}"))
+        }
     }
 
     /// Infinite-scroll trigger: automatically loads the next batch of renders & hydrates their
