@@ -45,14 +45,16 @@ use jinrai_core::{
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
-    LoadedWorkbook, ManuscriptStats, MarkdownSection, OllamaClient, OllamaModelInfo,
-    OmarchyPalette, OnlineClient, PredictiveContext, ProjectScaffoldKind, PromptIntent,
+    LoadedWorkbook, ManuscriptStats, MarkdownSection, ModelProbeOutcome, OllamaClient,
+    OllamaModelInfo, OmarchyPalette, OnlineClient, PredictiveContext, ProjectScaffoldKind,
+    PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
     RenderOverrides, SearchHit, SecretsStore, SessionRecord, SkillEntry, SlashCommandSpec,
     StreamDelta, StructuredFormat, StructuredTargetSlice, StructuredValidation, SuggestionSource,
     TableFileKind, TableSheet, TableSnippetTarget, TurnRecord, VimEffect, VimEngine, VimExAction,
     VimMode, WEB_FETCH_MAX_CHARS, WorkspaceFileEntry, WorkspaceMode, analyze_manuscript,
-    analyze_prose, analyze_structured_doc, apply_structured_splice, apply_table_patch,
+    analyze_prose, analyze_structured_doc, api_key_fingerprint, apply_structured_splice,
+    apply_table_patch,
     apply_table_snippet, auto_feature_skills, build_ai_fit_prompt, build_chapter_summary_prompt,
     build_compaction_messages, build_deck_context_for_llm, build_draw_system_prompt,
     build_effective_skill_system_message, build_html_context_for_llm, build_lexicon_nuance_prompt,
@@ -83,7 +85,8 @@ use jinrai_core::{
     parse_export_args, parse_hex_rgb, parse_html_document, parse_image_prompt_update,
     parse_pasted_delimited_grid, parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
-    provider_browser_auth_kind, provider_capabilities, provider_console_key_url, read_style_guide, read_workspace_file,
+    probe_provider_models_batch, provider_browser_auth_kind, provider_capabilities,
+    provider_console_key_url, read_style_guide, read_workspace_file,
     relative_luminance, render_pdf_page_image, resolve_comfy_workflow, resolve_structured_targets,
     resolve_workspace_path, run_browser_oauth_pkce, scaffold_manuscript_workspace, scaffold_project_workspace, search_manuscript_continuity,
     search_prompt_history, serialize_sheet_delimited, splice_markdown_section,
@@ -1969,6 +1972,7 @@ pub struct JinraiApp {
     secrets_path: Option<PathBuf>,
     secrets: SecretsStore,
     active_provider_id: String,
+    session_provider_models: HashMap<String, String>,
     global_online_confirm_open: bool,
     providers_modal_tab: ProvidersModalTab,
     provider_edit_id: String,
@@ -2185,6 +2189,12 @@ impl JinraiApp {
         } else {
             config.providers.default_llm_id.clone()
         };
+        let mut initial_provider_models = active.provider_models.clone();
+        if !initial_provider_id.is_empty() && !active.model.trim().is_empty() {
+            initial_provider_models
+                .entry(initial_provider_id.clone())
+                .or_insert_with(|| active.model.clone());
+        }
         let initial_edit_prov = config
             .providers
             .find_by_id(&initial_provider_id)
@@ -3001,6 +3011,7 @@ impl JinraiApp {
             secrets_path,
             secrets,
             active_provider_id: initial_provider_id,
+            session_provider_models: initial_provider_models,
             global_online_confirm_open: false,
             providers_modal_tab: ProvidersModalTab::Llm,
             provider_edit_id: initial_edit_prov.id,
@@ -3996,9 +4007,15 @@ impl JinraiApp {
         let secrets_snap = self.secrets.clone();
         let secrets_path = self.secrets_path.clone();
         let global_online = self.config.providers.global_online;
-        self.provider_test_status = SharedString::from(format!("Testing {}…", prov.name));
+        let is_cloud_probe = prov.protocol != LlmProtocol::Ollama;
+        self.provider_test_status = SharedString::from(if is_cloud_probe {
+            format!("Testing {} & verifying usable models…", prov.name)
+        } else {
+            format!("Testing {}…", prov.name)
+        });
         cx.notify();
 
+        let prov_id = prov.id.clone();
         let rt = self.rt.clone();
         cx.spawn(async move |this, cx| {
             let res = rt
@@ -4010,17 +4027,82 @@ impl JinraiApp {
                         global_online,
                     )
                     .await;
-                    list_provider_models(&prov, api_key.as_deref(), global_online).await
+                    let key_hash = api_key_fingerprint(api_key.as_deref());
+                    let models =
+                        list_provider_models(&prov, api_key.as_deref(), global_online).await?;
+                    // For cloud providers with a bounded catalog (<= 30 cleaned models), probe each
+                    // candidate against the user's real API key so retired / limit:0 models are hidden.
+                    let probe_results = if prov.protocol != LlmProtocol::Ollama
+                        && !models.is_empty()
+                        && models.len() <= 30
+                    {
+                        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+                        Some(
+                            probe_provider_models_batch(
+                                &prov,
+                                api_key.as_deref(),
+                                global_online,
+                                &names,
+                                4,
+                            )
+                            .await,
+                        )
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>((models, key_hash, probe_results))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match res {
-                    Ok(Ok(models)) => {
-                        app.provider_test_status = SharedString::from(format!(
-                            "Connected • {} {}",
-                            models.len(),
-                            if models.len() == 1 { "model" } else { "models" }
-                        ));
+                    Ok(Ok((mut models, key_hash, probe_results))) => {
+                        let mut hidden_count = 0usize;
+                        if let Some(verdicts) = probe_results {
+                            let _ = app.store.clear_model_availability(&prov_id, &key_hash);
+                            app.unavailable_models.retain(|(p, _)| p != &prov_id);
+                            for (mname, outcome, reason) in verdicts {
+                                match outcome {
+                                    ModelProbeOutcome::Usable => {
+                                        let _ = app.store.set_model_availability(
+                                            &prov_id, &key_hash, &mname, true, &reason,
+                                        );
+                                    }
+                                    ModelProbeOutcome::Unusable => {
+                                        let _ = app.store.set_model_availability(
+                                            &prov_id, &key_hash, &mname, false, &reason,
+                                        );
+                                        app.unavailable_models
+                                            .insert((prov_id.clone(), mname.clone()));
+                                        models.retain(|m| m.name != mname);
+                                        hidden_count += 1;
+                                    }
+                                    ModelProbeOutcome::Inconclusive => {}
+                                }
+                            }
+                        }
+                        if app.active_provider_id == prov_id {
+                            app.models = models.clone();
+                            if !app.selected_model.is_empty()
+                                && !app.models.iter().any(|m| m.name == app.selected_model)
+                                && let Some(first) = app.models.first()
+                            {
+                                app.selected_model = first.name.clone();
+                                app.persist_active_session_model();
+                            }
+                        }
+                        app.provider_test_status = SharedString::from(if hidden_count > 0 {
+                            format!(
+                                "Connected • {} usable {} ({hidden_count} unavailable hidden)",
+                                models.len(),
+                                if models.len() == 1 { "model" } else { "models" }
+                            )
+                        } else {
+                            format!(
+                                "Connected • {} {}",
+                                models.len(),
+                                if models.len() == 1 { "model" } else { "models" }
+                            )
+                        });
                     }
                     Ok(Err(err)) => {
                         app.provider_test_status = SharedString::from(format!("Failed: {err}"));
@@ -4035,6 +4117,30 @@ impl JinraiApp {
         .detach();
     }
 
+    fn persist_active_session_model(&mut self) {
+        let pid = self.active_provider_id.trim().to_string();
+        let model = self.selected_model.trim().to_string();
+        if !pid.is_empty() && !model.is_empty() {
+            self.session_provider_models
+                .insert(pid.clone(), model.clone());
+        }
+        let _ = self.store.update_session_provider_model(
+            &self.active_session_id,
+            &pid,
+            &model,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.model = model.clone();
+            if !pid.is_empty() && !model.is_empty() {
+                s.provider_models.insert(pid, model);
+            }
+        }
+    }
+
     fn switch_active_session_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
         let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
             return;
@@ -4047,10 +4153,19 @@ impl JinraiApp {
             cx.notify();
             return;
         }
+        // Persist outgoing provider's selected model for this session before switching away.
+        if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+            self.persist_active_session_model();
+        }
         self.active_provider_id = prov.id.clone();
         self.api_base = prov.base_url.clone();
         self.models.clear();
-        self.selected_model.clear();
+        // Restore this session's last selected model for the target provider (if previously used).
+        self.selected_model = self
+            .session_provider_models
+            .get(&prov.id)
+            .cloned()
+            .unwrap_or_default();
         let _ = self.store.update_session_provider(
             &self.active_session_id,
             &prov.id,
@@ -4063,6 +4178,9 @@ impl JinraiApp {
         {
             s.provider_id = prov.id.clone();
             s.api_base = prov.base_url.clone();
+        }
+        if !self.selected_model.is_empty() {
+            self.persist_active_session_model();
         }
         self.refresh_models(cx);
         self.status_text = SharedString::from(format!(
@@ -12650,16 +12768,7 @@ impl JinraiApp {
             }
             PickerKind::Model => {
                 self.selected_model = chosen.to_string();
-                let _ = self
-                    .store
-                    .update_session_model(&self.active_session_id, &self.selected_model);
-                if let Some(s) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.id == self.active_session_id)
-                {
-                    s.model = self.selected_model.clone();
-                }
+                self.persist_active_session_model();
                 self.refresh_gpu_telemetry(cx);
                 self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
             }
@@ -14639,9 +14748,12 @@ impl JinraiApp {
         if cfg!(test) {
             return;
         }
+        let expected_session_id = self.active_session_id.clone();
         let prov_id_for_filter = prov.id.clone();
         let prov_name = prov.name.clone();
+        let prov_for_probe = prov.clone();
         let rt = self.rt.clone();
+        let rt_for_probe = self.rt.clone();
         self.status_text = SharedString::from(format!("Connecting to {prov_name}…"));
         cx.notify();
 
@@ -14655,42 +14767,189 @@ impl JinraiApp {
                         global_online,
                     )
                     .await;
-                    list_provider_models(&prov, api_key.as_deref(), global_online).await
+                    let models =
+                        list_provider_models(&prov, api_key.as_deref(), global_online).await?;
+                    Ok::<_, anyhow::Error>((models, api_key))
                 })
                 .await;
 
-            let _ = this.update(cx, |app, cx| {
-                match result {
-                    Ok(Ok(mut models)) => {
-                        models.retain(|m| {
-                            !app.unavailable_models
-                                .contains(&(prov_id_for_filter.clone(), m.name.clone()))
-                        });
-                        let count = models.len();
-                        if app.selected_model.is_empty()
-                            && let Some(first) = models.first()
-                        {
-                            app.selected_model = first.name.clone();
-                            let _ = app
+            let probe_plan: Option<(Vec<String>, Option<String>, String, usize)> = this
+                .update(cx, |app, cx| {
+                    // Drop stale responses if user switched sessions or providers while connecting.
+                    if app.active_session_id != expected_session_id
+                        || app.active_provider_id != prov_id_for_filter
+                    {
+                        return None;
+                    }
+                    match result {
+                        Ok(Ok((mut models, api_key))) => {
+                            let key_hash = api_key_fingerprint(api_key.as_deref());
+                            let cached_avail = app
                                 .store
-                                .update_session_model(&app.active_session_id, &app.selected_model);
+                                .list_model_availability(&prov_id_for_filter, &key_hash)
+                                .unwrap_or_default();
+                            let before_len = models.len();
+                            models.retain(|m| {
+                                !app.unavailable_models
+                                    .contains(&(prov_id_for_filter.clone(), m.name.clone()))
+                                    && cached_avail.get(&m.name) != Some(&false)
+                            });
+                            let hidden_so_far = before_len.saturating_sub(models.len());
+
+                            // On Gemini, auto-probe unverified candidate models ONCE per API key
+                            // so retired / limit:0 catalog entries are removed automatically and
+                            // cached in SQLite (subsequent restarts/switches make 0 probe calls!).
+                            let unverified: Vec<String> =
+                                if prov_for_probe.protocol == LlmProtocol::Gemini
+                                    && api_key.is_some()
+                                {
+                                    models
+                                        .iter()
+                                        .filter(|m| !cached_avail.contains_key(&m.name))
+                                        .take(24)
+                                        .map(|m| m.name.clone())
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+
+                            let count = models.len();
+                            let remembered = app
+                                .session_provider_models
+                                .get(&prov_id_for_filter)
+                                .cloned()
+                                .filter(|m| !m.is_empty());
+                            let desired = if !app.selected_model.is_empty() {
+                                Some(app.selected_model.clone())
+                            } else {
+                                remembered
+                            };
+                            let resolved = desired
+                                .filter(|d| models.is_empty() || models.iter().any(|m| m.name == *d))
+                                .or_else(|| models.first().map(|m| m.name.clone()));
+                            if let Some(chosen) = resolved {
+                                let changed = app.selected_model != chosen
+                                    || app.session_provider_models.get(&prov_id_for_filter)
+                                        != Some(&chosen);
+                                app.selected_model = chosen;
+                                if changed {
+                                    app.persist_active_session_model();
+                                }
+                            }
+                            app.models = models;
+                            app.refresh_gpu_telemetry(cx);
+                            if !unverified.is_empty() {
+                                app.status_text = SharedString::from(format!(
+                                    "{prov_name}: verifying {} {} for your API key…",
+                                    unverified.len(),
+                                    if unverified.len() == 1 {
+                                        "model"
+                                    } else {
+                                        "models"
+                                    }
+                                ));
+                                cx.notify();
+                                return Some((unverified, api_key, key_hash, hidden_so_far));
+                            }
+                            app.status_text = SharedString::from(if hidden_so_far > 0 {
+                                format!(
+                                    "{prov_name} ready • {count} usable {} ({hidden_so_far} unavailable hidden)",
+                                    if count == 1 { "model" } else { "models" }
+                                )
+                            } else {
+                                format!(
+                                    "{prov_name} ready • {count} {}",
+                                    if count == 1 { "model" } else { "models" }
+                                )
+                            });
                         }
-                        app.models = models;
-                        app.refresh_gpu_telemetry(cx);
-                        app.status_text = SharedString::from(format!(
+                        Ok(Err(err)) => {
+                            app.status_text =
+                                SharedString::from(format!("{prov_name} offline: {err}"));
+                        }
+                        Err(join_err) => {
+                            app.status_text = SharedString::from(format!("Task error: {join_err}"));
+                        }
+                    }
+                    cx.notify();
+                    None
+                })
+                .ok()
+                .flatten();
+
+            if let Some((to_probe, api_key, key_hash, mut hidden_total)) = probe_plan {
+                let verdicts = rt_for_probe
+                    .spawn(async move {
+                        probe_provider_models_batch(
+                            &prov_for_probe,
+                            api_key.as_deref(),
+                            global_online,
+                            &to_probe,
+                            4,
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                let _ = this.update(cx, |app, cx| {
+                    for (mname, outcome, reason) in &verdicts {
+                        match outcome {
+                            ModelProbeOutcome::Usable => {
+                                let _ = app.store.set_model_availability(
+                                    &prov_id_for_filter,
+                                    &key_hash,
+                                    mname,
+                                    true,
+                                    reason,
+                                );
+                            }
+                            ModelProbeOutcome::Unusable => {
+                                let _ = app.store.set_model_availability(
+                                    &prov_id_for_filter,
+                                    &key_hash,
+                                    mname,
+                                    false,
+                                    reason,
+                                );
+                                app.unavailable_models
+                                    .insert((prov_id_for_filter.clone(), mname.clone()));
+                                hidden_total += 1;
+                            }
+                            ModelProbeOutcome::Inconclusive => {}
+                        }
+                    }
+                    if app.active_session_id != expected_session_id
+                        || app.active_provider_id != prov_id_for_filter
+                    {
+                        return;
+                    }
+                    app.models.retain(|m| {
+                        !app.unavailable_models
+                            .contains(&(prov_id_for_filter.clone(), m.name.clone()))
+                    });
+                    if !app.selected_model.is_empty()
+                        && !app.models.iter().any(|m| m.name == app.selected_model)
+                        && let Some(first) = app.models.first()
+                    {
+                        app.selected_model = first.name.clone();
+                        app.persist_active_session_model();
+                    }
+                    let count = app.models.len();
+                    app.status_text = SharedString::from(if hidden_total > 0 {
+                        format!(
+                            "{prov_name} ready • {count} usable {} ({hidden_total} unavailable hidden)",
+                            if count == 1 { "model" } else { "models" }
+                        )
+                    } else {
+                        format!(
                             "{prov_name} ready • {count} {}",
                             if count == 1 { "model" } else { "models" }
-                        ));
-                    }
-                    Ok(Err(err)) => {
-                        app.status_text = SharedString::from(format!("{prov_name} offline: {err}"));
-                    }
-                    Err(join_err) => {
-                        app.status_text = SharedString::from(format!("Task error: {join_err}"));
-                    }
-                }
-                cx.notify();
-            });
+                        )
+                    });
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -14751,6 +15010,7 @@ impl JinraiApp {
                 );
             }
             self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
+            let prev_provider_id = self.active_provider_id.clone();
             if !sess.provider_id.is_empty()
                 && self.config.providers.find_by_id(&sess.provider_id).is_some()
             {
@@ -14764,8 +15024,22 @@ impl JinraiApp {
             } else {
                 self.active_provider_id = self.config.providers.default_llm_id.clone();
             }
+            self.session_provider_models = sess.provider_models.clone();
             if !sess.model.is_empty() {
                 self.selected_model = sess.model.clone();
+                if !self.active_provider_id.is_empty() {
+                    self.session_provider_models
+                        .entry(self.active_provider_id.clone())
+                        .or_insert_with(|| sess.model.clone());
+                }
+            } else if let Some(saved) = self.session_provider_models.get(&self.active_provider_id) {
+                self.selected_model = saved.clone();
+            } else {
+                self.selected_model.clear();
+            }
+            if self.active_provider_id != prev_provider_id {
+                self.models.clear();
+                self.refresh_models(cx);
             }
             self.active_picker = None;
             self.param_selects_dirty = true;
@@ -14861,8 +15135,25 @@ impl JinraiApp {
             .create_session(&name, &self.api_base, &self.selected_model)
         {
             let _ = self.store.touch_session_accessed(&rec.id);
+            let _ = self.store.update_session_provider(
+                &rec.id,
+                &self.active_provider_id,
+                &self.api_base,
+            );
+            if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+                let _ = self.store.update_session_provider_model(
+                    &rec.id,
+                    &self.active_provider_id,
+                    &self.selected_model,
+                );
+            }
             self.reload_sessions_sorted();
             self.active_session_id = rec.id.clone();
+            self.session_provider_models.clear();
+            if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+                self.session_provider_models
+                    .insert(self.active_provider_id.clone(), self.selected_model.clone());
+            }
             self.turns.clear();
             self.thinking_enabled = rec.thinking;
             self.online_enabled = rec.online;
@@ -17421,20 +17712,21 @@ impl JinraiApp {
                                 let pid = app.active_provider_id.clone();
                                 let bad_model = app.selected_model.clone();
                                 if !bad_model.is_empty() {
+                                    let prov = app.active_llm_provider();
+                                    let key_opt = app.secrets.resolve_llm_api_key(&prov);
+                                    let key_hash = api_key_fingerprint(key_opt.as_deref());
+                                    let _ = app.store.set_model_availability(
+                                        &pid,
+                                        &key_hash,
+                                        &bad_model,
+                                        false,
+                                        &err,
+                                    );
                                     app.unavailable_models.insert((pid, bad_model.clone()));
                                     app.models.retain(|m| m.name != bad_model);
                                     if let Some(next) = app.models.first().map(|m| m.name.clone()) {
                                         app.selected_model = next.clone();
-                                        let _ = app
-                                            .store
-                                            .update_session_model(&app.active_session_id, &next);
-                                        if let Some(s) = app
-                                            .sessions
-                                            .iter_mut()
-                                            .find(|s| s.id == app.active_session_id)
-                                        {
-                                            s.model = next.clone();
-                                        }
+                                        app.persist_active_session_model();
                                         app.status_text = SharedString::from(format!(
                                             "{err} — switched to {next}"
                                         ));
@@ -36957,6 +37249,9 @@ Launch Q3.
         let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
         let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
         cfg.providers.global_online = true;
+        cfg.providers.normalize(&cfg.ollama.default_url);
+        cfg.providers.llm.push(LlmProviderConfig::preset_openai());
+        cfg.providers.llm.push(LlmProviderConfig::preset_gemini());
         cfg.save(&cfg_path).unwrap();
         let store = JinraiStore::open(&db_path).unwrap();
         let _s1 = store
@@ -37040,6 +37335,7 @@ Launch Q3.
             // 2. Local validator failure on an External provider surfaces [↻ Retry Repair] without auto-spending
             let bad_turn_id = app_entity.update(cx, |app, cx| {
                 app.switch_active_session_provider("openai", cx);
+                assert_eq!(app.active_provider_id, "openai");
                 let sid = app.active_session_id.clone();
                 let bad_reply = "```jinrai-splice path=\"config.json\" target=\"server.timeout\"\n{invalid json\n```";
                 let turn = app
@@ -37066,6 +37362,51 @@ Launch Q3.
             let md_after = app_entity.read(cx).build_transcript_markdown();
             assert!(md_after.contains(&format!("jinrai://retry-repair/{bad_turn_id}")));
             assert!(md_after.contains("Validation error (`jinrai-splice` → `config.json`)"));
+
+            // 3. Switching providers inside a session remembers each provider's last selected model
+            //    and stays independent across different sessions!
+            app_entity.update(cx, |app, cx| {
+                // Currently on `openai` in session 1: pick gpt-4.1-mini
+                app.selected_model = "gpt-4.1-mini".to_string();
+                app.persist_active_session_model();
+
+                // Switch to local Ollama -> restores initial `gemma4:latest`!
+                app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
+                assert_eq!(app.selected_model, "gemma4:latest");
+
+                // Pick a different Ollama model, switch to Gemini, pick a Gemini model
+                app.selected_model = "qwen3:32b".to_string();
+                app.persist_active_session_model();
+                app.switch_active_session_provider("gemini", cx);
+                assert_eq!(app.selected_model, "");
+                app.selected_model = "gemini-2.5-pro".to_string();
+                app.persist_active_session_model();
+
+                // Round-trip back through OpenAI -> Ollama -> Gemini: every provider recalls its model!
+                app.switch_active_session_provider("openai", cx);
+                assert_eq!(app.selected_model, "gpt-4.1-mini");
+                app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
+                assert_eq!(app.selected_model, "qwen3:32b");
+                app.switch_active_session_provider("gemini", cx);
+                assert_eq!(app.selected_model, "gemini-2.5-pro");
+
+                // Create a second session and pick a different Gemini model; switching back to session 1
+                // preserves session 1's per-provider selections independently!
+                let s1_id = app.active_session_id.clone();
+                app.create_new_session(window, cx);
+                app.selected_model = "gemini-2.5-flash".to_string();
+                app.persist_active_session_model();
+                app.switch_active_session_provider("openai", cx);
+                assert_eq!(
+                    app.selected_model, "",
+                    "Session 2 must not inherit Session 1's openai model"
+                );
+                app.select_session(s1_id, window, cx);
+                assert_eq!(app.active_provider_id, "gemini");
+                assert_eq!(app.selected_model, "gemini-2.5-pro");
+                app.switch_active_session_provider("openai", cx);
+                assert_eq!(app.selected_model, "gpt-4.1-mini");
+            });
         })
         .unwrap();
 

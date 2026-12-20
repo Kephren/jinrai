@@ -3,6 +3,7 @@ use chrono::Utc;
 use directories::ProjectDirs;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -14,6 +15,7 @@ pub struct SessionRecord {
     pub name: String,
     pub sort_order: i64,
     pub provider_id: String,
+    pub provider_models: HashMap<String, String>,
     pub api_base: String,
     pub model: String,
     pub thinking: bool,
@@ -252,6 +254,16 @@ impl JinraiStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_prompt_history_session ON prompt_history(session_id, id DESC);
+
+            CREATE TABLE IF NOT EXISTS model_availability (
+                provider_id TEXT NOT NULL,
+                key_hash TEXT NOT NULL,
+                model TEXT NOT NULL,
+                usable INTEGER NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                checked_at INTEGER NOT NULL,
+                PRIMARY KEY (provider_id, key_hash, model)
+            );
             "#,
         )?;
         // Idempotent column migrations for existing DBs (zero data loss)
@@ -267,6 +279,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN prompt_height REAL",
             "ALTER TABLE sessions ADD COLUMN last_accessed_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE sessions ADD COLUMN provider_models_json TEXT NOT NULL DEFAULT '{}'",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -286,7 +299,7 @@ impl JinraiStore {
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
-                    provider_id
+                    provider_id, provider_models_json
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -296,13 +309,27 @@ impl JinraiStore {
                 .as_deref()
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or_default();
+            let provider_id = row.get::<_, Option<String>>(24)?.unwrap_or_default();
+            let model: String = row.get(4)?;
+            let pm_raw: Option<String> = row.get(25)?;
+            let mut provider_models: HashMap<String, String> = pm_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            if !provider_id.trim().is_empty()
+                && !model.trim().is_empty()
+                && !provider_models.contains_key(provider_id.trim())
+            {
+                provider_models.insert(provider_id.trim().to_string(), model.clone());
+            }
             Ok(SessionRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 sort_order: row.get(2)?,
-                provider_id: row.get::<_, Option<String>>(24)?.unwrap_or_default(),
+                provider_id,
+                provider_models,
                 api_base: row.get(3)?,
-                model: row.get(4)?,
+                model,
                 thinking: row.get::<_, i64>(5)? != 0,
                 online: row.get::<_, i64>(6)? != 0,
                 images: row.get::<_, i64>(7)? != 0,
@@ -352,6 +379,7 @@ impl JinraiStore {
             name: clean_name.to_string(),
             sort_order: next_order,
             provider_id: String::new(),
+            provider_models: HashMap::new(),
             api_base: api_base.to_string(),
             model: model.to_string(),
             thinking: true,
@@ -424,6 +452,110 @@ impl JinraiStore {
         Ok(())
     }
 
+    /// Saves the selected model for a specific `(session_id, provider_id)` pair so switching
+    /// between providers inside a session always restores the last model chosen for each provider.
+    pub fn update_session_provider_model(
+        &self,
+        session_id: &str,
+        provider_id: &str,
+        model: &str,
+    ) -> Result<()> {
+        let pid = provider_id.trim();
+        let m = model.trim();
+        let existing_raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT provider_models_json FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut map: HashMap<String, String> = existing_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        if !pid.is_empty() && !m.is_empty() {
+            map.insert(pid.to_string(), m.to_string());
+        }
+        let json = serde_json::to_string(&map)?;
+        self.conn.execute(
+            "UPDATE sessions SET model = ?1, provider_models_json = ?2, updated_at = ?3 WHERE id = ?4",
+            params![m, json, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_provider_models(
+        &self,
+        session_id: &str,
+        provider_models: &HashMap<String, String>,
+    ) -> Result<()> {
+        let json = serde_json::to_string(provider_models)?;
+        self.conn.execute(
+            "UPDATE sessions SET provider_models_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![json, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Loads cached per-key model usability (`model -> usable`) for `(provider_id, key_hash)`.
+    pub fn list_model_availability(
+        &self,
+        provider_id: &str,
+        key_hash: &str,
+    ) -> Result<HashMap<String, bool>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT model, usable FROM model_availability WHERE provider_id = ?1 AND key_hash = ?2",
+        )?;
+        let rows = stmt.query_map(params![provider_id.trim(), key_hash.trim()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
+        })?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (m, ok) = r?;
+            out.insert(m, ok);
+        }
+        Ok(out)
+    }
+
+    /// Persists a verified usability verdict (`true` = usable, `false` = retired/limit:0/denied)
+    /// scoped to `(provider_id, key_hash, model)`.
+    pub fn set_model_availability(
+        &self,
+        provider_id: &str,
+        key_hash: &str,
+        model: &str,
+        usable: bool,
+        reason: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO model_availability (provider_id, key_hash, model, usable, reason, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(provider_id, key_hash, model)
+             DO UPDATE SET usable = excluded.usable, reason = excluded.reason, checked_at = excluded.checked_at",
+            params![
+                provider_id.trim(),
+                key_hash.trim(),
+                model.trim(),
+                if usable { 1 } else { 0 },
+                reason.trim(),
+                Utc::now().timestamp(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Clears cached model availability verdicts for `(provider_id, key_hash)` so re-testing
+    /// after a billing/tier upgrade probes fresh.
+    pub fn clear_model_availability(&self, provider_id: &str, key_hash: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM model_availability WHERE provider_id = ?1 AND key_hash = ?2",
+            params![provider_id.trim(), key_hash.trim()],
+        )?;
+        Ok(())
+    }
+
     pub fn update_session_model_params(
         &self,
         session_id: &str,
@@ -490,6 +622,9 @@ impl JinraiStore {
         let dup = self.create_session(&new_name, &src.api_base, &src.model)?;
         if !src.provider_id.is_empty() {
             let _ = self.update_session_provider(&dup.id, &src.provider_id, &src.api_base);
+        }
+        if !src.provider_models.is_empty() {
+            let _ = self.update_session_provider_models(&dup.id, &src.provider_models);
         }
         self.update_session_toggles(
             &dup.id,
@@ -1319,5 +1454,71 @@ mod tests {
         let (m_clean, m_ranges) = parse_search_snippet("Model: gemma4:latest  •  API: http://localhost:11434", "gemma4");
         assert_eq!(m_ranges.len(), 1);
         assert_eq!(&m_clean[m_ranges[0].clone()], "gemma4");
+    }
+
+    #[test]
+    fn session_provider_models_persist_across_providers_and_duplicate() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("jinrai.db");
+        let store = JinraiStore::open(&db).unwrap();
+        let s1 = store
+            .create_session("Work", DEFAULT_OLLAMA_URL, "qwen3:32b")
+            .unwrap();
+        store
+            .update_session_provider(&s1.id, "ollama-local", DEFAULT_OLLAMA_URL)
+            .unwrap();
+        store
+            .update_session_provider_model(&s1.id, "ollama-local", "qwen3:32b")
+            .unwrap();
+        store
+            .update_session_provider(&s1.id, "gemini", "https://generativelanguage.googleapis.com")
+            .unwrap();
+        store
+            .update_session_provider_model(&s1.id, "gemini", "gemini-2.5-pro")
+            .unwrap();
+        store
+            .update_session_provider(&s1.id, "openai", "https://api.openai.com/v1")
+            .unwrap();
+        store
+            .update_session_provider_model(&s1.id, "openai", "gpt-4.1")
+            .unwrap();
+
+        let dup = store.duplicate_session(&s1.id).unwrap();
+        drop(store);
+
+        let reopened = JinraiStore::open(&db).unwrap();
+        let all = reopened.list_sessions().unwrap();
+        let r1 = all.iter().find(|s| s.id == s1.id).unwrap();
+        assert_eq!(r1.provider_id, "openai");
+        assert_eq!(r1.model, "gpt-4.1");
+        assert_eq!(
+            r1.provider_models.get("ollama-local").map(String::as_str),
+            Some("qwen3:32b")
+        );
+        assert_eq!(
+            r1.provider_models.get("gemini").map(String::as_str),
+            Some("gemini-2.5-pro")
+        );
+        assert_eq!(
+            r1.provider_models.get("openai").map(String::as_str),
+            Some("gpt-4.1")
+        );
+
+        let rdup = all.iter().find(|s| s.id == dup.id).unwrap();
+        assert_eq!(rdup.provider_models, r1.provider_models);
+
+        // Per-(provider, key_hash) model availability cache persists and isolates keys cleanly
+        reopened
+            .set_model_availability("gemini", "free_hash", "gemini-2.5-flash", true, "ok")
+            .unwrap();
+        reopened
+            .set_model_availability("gemini", "free_hash", "gemini-2.5-pro", false, "limit: 0")
+            .unwrap();
+        let avail_free = reopened.list_model_availability("gemini", "free_hash").unwrap();
+        assert_eq!(avail_free.get("gemini-2.5-flash"), Some(&true));
+        assert_eq!(avail_free.get("gemini-2.5-pro"), Some(&false));
+        assert!(reopened.list_model_availability("gemini", "paid_hash").unwrap().is_empty());
+        reopened.clear_model_availability("gemini", "free_hash").unwrap();
+        assert!(reopened.list_model_availability("gemini", "free_hash").unwrap().is_empty());
     }
 }

@@ -901,14 +901,39 @@ fn normalized_openai_v1_base(raw: &str) -> String {
     }
 }
 
-/// Filters out non-chat, deprecated, TTS, image-gen, video, robotics, and experimental
-/// models from Google's `/v1beta/models` catalog.
+/// Filters out non-chat, retired, legacy, dated-snapshot, TTS, image-gen, video, robotics,
+/// and experimental models from Google's `/v1beta/models` catalog so only current canonical
+/// chat models enter the candidate list.
 pub fn is_chat_capable_gemini_model(id: &str, description: &str) -> bool {
     let low = id.to_ascii_lowercase();
     let desc = description.to_ascii_lowercase();
     if desc.contains("deprecated")
         || desc.contains("discontinued")
+        || desc.contains("retired")
+        || desc.contains("shut down")
         || desc.contains("legacy model")
+    {
+        return false;
+    }
+    // Retired legacy Gemini generations (1.0, 1.5, 2.0, unversioned gemini-pro)
+    if low == "gemini-pro"
+        || low == "gemini-pro-vision"
+        || low.starts_with("gemini-1.0")
+        || low.starts_with("gemini-1.5")
+        || low.starts_with("gemini-2.0")
+        || low.ends_with("-001")
+        || low.ends_with("-002")
+        || low.ends_with("-latest")
+    {
+        return false;
+    }
+    // Dated preview snapshots (e.g. `gemini-2.5-flash-preview-05-20`, `-preview-09-2025`)
+    // are superseded by canonical aliases and frequently retired/404.
+    if let Some(after_preview) = low.split("-preview-").nth(1)
+        && after_preview
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
     {
         return false;
     }
@@ -930,6 +955,8 @@ pub fn is_chat_capable_gemini_model(id: &str, description: &str) -> bool {
         "nano-banana",
         "customtools",
         "learnlm",
+        "bison",
+        "gecko",
         "-exp",
         "exp-",
     ] {
@@ -940,8 +967,7 @@ pub fn is_chat_capable_gemini_model(id: &str, description: &str) -> bool {
     low.starts_with("gemini-") || low.starts_with("gemma-")
 }
 
-/// Ranks Gemini models so proven high-availability general chat models (`gemini-2.5-flash`,
-/// `gemini-2.5-flash-lite`, `gemini-2.5-pro`, `gemini-3-*`, `gemini-2.0-flash`) appear first.
+/// Ranks Gemini models so proven high-availability general chat models appear first.
 pub fn gemini_model_sort_key(id: &str) -> (u8, String) {
     let low = id.to_ascii_lowercase();
     let rank = match low.as_str() {
@@ -950,14 +976,14 @@ pub fn gemini_model_sort_key(id: &str) -> (u8, String) {
         "gemini-2.5-pro" => 2,
         "gemini-3-flash" | "gemini-3-flash-preview" => 3,
         "gemini-3-pro" | "gemini-3-pro-preview" => 4,
-        "gemini-2.0-flash" => 5,
-        "gemini-2.0-flash-lite" => 6,
+        _ if low.starts_with("gemini-4") && !low.contains("preview") => 5,
+        _ if low.starts_with("gemini-3.") && !low.contains("preview") => 6,
         _ if low.starts_with("gemini-2.5-flash") && !low.contains("preview") => 10,
         _ if low.starts_with("gemini-2.5-pro") && !low.contains("preview") => 12,
         _ if low.starts_with("gemini-3") && !low.contains("preview") => 14,
+        _ if low.starts_with("gemini-4") => 16,
+        _ if low.starts_with("gemini-3") => 18,
         _ if low.starts_with("gemini-2.5") => 20,
-        _ if low.starts_with("gemini-3") => 22,
-        _ if low.starts_with("gemini-2.0") => 25,
         _ if low.starts_with("gemini-") && !low.contains("preview") => 30,
         _ if low.starts_with("gemini-") => 40,
         _ if low.starts_with("gemma-") => 60,
@@ -966,10 +992,33 @@ pub fn gemini_model_sort_key(id: &str) -> (u8, String) {
     (rank, low)
 }
 
-/// Filters non-chat endpoints (Whisper, TTS, DALL-E, embeddings, moderation, legacy completions)
+/// Filters non-chat endpoints, retired generations, and dated snapshot duplicates
 /// when listing models directly from `api.openai.com`.
 pub fn is_chat_capable_openai_model(id: &str) -> bool {
     let low = id.to_ascii_lowercase();
+    if low.starts_with("gpt-3.5")
+        || low.ends_with("-0125")
+        || low.ends_with("-0613")
+        || low.ends_with("-1106")
+        || low.ends_with("-0301")
+        || low.ends_with("-0314")
+    {
+        return false;
+    }
+    // Filter dated snapshots like `-2024-08-06`, `-2025-04-14`, `-2026-01-15`
+    if low.len() >= 11 {
+        let tail = &low[low.len() - 11..];
+        let b = tail.as_bytes();
+        if b[0] == b'-'
+            && b[1..5].iter().all(|c| c.is_ascii_digit())
+            && b[5] == b'-'
+            && b[6..8].iter().all(|c| c.is_ascii_digit())
+            && b[8] == b'-'
+            && b[9..11].iter().all(|c| c.is_ascii_digit())
+        {
+            return false;
+        }
+    }
     for blocked in [
         "whisper",
         "tts-",
@@ -979,6 +1028,9 @@ pub fn is_chat_capable_openai_model(id: &str) -> bool {
         "sora",
         "realtime",
         "transcribe",
+        "search-preview",
+        "audio-preview",
+        "codex-mini",
         "image-",
         "-image",
         "-audio",
@@ -1032,15 +1084,34 @@ pub fn format_provider_http_error(
         .unwrap_or_else(|| body.trim().to_string());
     let low_all = format!("{} {}", raw_msg, body).to_ascii_lowercase();
 
-    let is_limit_zero = status == 429
+    let is_auth_error = status == 401
+        || low_all.contains("api_key_invalid")
+        || low_all.contains("api key not valid")
+        || low_all.contains("invalid api key")
+        || low_all.contains("invalid_api_key");
+
+    let is_limit_zero = !is_auth_error
+        && status == 429
         && (low_all.contains("limit: 0")
             || low_all.contains("\"quotavalue\": \"0\"")
             || low_all.contains("\"quotavalue\":\"0\"")
             || low_all.contains("free_tier_requests, limit: 0"));
-    let is_not_found = status == 404
-        || low_all.contains("model_not_found")
-        || low_all.contains("is not found for api version")
-        || low_all.contains("does not exist or you do not have access");
+    let is_not_found = !is_auth_error
+        && (status == 404
+            || status == 410
+            || (status == 403
+                && (low_all.contains("model")
+                    || low_all.contains("not enabled")
+                    || low_all.contains("not authorized")
+                    || low_all.contains("permission_denied")))
+            || low_all.contains("model_not_found")
+            || low_all.contains("is not found for api version")
+            || low_all.contains("not supported for generatecontent")
+            || low_all.contains("no longer available")
+            || low_all.contains("has been retired")
+            || low_all.contains("has been shut down")
+            || low_all.contains("no longer supported")
+            || low_all.contains("does not exist or you do not have access"));
 
     if is_limit_zero {
         return (
@@ -1074,13 +1145,164 @@ pub fn format_provider_http_error(
 }
 
 /// Returns `true` when an error string indicates a model is permanently unavailable on the
-/// user's current API tier (e.g. `limit: 0` or `404`), so Jinrai can quarantine it from the dropdown.
+/// user's current API tier (e.g. `limit: 0`, `404`, retired, or denied), so Jinrai can
+/// quarantine it from the dropdown for this API key.
 pub fn is_unusable_model_error(err: &str) -> bool {
     let low = err.to_ascii_lowercase();
     low.contains("quota limit: 0")
         || low.contains("limit: 0")
         || low.contains("not available for this account")
         || low.contains("hidden from dropdown")
+}
+
+/// Stable, non-reversible 16-hex-char fingerprint of an API key / OAuth token so per-key model
+/// availability caches invalidate automatically when the user changes or upgrades keys, without
+/// ever storing the secret itself in SQLite.
+pub fn api_key_fingerprint(api_key: Option<&str>) -> String {
+    let Some(k) = api_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "anon".to_string();
+    };
+    let digest = sha256_bytes(k.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelProbeOutcome {
+    /// API key successfully invoked this model.
+    Usable,
+    /// Hard-unusable for this API key (404/410 retired, 403 model denied, or 429 limit: 0).
+    Unusable,
+    /// Transient error (temporary rate limit, 5xx, timeout, or bad API key) — do NOT hide.
+    Inconclusive,
+}
+
+/// Performs a minimal 1-token availability probe against a provider model to distinguish
+/// models that actually work with the user's API key from retired or `limit: 0` catalog junk.
+pub async fn probe_provider_model_usability(
+    provider: &LlmProviderConfig,
+    api_key: Option<&str>,
+    global_online: bool,
+    model: &str,
+) -> (ModelProbeOutcome, String) {
+    if let Err(err) = enforce_global_online_gate(&provider.base_url, global_online, &provider.name) {
+        return (ModelProbeOutcome::Inconclusive, err.to_string());
+    }
+    if provider.protocol == LlmProtocol::Ollama {
+        return (ModelProbeOutcome::Usable, "local".to_string());
+    }
+    let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (ModelProbeOutcome::Inconclusive, "missing key".to_string());
+    };
+    let base = provider.base_url.trim().trim_end_matches('/');
+    let client = build_http_client(12);
+
+    let req = match provider.protocol {
+        LlmProtocol::Ollama => unreachable!(),
+        LlmProtocol::Gemini => {
+            let model_clean = model.strip_prefix("models/").unwrap_or(model);
+            let url = format!("{base}/v1beta/models/{model_clean}:generateContent");
+            let body = serde_json::json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "." }] }],
+                "generationConfig": { "maxOutputTokens": 1 }
+            });
+            let mut r = client.post(&url).json(&body);
+            if let Some(bearer) = key.strip_prefix("oauth:") {
+                r = r.bearer_auth(bearer);
+            } else {
+                r = r.header("x-goog-api-key", key);
+            }
+            r
+        }
+        LlmProtocol::OpenAiCompatible => {
+            let url = format!("{}/chat/completions", normalized_openai_v1_base(base));
+            let is_reasoning = crate::provider_adapters::is_openai_reasoning_model(model);
+            let body = if is_reasoning {
+                serde_json::json!({
+                    "model": model,
+                    "messages": [{ "role": "user", "content": "." }],
+                    "max_completion_tokens": 1
+                })
+            } else {
+                serde_json::json!({
+                    "model": model,
+                    "messages": [{ "role": "user", "content": "." }],
+                    "max_tokens": 1
+                })
+            };
+            client.post(&url).bearer_auth(key).json(&body)
+        }
+        LlmProtocol::Anthropic => {
+            let url = format!("{base}/v1/messages");
+            let body = serde_json::json!({
+                "model": model,
+                "max_tokens": 1,
+                "messages": [{ "role": "user", "content": "." }]
+            });
+            client
+                .post(&url)
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&body)
+        }
+    };
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(err) => return (ModelProbeOutcome::Inconclusive, err.to_string()),
+    };
+    let status = resp.status();
+    if status.is_success() {
+        return (ModelProbeOutcome::Usable, "ok".to_string());
+    }
+    let text = resp.text().await.unwrap_or_default();
+    let (msg, is_unusable) =
+        format_provider_http_error(&provider.name, model, status.as_u16(), &text);
+    if is_unusable {
+        (ModelProbeOutcome::Unusable, msg)
+    } else {
+        (ModelProbeOutcome::Inconclusive, msg)
+    }
+}
+
+/// Probes a batch of candidate models with bounded concurrency (default 4) so verifying a
+/// provider catalog finishes in ~0.5–1.5s without hammering rate limits.
+pub async fn probe_provider_models_batch(
+    provider: &LlmProviderConfig,
+    api_key: Option<&str>,
+    global_online: bool,
+    models: &[String],
+    max_concurrency: usize,
+) -> Vec<(String, ModelProbeOutcome, String)> {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    let sem = Arc::new(Semaphore::new(max_concurrency.clamp(1, 6)));
+    let mut handles = Vec::with_capacity(models.len());
+    for m in models {
+        let sem = sem.clone();
+        let prov = provider.clone();
+        let key = api_key.map(str::to_string);
+        let model_name = m.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await;
+            let (outcome, reason) =
+                probe_provider_model_usability(&prov, key.as_deref(), global_online, &model_name)
+                    .await;
+            (model_name, outcome, reason)
+        }));
+    }
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(item) = h.await {
+            out.push(item);
+        }
+    }
+    out
 }
 
 /// Lists available models from any configured LLM provider, enforcing the Global Online gate.
@@ -2686,12 +2908,16 @@ mod tests {
         assert!(!is_chat_capable_gemini_model("gemini-2.5-flash-tts", "TTS"));
         assert!(!is_chat_capable_gemini_model("deep-research-pro-preview-12-2025", "Research"));
         assert!(!is_chat_capable_gemini_model("gemini-2.0-flash-exp", "Experimental"));
+        assert!(!is_chat_capable_gemini_model("gemini-2.0-flash", "Retired 2.0"));
+        assert!(!is_chat_capable_gemini_model("gemini-2.5-flash-preview-05-20", "Dated preview"));
+        assert!(!is_chat_capable_gemini_model("gemini-flash-latest", "Duplicate alias"));
         assert!(!is_chat_capable_gemini_model("gemini-1.0-pro", "Deprecated legacy model"));
+        assert!(is_chat_capable_gemini_model("gemini-3-flash-preview", "Next-gen preview"));
 
         let mut names = vec![
             "gemma-3-27b-it".to_string(),
             "gemini-2.5-pro".to_string(),
-            "gemini-2.0-flash".to_string(),
+            "gemini-3-flash-preview".to_string(),
             "gemini-2.5-flash".to_string(),
             "gemini-2.5-flash-lite".to_string(),
         ];
@@ -2701,9 +2927,27 @@ mod tests {
         assert_eq!(names[2], "gemini-2.5-pro");
 
         assert!(is_chat_capable_openai_model("gpt-4.1"));
+        assert!(!is_chat_capable_openai_model("gpt-4o-2024-08-06"));
+        assert!(!is_chat_capable_openai_model("gpt-3.5-turbo"));
         assert!(!is_chat_capable_openai_model("whisper-1"));
         assert!(!is_chat_capable_openai_model("text-embedding-3-large"));
         assert!(!is_chat_capable_openai_model("dall-e-3"));
+
+        // Auth errors (401) must never be misclassified as model-level unavailability
+        let (_, auth_unavail) = format_provider_http_error(
+            "Google Gemini",
+            "gemini-2.5-flash",
+            401,
+            r#"{"error":{"code":401,"message":"API key not valid"}}"#,
+        );
+        assert!(!auth_unavail);
+
+        // Key fingerprint is stable, 16 hex chars, and distinguishes keys
+        let fp1 = api_key_fingerprint(Some("key-free-tier"));
+        let fp2 = api_key_fingerprint(Some("key-paid-tier"));
+        assert_eq!(fp1.len(), 16);
+        assert_ne!(fp1, fp2);
+        assert_eq!(api_key_fingerprint(None), "anon");
 
         let google_429 = r#"{"error":{"code":429,"message":"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0","status":"RESOURCE_EXHAUSTED"}}"#;
         let (msg, unavail) = format_provider_http_error("Google Gemini", "gemini-2.5-pro", 429, google_429);
