@@ -383,6 +383,205 @@ impl JinraiGrammarChecker {
         out.dedup_by(|a, b| a.byte_range == b.byte_range && a.message == b.message);
         out
     }
+
+    /// Runs `check_text` and, when `spell_hints` contains misspelled `(orig_range, top_guess)`
+    /// spans from Hunspell, runs a lightweight shadow-corrected pass so misspelled words never
+    /// blind Harper's POS tagger or phrase rules on the surrounding clause (e.g.
+    /// `"He didnt went to school."` still highlights `"went"` → `"go"`, and
+    /// `"She is very unqiue."` still catches `"very unqiue"` → `"unique"`).
+    pub fn check_text_with_spell_hints(
+        &self,
+        text: &str,
+        mode: GrammarMode,
+        ignored_rules: &[String],
+        skip_spelling: bool,
+        active_cursor: Option<usize>,
+        spell_hints: &[(Range<usize>, String)],
+    ) -> Vec<GrammarIssue> {
+        let mut out = self.check_text(text, mode, ignored_rules, skip_spelling, active_cursor);
+        if spell_hints.is_empty() || text.trim().is_empty() {
+            return out;
+        }
+
+        // Build clean, sorted, non-overlapping substitution table -> shadow text.
+        let mut hints: Vec<(Range<usize>, &str)> = spell_hints
+            .iter()
+            .filter(|(r, g)| {
+                r.start < r.end
+                    && r.end <= text.len()
+                    && text.is_char_boundary(r.start)
+                    && text.is_char_boundary(r.end)
+                    && !g.is_empty()
+            })
+            .map(|(r, g)| (r.clone(), g.as_str()))
+            .collect();
+        hints.sort_by_key(|(r, _)| (r.start, r.end));
+
+        let mut segments: Vec<(Range<usize>, Range<usize>, Option<&str>)> = Vec::new();
+        let mut shadow = String::with_capacity(text.len() + 32);
+        let mut orig_pos = 0usize;
+        for (orig_r, guess) in hints {
+            if orig_r.start < orig_pos {
+                continue;
+            }
+            if orig_r.start > orig_pos {
+                let s_start = shadow.len();
+                shadow.push_str(&text[orig_pos..orig_r.start]);
+                let s_end = shadow.len();
+                segments.push((s_start..s_end, orig_pos..orig_r.start, None));
+            }
+            let s_start = shadow.len();
+            shadow.push_str(guess);
+            let s_end = shadow.len();
+            segments.push((s_start..s_end, orig_r.clone(), Some(guess)));
+            orig_pos = orig_r.end;
+        }
+        if orig_pos < text.len() {
+            let s_start = shadow.len();
+            shadow.push_str(&text[orig_pos..]);
+            let s_end = shadow.len();
+            segments.push((s_start..s_end, orig_pos..text.len(), None));
+        }
+
+        if shadow == text || segments.is_empty() {
+            return out;
+        }
+
+        let shadow_cursor = active_cursor.map(|cur| map_orig_offset_to_shadow(&segments, cur));
+        let shadow_issues =
+            self.check_text(&shadow, mode, ignored_rules, skip_spelling, shadow_cursor);
+        if shadow_issues.is_empty() {
+            return out;
+        }
+
+        let line_starts = build_line_starts(text);
+        let orig_chars: Vec<char> = text.chars().collect();
+        let byte_to_char = build_byte_to_char_offsets(text);
+
+        for mut issue in shadow_issues {
+            let Some((orig_range, single_sub_guess)) =
+                map_shadow_range_to_orig(&segments, &issue.byte_range)
+            else {
+                continue;
+            };
+            if orig_range.start >= orig_range.end
+                || orig_range.end > text.len()
+                || !text.is_char_boundary(orig_range.start)
+                || !text.is_char_boundary(orig_range.end)
+            {
+                continue;
+            }
+            // If the shadow issue lands strictly inside a single misspelled word, only surface it
+            // when Harper proposes a genuinely different grammatical correction than the spelling
+            // guess itself (e.g. `She dont` -> shadow `don't` -> grammar suggests `doesn't`).
+            if let Some(guess) = single_sub_guess {
+                let adds_grammar_value = issue.suggestions.iter().any(|sg| {
+                    !sg.replacement.is_empty() && !sg.replacement.eq_ignore_ascii_case(guess)
+                });
+                if !adds_grammar_value {
+                    continue;
+                }
+            }
+            // Skip duplicates already reported on the original pass
+            let duplicate = out.iter().any(|existing| {
+                existing.rule_name.eq_ignore_ascii_case(&issue.rule_name)
+                    && existing.byte_range.start < orig_range.end
+                    && orig_range.start < existing.byte_range.end
+            });
+            if duplicate {
+                continue;
+            }
+
+            let (line, col) = byte_offset_to_line_col(&line_starts, orig_range.start);
+            let c_start = byte_to_char[orig_range.start];
+            let c_end = byte_to_char[orig_range.end];
+            issue.byte_range = orig_range;
+            issue.line = line;
+            issue.col = col;
+            issue.snippet = extract_context_snippet(&orig_chars, c_start, c_end);
+            out.push(issue);
+        }
+
+        out.sort_by(|a, b| {
+            a.byte_range
+                .start
+                .cmp(&b.byte_range.start)
+                .then_with(|| a.byte_range.end.cmp(&b.byte_range.end))
+                .then_with(|| a.rule_name.cmp(&b.rule_name))
+        });
+        out.dedup_by(|a, b| a.byte_range == b.byte_range && a.message == b.message);
+        out
+    }
+}
+
+fn map_orig_offset_to_shadow(
+    segments: &[(Range<usize>, Range<usize>, Option<&str>)],
+    orig_offset: usize,
+) -> usize {
+    for (s_r, o_r, sub) in segments {
+        if orig_offset <= o_r.end {
+            if sub.is_some() {
+                return if orig_offset <= o_r.start {
+                    s_r.start
+                } else {
+                    s_r.end
+                };
+            }
+            return s_r.start + orig_offset.saturating_sub(o_r.start).min(s_r.len());
+        }
+    }
+    segments.last().map_or(0, |(s_r, _, _)| s_r.end)
+}
+
+fn map_shadow_range_to_orig<'a>(
+    segments: &[(Range<usize>, Range<usize>, Option<&'a str>)],
+    shadow_range: &Range<usize>,
+) -> Option<(Range<usize>, Option<&'a str>)> {
+    let mut orig_start: Option<usize> = None;
+    let mut orig_end: Option<usize> = None;
+    let mut touched_count = 0usize;
+    let mut single_sub: Option<&'a str> = None;
+
+    for (s_r, o_r, sub) in segments {
+        if s_r.end <= shadow_range.start || s_r.start >= shadow_range.end {
+            continue;
+        }
+        touched_count += 1;
+        let mapped_s = if sub.is_some() {
+            single_sub = *sub;
+            o_r.start
+        } else {
+            let delta = shadow_range.start.saturating_sub(s_r.start);
+            o_r.start + delta.min(o_r.len())
+        };
+        let mapped_e = if sub.is_some() {
+            o_r.end
+        } else {
+            let rel_end = shadow_range.end.min(s_r.end).saturating_sub(s_r.start);
+            o_r.start + rel_end.min(o_r.len())
+        };
+        orig_start = Some(orig_start.map_or(mapped_s, |cur| cur.min(mapped_s)));
+        orig_end = Some(orig_end.map_or(mapped_e, |cur| cur.max(mapped_e)));
+    }
+
+    let (Some(s), Some(e)) = (orig_start, orig_end) else {
+        return None;
+    };
+    let purely_inside_one_sub = if touched_count == 1 { single_sub } else { None };
+    Some((s..e, purely_inside_one_sub))
+}
+
+fn build_byte_to_char_offsets(text: &str) -> Vec<usize> {
+    let mut map = vec![0usize; text.len() + 1];
+    let mut char_idx = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        for b in byte_idx..byte_idx + ch.len_utf8() {
+            map[b] = char_idx;
+        }
+        char_idx += 1;
+    }
+    map[text.len()] = char_idx;
+    map
 }
 
 fn build_merged_dictionary(personal_words: &[String]) -> Arc<MergedDictionary> {
@@ -790,5 +989,81 @@ mod tests {
         assert!(md.contains("jinrai://grammar-jump/"));
         assert!(md.contains("jinrai://grammar-fix/"));
         assert!(md.contains("jinrai://grammar-ignore/"));
+    }
+
+    #[test]
+    fn spell_hints_preserve_grammar_checks_when_words_are_misspelled() {
+        let checker = JinraiGrammarChecker::new(GrammarDialect::American, vec![]);
+
+        // 1. Misspelling adjacent to a grammar error (`didnt` + `went` -> `go`)
+        let text1 = "He didnt went to school.";
+        let pos1 = text1.find("didnt").unwrap();
+        let issues1 = checker.check_text_with_spell_hints(
+            text1,
+            GrammarMode::Standard,
+            &[],
+            true,
+            None,
+            &[(pos1..pos1 + 5, "didn't".to_string())],
+        );
+        assert!(
+            issues1
+                .iter()
+                .any(|i| &text1[i.byte_range.clone()] == "went"),
+            "expected 'went' grammar issue even when 'didnt' is misspelled: {issues1:?}"
+        );
+
+        // 2. Misspelling inside a multi-word grammar phrase (`very unqiue` -> `unique`)
+        let text2 = "She is very unqiue.";
+        let pos2 = text2.find("unqiue").unwrap();
+        let issues2 = checker.check_text_with_spell_hints(
+            text2,
+            GrammarMode::Strict,
+            &[],
+            true,
+            None,
+            &[(pos2..pos2 + 6, "unique".to_string())],
+        );
+        assert!(
+            issues2
+                .iter()
+                .any(|i| &text2[i.byte_range.clone()] == "very unqiue"),
+            "expected 'very unqiue' mapped back to original bytes: {issues2:?}"
+        );
+
+        // 3. Misspelled contraction with verb-agreement error (`She dont` -> `doesn't`)
+        let text3 = "She dont like apples.";
+        let pos3 = text3.find("dont").unwrap();
+        let issues3 = checker.check_text_with_spell_hints(
+            text3,
+            GrammarMode::Standard,
+            &[],
+            true,
+            None,
+            &[(pos3..pos3 + 4, "don't".to_string())],
+        );
+        assert!(
+            issues3
+                .iter()
+                .any(|i| &text3[i.byte_range.clone()] == "dont"
+                    && i.suggestions.iter().any(|s| s.replacement == "doesn't")),
+            "expected 'dont' -> 'doesn't' agreement catch alongside spelling: {issues3:?}"
+        );
+
+        // 4. Separate misspelling + grammar issue in same sentence both survive cleanly
+        let text4 = "This is an test of the the speling engine.";
+        let pos4 = text4.find("speling").unwrap();
+        let issues4 = checker.check_text_with_spell_hints(
+            text4,
+            GrammarMode::Standard,
+            &[],
+            true,
+            None,
+            &[(pos4..pos4 + 7, "spelling".to_string())],
+        );
+        assert!(issues4.iter().any(|i| &text4[i.byte_range.clone()] == "an"));
+        assert!(issues4
+            .iter()
+            .any(|i| &text4[i.byte_range.clone()] == "the the"));
     }
 }

@@ -562,6 +562,30 @@ impl JinraiSpellChecker {
         out
     }
 
+    pub fn personal_word_count(&self) -> usize {
+        self.personal.len()
+    }
+
+    /// Returns `(byte_range, top_suggestion)` pairs for up to `max_words` misspelled words so
+    /// the local grammar engine can still detect surrounding grammar errors even when a word
+    /// in the same phrase or clause is misspelled.
+    pub fn spell_hints(&self, text: &str, max_words: usize) -> Vec<(Range<usize>, String)> {
+        if self.dict.is_none() || max_words == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for range in self.check_text(text).into_iter().take(max_words) {
+            if let Some(word) = text.get(range.clone())
+                && let Some(best) = self.suggest(word, 1).into_iter().next()
+                && !best.is_empty()
+                && best != word
+            {
+                out.push((range, best));
+            }
+        }
+        out
+    }
+
     /// O(log N) prefix autocomplete over the full expanded Hunspell + personal + tech dictionary.
     /// Ranks shortest completions first and preserves caller casing (`Wonderfu` -> `Wonderful`).
     pub fn complete_prefix(&self, prefix: &str, limit: usize) -> Vec<String> {

@@ -799,6 +799,24 @@ impl JinraiApp {
                 }
             },
         ));
+        // Also observe `prompt_input` directly so edits that bypass `InputEvent::Change`
+        // (such as right-click `CorrectSpelling`, `LearnSpelling`, programmatic replace, or
+        // Vim edits) immediately resync both red spelling and amber grammar underlines.
+        subs.push(cx.observe(&prompt_input, |this, ed, cx| {
+            let text = ed.read(cx).value();
+            let personal_cnt = this
+                .prompt
+                .spell_checker
+                .lock()
+                .map(|c| c.personal_word_count())
+                .unwrap_or(this.prompt.last_personal_word_count);
+            if text.as_ref() != this.prompt.last_underline_text.as_str()
+                || personal_cnt != this.prompt.last_personal_word_count
+            {
+                this.sync_editor_underlines(cx);
+                this.schedule_grammar_check(cx);
+            }
+        }));
         subs.push(cx.subscribe_in(
             &ctx_select,
             window,
@@ -1219,10 +1237,15 @@ impl JinraiApp {
                 cached_file_structures: HashMap::new(),
                 cached_comfy_images: Vec::new(),
                 spell_enabled,
+                last_personal_word_count: spell_checker
+                    .lock()
+                    .map(|c| c.personal_word_count())
+                    .unwrap_or(0),
                 spell_checker,
                 spell_decorations,
                 grammar_decorations,
                 last_underline_count: 0,
+                last_underline_text: String::new(),
                 grammar_enabled,
                 grammar_mode,
                 grammar_dialect,

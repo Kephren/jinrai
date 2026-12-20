@@ -3795,6 +3795,7 @@ impl JinraiApp {
                     .id("jinrai-help-panel")
                     .w(gpui_kit::relative(0.95))
                     .max_w(px(1480.))
+                    .max_h(gpui_kit::relative(0.92))
                     .p_2p5()
                     .gap_1p5()
                     .flex()
@@ -3876,7 +3877,7 @@ impl JinraiApp {
                                         div()
                                             .id("jinrai-help-search-wrap")
                                             .test_support()
-                                            .w(px(290.))
+                                            .w(px(260.))
                                             .flex()
                                             .items_center()
                                             .gap_1()
@@ -3933,6 +3934,7 @@ impl JinraiApp {
                                         div()
                                             .id("jinrai-help-match-count")
                                             .test_support()
+                                            .flex_shrink_0()
                                             .px_1p5()
                                             .py(px(2.))
                                             .rounded_sm()
@@ -3965,7 +3967,14 @@ impl JinraiApp {
                                     ),
                             ),
                     )
-                    .child(body_el)
+                    .child(
+                        div()
+                            .id("jinrai-help-body-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(body_el),
+                    )
                     .child(
                         div()
                             .flex()

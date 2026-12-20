@@ -1272,14 +1272,15 @@ impl JinraiApp {
                                     )
                                     .context_menu(move |menu, _, cx| {
                                         let ed = prompt_for_menu.read(cx);
-                                        let cursor = ed.cursor();
+                                        let target_offset =
+                                            ed.context_menu_offset().unwrap_or_else(|| ed.cursor());
                                         let mis = ed.context_menu_misspelling(cx);
                                         let mut menu = spelling_context_menu(menu, mis.as_ref());
                                         if grammar_on
                                             && let Ok(issues) = grammar_for_menu.lock()
                                             && let Some(issue) = issues.iter().find(|i| {
-                                                cursor >= i.byte_range.start
-                                                    && cursor <= i.byte_range.end
+                                                target_offset >= i.byte_range.start
+                                                    && target_offset <= i.byte_range.end
                                             })
                                         {
                                             for (si, sg) in
@@ -1477,7 +1478,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
-                                    .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal block, i=Insert bar, ?=Help)")
+                                    .tooltip("Toggle Prompt Vim mode (Alt+Shift+V • /vim • Esc=Normal block, i=Insert bar, ?=Help)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_vim_mode(window, cx);
                                     }));
@@ -1492,7 +1493,7 @@ impl JinraiApp {
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::SpellCheck))
-                                    .tooltip("Toggle live Hunspell spellcheck (/spell • right-click for fixes)")
+                                    .tooltip("Toggle live Hunspell spellcheck (Alt+Shift+S • /spell • right-click for fixes)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_spellcheck(cx);
                                     }));
@@ -2580,14 +2581,15 @@ impl JinraiApp {
                 )
                 .context_menu(move |menu, _, cx| {
                     let ed = prompt_for_menu.read(cx);
-                    let cursor = ed.cursor();
+                    let target_offset = ed.context_menu_offset().unwrap_or_else(|| ed.cursor());
                     let mis = ed.context_menu_misspelling(cx);
                     let mut menu = spelling_context_menu(menu, mis.as_ref());
                     if grammar_on
                         && let Ok(issues) = grammar_for_menu.lock()
-                        && let Some(issue) = issues
-                            .iter()
-                            .find(|i| cursor >= i.byte_range.start && cursor <= i.byte_range.end)
+                        && let Some(issue) = issues.iter().find(|i| {
+                            target_offset >= i.byte_range.start
+                                && target_offset <= i.byte_range.end
+                        })
                     {
                         for (si, sg) in issue.suggestions.iter().take(3).enumerate() {
                             let act: Box<dyn gpui_kit::Action> = match si {
