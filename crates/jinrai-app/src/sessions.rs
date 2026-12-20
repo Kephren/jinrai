@@ -2362,7 +2362,7 @@ impl JinraiApp {
                 }
                 if !t.thinking.trim().is_empty() {
                     let words = t.thinking.split_whitespace().count();
-                    let est_toks = (t.thinking.len() / 4).max(1);
+                    let est_toks = format_compact_tokens((t.thinking.len() / 4).max(1));
                     let expanded = self
                         .results.thinking_overrides
                         .get(&t.id)
@@ -2370,12 +2370,12 @@ impl JinraiApp {
                         .unwrap_or(!self.results.brief_mode);
                     if !expanded {
                         md.push_str(&format!(
-                            "> [+ Thinking ({words} words • ~{est_toks} tok) — click to expand](jinrai://toggle-think/{})\n\n",
+                            "> [+ Thinking ({words} words • ~{est_toks} tk) — click to expand](jinrai://toggle-think/{})\n\n",
                             t.id
                         ));
                     } else {
                         md.push_str(&format!(
-                            "> [- Thinking ({words} words • ~{est_toks} tok) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
+                            "> [- Thinking ({words} words • ~{est_toks} tk) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
                             t.id
                         ));
                         md.push_str(&t.thinking.trim().replace('\n', "\n> "));
@@ -2664,7 +2664,10 @@ impl JinraiApp {
                 ms.chapter_words.max(ms.total_words)
             );
         }
-        format!("{view} • {lines} lines • {words} words{read_part}{target_part} • ~{est_tok} tok")
+        format!(
+            "{view} • {lines} lines • {words} words{read_part}{target_part} • ~{} tk",
+            format_compact_tokens(est_tok)
+        )
     }
 
     pub(crate) fn find_diverge_card(&self, turn_id: &str, idx: usize) -> Option<DivergeCard> {

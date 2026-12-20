@@ -321,7 +321,7 @@ impl JinraiApp {
                                                 .text_base()
                                                 .text_color(theme.muted_foreground)
                                                 .child(format!(
-                                                    "~{} tok",
+                                                    "~{} tk",
                                                     format_compact_tokens(hit.est_tokens)
                                                 )),
                                         ),
@@ -2058,7 +2058,7 @@ impl JinraiApp {
                 )
             } else {
                 format!(
-                    "Pinned: {full_addr} (~{} tok) — click to jump in Document Panel",
+                    "Pinned: {full_addr} (~{} tk) — click to jump in Document",
                     format_compact_tokens(tok)
                 )
             };
@@ -2121,7 +2121,7 @@ impl JinraiApp {
                             .child(if is_missing {
                                 "missing".to_string()
                             } else {
-                                format!("({})", format_compact_tokens(tok))
+                                format!("({} tk)", format_compact_tokens(tok))
                             }),
                     )
                     .child(
@@ -2148,11 +2148,11 @@ impl JinraiApp {
 
         let budget_label = if warn_budget {
             format!(
-                "⚠ {} tok (>40% ctx)",
+                "⚠ {} tk (>40% ctx)",
                 format_compact_tokens(total_tokens)
             )
         } else {
-            format!("{} tok", format_compact_tokens(total_tokens))
+            format!("{} tk", format_compact_tokens(total_tokens))
         };
 
         div()

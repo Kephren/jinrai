@@ -171,7 +171,7 @@ impl JinraiApp {
         self.persist_model_params();
         let suffix = self.model_param_target_suffix();
         self.status_text = SharedString::from(match self.llm.ctx_override {
-            Some(c) => format!("Context size: {c} — {suffix}"),
+            Some(c) => format!("Context size: {c} tk — {suffix}"),
             None => format!("Context size: Auto (✦) — {suffix}"),
         });
         cx.notify();
@@ -2588,9 +2588,9 @@ impl JinraiApp {
                             app.refresh_gpu_telemetry(cx);
                             app.status_text = match (eval_count, tok_per_sec) {
                                 (Some(n), Some(tps)) => SharedString::from(format!(
-                                    "Done ({model} • {n} tok • {tps:.1} tok/s)"
+                                    "Done ({model} • {n} tk • {tps:.1} tk/s)"
                                 )),
-                                (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
+                                (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tk)")),
                                 _ => SharedString::from(format!("Done ({model})")),
                             };
                             let mut validator_repair: Option<PendingValidatorRepair> = None;

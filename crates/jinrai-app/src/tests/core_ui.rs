@@ -465,7 +465,7 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
             app_entity
                 .read(cx)
                 .results.cached_transcript_raw
-                .contains("tok)")
+                .contains("tk)")
         );
 
         // While actively processing in Brief mode, show looping spinner + elapsed seconds (not word count!)

@@ -107,7 +107,7 @@ impl GuardTripReason {
                 est_tokens,
                 limit_tokens,
             } => format!(
-                "Stream guard stopped runaway thinking: reached ~{est_tokens} tokens (limit {limit_tokens} tok)."
+                "Stream guard stopped runaway thinking: reached ~{est_tokens} tk (limit {limit_tokens} tk)."
             ),
             Self::RepetitionLoop {
                 in_thinking,
@@ -179,7 +179,7 @@ impl StreamGuard {
             if !self.soft_warned_thinking && est_tokens >= (limit / 2) {
                 self.soft_warned_thinking = true;
                 return GuardStatus::SoftWarn(format!(
-                    "Long thinking (~{}k / {}k tok) — press Esc to stop early",
+                    "Long thinking (~{}k / {}k tk) — press Esc to stop early",
                     est_tokens / 1000,
                     limit / 1000
                 ));

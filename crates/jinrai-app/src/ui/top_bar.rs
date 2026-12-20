@@ -758,9 +758,17 @@ impl JinraiApp {
             format!("~{est_tokens}")
         };
         let ctx_label = match effective_ctx {
-            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k", c / 1024),
-            Some(c) => format!("{tok_str}/{c}"),
-            None => tok_str,
+            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k tk", c / 1024),
+            Some(c) => format!("{tok_str}/{c} tk"),
+            None => format!("{tok_str} tk"),
+        };
+        let ctx_tip = match effective_ctx {
+            Some(c) => format!(
+                "Estimated context usage: ~{est_tokens} / {c} tk (Alt+C window • Ctrl+Shift+K compact)"
+            ),
+            None => format!(
+                "Estimated context usage: ~{est_tokens} tk (Alt+C window • Ctrl+Shift+K compact)"
+            ),
         };
 
         let compact_btn = Button::new("compact-session-btn")
@@ -823,6 +831,10 @@ impl JinraiApp {
                     .ml_1()
                     .text_base()
                     .text_color(if ctx_near_full { danger } else { muted_fg })
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(ctx_tip.clone())
+                            .build(window, cx)
+                    })
                     .child(ctx_label),
             )
             .child(
@@ -859,12 +871,18 @@ impl JinraiApp {
                 |el| el.child(gpu_pill),
             )
             .when_some(self.llm.last_tok_per_sec, |el, tps| {
+                let tps_tip = format!("Last generation speed: {tps:.1} tk/s");
                 el.child(
                     div()
+                        .id("jinrai-tps-badge")
                         .text_base()
                         .font_semibold()
                         .text_color(primary)
-                        .child(format!("{tps:.1} tok/s")),
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tps_tip.clone())
+                                .build(window, cx)
+                        })
+                        .child(format!("{tps:.1} tk/s")),
                 )
             });
 

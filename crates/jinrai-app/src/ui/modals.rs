@@ -784,7 +784,11 @@ impl JinraiApp {
                 let open_btn = Button::new(SharedString::from(format!("ws-file-open-{idx}")))
                     .large().h(px(28.)).px_2()
                     .w_full()
-                    .label(format!("{} (~{} tok)", entry.rel, entry.est_tokens))
+                    .label(format!(
+                        "{} (~{} tk)",
+                        entry.rel,
+                        format_compact_tokens(entry.est_tokens)
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.workspace.panel_open = false;
                         this.open_workspace_doc(&rel_open, Some(window), cx);
@@ -2260,7 +2264,11 @@ impl JinraiApp {
                                 .text_base()
                                 .font_medium()
                                 .text_color(theme.foreground)
-                                .child(format!("{} (~{} tok)", s.name, s.est_tokens)),
+                                .child(format!(
+                                    "{} (~{} tk)",
+                                    s.name,
+                                    format_compact_tokens(s.est_tokens)
+                                )),
                         )
                         .child(
                             div()
@@ -2299,7 +2307,11 @@ impl JinraiApp {
                     } else {
                         IconName::Plus
                     }))
-                    .label(format!("{} (~{} tok)", skill.name, skill.est_tokens))
+                    .label(format!(
+                        "{} (~{} tk)",
+                        skill.name,
+                        format_compact_tokens(skill.est_tokens)
+                    ))
                     .tooltip(skill.description.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_manual_skill(path_for_click.clone(), cx);

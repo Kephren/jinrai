@@ -760,7 +760,7 @@ impl JinraiApp {
                     this.persist_model_params();
                     let suffix = this.model_param_target_suffix();
                     this.status_text = SharedString::from(match this.llm.ctx_override {
-                        Some(c) => format!("Context size: {c} — {suffix}"),
+                        Some(c) => format!("Context size: {c} tk — {suffix}"),
                         None => format!("Context size: Auto (✦) — {suffix}"),
                     });
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));

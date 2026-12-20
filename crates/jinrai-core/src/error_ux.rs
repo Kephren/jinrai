@@ -59,7 +59,7 @@ pub fn diagnose_error(domain: ErrorDomain, raw_error: &str) -> FriendlyError {
     let (category, headline, hint) =
         if low.contains("stream guard stopped") {
             let headline = if low.contains("thinking") && low.contains("limit") {
-                "Stopped runaway thinking (16k token ceiling)".to_string()
+                "Stopped runaway thinking (16k tk ceiling)".to_string()
             } else {
                 "Stopped runaway repetition loop".to_string()
             };
