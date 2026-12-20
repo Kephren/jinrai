@@ -332,7 +332,7 @@ const DEFAULT_WELCOME_DOC: &str = r#"# jinr.ai — Workspace Preview
 
 > **迅雷 (*Jinrai*)** — *It really zaps the Ollama's @$$!*
 
-This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with **`Markdown`** (`Ctrl+Shift+M`).
+This full-height **Document Column** (`Alt+D`) spans from the shared **Response Header** down to the bottom of the app, rendering in lockstep with **`Rich`** (`Ctrl+Shift+R`).
 
 ## Keyboard Shortcuts
 | Shortcut | Action |
@@ -376,7 +376,7 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 | `F2` | Rename active session inline |
 | `Alt+Shift+Up` | Move active session up in sidebar (`⌘+⌥+Shift+↑` on macOS) |
 | `Alt+Shift+Down` | Move active session down in sidebar (`⌘+⌥+Shift+↓` on macOS) |
-| `Ctrl+Shift+M` | Toggle Formatted / Table Grid / Structured vs Raw view |
+| `Ctrl+Shift+R` | Toggle Rich (Formatted / Table Grid / Structured) vs Raw view |
 | `Ctrl+Shift+H` | Toggle Brief mode (collapse thinking) |
 | `Ctrl+Shift+I` | Toggle inline Images |
 | `Ctrl+Shift+T` | Toggle Thinking mode |
@@ -5564,16 +5564,16 @@ impl JinraiApp {
         }
         self.persist_config();
         self.status_text = SharedString::from(if self.markdown_formatted {
-            "Markdown rendering ON"
+            "Rich view ON"
         } else {
-            "Markdown OFF (raw text view)"
+            "Rich view OFF (raw text)"
         });
         cx.notify();
     }
 
     fn toggle_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.markdown_formatted {
-            self.status_text = SharedString::from("Enable Markdown (Ctrl+Shift+M) to toggle Brief");
+            self.status_text = SharedString::from("Enable Rich view (Ctrl+Shift+R) to toggle Brief");
             cx.notify();
             return;
         }
@@ -5591,7 +5591,7 @@ impl JinraiApp {
 
     fn toggle_images(&mut self, cx: &mut Context<Self>) {
         if !self.markdown_formatted {
-            self.status_text = SharedString::from("Enable Markdown (Ctrl+Shift+M) to toggle Images");
+            self.status_text = SharedString::from("Enable Rich view (Ctrl+Shift+R) to toggle Images");
             cx.notify();
             return;
         }
@@ -18910,7 +18910,7 @@ impl JinraiApp {
         let words = text.split_whitespace().count();
         let est_tok = text.len() / 4;
         let view = if self.markdown_formatted {
-            "Markdown"
+            "Rich"
         } else {
             "Raw"
         };
@@ -19950,10 +19950,10 @@ impl JinraiApp {
                     .child(self.render_toggle_switch(
                         "toggle-markdown",
                         IconName::FileText,
-                        "Markdown",
+                        "Rich",
                         self.markdown_formatted,
                         false,
-                        "Render Markdown (turn off for raw text — Ctrl+Shift+M)",
+                        "Toggle Rich view across Results & Document Panel (turn off for raw text — Ctrl+Shift+R)",
                         |this, _, window, cx| this.toggle_markdown(window, cx),
                         cx,
                     ))
@@ -25269,7 +25269,7 @@ impl JinraiApp {
                 (
                     "Toggles & Latest Result  (Ctrl + Shift)",
                     &[
-                        ("Ctrl + Shift + M", "Toggle Formatted / Grid / Structured vs Raw"),
+                        ("Ctrl + Shift + R", "Toggle Rich (Formatted / Grid / Structured) vs Raw"),
                         ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
                         ("Ctrl + Shift + I", "Toggle inline Images"),
                         ("Ctrl + Shift + T", "Toggle Thinking mode"),
@@ -30768,7 +30768,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
         KeyBinding::new("alt-shift-y", ApproveAllWorkspaceEdits, None),
         KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
-        KeyBinding::new("ctrl-shift-m", ToggleMarkdownMode, None),
+        KeyBinding::new("ctrl-shift-r", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-shift-h", ToggleBriefMode, None),
         KeyBinding::new("ctrl-shift-i", ToggleImagesMode, None),
         KeyBinding::new("ctrl-shift-t", ToggleThinking, None),
@@ -30847,7 +30847,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", OpenGlobalSearch, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
         KeyBinding::new("cmd-p", OpenWorkspaceFiles, None),
-        KeyBinding::new("cmd-shift-m", ToggleMarkdownMode, None),
+        KeyBinding::new("cmd-shift-r", ToggleMarkdownMode, None),
         KeyBinding::new("cmd-shift-h", ToggleBriefMode, None),
         KeyBinding::new("cmd-shift-i", ToggleImagesMode, None),
         KeyBinding::new("cmd-shift-t", ToggleThinking, None),
@@ -34442,7 +34442,7 @@ mod tests {
         cx.update_window(window_handle.into(), |_, window, cx| {
             window.render_frame(cx);
 
-            // 1. Ctrl+B toggles sidebar; Ctrl+Shift+M toggles Markdown; Ctrl+Shift+L toggles theme
+            // 1. Ctrl+B toggles sidebar; Ctrl+Shift+R toggles Rich view; Ctrl+Shift+L toggles theme
             assert!(app_entity.read(cx).sidebar_open);
             window.press("ctrl-b", cx);
             assert!(!app_entity.read(cx).sidebar_open);
@@ -34450,9 +34450,9 @@ mod tests {
             assert!(app_entity.read(cx).sidebar_open);
 
             assert!(app_entity.read(cx).markdown_formatted);
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             assert!(!app_entity.read(cx).markdown_formatted);
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             assert!(app_entity.read(cx).markdown_formatted);
 
             let was_dark = app_entity.read(cx).dark_mode;
@@ -35693,15 +35693,15 @@ mod tests {
                 assert_eq!(wb.sheets[0].columns[2].key, "revenue");
             }
 
-            // 3. Markdown toggle (Ctrl+Shift+M) flips Table Grid <-> Raw CSV cleanly (no separate button!)
+            // 3. Rich toggle (Ctrl+Shift+R) flips Table Grid <-> Raw CSV cleanly (no separate button!)
             assert!(window.find("jinrai-table-viewer").visible());
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(
                 window.try_find("jinrai-table-viewer").is_none(),
                 "Turning Markdown toggle OFF must show Raw view for CSV"
             );
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(window.find("jinrai-table-viewer").visible());
 
@@ -35929,14 +35929,14 @@ mod tests {
                 assert_eq!(sel, "pricing.tiers[1]");
             }
 
-            // 2. Unified Markdown toggle (Ctrl+Shift+M) flips Structured Viewer <-> Raw Textarea
-            window.press("ctrl-shift-m", cx);
+            // 2. Unified Rich toggle (Ctrl+Shift+R) flips Structured Viewer <-> Raw Textarea
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(
                 window.try_find("jinrai-structured-viewer").is_none(),
                 "Turning Markdown toggle OFF must show Raw view for structured files"
             );
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(window.find("jinrai-structured-viewer").visible());
 
@@ -36450,8 +36450,8 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_html_section, None);
 
-            // Unified Markdown toggle (`Ctrl+Shift+M`) flips Rendered HTML <-> Raw HTML source!
-            window.press("ctrl-shift-m", cx);
+            // Unified Rich toggle (`Ctrl+Shift+R`) flips Rendered HTML <-> Raw HTML source!
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(window.try_find("jinrai-html-viewer").is_none());
             assert!(
@@ -36462,7 +36462,7 @@ mod tests {
                     .value()
                     .contains("<!DOCTYPE html>")
             );
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(window.find("jinrai-html-viewer").visible());
         })
@@ -36942,8 +36942,8 @@ Launch Q3.
             });
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_md_section, Some(1));
-            // Flip to Raw view (`Ctrl+Shift+M`) then queue an LLM proposal (simulating stream completion with window = None)
-            window.press("ctrl-shift-m", cx);
+            // Flip to Raw view (`Ctrl+Shift+R`) then queue an LLM proposal (simulating stream completion with window = None)
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             app_entity.update(cx, |app, cx| {
                 app.propose_or_apply_ws_write(
@@ -37147,8 +37147,8 @@ Launch Q3.
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).active_deck_slide, 1);
 
-            // 4. Ctrl+Shift+M flips Formatted Slide <-> Plain Text
-            window.press("ctrl-shift-m", cx);
+            // 4. Ctrl+Shift+R flips Formatted Slide <-> Plain Text
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(!app_entity.read(cx).markdown_formatted);
             assert!(
@@ -37159,7 +37159,7 @@ Launch Q3.
                     .value()
                     .contains("=== Slide 2 / 3 ===")
             );
-            window.press("ctrl-shift-m", cx);
+            window.press("ctrl-shift-r", cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).markdown_formatted);
 
