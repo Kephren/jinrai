@@ -1,0 +1,1021 @@
+use super::*;
+
+#[gpui_kit::test]
+fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p5_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let sample_wf = r#"{
+        "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+        "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+        "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+        "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+        "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+    }"#;
+    std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+    std::fs::write(wf_dir.join("moss-quality.json"), sample_wf).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Art", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            "Here is your caption:\n```prompt\nMist rising over pine ridges at dawn\n```",
+            "",
+            "gemma4:latest",
+        )
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Open floating Providers -> ComfyUI Settings tab via Alt+G: defaults show `<value> ✦` (not bare `✦`)
+        window.press("alt-g", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-comfy-panel").visible());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .comfy_mp_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("1.0 ✦")
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .comfy_steps_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("4 ✦")
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .comfy_cfg_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("1.0 ✦")
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .picker_display_label(PickerKind::ComfySampler)
+                .as_ref(),
+            "euler ✦"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.comfy_url_input.update(cx, |inp, cx| {
+                inp.set_value("http://192.168.1.50:8188", window, cx);
+            });
+            // Select explicit "1.0" MP (index 3 in ["1.0 ✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
+            app.comfy_mp_select.update(cx, |sel, cx| {
+                sel.set_selected_index(Some(IndexPath::new(3)), window, cx);
+            });
+            app.comfy_batch_select.update(cx, |sel, cx| {
+                sel.set_selected_index(Some(IndexPath::new(1)), window, cx);
+            });
+        });
+        window.click("comfy-save-close", cx);
+        assert!(!app_entity.read(cx).comfy_modal_open);
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.url,
+            "http://192.168.1.50:8188"
+        );
+        assert_eq!(app_entity.read(cx).config.comfyui.megapixels, Some(1.0));
+        assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
+
+        // 2. /workflow switches and persists per-session ComfyUI workflow to SQLite
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("/workflow moss-quality", window, cx));
+            app.send_prompt(window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).comfy_active_workflow.as_deref(),
+            Some("moss-quality")
+        );
+        let persisted = app_entity
+            .read(cx)
+            .store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "Art")
+            .unwrap();
+        assert_eq!(persisted.comfy_workflow.as_deref(), Some("moss-quality"));
+
+        // 3. Private-by-default gates block /web, /pic, /comfy, /render when toggles are OFF
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("/web rust gpui", window, cx));
+            app.send_prompt(window, cx);
+        });
+        assert!(app_entity.read(cx).status_text.contains("Enable Search"));
+        assert!(!app_entity.read(cx).busy);
+
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("/pic snow leopard", window, cx));
+            app.send_prompt(window, cx);
+        });
+        assert!(app_entity.read(cx).status_text.contains("Enable Search"));
+        assert!(!app_entity.read(cx).busy);
+
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("/render 2mp", window, cx));
+            app.send_prompt(window, cx);
+        });
+        assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
+        assert!(!app_entity.read(cx).busy);
+
+        // 4. /copy prefers latest ```prompt card
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("/copy", window, cx));
+            app.send_prompt(window, cx);
+        });
+        assert!(app_entity.read(cx).status_text.contains("snippet"));
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_edit_reexec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let sample_wf = r#"{
+        "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+        "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+        "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+        "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+        "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+    }"#;
+    std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("MOSS", DEFAULT_OLLAMA_URL, "")
+        .unwrap();
+    // Entry #1: raw-text ComfyUI render (like migrated MOSS turns)
+    let u1 = store
+        .append_turn(&sess.id, "user", "Wide shot of a misty cedar lake", "", "")
+        .unwrap();
+    store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            "![old1](file:///tmp/old1.png)",
+            "",
+            "ComfyUI (moss-turbo)",
+        )
+        .unwrap();
+    // Entry #2: /comfy direct command
+    let u2 = store
+        .append_turn(&sess.id, "user", "/comfy Red maple leaves in rain", "", "")
+        .unwrap();
+    store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            "![old2](file:///tmp/old2.png)",
+            "",
+            "ComfyUI (moss-turbo)",
+        )
+        .unwrap();
+    // Entry #3: trailing turn to verify in-place updates never touch later turns
+    store
+        .append_turn(&sess.id, "user", "Later chat prompt", "", "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "assistant", "Later chat reply", "", "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.config.comfyui.url = "http://127.0.0.1:1".into(); // unreachable fast-fail
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Edit Entry #1 (raw-text ComfyUI entry): recognized as ComfyUI, blocked when Diffusion is OFF
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_turn_by_id(&u1.id, window, cx);
+        });
+        assert!(app_entity.read(cx).status_text.contains("ComfyUI Entry #1"));
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Wide shot of a golden autumn lake".into(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        // Must NOT route to Ollama — Diffusion gate triggers and preserves editing_turn!
+        assert!(app_entity.read(cx).status_text.contains("Enable Diffusion"));
+        assert!(app_entity.read(cx).editing_turn.is_some());
+        assert_eq!(app_entity.read(cx).turns.len(), 6);
+
+        // 2. Enable Diffusion & re-run Entry #1 with Ctrl+Enter (send_prompt) even with empty Ollama model!
+        app_entity.update(cx, |app, cx| {
+            app.diffusion_enabled = true;
+            app.send_prompt(window, cx);
+        });
+        // User turn #1 updated IN PLACE (still 6 turns, no duplicate appended!), routed straight to ComfyUI
+        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert_eq!(app_entity.read(cx).turns.len(), 6);
+        assert_eq!(
+            app_entity.read(cx).turns[0].content,
+            "Wide shot of a golden autumn lake"
+        );
+        assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+        assert_eq!(app_entity.read(cx).turns[4].content, "Later chat prompt");
+
+        // Cancel busy state from unreachable test ComfyUI port so we can test Entry #2 (/comfy)
+        app_entity.update(cx, |app, cx| {
+            app.stop_generation(cx);
+            app.busy = false;
+        });
+
+        // 3. Edit Entry #2 (/comfy ...) and submit with Ctrl+Enter -> updates Entry #2 IN PLACE & routes to ComfyUI!
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_turn_by_id(&u2.id, window, cx);
+            app.set_prompt_text_at_end(
+                "/comfy Crimson maple leaves on wet stone".into(),
+                true,
+                window,
+                cx,
+            );
+            app.send_prompt(window, cx);
+        });
+        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert_eq!(app_entity.read(cx).turns.len(), 6);
+        assert_eq!(
+            app_entity.read(cx).turns[2].content,
+            "/comfy Crimson maple leaves on wet stone"
+        );
+        assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+
+        // Verify in-place replacement of ComfyUI assistant turn preserves Entry #1 and Entry #3 intact
+        app_entity.update(cx, |app, _cx| {
+            let sid = app.active_session_id.clone();
+            app.store
+                .replace_assistant_reply_for_user_turn(
+                    &sid,
+                    &u2.id,
+                    "![new2](file:///tmp/new2.png)",
+                    "",
+                    "ComfyUI (moss-turbo)",
+                )
+                .unwrap();
+            app.turns = app.store.list_turns(&sid).unwrap();
+        });
+        assert_eq!(app_entity.read(cx).turns.len(), 6);
+        assert_eq!(app_entity.read(cx).turns[1].content, "![old1](file:///tmp/old1.png)");
+        assert_eq!(app_entity.read(cx).turns[3].content, "![new2](file:///tmp/new2.png)");
+        assert_eq!(app_entity.read(cx).turns[5].content, "Later chat reply");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn session_assets_predict_and_natural_asset_update_commands(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_assets_pred_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(ws_dir.join("roadmap.md"), "# Old Title\nBody").unwrap();
+    std::fs::write(ws_dir.join("notes.md"), "# Notes\nDetails").unwrap();
+
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    let sample_wf = r#"{
+        "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+        "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+        "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+        "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+        "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" }
+    }"#;
+    std::fs::write(wf_dir.join("moss-turbo.json"), sample_wf).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("MOSS", DEFAULT_OLLAMA_URL, "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "user", "A quiet pine forest", "", "")
+        .unwrap();
+    store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            "[![moss-turbo](file:///tmp/moss-turbo_20261217_091533_01.png)](file:///tmp/moss-turbo_20261217_091533_01.png)",
+            "",
+            "ComfyUI (moss-turbo)",
+        )
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.workspace_dir = Some(ws_dir.clone());
+            app.doc_col_open = true;
+            app.diffusion_enabled = true;
+            app.comfy_workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.refresh_workspace_files();
+            app.refresh_predictive_sources();
+            app.config.comfyui.url = "http://127.0.0.1:1".into();
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. "Update the title in " -> Ctrl+Space lists workspace docs; typing "road" + Right completes roadmap.md!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Update the title in ".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .predictive_items
+                .iter()
+                .any(|i| i.source == SuggestionSource::WorkspaceDoc && i.label == "roadmap.md")
+        );
+        app_entity.update(cx, |app, cx| {
+            app.predictive_popup_open = false;
+            app.set_prompt_text_at_end("Update the title in road".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("right", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Update the title in roadmap.md"
+        );
+        // Named workspace file detection + write intent works cleanly for "Update the title in roadmap.md to new title."
+        assert_eq!(
+            find_mentioned_workspace_file(
+                "Update the title in roadmap.md to new title.",
+                &app_entity.read(cx).workspace_files
+            )
+            .as_deref(),
+            Some("roadmap.md")
+        );
+        assert!(detect_workspace_write_intent(
+            "Update the title in roadmap.md to new title.",
+            true,
+            Some("notes.md")
+        ));
+
+        // 2. "Update the prompt for " -> Ctrl+Space lists session images from turns; typing "moss" + Right completes filename!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Update the prompt for ".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(app_entity.read(cx).predictive_items.iter().any(|i| {
+            i.source == SuggestionSource::ComfyImage
+                && i.label == "moss-turbo_20261217_091533_01.png"
+        }));
+        app_entity.update(cx, |app, cx| {
+            app.predictive_popup_open = false;
+            app.set_prompt_text_at_end("Update the prompt for moss".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("right", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Update the prompt for moss-turbo_20261217_091533_01.png"
+        );
+
+        // 3. Submitting "Update the prompt for <image_name> to tree in the clouds." updates that turn IN PLACE & calls ComfyUI!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(
+                "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds."
+                    .into(),
+                true,
+                window,
+                cx,
+            );
+            app.send_prompt(window, cx);
+        });
+        assert_eq!(app_entity.read(cx).turns.len(), 2);
+        assert_eq!(app_entity.read(cx).turns[0].content, "tree in the clouds.");
+        assert!(app_entity.read(cx).status_text.contains("ComfyUI"));
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase16_global_online_privacy_warning_providers_modal_and_search_independence(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-phase16-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai-test.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let secrets_path = tmp_dir.join("secrets.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _s1 = store
+        .create_session("Phase16", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Default: Global Online is OFF (Local-Only), and per-session Search is independent!
+        assert!(!app_entity.read(cx).config.providers.global_online);
+        assert!(window.find("global-online-switch").visible());
+        assert!(window.find("providers-btn").visible());
+        assert!(window.find("comfy-bar-select").visible());
+        // Local Ollama shows Ollama-specific controls (Preload, Ctx, Rep)
+        assert!(window.find("preload-model").visible());
+        assert!(window.find("ctx-auto-btn").visible());
+        assert!(window.find("rep-auto-btn").visible());
+
+        // Toggling per-session Search (Ctrl+Shift+W) works while Global Online remains OFF!
+        window.press("ctrl-shift-w", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).online_enabled);
+        assert!(!app_entity.read(cx).config.providers.global_online);
+        assert!(app_entity.read(cx).status_text.contains("Search ON"));
+
+        // 2. Open Unified Providers modal (Alt+A -> LLM tab), pick OpenAI from searchable Preset dropdown & save key to 0600 secrets.toml!
+        window.press("alt-a", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-comfy-panel").visible());
+        assert_eq!(app_entity.read(cx).providers_modal_tab, ProvidersModalTab::Llm);
+        assert!(window.find("provider-profile-select").visible());
+        assert!(window.find("provider-protocol-select").visible());
+        window.click("provider-add-preset-select", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("OpenAI (api".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).provider_edit_id, "openai");
+        assert!(window.find("provider-console-key-btn").visible());
+        app_entity.update(cx, |app, cx| {
+            app.provider_key_input.update(cx, |inp, cx| {
+                inp.set_value("sk-phase16-secret".to_string(), window, cx);
+            });
+            app.save_current_provider_edit(cx);
+        });
+        window.render_frame(cx);
+
+        // Add OpenRouter from Preset dropdown -> verify native Browser Sign-In button is visible & gated behind Global Online!
+        window.click("provider-add-preset-select", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("OpenRouter".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).provider_edit_id, "openrouter");
+        assert!(window.find("provider-browser-signin-btn").visible());
+        window.click("provider-browser-signin-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).provider_test_status.contains("Global Online is OFF"));
+
+        // Verify API key is stored in secrets.toml (0600) and NEVER leaked into config.toml!
+        let cfg_raw = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(!cfg_raw.contains("sk-phase16-secret"));
+        let sec_raw = std::fs::read_to_string(&secrets_path).unwrap();
+        assert!(sec_raw.contains("sk-phase16-secret"));
+
+        // Switching to external OpenAI while Global Online is OFF is blocked!
+        app_entity.update(cx, |app, cx| {
+            app.switch_active_session_provider("openai", cx);
+        });
+        window.render_frame(cx);
+        assert_ne!(app_entity.read(cx).active_provider_id, "openai");
+        assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
+
+        // Switch to ComfyUI tab inside the same unified modal -> add a Remote preset via dropdown WITHOUT losing local ComfyUI setup!
+        window.click("providers-tab-comfy", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).providers_modal_tab,
+            ProvidersModalTab::ComfyUi
+        );
+        assert!(window.find("comfy-profile-select").visible());
+        assert!(window.find("comfy-add-preset-select").visible());
+        let orig_local_comfy_url = app_entity.read(cx).config.comfyui.url.clone();
+        window.click("comfy-add-preset-select", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("Remote HTTPS + Bearer".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-remote");
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.auth_mode,
+            ComfyAuthMode::Bearer
+        );
+        // Switch back to Local ComfyUI via Server dropdown -> local setup is 100% preserved!
+        window.click("comfy-profile-select", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.picker_search_input.update(cx, |inp, cx| {
+                inp.set_value("ComfyUI (Local)".to_string(), window, cx);
+            });
+            app.recompute_picker_matches(cx);
+        });
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy_edit_id, "comfy-local");
+        assert_eq!(app_entity.read(cx).config.comfyui.url, orig_local_comfy_url);
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.auth_mode,
+            ComfyAuthMode::None
+        );
+        window.click("comfy-save-close", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy_modal_open);
+
+        // 3. Clicking the Global Online label OR switch opens Privacy Confirmation modal; Esc stays Local; Confirm unlocks & persists!
+        window.click("global-online-label", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).global_online_confirm_open);
+        assert!(window.find("jinrai-global-online-modal").visible());
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).global_online_confirm_open);
+        assert!(!app_entity.read(cx).config.providers.global_online);
+
+        window.click("global-online-switch", cx);
+        window.render_frame(cx);
+        window.click("global-online-confirm", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).config.providers.global_online);
+        let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+        assert!(reloaded_cfg.providers.global_online);
+
+        // Now switching to external OpenAI succeeds, and hides Ollama-only controls (Preload/Ctx/Rep) while keeping Temp!
+        app_entity.update(cx, |app, cx| {
+            app.switch_active_session_provider("openai", cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_provider_id, "openai");
+        assert!(window.try_find("preload-model").is_none());
+        assert!(window.try_find("ctx-auto-btn").is_none());
+        assert!(window.try_find("rep-auto-btn").is_none());
+        assert!(window.find("temp-auto-btn").visible());
+
+        // Toggling Global Online switch OFF locks immediately without modal friction & keeps session Search independent!
+        window.click("global-online-switch", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).config.providers.global_online);
+        assert!(app_entity.read(cx).online_enabled);
+        assert!(window.find("provider-locked-badge").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-phase16b-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("config.json"),
+        "{\n  \"server\": {\n    \"timeout\": 15\n  }\n}\n",
+    )
+    .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.providers.global_online = true;
+    cfg.providers.normalize(&cfg.ollama.default_url);
+    cfg.providers.llm.push(LlmProviderConfig::preset_openai());
+    cfg.providers.llm.push(LlmProviderConfig::preset_gemini());
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _s1 = store
+        .create_session("Phase16B", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.workspace_dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("config.json", Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Pre-SQLite normalization + Prompt Card inline action links + Pull/Copy dispatch
+        let messy_reply = "<think>Check lighting</think>\nHere is the refined image prompt:\n````jinrai-prompt\n**Prompt:**\n- **Subject:** \"A lone lantern-lit tea house on a misty cliff\"\n- **Lighting:** warm golden glow at twilight\n````";
+        let norm = normalize_assistant_output(messy_reply, "");
+        assert_eq!(norm.thinking, "Check lighting");
+        assert!(norm.content.contains("````prompt\n"));
+
+        let card_turn_id = app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            let turn = app
+                .store
+                .append_turn(
+                    &sid,
+                    "assistant",
+                    &norm.content,
+                    &norm.thinking,
+                    "gemini-2.5-flash",
+                )
+                .unwrap();
+            let tid = turn.id.clone();
+            app.turns.push(turn);
+            app.sync_results_views(Some(window), cx);
+            tid
+        });
+
+        let md = app_entity.read(cx).build_transcript_markdown();
+        assert!(md.contains(&format!("jinrai://render-card/{card_turn_id}")));
+        assert!(md.contains(&format!("jinrai://pull-card/{card_turn_id}")));
+        assert!(md.contains(&format!("jinrai://copy-card/{card_turn_id}")));
+
+        // Clicking Pull Card puts the cleaned single-paragraph caption into Prompt
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(
+                &format!("jinrai://pull-card/{card_turn_id}"),
+                window,
+                cx,
+            );
+        });
+        let pulled = app_entity
+            .read(cx)
+            .prompt_input
+            .read(cx)
+            .value()
+            .to_string();
+        assert!(pulled.contains("A lone lantern-lit tea house on a misty cliff"));
+        assert!(pulled.contains("warm golden glow at twilight"));
+        assert!(!pulled.contains("**Subject:**"));
+
+        // 2. Local validator failure on an External provider surfaces [↻ Retry Repair] without auto-spending
+        let bad_turn_id = app_entity.update(cx, |app, cx| {
+            app.switch_active_session_provider("openai", cx);
+            assert_eq!(app.active_provider_id, "openai");
+            let sid = app.active_session_id.clone();
+            let bad_reply = "```jinrai-splice path=\"config.json\" target=\"server.timeout\"\n{invalid json\n```";
+            let turn = app
+                .store
+                .append_turn(&sid, "assistant", bad_reply, "", "gpt-4.1")
+                .unwrap();
+            let tid = turn.id.clone();
+            app.turns.push(turn);
+
+            let splices = extract_structured_splices(bad_reply, Some("config.json"));
+            let repair = app
+                .propose_or_apply_structured_splices(splices, cx)
+                .expect("invalid JSON splice should produce a PendingValidatorRepair");
+            assert_eq!(repair.rel_path, "config.json");
+            assert_eq!(repair.target.as_deref(), Some("server.timeout"));
+            assert_eq!(repair.kind, ValidatorRepairKind::StructuredSplice);
+
+            app.handle_turn_validator_repair(repair, Some(tid.clone()), cx);
+            assert!(!app.busy, "External provider must never auto-retry");
+            assert!(app.pending_validator_repairs.contains_key(&tid));
+            tid
+        });
+
+        let md_after = app_entity.read(cx).build_transcript_markdown();
+        assert!(md_after.contains(&format!("jinrai://retry-repair/{bad_turn_id}")));
+        assert!(md_after.contains("Validation error (`jinrai-splice` → `config.json`)"));
+
+        // 3. Switching providers inside a session remembers each provider's last selected model
+        //    and stays independent across different sessions!
+        app_entity.update(cx, |app, cx| {
+            // Currently on `openai` in session 1: pick gpt-4.1-mini
+            app.selected_model = "gpt-4.1-mini".to_string();
+            app.persist_active_session_model();
+
+            // Switch to local Ollama -> restores initial `gemma4:latest`!
+            app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
+            assert_eq!(app.selected_model, "gemma4:latest");
+
+            // Pick a different Ollama model, switch to Gemini, pick a Gemini model
+            app.selected_model = "qwen3:32b".to_string();
+            app.persist_active_session_model();
+            app.switch_active_session_provider("gemini", cx);
+            assert_eq!(app.selected_model, "");
+            app.selected_model = "gemini-2.5-pro".to_string();
+            app.persist_active_session_model();
+
+            // Round-trip back through OpenAI -> Ollama -> Gemini: every provider recalls its model!
+            app.switch_active_session_provider("openai", cx);
+            assert_eq!(app.selected_model, "gpt-4.1-mini");
+            app.switch_active_session_provider(DEFAULT_LOCAL_PROVIDER_ID, cx);
+            assert_eq!(app.selected_model, "qwen3:32b");
+            app.switch_active_session_provider("gemini", cx);
+            assert_eq!(app.selected_model, "gemini-2.5-pro");
+
+            // Create a second session and pick a different Gemini model; switching back to session 1
+            // preserves session 1's per-provider selections independently!
+            let s1_id = app.active_session_id.clone();
+            app.create_new_session(window, cx);
+            app.selected_model = "gemini-2.5-flash".to_string();
+            app.persist_active_session_model();
+            app.switch_active_session_provider("openai", cx);
+            assert_eq!(
+                app.selected_model, "",
+                "Session 2 must not inherit Session 1's openai model"
+            );
+            app.select_session(s1_id, window, cx);
+            assert_eq!(app.active_provider_id, "gemini");
+            assert_eq!(app.selected_model, "gemini-2.5-pro");
+            app.switch_active_session_provider("openai", cx);
+            assert_eq!(app.selected_model, "gpt-4.1-mini");
+
+            // 4. Failed calls show an "unavailable" note in Results with [↻ Retry] while
+            //    consuming ZERO LLM context tokens on subsequent turns!
+            let sid = app.active_session_id.clone();
+            let u_ok = app
+                .store
+                .append_turn(&sid, "user", "Healthy question", "", "")
+                .unwrap();
+            let a_ok = app
+                .store
+                .append_turn(&sid, "assistant", "Healthy answer", "", "gpt-4.1-mini")
+                .unwrap();
+            let u_fail = app
+                .store
+                .append_turn(&sid, "user", "Prompt that errored out", "", "")
+                .unwrap();
+            let e_fail = app
+                .store
+                .append_turn(
+                    &sid,
+                    "error",
+                    "Provider unavailable (HTTP 503)",
+                    "",
+                    "gpt-4.1-mini",
+                )
+                .unwrap();
+            let u_next = app
+                .store
+                .append_turn(&sid, "user", "Follow-up question", "", "")
+                .unwrap();
+            app.turns.extend([u_ok, a_ok, u_fail.clone(), e_fail.clone(), u_next]);
+
+            let ctx_msgs = build_llm_context_messages(&app.turns, None);
+            assert!(ctx_msgs.iter().any(|m| m.content == "Healthy question"));
+            assert!(ctx_msgs.iter().any(|m| m.content == "Healthy answer"));
+            assert!(ctx_msgs.iter().any(|m| m.content == "Follow-up question"));
+            assert!(
+                !ctx_msgs
+                    .iter()
+                    .any(|m| m.content == "Prompt that errored out"
+                        || m.content.contains("Provider unavailable")),
+                "Failed prompt and error note must never consume LLM context tokens"
+            );
+
+            // Retrying the failed turn explicitly includes it as the target prompt
+            let retry_msgs = build_llm_context_messages(&app.turns, Some(&u_fail.id));
+            assert_eq!(
+                retry_msgs.last().map(|m| m.content.as_str()),
+                Some("Prompt that errored out")
+            );
+
+            let md_err = app.build_transcript_markdown();
+            assert!(md_err.contains("Provider timed out or temporarily overloaded"));
+            assert!(md_err.contains("not included in context"));
+            assert!(md_err.contains(&format!("jinrai://retry-turn/{}", u_fail.id)));
+            assert!(md_err.contains(&format!("jinrai://retry-local/{}", u_fail.id)));
+            assert!(md_err.contains(&format!("jinrai://dismiss-err/{}", u_fail.id)));
+            assert!(md_err.contains(&format!("jinrai://toggle-err-details/{}", e_fail.id)));
+            assert!(
+                !md_err.contains("`Provider unavailable (HTTP 503)`"),
+                "Raw details must stay collapsed until clicked"
+            );
+
+            // Toggle technical details ON -> raw error payload becomes visible
+            app.handle_markdown_link_click(
+                &format!("jinrai://toggle-err-details/{}", e_fail.id),
+                window,
+                cx,
+            );
+            let md_err_expanded = app.build_transcript_markdown();
+            assert!(md_err_expanded.contains("Provider unavailable (HTTP 503)"));
+
+            // ComfyUI OOM error card surfaces [↻ Retry Render] + [↻ Retry at 1mp] + [✕ Dismiss]
+            let u_comfy = app
+                .store
+                .append_turn(&sid, "user", "/comfy dramatic volcano", "", "")
+                .unwrap();
+            let e_comfy = app
+                .store
+                .append_turn(
+                    &sid,
+                    "error",
+                    "ComfyUI node 14 (KSampler): CUDA out of memory",
+                    "",
+                    "ComfyUI (moss-quality)",
+                )
+                .unwrap();
+            app.turns.extend([u_comfy.clone(), e_comfy]);
+            let md_comfy = app.build_transcript_markdown();
+            assert!(md_comfy.contains("ComfyUI ran out of GPU VRAM"));
+            assert!(md_comfy.contains(&format!("jinrai://retry-comfy-1mp/{}", u_comfy.id)));
+            assert!(md_comfy.contains(&format!("jinrai://dismiss-err/{}", u_comfy.id)));
+
+            // Clicking Dismiss removes BOTH the failed ComfyUI prompt and its error card in 1 click
+            app.handle_markdown_link_click(
+                &format!("jinrai://dismiss-err/{}", u_comfy.id),
+                window,
+                cx,
+            );
+            assert!(!app.turns.iter().any(|t| t.id == u_comfy.id));
+
+            // 5. Monotonic Option A build version is non-zero and formatted `jinrai-v0.<phase>.<build>-<date>`
+            let ver = env!("JINRAI_BUILD_VERSION");
+            assert!(ver.starts_with("jinrai-v0.16."), "unexpected version: {ver}");
+            assert!(!ver.contains(".0-"), "monotonic build number must never be 0: {ver}");
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

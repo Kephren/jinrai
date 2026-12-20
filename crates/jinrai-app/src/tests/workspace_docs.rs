@@ -1,0 +1,1565 @@
+use super::*;
+
+#[gpui_kit::test]
+fn phase4_workspace_manager_inline_diff_and_file_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p4_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_root = tmp_dir.join("planning");
+    std::fs::create_dir_all(&ws_root).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("Plan", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Open floating Workspace modal (Alt+W), attach folder, create empty file, and tag into prompt
+        window.click("workspace-btn", cx);
+        assert!(window.find("jinrai-ws-panel").visible());
+        app_entity.update(cx, |app, cx| {
+            app.ws_dir_input.update(cx, |inp, cx| {
+                inp.set_value(ws_root.to_string_lossy().to_string(), window, cx)
+            });
+            app.attach_workspace_from_input(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).workspace_dir.is_some());
+        // Selecting a workspace directory drops cleanly back to the main window
+        assert!(!app_entity.read(cx).ws_panel_open);
+        // Attaching an empty workspace empties and auto-closes the Document column
+        assert!(!app_entity.read(cx).doc_col_open);
+        assert!(app_entity.read(cx).doc_content.is_empty());
+
+        // Reopen Workspace modal to create a new file
+        window.click("workspace-btn", cx);
+        assert!(window.find("jinrai-ws-panel").visible());
+        app_entity.update(cx, |app, cx| {
+            app.ws_new_name_input
+                .update(cx, |inp, cx| inp.set_value("notes/plan", window, cx));
+        });
+        window.click("ws-new-file-btn", cx);
+        assert!(ws_root.join("notes/plan.md").is_file());
+        assert_eq!(
+            app_entity.read(cx).workspace_active_doc.as_deref(),
+            Some("notes/plan.md")
+        );
+        // 1-click @ Tag inserts `notes/plan.md` into prompt, closes modal, and preloads in Column 2
+        window.click("ws-file-tag-0", cx);
+        assert!(!app_entity.read(cx).ws_panel_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .contains("`notes/plan.md`")
+        );
+
+        // 2. Inline Approval / Diff workflow -> Approve writes to disk & returns to formatted doc
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_write(
+                ProposedFileWrite {
+                    rel_path: "notes/plan.md".into(),
+                    new_content: "# Plan\n- Ship Phase 4\n".into(),
+                },
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-ws-approval-bar").visible());
+        assert!(app_entity.read(cx).doc_content.contains("```diff"));
+        window.click("ws-approve-btn", cx);
+        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(ws_root.join("notes/plan.md")).unwrap(),
+            "# Plan\n- Ship Phase 4\n"
+        );
+
+        // 3. Prompt File-Editor mode: live preview, Save (:w), Commit (Ctrl+Enter), and Ctrl+L discard
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("My chat draft", window, cx));
+        });
+        window.click("ws-doc-edit-btn", cx);
+        assert!(window.find("jinrai-ws-edit-bar").visible());
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_value("# Plan\n- Ship Phase 4\n- Verified live\n", window, cx)
+            });
+            app.on_prompt_changed(cx);
+        });
+        assert!(app_entity.read(cx).doc_content.contains("Verified live"));
+        // Save without exiting (:w)
+        window.click("ws-edit-save-btn", cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_some());
+        assert!(
+            std::fs::read_to_string(ws_root.join("notes/plan.md"))
+                .unwrap()
+                .contains("Verified live")
+        );
+        // Commit & exit via Commit button (restores saved chat draft!)
+        window.click("send-btn", cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "My chat draft"
+        );
+
+        // Ctrl+L force-discards unsaved edits back to disk content
+        window.click("ws-doc-edit-btn", cx);
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |ed, cx| ed.set_value("GARBAGE", window, cx));
+            app.clear_prompt_undoable(window, cx);
+        });
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_content
+                .contains("Verified live")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn manuscript_scaffold_prose_radar_continuity_export_and_footer(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-manuscript-ui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("novel");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. /manuscript init scaffolds bible/, outline/, chapters/ and opens chapters/01-opening.md
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/manuscript init".to_string(), 16, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_dir.join("bible/style-guide.md").exists());
+        assert!(ws_dir.join("outline/summaries.md").exists());
+        assert!(ws_dir.join("chapters/01-opening.md").exists());
+        assert_eq!(
+            app_entity.read(cx).workspace_active_doc.as_deref(),
+            Some("chapters/01-opening.md")
+        );
+        assert!(app_entity.read(cx).manuscript_stats.is_some());
+        assert!(app_entity.read(cx).doc_stats_label().contains("Book:"));
+
+        // 2. Style-guide Register: Literary syncs lexicon_register on workspace refresh
+        std::fs::write(
+            ws_dir.join("bible/style-guide.md"),
+            "# Style Guide\n\n- Register: Literary\n- Banned words: suddenly, orbs\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("bible/characters.md"),
+            "# Characters\n\n## Mara Vance\nArchivist of Storm Harbor carrying a brass astrolabe.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws_dir.join("chapters/01-opening.md"),
+            concat!(
+                "# Chapter 1: Storm Harbor\n\n",
+                "Mara saw the lantern gleam. She felt the lantern sway suddenly across the lantern pier. ",
+                "Quickly she checked the brass astrolabe. \"Hold fast,\" Mara whispered softly.\n"
+            ),
+        )
+        .unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.refresh_workspace_files();
+            app.open_workspace_doc("chapters/01-opening.md", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Literary);
+        let footer = app_entity.read(cx).doc_stats_label();
+        assert!(footer.contains("Book:"), "footer was: {footer}");
+        assert!(footer.contains("(+"), "expected positive session delta in footer: {footer}");
+
+        // 3. /radar runs instant zero-token Prose Radar on active chapter
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/radar".to_string(), 6, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        let last_turn = app_entity.read(cx).turns.last().unwrap().content.clone();
+        assert!(last_turn.contains("Prose Radar"));
+        assert!(last_turn.contains("lantern"), "expected echo 'lantern': {last_turn}");
+        assert!(last_turn.contains("suddenly"), "expected banned word 'suddenly': {last_turn}");
+
+        // 4. /continuity Mara finds mentions across bible/ and chapters/
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/continuity Mara".to_string(), 16, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        let cont_turn = app_entity.read(cx).turns.last().unwrap().content.clone();
+        assert!(cont_turn.contains("Continuity"));
+        assert!(cont_turn.contains("bible/characters.md"));
+        assert!(cont_turn.contains("chapters/01-opening.md"));
+
+        // 5. /export stitches chapters into manuscript-export.md
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/export".to_string(), 7, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        let export_path = ws_dir.join("manuscript-export.md");
+        assert!(export_path.exists());
+        let exported = std::fs::read_to_string(&export_path).unwrap();
+        assert!(exported.contains("# Chapter 1: Storm Harbor"));
+        assert!(exported.contains("brass astrolabe"));
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-zen-ui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("novel");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let _ = scaffold_manuscript_workspace(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("chapters/01-opening.md"),
+        "# Chapter 1\n\nMara saw the lantern gleam. She felt the lantern sway suddenly.\n",
+    )
+    .unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &s1.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("chapters/01-opening.md"),
+        )
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).zen_mode);
+
+        // 1. Ctrl+Shift+Z enters Zen Mode & auto-loads chapters/01-opening.md
+        window.press("ctrl-shift-z", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).zen_mode);
+        assert!(window.find("jinrai-zen-view").visible());
+        assert_eq!(
+            app_entity.read(cx).editing_ws_file.as_deref(),
+            Some("chapters/01-opening.md")
+        );
+        assert!(app_entity
+            .read(cx)
+            .prompt_input
+            .read(cx)
+            .value()
+            .contains("Mara saw the lantern"));
+
+        // 2. Alt+D toggles side-by-side live Markdown preview inside Zen Mode
+        assert!(!app_entity.read(cx).zen_preview_open);
+        window.press("alt-d", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).zen_preview_open);
+        assert!(window.find("jinrai-zen-preview").visible());
+
+        // 3. Edit prose & press Ctrl+S -> saves in place while staying in Zen Mode
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(
+                "# Chapter 1\n\nMara gripped the lantern as the lantern swung suddenly beside the lantern post in the gale.\n"
+                    .to_string(),
+                0,
+                true,
+                window,
+                cx,
+            );
+        });
+        window.press("ctrl-s", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).zen_mode);
+        let on_disk = std::fs::read_to_string(ws_dir.join("chapters/01-opening.md")).unwrap();
+        assert!(on_disk.contains("beside the lantern post in the gale"));
+
+        // 4. Ctrl+I opens floating AI Command Drawer; /radar runs zero-token check right in drawer
+        window.press("ctrl-i", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ai_drawer_open);
+        assert!(window.find("jinrai-ai-drawer-panel").visible());
+
+        window.click("ai-drawer-radar-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("Prose Radar"));
+        assert!(app_entity.read(cx).ai_drawer_reply_raw.contains("lantern"));
+
+        // Esc closes AI Drawer WITHOUT exiting Zen Mode!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).ai_drawer_open);
+        assert!(app_entity.read(cx).zen_mode);
+
+        // 5. Approving a proposed AI diff in Zen Mode updates the Zen editor live & writes to disk
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_write(
+                ProposedFileWrite {
+                    rel_path: "chapters/01-opening.md".to_string(),
+                    new_content: "# Chapter 1\n\nMara braced against the salt wind.\n"
+                        .to_string(),
+                },
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).pending_ws_approvals.is_empty());
+        window.press("alt-y", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity
+            .read(cx)
+            .prompt_input
+            .read(cx)
+            .value()
+            .contains("braced against the salt wind"));
+
+        // 6. F11 exits Zen Mode cleanly
+        window.press("f11", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).zen_mode);
+        assert!(window.try_find("jinrai-zen-view").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase8_lexicon_workbench_multifile_approval_queue_and_scaffolds(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase8-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_story = tmp_dir.join("story-ws");
+    let ws_biz = tmp_dir.join("biz-ws");
+    std::fs::create_dir_all(&ws_story).unwrap();
+    std::fs::create_dir_all(&ws_biz).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let lex_path = tmp_dir.join("lexicon.db");
+
+    // Seed lexicon DB with two interlinked words ("bright" <-> "luminous") for search & hopping
+    {
+        let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+        let wn_xml = r#"<LexicalResource><Lexicon id="oewn">
+          <LexicalEntry id="e1"><Lemma writtenForm="bright" partOfSpeech="a"/><Sense id="s1" synset="syn1"/></LexicalEntry>
+          <LexicalEntry id="e2"><Lemma writtenForm="luminous" partOfSpeech="a"/><Sense id="s2" synset="syn1"/></LexicalEntry>
+          <LexicalEntry id="e3"><Lemma writtenForm="radiant" partOfSpeech="a"/><Sense id="s3" synset="syn2"/></LexicalEntry>
+          <Synset id="syn1" partOfSpeech="a"><Definition>emitting abundant light</Definition></Synset>
+          <Synset id="syn2" partOfSpeech="a"><Definition>shining brightly</Definition></Synset>
+        </Lexicon></LexicalResource>"#;
+        lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+        lstore
+            .import_moby_reader(b"bright,luminous,radiant\nluminous,glowing,bright\n".as_slice())
+            .unwrap();
+        lstore.create_indexes().unwrap();
+        lstore.set_meta("pack", "core").unwrap();
+    }
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Story", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_story.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Standalone Lexicon Popover: Alt+L on empty prompt focuses search input; Enter looks up word;
+        //    clicking `→` hops to synonym and records history; clicking `← Back` returns!
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_db_path = lex_path.clone();
+            app.lexicon_store = None;
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon_open);
+        assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+        assert!(window.find("lexicon-search-input").visible());
+
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_search_input
+                .update(cx, |inp, cx| inp.set_value("bright", window, cx));
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some("bright")
+        );
+        assert!(!app_entity.read(cx).lexicon_candidates.is_empty());
+
+        let hopped_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
+        window.click("lexicon-hop-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some(hopped_word.as_str())
+        );
+        assert_eq!(app_entity.read(cx).lexicon_history, vec!["bright".to_string()]);
+
+        // Go back to "bright" via history button
+        window.click("lexicon-back-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some("bright")
+        );
+        assert!(app_entity.read(cx).lexicon_history.is_empty());
+
+        // Pressing Enter again in scratch mode inserts selected synonym into prompt!
+        let expected_insert = app_entity.read(cx).lexicon_candidates[0].word.clone();
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+            expected_insert.as_str()
+        );
+
+        // 2. `/scaffold story` creates short story files, opens draft.md, and displays reading time + Target words
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/scaffold story".to_string(), 15, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_story.join("style-guide.md").is_file());
+        assert!(ws_story.join("premise.md").is_file());
+        assert!(ws_story.join("characters.md").is_file());
+        assert!(ws_story.join("beats.md").is_file());
+        assert!(ws_story.join("draft.md").is_file());
+        assert_eq!(
+            app_entity.read(cx).workspace_active_doc.as_deref(),
+            Some("draft.md")
+        );
+        let footer = app_entity.read(cx).doc_stats_label();
+        assert!(footer.contains("min read"), "footer missing read time: {footer}");
+        assert!(
+            footer.contains("Target:") && footer.contains("/3500"),
+            "footer missing target word count: {footer}"
+        );
+
+        // 3. Batch `/new` creates multiple files in one command
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(
+                "/new notes/pitch.md financials.csv".to_string(),
+                34,
+                true,
+                window,
+                cx,
+            );
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_story.join("notes/pitch.md").is_file());
+        assert!(ws_story.join("financials.csv").is_file());
+
+        // 4. Multi-file Approval Queue: 3 proposed edits -> next -> Alt+Y approves #2 -> Alt+Shift+Y approves remaining 2!
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_writes(
+                vec![
+                    ProposedFileWrite {
+                        rel_path: "a.md".to_string(),
+                        new_content: "# Alpha\n".to_string(),
+                    },
+                    ProposedFileWrite {
+                        rel_path: "b.md".to_string(),
+                        new_content: "# Beta\n".to_string(),
+                    },
+                    ProposedFileWrite {
+                        rel_path: "c.md".to_string(),
+                        new_content: "# Gamma\n".to_string(),
+                    },
+                ],
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 3);
+        assert_eq!(app_entity.read(cx).pending_ws_idx, 0);
+        assert!(app_entity.read(cx).doc_title.contains("1 of 3"));
+
+        // Navigate to 2 of 3
+        window.click("ws-approval-next-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).pending_ws_idx, 1);
+        assert!(app_entity.read(cx).doc_title.contains("2 of 3"));
+
+        // Alt+Y approves b.md and advances to remaining 2
+        window.press("alt-y", cx);
+        window.render_frame(cx);
+        assert!(ws_story.join("b.md").is_file());
+        assert!(!ws_story.join("a.md").is_file());
+        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 2);
+
+        // Alt+Shift+Y approves all remaining (a.md and c.md)
+        window.press("alt-shift-y", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert_eq!(std::fs::read_to_string(ws_story.join("a.md")).unwrap(), "# Alpha\n");
+        assert_eq!(std::fs::read_to_string(ws_story.join("b.md")).unwrap(), "# Beta\n");
+        assert_eq!(std::fs::read_to_string(ws_story.join("c.md")).unwrap(), "# Gamma\n");
+
+        // 5. `/scaffold business` on a fresh workspace creates all business planning files & opens executive summary
+        app_entity.update(cx, |app, cx| {
+            let biz_str = ws_biz.to_string_lossy().to_string();
+            app.ws_dir_input
+                .update(cx, |inp, cx| inp.set_value(biz_str, window, cx));
+            app.attach_workspace_from_input(window, cx);
+            app.set_prompt_text_at("/scaffold business".to_string(), 18, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_biz.join("01-executive-summary.md").is_file());
+        assert!(ws_biz.join("05-financials.csv").is_file());
+        assert!(ws_biz.join("assumptions.yaml").is_file());
+        assert!(ws_biz.join("glossary.md").is_file());
+        assert_eq!(
+            app_entity.read(cx).workspace_active_doc.as_deref(),
+            Some("01-executive-summary.md")
+        );
+
+        // 6. Lexicon search: Backspace works cleanly inside search box, and misspellings show
+        //    selectable "Did you mean…" list -> Enter picks word -> lists & navigates synonyms!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_search_input
+                .update(cx, |inp, cx| inp.set_value("brghtx", window, cx));
+        });
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).lexicon_open,
+            "Backspace inside search box must not close or accept synonym"
+        );
+        assert_eq!(
+            app_entity.read(cx).lexicon_search_input.read(cx).value().as_str(),
+            "brght"
+        );
+        // Submit misspelled "brght" -> shows fuzzy suggestions with "bright" at index 0
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .lexicon_suggestions
+                .first()
+                .map(String::as_str),
+            Some("bright")
+        );
+        assert!(window.find("lexicon-didyoumean-0").visible());
+        // Press Enter to pick "bright" -> clears suggestions and lists synonyms to navigate!
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon_suggestions.is_empty());
+        assert_eq!(
+            app_entity.read(cx).active_lexicon_word().as_deref(),
+            Some("bright")
+        );
+        assert!(app_entity.read(cx).lexicon_candidates.len() >= 2);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
+        let picked_syn = app_entity.read(cx).lexicon_candidates[1].word.clone();
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_str(),
+            picked_syn.as_str()
+        );
+
+        // 7. Alt+E quick-undo toggle: unchanged Alt+E clears/restores prompt; edited Alt+E warns & keeps edits
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).editing_ws_file.as_deref(),
+            Some("01-executive-summary.md")
+        );
+        assert!(!app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+        // Pressing Alt+E again with NO edits clears prompt & exits editor mode cleanly
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_str(), "");
+
+        // Open again with Alt+E, make an edit, then press Alt+E -> warns & suggests Ctrl+L!
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_some());
+        app_entity.update(cx, |app, cx| {
+            let mut cur = app.prompt_input.read(cx).value().to_string();
+            cur.push_str("\n- Edited line\n");
+            app.set_prompt_text_at(cur, 0, true, window, cx);
+        });
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).editing_ws_file.is_some(),
+            "Alt+E must NOT discard unsaved edits"
+        );
+        assert!(
+            app_entity.read(cx).status_text.contains("Ctrl+L"),
+            "Status warning should suggest Ctrl+L, got: {}",
+            app_entity.read(cx).status_text
+        );
+        // Ctrl+L still discards cleanly
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+
+        // 8. Alt+L focus & Esc reliability: clicking buttons inside popover OR opening in Vim Insert/Normal
+        //    must always close cleanly on Esc without needing the mouse!
+        app_entity.update(cx, |app, cx| {
+            app.vim_enabled = true;
+            app.vim.mode = VimMode::Insert;
+            app.set_prompt_text_at("bright".to_string(), 3, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon_open);
+        // Click buttons inside the popover (register + tab), then press Esc -> must close!
+        window.click("lexicon-register-btn", cx);
+        window.render_frame(cx);
+        window.click("lexicon-tab-btn", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).lexicon_open,
+            "Esc must close Lexicon popover even after clicking popover buttons in Vim Insert mode"
+        );
+        // Also verify Esc closes when opened on empty prompt (search input focused) after clicking Lookup
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_search_input
+                .update(cx, |inp, cx| inp.set_value("bright", window, cx));
+        });
+        window.click("lexicon-lookup-btn", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).lexicon_open,
+            "Esc must close Lexicon popover after clicking Lookup button"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase11_readonly_pdf_and_html_viewers_breadcrumb_navigation_and_context(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase11-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Build a valid 3-page PDF 1.4 fixture
+    let pdf_bytes = {
+        let pages = [
+            "Executive Overview - Launch Plan 2026",
+            "Financial Highlights: Year 1 Revenue $1,010,400",
+            "Go-to-Market Roadmap: Q4 Holiday Campaign",
+        ];
+        let mut objs: Vec<Vec<u8>> = Vec::new();
+        objs.push(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec());
+        objs.push(
+            b"2 0 obj\n<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 >>\nendobj\n"
+                .to_vec(),
+        );
+        objs.push(
+            b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
+                .to_vec(),
+        );
+        for (i, text) in pages.iter().enumerate() {
+            let p_id = 4 + i * 2;
+            let c_id = p_id + 1;
+            let stream = format!("BT /F1 12 Tf 54 740 Td ({text}) Tj ET\n");
+            objs.push(
+                format!(
+                    "{p_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {c_id} 0 R >>\nendobj\n"
+                )
+                .into_bytes(),
+            );
+            objs.push(
+                format!(
+                    "{c_id} 0 obj\n<< /Length {} >>\nstream\n{stream}endstream\nendobj\n",
+                    stream.len()
+                )
+                .into_bytes(),
+            );
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for o in &objs {
+            offsets.push(out.len());
+            out.extend_from_slice(o);
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        out
+    };
+    std::fs::write(ws_dir.join("summary.pdf"), pdf_bytes).unwrap();
+
+    let html_doc = r#"<!DOCTYPE html>
+<html>
+<head><title>PNW Coffee Brief</title></head>
+<body>
+  <h1>Market Brief &mdash; 2026</h1>
+  <section id="takeaways">
+<h2>Executive Takeaways</h2>
+<ul><li>Growth hit <strong>14.8% YoY</strong>.</li></ul>
+  </section>
+  <section id="competitors">
+<h2>Competitor Snapshot</h2>
+<table>
+  <thead><tr><th>Roaster</th><th>Price</th></tr></thead>
+  <tbody><tr><td>Aether</td><td>$21.00</td></tr></tbody>
+</table>
+  </section>
+</body>
+</html>"#;
+    std::fs::write(ws_dir.join("brief.html"), html_doc).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Reader", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Open read-only 3-page PDF -> viewer, Dataspace Breadcrumb, page navigation, read-only guard
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("summary.pdf", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-pdf-viewer").visible());
+        assert!(window.find("pdf-page-select").visible());
+        assert!(
+            window.try_find("ws-doc-edit-btn").is_none(),
+            "Read-only PDF must hide Edit button"
+        );
+        {
+            let app = app_entity.read(cx);
+            let pdf = app.active_pdf.as_ref().unwrap();
+            assert_eq!(pdf.page_count(), 3);
+            assert_eq!(app.active_pdf_page, 0);
+            assert!(app.cached_doc_structures.iter().any(|s| s == "page[2]"));
+        }
+
+        // Next page button -> Page 2; `/go page[3]` -> Page 3
+        window.click("pdf-page-next-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_pdf_page, 1);
+        assert!(app_entity.read(cx).doc_content.contains("1,010,400"));
+
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/go page[3]".to_string(), 11, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_pdf_page, 2);
+        assert!(app_entity.read(cx).doc_content.contains("Go-to-Market"));
+
+        // Dataspace Breadcrumb picker (`summary.pdf / Page 1 / 3`) jumps back to Page 1
+        window.click("pdf-page-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_picker,
+            Some(PickerKind::PdfPage)
+        );
+        app_entity.update(cx, |app, cx| {
+            app.picker_search_input
+                .update(cx, |inp, cx| inp.set_value("Page 1", window, cx));
+            app.recompute_picker_matches(cx);
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_pdf_page, 0);
+
+        // Read-only guard blocks Alt+E and LLM write proposals on PDF
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_write(
+                ProposedFileWrite {
+                    rel_path: "summary.pdf".into(),
+                    new_content: "overwrite".into(),
+                },
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+        assert!(app_entity.read(cx).status_text.contains("read-only"));
+
+        // 2. Open read-only HTML -> Rendered view, Dataspace Breadcrumb sections, Raw HTML flip
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("brief.html", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-html-viewer").visible());
+        assert!(window.find("html-section-select").visible());
+        assert!(window.try_find("ws-doc-edit-btn").is_none());
+        {
+            let app = app_entity.read(cx);
+            let html = app.active_html.as_ref().unwrap();
+            assert_eq!(html.sections.len(), 3);
+            assert!(app.doc_content.contains("| Roaster | Price |"));
+            assert!(app.cached_doc_structures.iter().any(|s| s == "section[competitors]"));
+            assert!(!app.cached_doc_structures.iter().any(|s| s == "page[2]"));
+        }
+
+        // `/go section[competitors]` focuses just Competitor Snapshot and reveals Show All button
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/go section[competitors]".to_string(), 24, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_html_section, Some(2));
+        assert!(window.find("html-show-all-btn").visible());
+        window.click("html-show-all-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_html_section, None);
+
+        // Unified Rich toggle (`Ctrl+Shift+R`) flips Rendered HTML <-> Raw HTML source!
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-html-viewer").is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_raw_state
+                .read(cx)
+                .value()
+                .contains("<!DOCTYPE html>")
+        );
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-html-viewer").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase12_polished_pdf_and_html_export_presets_and_preview(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase12-export-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(ws_dir.join("chapters")).unwrap();
+
+    let biz_md = "\
+# Aether Roasters — Growth Plan
+
+> Direct-trade specialty coffee for the Pacific Northwest.
+
+## Revenue Model
+
+| Quarter | Revenue | Margin |
+| --- | ---: | ---: |
+| Q1 | $142,000 | 64.2% |
+| Q2 | $188,500 | 67.8% |
+
+## Key Milestones
+
+- Launch Seattle roastery
+- Wholesale cafe distribution
+";
+    std::fs::write(ws_dir.join("plan.md"), biz_md).unwrap();
+    std::fs::write(
+        ws_dir.join("chapters/01-opening.md"),
+        "# Chapter 1: Harbor Mist\n\nOpening line.\n\nSecond indented prose paragraph.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ws_dir.join("chapters/02-crossing.md"),
+        "# Chapter 2: Crossing\n\nThe ferry bells rang twice.\n",
+    )
+    .unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Export", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("plan.md", Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Export dropdown button is visible and opens PickerKind::ExportDoc
+        assert!(window.find("ws-doc-export-btn").visible());
+        window.click("ws-doc-export-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::ExportDoc));
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // 2. `/export html business exports/plan.html` creates standalone HTML & opens it in HTML Viewer!
+        app_entity.update(cx, |app, cx| {
+            let cmd = "/export html business exports/plan.html".to_string();
+            app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_dir.join("exports/plan.html").is_file());
+        assert!(window.find("jinrai-html-viewer").visible());
+        let html_out = std::fs::read_to_string(ws_dir.join("exports/plan.html")).unwrap();
+        assert!(html_out.contains("class=\"cover\""));
+        assert!(html_out.contains("$188,500"));
+
+        // 3. `/export pdf business plan.md exports/plan.pdf` creates multi-page PDF & opens it in PDF Viewer!
+        app_entity.update(cx, |app, cx| {
+            let cmd = "/export pdf business plan.md exports/plan.pdf".to_string();
+            app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_dir.join("exports/plan.pdf").is_file());
+        assert!(window.find("jinrai-pdf-viewer").visible());
+        assert!(window.find("pdf-page-select").visible());
+        {
+            let app = app_entity.read(cx);
+            let pdf = app.active_pdf.as_ref().unwrap();
+            assert!(pdf.page_count() >= 2);
+            assert!(pdf.pages[0].text.contains("EXECUTIVE DOCUMENT"));
+            assert!(pdf.pages[1].text.contains("$188,500"));
+        }
+
+        // 4. `/export pdf all` compiles all `chapters/*.md` into Manuscript PDF with chapter page breaks!
+        app_entity.update(cx, |app, cx| {
+            let cmd = "/export pdf all".to_string();
+            app.set_prompt_text_at(cmd.clone(), cmd.len(), true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(ws_dir.join("manuscript-export.pdf").is_file());
+        {
+            let app = app_entity.read(cx);
+            let pdf = app.active_pdf.as_ref().unwrap();
+            assert!(pdf.page_count() >= 2);
+            assert!(pdf.pages[0].text.contains("Harbor Mist"));
+            assert!(pdf.pages[1].text.contains("Crossing"));
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn snippet_resave_raw_view_flush_and_md_section_approval_diff(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-commit-regressions-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let xml_src = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<order id=\"ORD-402\">\n  <customer id=\"CUST-88\">\n    <name>Ada Lovelace</name>\n  </customer>\n</order>\n";
+    std::fs::write(ws_dir.join("order.xml"), xml_src).unwrap();
+
+    let md_src = "# Spec\n\nIntro.\n\n## Details\n\nOriginal details.\n";
+    std::fs::write(ws_dir.join("spec.md"), md_src).unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Regress", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. XML snippet pluck -> Save-in-place renaming attribute CUST-88 -> CUST-80 -> second Commit updates name cleanly!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("order.xml", Some(window), cx);
+            app.start_edit_ws_snippet_in_prompt(Some("<customer>"), window, cx);
+        });
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            let v1 = app
+                .prompt_input
+                .read(cx)
+                .value()
+                .to_string()
+                .replace("CUST-88", "CUST-80");
+            app.set_prompt_text_at(v1.clone(), v1.len(), true, window, cx);
+            app.save_ws_file_from_prompt(false, false, window, cx);
+        });
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            let v2 = app
+                .prompt_input
+                .read(cx)
+                .value()
+                .to_string()
+                .replace("Ada Lovelace", "Grace Hopper");
+            app.set_prompt_text_at(v2.clone(), v2.len(), true, window, cx);
+            app.save_ws_file_from_prompt(true, false, window, cx);
+        });
+        window.render_frame(cx);
+        let disk_xml = std::fs::read_to_string(ws_dir.join("order.xml")).unwrap();
+        assert!(disk_xml.contains("<customer id=\"CUST-80\">"));
+        assert!(disk_xml.contains("    <name>Grace Hopper</name>"));
+        assert!(!disk_xml.contains("      <name>"), "XML re-indent must not double-indent");
+
+        // 2. Focused Markdown section + LLM Approval diff (never sliced/corrupted!) + Raw view flush!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("spec.md", Some(window), cx);
+            app.jump_to_structured_target("#details", cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_md_section, Some(1));
+        // Flip to Raw view (`Ctrl+Shift+R`) then queue an LLM proposal (simulating stream completion with window = None)
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_write(
+                ProposedFileWrite {
+                    rel_path: "spec.md".into(),
+                    new_content: "# Spec\n\nIntro.\n\n## Details\n\nUpdated details via LLM.\n"
+                        .into(),
+                },
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        // Approval Queue MUST be visible AND Raw view MUST flush the diff immediately on render!
+        assert_eq!(app_entity.read(cx).pending_ws_approvals.len(), 1);
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_raw_state
+                .read(cx)
+                .value()
+                .contains("Updated details via LLM")
+        );
+        // Approve via Alt+Y -> disk updates, Raw view flushes, and Markdown section view refreshes cleanly!
+        window.press("alt-y", cx);
+        window.render_frame(cx);
+        let disk_md = std::fs::read_to_string(ws_dir.join("spec.md")).unwrap();
+        assert!(disk_md.contains("Updated details via LLM."));
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_raw_state
+                .read(cx)
+                .value()
+                .contains("Updated details via LLM.")
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase13_readonly_pptx_and_odp_slide_deck_viewer_navigation_and_context(
+    cx: &mut TestAppContext,
+) {
+    use std::io::Write;
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-phase13-deck-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    let write_zip = |path: &std::path::Path, entries: &[(&str, &str)]| {
+        let f = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            zw.start_file(*name, opts).unwrap();
+            zw.write_all(body.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+    };
+
+    // 3-slide PPTX deck with bullets, speaker notes, and media ref
+    write_zip(
+        &ws_dir.join("investor_deck.pptx"),
+        &[
+            (
+                "ppt/presentation.xml",
+                r#"<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>"#,
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/></Relationships>"#,
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Aether Coffee Roasters</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Seed pitch deck</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/hero.png"/></Relationships>"#,
+            ),
+            (
+                "ppt/notesSlides/notesSlide1.xml",
+                r#"<?xml version="1.0"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Open with origin story.</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>"#,
+            ),
+            (
+                "ppt/slides/slide2.xml",
+                r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Traction &amp; Margins</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>68.4% blended gross margin</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+            ),
+            (
+                "ppt/slides/slide3.xml",
+                r#"<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>The Ask</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>$350k seed round</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#,
+            ),
+        ],
+    );
+
+    // 2-slide ODP deck with speaker notes
+    write_zip(
+        &ws_dir.join("roadmap.odp"),
+        &[(
+            "content.xml",
+            r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:presentation><draw:page draw:name="S1"><draw:frame presentation:class="title"><draw:text-box><text:p>Q3 Roadmap</text:p></draw:text-box></draw:frame><draw:frame presentation:class="outline"><draw:text-box><text:p>Ship Jinrai Phase 13</text:p></draw:text-box></draw:frame><presentation:notes><draw:frame presentation:class="notes"><draw:text-box><text:p>Highlight zero-bloat Rust parser.</text:p></draw:text-box></draw:frame></presentation:notes></draw:page><draw:page draw:name="S2"><draw:frame presentation:class="title"><draw:text-box><text:p>Next Milestones</text:p></draw:text-box></draw:frame><draw:frame presentation:class="outline"><draw:text-box><text:p>Table Editor discussion</text:p></draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document-content>"#,
+        )],
+    );
+
+    let db_path = tmp_dir.join("jinrai-test.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Decks", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // 1. Open investor_deck.pptx
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("investor_deck.pptx", Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        assert!(window.find("jinrai-deck-viewer").visible());
+        assert!(window.find("deck-slide-select").visible());
+        assert!(window.find("deck-toggle-notes-btn").visible());
+        assert!(
+            window.try_find("ws-doc-edit-btn").is_none(),
+            "Edit button must be hidden on read-only slide decks"
+        );
+
+        {
+            let app = app_entity.read(cx);
+            let deck = app.active_deck.as_ref().unwrap();
+            assert_eq!(deck.slide_count(), 3);
+            assert_eq!(app.active_deck_slide, 0);
+            assert!(app.doc_content.contains("Aether Coffee Roasters"));
+            assert!(app.doc_content.contains("Open with origin story."));
+            assert!(app.doc_content.contains("hero.png"));
+            assert!(app.cached_doc_structures.iter().any(|s| s == "slide[1]"));
+            assert!(app.cached_doc_structures.iter().any(|s| s == "slide[3]"));
+        }
+
+        // 2. Toggle Speaker Notes OFF then ON
+        window.click("deck-toggle-notes-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).active_deck_show_notes);
+        assert!(!app_entity.read(cx).doc_content.contains("Open with origin story."));
+        window.click("deck-toggle-notes-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).active_deck_show_notes);
+        assert!(app_entity.read(cx).doc_content.contains("Open with origin story."));
+
+        // 3. Navigate slides via Next button -> Slide 2, `/path s.3` -> Slide 3, `/page prev` -> Slide 2
+        window.click("deck-slide-next-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_deck_slide, 1);
+        assert!(app_entity.read(cx).doc_content.contains("Traction & Margins"));
+
+        app_entity.update(cx, |app, cx| {
+            app.jump_to_structured_target("s.3", cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_deck_slide, 2);
+        assert!(app_entity.read(cx).doc_content.contains("$350k seed round"));
+
+        app_entity.update(cx, |app, cx| {
+            app.jump_to_page_or_section("prev", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_deck_slide, 1);
+
+        // 4. Ctrl+Shift+R flips Formatted Slide <-> Plain Text
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).markdown_formatted);
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_raw_state
+                .read(cx)
+                .value()
+                .contains("=== Slide 2 / 3 ===")
+        );
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).markdown_formatted);
+
+        // 5. Read-only guards block Alt+E and LLM write proposals on .pptx
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+        assert!(app_entity.read(cx).status_text.contains("read-only"));
+
+        app_entity.update(cx, |app, cx| {
+            app.propose_or_apply_ws_write(
+                ProposedFileWrite {
+                    rel_path: "investor_deck.pptx".into(),
+                    new_content: "overwrite".into(),
+                },
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).pending_ws_approvals.is_empty());
+
+        // 6. Open .odp deck + export deck handout to PDF!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("roadmap.odp", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-deck-viewer").visible());
+        assert_eq!(app_entity.read(cx).active_deck.as_ref().unwrap().slide_count(), 2);
+        assert!(
+            app_entity
+                .read(cx)
+                .doc_content
+                .contains("Highlight zero-bloat Rust parser.")
+        );
+
+        // Export ODP deck directly into a PDF handout via Phase 12 exporter!
+        let export_res = app_entity.update(cx, |app, cx| {
+            app.run_workspace_export(ExportFormat::Pdf, "", Some(window), cx)
+        });
+        window.render_frame(cx);
+        let summary = export_res.expect("exporting .odp handout to PDF should succeed");
+        let out_rel = summary.rsplit("→ ").next().unwrap().trim();
+        assert!(out_rel.ends_with(".pdf"));
+        assert!(ws_dir.join(out_rel).is_file());
+        // Exported PDF automatically opens in Jinrai's PDF viewer with 2+ pages
+        let pdf = app_entity.read(cx).active_pdf.as_ref().unwrap().clone();
+        assert!(pdf.page_count() >= 2);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

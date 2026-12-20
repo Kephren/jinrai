@@ -1,0 +1,1569 @@
+use super::*;
+
+#[gpui_kit::test]
+fn phase3a_history_slash_and_gated_predictive(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p3a_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let ws_dir = tmp_dir.join("ws");
+    let comfy_dir = tmp_dir.join("pictures");
+    let comfy_sess_dir = comfy_dir.join("Planner");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&comfy_sess_dir).unwrap();
+    std::fs::write(ws_dir.join("roadmap.md"), "# Roadmap\n").unwrap();
+    std::fs::write(comfy_sess_dir.join("moss_01.png"), b"fakepng").unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = comfy_dir.to_string_lossy().to_string();
+
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Planner", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&sess.id, Some(ws_dir.to_str().unwrap()), true, None)
+        .unwrap();
+    store
+        .update_session_toggles(&sess.id, true, false, true, true)
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Outline Rust architecture")
+        .unwrap();
+    store
+        .push_prompt_history(&sess.id, "Draft GPU shader notes")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Ctrl+Up / Ctrl+Down history stepping preserves unsent draft
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |inp, cx| inp.set_value("Unsent WIP", window, cx));
+            app.step_history(true, window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Draft GPU shader notes"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.step_history(true, window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Outline Rust architecture"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.step_history(false, window, cx);
+            app.step_history(false, window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Unsent WIP"
+        );
+
+        // 2. Ctrl+R reverse history search popup + click loads match
+        window.click("rail-history-btn", cx);
+        assert!(window.find("jinrai-history-popup").visible());
+        // History popup sits directly above the prompt textarea itself (not above the outer frame/toggles)
+        let hist_bottom: f32 = window.find("jinrai-history-popup").bounds().bottom().into();
+        let wrap_top: f32 = window.find("jinrai-prompt-wrap").bounds().top().into();
+        assert!(
+            (wrap_top - hist_bottom).abs() <= 10.0,
+            "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.history_search_input
+                .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
+            app.recompute_history_matches(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).history_matches.len(), 1);
+        window.click("hist-hit-0", cx);
+        assert!(!app_entity.read(cx).history_popup_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Outline Rust architecture"
+        );
+
+        // 3. Live `/` slash-command popup + Tab completion
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("/co".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-slash-popup").visible());
+        assert!(app_entity.read(cx).slash_matches.len() >= 3);
+        app_entity.update(cx, |app, cx| {
+            assert!(app.accept_active_suggestion(window, cx));
+        });
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .starts_with("/co")
+        );
+
+        // 4. Predictive gates Workspace docs on Doc column open & ComfyUI images on Diffusion ON
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Check road".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .ghost_suggestion
+                .as_ref()
+                .map(|g| g.full_text.as_str()),
+            Some("Check roadmap.md")
+        );
+        // Closing Doc column immediately removes roadmap.md from ghost suggestions!
+        window.click("toggle-doc", cx);
+        assert_ne!(
+            app_entity
+                .read(cx)
+                .ghost_suggestion
+                .as_ref()
+                .map(|g| g.source),
+            Some(SuggestionSource::WorkspaceDoc)
+        );
+
+        // ComfyUI image appears when Diffusion is ON, disappears immediately when OFF
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Compare moss_".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .ghost_suggestion
+                .as_ref()
+                .map(|g| g.full_text.as_str()),
+            Some("Compare moss_01.png")
+        );
+        window.click("toggle-diffusion", cx);
+        assert!(app_entity.read(cx).ghost_suggestion.is_none());
+
+        // 5. Prompt editor is multi-line and dragging prompt-resize-bar resizes it pixel-accurately!
+        let bar_bounds = window.find("prompt-resize-bar").bounds();
+        let wrap_h_before: f32 = window.find("jinrai-prompt-wrap").bounds().size.height.into();
+        assert!(
+            wrap_h_before >= 65.0,
+            "prompt editor collapsed to single line: {wrap_h_before}px"
+        );
+        let h_before = app_entity.read(cx).prompt_height;
+        let start_pt = bar_bounds.center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).active_resize.is_some());
+        let dragged_pt = Point::new(start_pt.x, start_pt.y - px(100.));
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: dragged_pt,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: dragged_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).active_resize.is_none());
+        assert!(
+            (app_entity.read(cx).prompt_height - (h_before + 100.0)).abs() < 1.0,
+            "prompt_height did not grow by 100px: before={h_before}, after={}",
+            app_entity.read(cx).prompt_height
+        );
+        let wrap_h_after: f32 = window.find("jinrai-prompt-wrap").bounds().size.height.into();
+        assert!(
+            wrap_h_after > wrap_h_before + 80.0,
+            "prompt editor height did not grow with resize: before={wrap_h_before}, after={wrap_h_after}"
+        );
+        // Verify custom Jinrai ghost overlay (wrapped-line accurate) renders instead of buggy LSP inline completion
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .lsp()
+                .completion_provider
+                .is_none()
+        );
+
+        // 6. Phase 3B: Spellcheck toggle, Modal Vim bar, 2dd + undo, and Vim Help doc
+        let spell_before = app_entity.read(cx).spell_enabled;
+        window.click("rail-spell-btn", cx);
+        assert_eq!(app_entity.read(cx).spell_enabled, !spell_before);
+        window.click("rail-spell-btn", cx);
+        assert_eq!(app_entity.read(cx).spell_enabled, spell_before);
+
+        assert!(!app_entity.read(cx).vim_enabled);
+        window.click("rail-vim-btn", cx);
+        assert!(app_entity.read(cx).vim_enabled);
+        assert!(window.find("jinrai-vim-bar").visible());
+
+        // ? Vim Help opens vim-help.md in the Document Column
+        window.click("vim-help-btn", cx);
+        assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+        assert!(window.find("jinrai-help-panel").visible());
+        app_entity.update(cx, |app, cx| {
+            app.close_overlays(window, cx);
+        });
+        assert!(app_entity.read(cx).help_modal.is_none());
+
+        // Floating completions trigger (Ctrl+Space) works cleanly
+        app_entity.update(cx, |app, cx| {
+            app.open_floating_completions(window, cx);
+        });
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn popups_keyboard_navigation_delete_session_modal_and_comfy_dropdowns(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_ux_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "user", "Explain Rust ownership rules", "", "")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "assistant", "Ownership ensures memory safety.", "", "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "user", "Explain GPUI action dispatch", "", "")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "assistant", "Actions bubble through focus.", "", "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Delete Session MUST go through the confirmation modal (Cancel keeps, Confirm deletes)
+        let initial_sessions = app_entity.read(cx).sessions.len();
+        assert_eq!(initial_sessions, 2);
+        window.click("del-session", cx);
+        assert!(window.find("jinrai-del-session-panel").visible());
+        window.click("del-session-cancel", cx);
+        assert!(app_entity.read(cx).pending_delete_session.is_none());
+        assert_eq!(app_entity.read(cx).sessions.len(), 2);
+
+        // Switch to Beta so we keep Alpha (with turns) for popup tests, then delete Beta via modal
+        app_entity.update(cx, |app, cx| {
+            let beta_id = app
+                .sessions
+                .iter()
+                .find(|s| s.name == "Beta")
+                .unwrap()
+                .id
+                .clone();
+            app.select_session(beta_id, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("del-session", cx);
+        assert!(window.find("jinrai-del-session-panel").visible());
+        window.click("del-session-confirm", cx);
+        assert_eq!(app_entity.read(cx).sessions.len(), 1);
+        assert_eq!(app_entity.read(cx).active_session_name(), "Alpha");
+
+        // 2. History popup (Ctrl+R): REAL key presses (down / up / enter) work while history_search_input has focus!
+        app_entity.update(cx, |app, cx| {
+            app.open_history_search(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-history-popup").visible());
+        // History popup sits directly above the prompt textarea itself (not above the outer frame/toggles)
+        let hist_bottom: f32 = window.find("jinrai-history-popup").bounds().bottom().into();
+        let wrap_top: f32 = window.find("jinrai-prompt-wrap").bounds().top().into();
+        assert!(
+            (wrap_top - hist_bottom).abs() <= 10.0,
+            "expected history popup directly above prompt textarea: hist_bottom={hist_bottom}, wrap_top={wrap_top}"
+        );
+        assert_eq!(app_entity.read(cx).history_selected_idx, 0);
+        assert_eq!(app_entity.read(cx).history_matches.len(), 2);
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).history_selected_idx, 1);
+        window.press("up", cx);
+        assert_eq!(app_entity.read(cx).history_selected_idx, 0);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert!(!app_entity.read(cx).history_popup_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Explain Rust ownership rules"
+        );
+
+        // 3. Predictive popup (Ctrl+Space): REAL key presses (down / tab) work while Editor has focus!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Exp".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-predictive-popup").visible());
+        assert!(app_entity.read(cx).predictive_items.len() >= 2);
+        assert_eq!(app_entity.read(cx).predictive_selected_idx, 0);
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).predictive_selected_idx, 1);
+        let expected_second = app_entity.read(cx).predictive_items[1].full_text.clone();
+        window.press("tab", cx);
+        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            expected_second
+        );
+
+        // 4. Slash popup (/): REAL key presses (down / escape) work while Editor has focus!
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_value("/c", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-slash-popup").visible());
+        assert!(app_entity.read(cx).slash_matches.len() >= 2);
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).slash_selected_idx, 1);
+        window.press("escape", cx);
+        assert!(app_entity.read(cx).slash_matches.is_empty());
+
+        // 5. Real Escape key press exits Vim Insert -> Normal!
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_value("hello", window, cx);
+                ed.focus(window, cx);
+            });
+            app.toggle_vim_mode(window, cx);
+            app.vim.mode = VimMode::Insert;
+            app.sync_vim_cursor(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+        window.press("escape", cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_pred_ux_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s = store
+        .create_session("Main", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&s.id, "user", "Explain Rust borrowing rules", "", "")
+        .unwrap();
+    store
+        .append_turn(&s.id, "assistant", "Borrowing prevents races.", "", "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.doc_col_open = true;
+            app.cached_workspace_docs = vec!["roadmap.md".into(), "notes/spec.md".into()];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Right arrow in Insert mode completes Fish ghost text AND keeps cursor at END (never jumps to 0!)
+        app_entity.update(cx, |app, cx| {
+            app.vim_enabled = true;
+            app.vim.mode = VimMode::Insert;
+            app.set_prompt_text_at_end("Expl".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ghost_suggestion.is_some());
+        window.press("right", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Explain Rust borrowing rules"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).cursor(),
+            "Explain Rust borrowing rules".len()
+        );
+        // Typing right after Right-arrow completion appends at the end, NEVER at index 0!
+        window.input("!", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Explain Rust borrowing rules!"
+        );
+
+        // 2. Empty prompt or trailing space MUST NOT dump unfiltered filenames/words in Predictive popup
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(!app_entity.read(cx).predictive_popup_open);
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Hello ".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        assert!(!app_entity.read(cx).predictive_popup_open);
+
+        // 3. Spelling corrections appear in cursor-anchored Predictive popup & replace ONLY that word!
+        let has_dict = app_entity
+            .read(cx)
+            .spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false);
+        if has_dict {
+            app_entity.update(cx, |app, cx| {
+                app.spell_enabled = true;
+                app.set_prompt_text_at(
+                    "Please recieve this".into(),
+                    "Please recieve".len(),
+                    true,
+                    window,
+                    cx,
+                );
+                app.open_floating_completions(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-predictive-popup").visible());
+            let items = app_entity.read(cx).predictive_items.clone();
+            assert!(
+                items
+                    .iter()
+                    .any(|i| i.source == SuggestionSource::Spelling && i.label == "receive"),
+                "expected [spell] 'receive' in predictive items: {items:?}"
+            );
+            let rec_idx = items
+                .iter()
+                .position(|i| i.source == SuggestionSource::Spelling && i.label == "receive")
+                .unwrap();
+            app_entity.update(cx, |app, cx| {
+                app.accept_predictive_item(rec_idx, window, cx);
+            });
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+                "Please receive this"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt_input.read(cx).cursor(),
+                "Please receive".len()
+            );
+        }
+
+        // 4. Blank prompt: Arrow Up & Down navigate prompt history until edited!
+        app_entity.update(cx, |app, cx| {
+            app.prompt_history = vec![
+                "First historical prompt".into(),
+                "Second historical prompt".into(),
+            ];
+            app.history_cursor = None;
+            app.set_prompt_text_at_end("".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second historical prompt"
+        );
+        window.press("up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "First historical prompt"
+        );
+        window.press("down", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second historical prompt"
+        );
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+        // Down from blank does nothing (only Up starts history navigation)
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+        assert!(app_entity.read(cx).history_cursor.is_none());
+        // Up starts history again; editing the recalled prompt exits history cycling mode
+        window.press("up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second historical prompt"
+        );
+        window.input(" edited", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second historical prompt edited"
+        );
+        assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
+        window.press("up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second historical prompt edited"
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(app_entity.read(cx).history_cursor.is_none());
+    });
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_pickers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let alpha = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    let beta = store
+        .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    let moss = store
+        .create_session("MOSS", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+    store
+        .append_turn(&alpha.id, "user", "aurora over alpine lake", "", "")
+        .unwrap();
+    store
+        .append_turn(&beta.id, "user", "aurora neon city skyline", "", "")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg.clone(),
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.models = vec![
+                OllamaModelInfo {
+                    name: "gemma4:26b".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                },
+                OllamaModelInfo {
+                    name: "qwen3:32b".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                },
+                OllamaModelInfo {
+                    name: "llama3.3:70b".into(),
+                    size_bytes: 0,
+                    parameter_size: None,
+                    quantization_level: None,
+                },
+            ];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.select_session(alpha.id.clone(), window, cx);
+            app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // 1. Alt+S opens Session picker immediately, steals focus, and ↑/↓ navigate Sessions
+    // WITHOUT leaking into blank-prompt history cycling!
+    let start_idx = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            window.press("alt-s", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
+            assert!(window.find("jinrai-picker-popup").visible());
+            let start_idx = app_entity.read(cx).picker_selected_idx;
+            window.press("down", cx);
+            assert_eq!(
+                app_entity.read(cx).picker_selected_idx,
+                (start_idx + 1) % 3
+            );
+            window.press("up", cx);
+            assert_eq!(app_entity.read(cx).picker_selected_idx, start_idx);
+            assert!(
+                app_entity.read(cx).prompt_input.read(cx).value().is_empty(),
+                "Up/Down in Session picker must never leak into blank-prompt history!"
+            );
+            assert!(app_entity.read(cx).history_cursor.is_none());
+            // Type filter into Session picker (focus belongs exclusively to picker_search_input!)
+            window.input("mo", cx);
+            start_idx
+        })
+        .unwrap();
+    let _ = start_idx;
+
+    // After the keystroke event flushes effects, picker_filtered is narrowed to ["MOSS"] and Prompt is untouched.
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).picker_filtered,
+            vec![SharedString::from("MOSS")]
+        );
+        assert!(app_entity.read(cx).prompt_input.read(cx).value().is_empty());
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).active_session_id, moss.id);
+        window.input("hi", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "hi",
+            "Confirming Session picker must return focus straight to Prompt!"
+        );
+
+        // 2. Esc cancels Alt+S without switching session and returns focus to Prompt
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(String::new(), false, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("alt-s", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).active_session_id, moss.id);
+        window.input("ok", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "ok"
+        );
+
+        // 3. Alt+M opens Model picker & filters live
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(String::new(), false, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("alt-m", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Model));
+        window.input("qwen", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).picker_filtered,
+            vec![SharedString::from("qwen3:32b")]
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert_eq!(app_entity.read(cx).selected_model, "qwen3:32b");
+        window.input("go", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "go"
+        );
+
+        // 4. ComfyUI modal searchable picker: Esc closes ONLY picker (modal stays open); Enter saves choice
+        window.press("alt-g", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy_modal_open);
+        window.click("comfy-sampler-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).active_picker,
+            Some(PickerKind::ComfySampler)
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert!(
+            app_entity.read(cx).comfy_modal_open,
+            "First Esc inside a ComfyUI picker should keep the ComfyUI modal open!"
+        );
+        window.click("comfy-sampler-select", cx);
+        window.render_frame(cx);
+        window.input("dpmpp_2m", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+        assert!(app_entity.read(cx).comfy_modal_open);
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
+            Some("dpmpp_2m")
+        );
+        // Second Esc closes ComfyUI modal and returns focus to Prompt
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy_modal_open);
+
+        // 5. Global Search (Ctrl+Shift+F): type query
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(String::new(), false, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-shift-f", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).global_search_open);
+        window.input("aurora", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).global_search_hits.len(), 2);
+        assert_eq!(app_entity.read(cx).global_search_selected_idx, 0);
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).global_search_selected_idx, 1);
+        let target_sid = app_entity.read(cx).global_search_hits[1].session_id.clone();
+        assert!(target_sid == alpha.id || target_sid == beta.id);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).global_search_open);
+        assert_eq!(app_entity.read(cx).active_session_id, target_sid);
+        window.input("done", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "done"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn ctrl_space_dictionary_prefix_completion_and_robustness(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_dict_pred_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    let has_dict = app_entity.read_with(cx, |app, _| {
+        app.spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false)
+    });
+    if !has_dict {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Real Ctrl+Space on "This is a wonderfu" -> picks up "wonderful" from full Hunspell dict!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("This is a wonderfu".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).predictive_popup_open);
+        assert!(window.find("jinrai-predictive-popup").visible());
+        assert_eq!(
+            app_entity.read(cx).predictive_items[0].label,
+            "wonderful"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "This is a wonderful"
+        );
+
+        // 2. Leading punctuation + Title Case: "What a (Wonderfu" -> Ctrl+Space -> "What a (Wonderful"
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("What a (Wonderfu".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).predictive_popup_open);
+        assert_eq!(
+            app_entity.read(cx).predictive_items[0].label,
+            "Wonderful"
+        );
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "What a (Wonderful"
+        );
+
+        // 3. Fish inline ghost text on "wonderfu" + Right arrow completes "wonderful" directly!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("wonderfu".into(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "wonderful"
+        );
+
+        // 4. Mid-sentence completion & even with red-underline spellcheck toggled OFF
+        app_entity.update(cx, |app, cx| {
+            app.spell_enabled = false;
+            app.set_prompt_text_at("A wonderfu day".into(), "A wonderfu".len(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-space", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).predictive_popup_open);
+        assert_eq!(
+            app_entity.read(cx).predictive_items[0].label,
+            "wonderful"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "A wonderful day"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).cursor(),
+            "A wonderful".len()
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn vim_ex_command_bar_steals_focus_executes_on_enter_and_restores_focus(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_vim_ex_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.vim_enabled = true;
+            app.vim.mode = VimMode::Normal;
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("foo and foo".into(), 0, true, window, cx);
+        });
+        window.render_frame(cx);
+
+        // 1. Pressing `:` in Vim Normal mode opens `vim-cmd-input` and steals focus out of prompt textarea!
+        window.input(":", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
+        assert!(
+            gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).vim_cmd_input.read(cx),
+                cx
+            )
+            .is_focused(window),
+            "Vim `:` command input must steal focus!"
+        );
+        assert!(
+            !gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).prompt_input.read(cx),
+                cx
+            )
+            .is_focused(window),
+            "Prompt textarea must NOT keep focus during Vim `:` command mode!"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "foo and foo"
+        );
+
+        // 2. Typing `%s/foo/bar/g` + Enter executes the Ex substitution with zero newline leak and refocuses Prompt!
+        window.input("%s/foo/bar/g", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(),
+            "%s/foo/bar/g"
+        );
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "foo and foo"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "bar and bar"
+        );
+        assert!(
+            gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).prompt_input.read(cx),
+                cx
+            )
+            .is_focused(window)
+        );
+
+        // 3. `:q` + Enter clears prompt and returns focus to Prompt
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("q", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert_eq!(app_entity.read(cx).prompt_input.read(cx).value().as_ref(), "");
+
+        // 4. Backspace inside `:` edits the Ex command, and Backspace on empty `:` exits back to Normal!
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "x");
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Command);
+        assert_eq!(app_entity.read(cx).vim_cmd_input.read(cx).value().as_ref(), "");
+        window.press("backspace", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert!(
+            gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).prompt_input.read(cx),
+                cx
+            )
+            .is_focused(window)
+        );
+
+        // 5. `Esc` cancels `:` command mode and restores focus so `i` + typing works immediately!
+        window.input(":", cx);
+        window.render_frame(cx);
+        window.input("help", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert!(app_entity.read(cx).help_modal.is_none());
+        window.input("i", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+        window.input("hello", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "hello"
+        );
+
+        // 6. Ctrl+Shift+V also pastes cleanly inside Prompt Editor (terminal muscle memory)
+        cx.write_to_clipboard(ClipboardItem::new_string(" world".into()));
+        window.press("ctrl-shift-v", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "hello world"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn unified_4_rule_shortcuts_and_vim_linux_ergonomics(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-unified-keys-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(ws_dir.join("notes.md"), "# Notes\nBody text").unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let _s2 = store
+        .create_session("Beta", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "user", "Draft an image prompt", "", "")
+        .unwrap();
+    store
+        .append_turn(
+            &s1.id,
+            "assistant",
+            "Here is a prompt:\n```prompt\nglowing lightning over dark mountains\n```",
+            "",
+            "gemma4:latest",
+        )
+        .unwrap();
+    store.push_prompt_history(&s1.id, "first history prompt").unwrap();
+    store.push_prompt_history(&s1.id, "second history prompt").unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), true, Some("notes.md"))
+        .unwrap();
+    store.touch_session_accessed(&s1.id).unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Ctrl+B toggles sidebar; Ctrl+Shift+R toggles Rich view; Ctrl+Shift+L toggles theme
+        assert!(app_entity.read(cx).sidebar_open);
+        window.press("ctrl-b", cx);
+        assert!(!app_entity.read(cx).sidebar_open);
+        window.press("ctrl-b", cx);
+        assert!(app_entity.read(cx).sidebar_open);
+
+        assert!(app_entity.read(cx).markdown_formatted);
+        window.press("ctrl-shift-r", cx);
+        assert!(!app_entity.read(cx).markdown_formatted);
+        window.press("ctrl-shift-r", cx);
+        assert!(app_entity.read(cx).markdown_formatted);
+
+        let was_dark = app_entity.read(cx).dark_mode;
+        window.press("ctrl-shift-l", cx);
+        assert_eq!(app_entity.read(cx).dark_mode, !was_dark);
+
+        // 2. Ctrl+P opens Workspace file switcher; Ctrl+J / Ctrl+K navigate; Ctrl+[ closes!
+        window.press("ctrl-p", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::WorkspaceDoc));
+        window.press("ctrl-[", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+
+        // 3. Alt+S picker navigated via Ctrl+J / Ctrl+K
+        window.press("alt-s", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_picker, Some(PickerKind::Session));
+        let idx0 = app_entity.read(cx).picker_selected_idx;
+        window.press("ctrl-j", cx);
+        assert_ne!(app_entity.read(cx).picker_selected_idx, idx0);
+        window.press("ctrl-k", cx);
+        assert_eq!(app_entity.read(cx).picker_selected_idx, idx0);
+        window.press("ctrl-[", cx);
+        assert_eq!(app_entity.read(cx).active_picker, None);
+
+        // 4. Alt+E edits active Workspace file; Ctrl+Shift+E edits last user entry
+        window.press("alt-e", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).editing_ws_file.as_deref(), Some("notes.md"));
+        window.press("ctrl-l", cx); // discard file edit
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_ws_file.is_none());
+
+        window.press("ctrl-shift-e", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_turn.is_some());
+        window.press("ctrl-[", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_turn.is_none());
+
+        // 5. Smart Ctrl+Shift+C (copies selection when selected, else latest card) + Ctrl+Shift+Y (always yanks latest card)
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("alpha beta gamma".to_string(), true, window, cx);
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_selections(vec![(6..10, false)], cx); // "beta"
+            });
+        });
+        window.press("ctrl-shift-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("beta".to_string())
+        );
+        // Ctrl+Shift+Y ALWAYS yanks latest prompt card even with a selection!
+        window.press("ctrl-shift-y", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("glowing lightning over dark mountains".to_string())
+        );
+        // With collapsed cursor (no selection), Ctrl+Shift+C also copies latest prompt card
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_selections(vec![(0..0, false)], cx);
+            });
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("stale".to_string()));
+        window.press("ctrl-shift-c", cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("glowing lightning over dark mountains".to_string())
+        );
+
+        // 6. Ctrl+W deletes previous word; Ctrl+U deletes to start of line
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("line one\nalpha beta gamma".to_string(), true, window, cx);
+        });
+        window.press("ctrl-w", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "line one\nalpha beta "
+        );
+        window.press("ctrl-u", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "line one\n"
+        );
+
+        // 7. Context-aware Ctrl+R: Vim Normal = Redo; Insert = Reverse History; Ctrl+[ leaves Insert!
+        app_entity.update(cx, |app, cx| {
+            app.vim_enabled = true;
+            app.vim.mode = VimMode::Insert;
+            app.vim_undo_stack.clear();
+            app.vim_redo_stack.clear();
+            app.set_prompt_text_at_end("hello world".to_string(), true, window, cx);
+            app.vim_redo_stack.push(("hello redone world".to_string(), 18));
+        });
+        // In Insert mode, Ctrl+R opens Reverse Prompt History
+        window.press("ctrl-r", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).history_popup_open);
+        window.press("ctrl-[", cx);
+        assert!(!app_entity.read(cx).history_popup_open);
+        // Ctrl+[ in Vim Insert leaves Insert -> Normal!
+        window.press("ctrl-[", cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        // In Vim Normal mode, Ctrl+R performs Redo!
+        window.press("ctrl-r", cx);
+        assert!(!app_entity.read(cx).history_popup_open);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "hello redone world"
+        );
+
+        // 8. Esc stops active generation when no popup is open
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        app_entity.update(cx, |app, cx| {
+            app.busy = true;
+            app.cancel_flag = Some(cancel_flag.clone());
+            cx.notify();
+        });
+        window.press("escape", cx);
+        assert!(
+            cancel_flag.load(Ordering::Relaxed),
+            "Esc when busy with no popups open must trigger stop_generation"
+        );
+        assert_eq!(app_entity.read(cx).status_text.as_ref(), "Stopping generation…");
+
+        // 9. ComfyUI live progress bar appears in status bar with proportional fill and hides on finish
+        assert!(window.try_find("comfy-progress-bar").is_none());
+        app_entity.update(cx, |app, cx| {
+            let p = ComfyProgress {
+                workflow: "moss-turbo".to_string(),
+                batch_index: 1,
+                batch_total: 1,
+                stage: "KSampler".to_string(),
+                step: Some(10),
+                max_steps: Some(20),
+                elapsed_secs: 4,
+            };
+            app.status_text = SharedString::from(p.format_status());
+            app.comfy_progress = Some(p);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("comfy-progress-bar").visible());
+        let fill_w: f32 = window.find("comfy-progress-fill").bounds().size.width.into();
+        assert!(
+            (fill_w - 55.0).abs() <= 2.0,
+            "Expected 50% fill (~55px of 110px), got {fill_w}px"
+        );
+        assert_eq!(
+            app_entity.read(cx).status_text.as_ref(),
+            "ComfyUI (moss-turbo): KSampler — step 10/20 (50%) • 4s"
+        );
+
+        app_entity.update(cx, |app, cx| {
+            app.comfy_progress = None;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("comfy-progress-bar").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-lexicon-ui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::write(
+        ws_dir.join("glossary.md"),
+        "- **Bright**: The cliffside beacon above Storm Harbor.\n",
+    )
+    .unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let lex_path = tmp_dir.join("lexicon.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Novel", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .update_session_workspace(&s1.id, Some(&ws_dir.to_string_lossy()), false, None)
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Point lexicon at nonexistent temp path first -> shows Core & Full install buttons
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_db_path = lex_path.clone();
+            app.lexicon_store = None;
+            app.set_prompt_text_at("The Bright lantern glowed.".to_string(), 7, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-lexicon-popup").visible());
+        assert!(window.find("lexicon-install-core-btn").visible());
+        assert!(window.find("lexicon-install-full-btn").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon_open);
+
+        // Seed a real SQLite lexicon DB (WordNet + Moby + Wiktionary)
+        {
+            let mut lstore = LexiconStore::create_fresh(&lex_path).unwrap();
+            let wn_xml = r#"<LexicalResource><Lexicon id="oewn">
+              <LexicalEntry id="e1"><Lemma writtenForm="bright" partOfSpeech="a"/><Sense id="s1" synset="syn1"/></LexicalEntry>
+              <LexicalEntry id="e2"><Lemma writtenForm="luminous" partOfSpeech="a"/><Sense id="s2" synset="syn1"/></LexicalEntry>
+              <Synset id="syn1" partOfSpeech="a"><Definition>emitting abundant light</Definition></Synset>
+            </Lexicon></LexicalResource>"#;
+            lstore.import_oewn_reader(wn_xml.as_bytes()).unwrap();
+            lstore.import_moby_reader(b"bright,radiant,gleaming\n".as_slice()).unwrap();
+            let wk = concat!(
+                r#"{"word":"bright","pos":"adj","sounds":[{"ipa":"/bɹaɪt/","tags":["US"]}],"etymology_text":"From Old English beorht.","senses":[{"glosses":["Full of light."],"tags":["literary"],"synonyms":[{"word":"lit","tags":["slang"]}]}]}"#,
+                "\n"
+            );
+            lstore.import_kaikki_reader(wk.as_bytes()).unwrap();
+            lstore.create_indexes().unwrap();
+            lstore.set_meta("pack", "full").unwrap();
+        }
+
+        // Opening Alt+L on an empty prompt when DB IS installed must NOT show Install buttons!
+        app_entity.update(cx, |app, cx| {
+            app.lexicon_store = None;
+            app.set_prompt_text_at(String::new(), 0, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-lexicon-popup").visible());
+        assert!(window.try_find("lexicon-install-core-btn").is_none());
+        assert!(app_entity.read(cx).lexicon_store.is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Restore word and open Lexicon via Alt+L on "Bright"
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("The Bright lantern glowed.".to_string(), 7, true, window, cx);
+        });
+        window.press("alt-l", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-lexicon-popup").visible());
+        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Prose);
+        assert_eq!(
+            app_entity.read(cx).lexicon_entry.as_ref().and_then(|e| e.glossary_note.as_deref()),
+            Some("The cliffside beacon above Storm Harbor.")
+        );
+        // In Prose mode, slang "lit" is tucked aside (not in main candidates)
+        assert!(!app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+
+        // Press 'r' -> Ideation mode surfaces slang "lit"
+        window.press("r", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).lexicon_register, LexiconRegister::Ideation);
+        assert!(app_entity.read(cx).lexicon_candidates.iter().any(|s| s.word == "lit"));
+
+        // Tab toggles Full Def & Etymology and back
+        window.press("tab", cx);
+        assert!(app_entity.read(cx).lexicon_tab_full_def);
+        window.press("tab", cx);
+        assert!(!app_entity.read(cx).lexicon_tab_full_def);
+
+        // Ctrl+J navigates down; Enter replaces "Bright" in place with matched Title Case!
+        let first_word = app_entity.read(cx).lexicon_candidates[0].word.clone();
+        let second_word = app_entity.read(cx).lexicon_candidates[1].word.clone();
+        assert_ne!(first_word, second_word);
+        window.press("ctrl-j", cx);
+        assert_eq!(app_entity.read(cx).lexicon_selected_idx, 1);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon_open);
+        let expected = format!("The {} lantern glowed.", match_word_case("Bright", &second_word));
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            expected.as_str()
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

@@ -1,0 +1,963 @@
+use crate::*;
+
+pub(crate) struct SlashPromptPrep {
+    pub(crate) force_ws_write: bool,
+    pub(crate) auto_render_after_draw: bool,
+    pub(crate) draw_render_overrides: RenderOverrides,
+    pub(crate) extra_system_prompt: Option<String>,
+    pub(crate) web_search_query: Option<String>,
+    pub(crate) lock_online_off_for_turn: bool,
+}
+
+impl JinraiApp {
+    /// Dispatches explicit `/commands` and direct ComfyUI/Wikimedia re-executions.
+    /// Returns `None` if the command was completely handled without calling the LLM,
+    /// or `Some(SlashPromptPrep)` to proceed into the LLM runner with prepared overrides.
+    pub(crate) fn try_dispatch_slash_or_direct(
+        &mut self,
+        prompt: &mut String,
+        clear_main_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SlashPromptPrep> {
+        let mut force_ws_write = false;
+        let mut auto_render_after_draw = false;
+        let draw_render_overrides = RenderOverrides::default();
+        let mut extra_system_prompt: Option<String> = None;
+        let mut web_search_query: Option<String> = None;
+        let mut lock_online_off_for_turn = false;
+
+        // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
+        // re-execute directly through their original engine instead of being sent to Ollama LLM!
+        let existing_edit_reply_model: Option<String> = self
+            .editing_turn
+            .as_ref()
+            .and_then(|(edit_tid, _, _)| {
+                self.turns
+                    .iter()
+                    .position(|t| &t.id == edit_tid)
+                    .and_then(|idx| self.turns.get(idx + 1))
+                    .filter(|next| next.role == "assistant")
+                    .map(|next| next.model.clone())
+            });
+        let was_direct_comfy = existing_edit_reply_model
+            .as_deref()
+            .map(|m| m.starts_with("ComfyUI"))
+            .unwrap_or(false);
+        let was_wikimedia = existing_edit_reply_model.as_deref() == Some("Wikimedia");
+
+        if let Some((spec, arg)) = parse_slash_command(&prompt) {
+            self.record_prompt_history_entry(&prompt);
+            let is_editing = self.editing_turn.is_some();
+            match spec.cmd {
+                "/comfy" => {
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /comfy",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /comfy <exact image prompt>");
+                        cx.notify();
+                        return None;
+                    }
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
+                    let session_id = self.active_session_id.clone();
+                    let stored_user = format!("/comfy {arg}");
+                    self.record_prompt_history_entry(&stored_user);
+                    let in_place_uid = if let Some((edit_tid, _, _)) = self.editing_turn.take() {
+                        self.edit_saved_draft.clear();
+                        let _ = self.store.update_turn_content(&edit_tid, &stored_user);
+                        self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                        self.sync_results_views(Some(window), cx);
+                        Some(edit_tid)
+                    } else {
+                        if let Ok(turn) =
+                            self.store
+                                .append_turn(&session_id, "user", &stored_user, "", "")
+                        {
+                            self.turns.push(turn);
+                            self.sync_results_views(Some(window), cx);
+                        }
+                        None
+                    };
+                    self.render_in_comfy(arg, RenderOverrides::default(), in_place_uid, cx);
+                    return None;
+                }
+                "/render" => {
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to render in ComfyUI",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
+                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                        self.edit_saved_draft.clear();
+                        id
+                    });
+                    self.render_latest_prompt_card(&arg, in_place_uid, window, cx);
+                    return None;
+                }
+                "/pic" => {
+                    if !self.online_enabled {
+                        self.status_text =
+                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
+                        cx.notify();
+                        return None;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /pic <subject>");
+                        cx.notify();
+                        return None;
+                    }
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
+                    let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                        self.edit_saved_draft.clear();
+                        id
+                    });
+                    self.run_pic_lookup(arg, in_place_uid, window, cx);
+                    return None;
+                }
+                "/draw" => {
+                    if !self.diffusion_enabled {
+                        self.status_text = SharedString::from(
+                            "Enable Diffusion (Ctrl+Shift+G) first to use /draw",
+                        );
+                        cx.notify();
+                        return None;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /draw <describe the image>");
+                        cx.notify();
+                        return None;
+                    }
+                    auto_render_after_draw = true;
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_draw_system_prompt().to_string());
+                    *prompt = arg;
+                }
+                "/draft" => {
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /draft <describe or refine image snippet>");
+                        cx.notify();
+                        return None;
+                    }
+                    lock_online_off_for_turn = true;
+                    extra_system_prompt = Some(build_prompt_draft_system_prompt().to_string());
+                    *prompt = arg;
+                }
+                "/web" => {
+                    if !self.online_enabled {
+                        self.status_text =
+                            SharedString::from("Enable Search (Ctrl+Shift+W) first to use /web");
+                        cx.notify();
+                        return None;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /web <search query>");
+                        cx.notify();
+                        return None;
+                    }
+                    web_search_query = Some(arg.clone());
+                    *prompt = arg;
+                }
+                "/write" => {
+                    if self.workspace_dir.is_none() {
+                        self.status_text =
+                            SharedString::from("Attach a Workspace folder first (Alt+W)");
+                        cx.notify();
+                        return None;
+                    }
+                    if arg.is_empty() {
+                        self.status_text = SharedString::from("Usage: /write <describe the change>");
+                        cx.notify();
+                        return None;
+                    }
+                    force_ws_write = true;
+                    lock_online_off_for_turn = true;
+                    *prompt = arg;
+                }
+                _ if !is_editing => {
+                    if clear_main_prompt {
+                        self.prompt_input.update(cx, |input, cx| {
+                            input.set_value("", window, cx);
+                        });
+                    }
+                    match spec.cmd {
+                        "/compact" => {
+                            self.compact_session(cx);
+                            return None;
+                        }
+                        "/copy" => {
+                            self.copy_last_reply(cx);
+                            return None;
+                        }
+                        "/ws" => {
+                            self.toggle_workspace_panel(cx);
+                            return None;
+                        }
+                        "/new" => {
+                            if let Some(root) = self.workspace_dir.clone() {
+                                match create_empty_workspace_files(&root, &arg) {
+                                    Ok(created) => {
+                                        self.refresh_workspace_files();
+                                        if let Some(first) = created.first() {
+                                            self.open_workspace_doc(first, Some(window), cx);
+                                        }
+                                        self.refresh_predictive_sources();
+                                        if created.len() == 1 {
+                                            self.status_text = SharedString::from(format!(
+                                                "Created empty file '{}'",
+                                                created[0]
+                                            ));
+                                        } else {
+                                            self.status_text = SharedString::from(format!(
+                                                "Created {} files: {}",
+                                                created.len(),
+                                                created.join(", ")
+                                            ));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        self.status_text =
+                                            SharedString::from(format!("Create file failed: {err}"));
+                                    }
+                                }
+                            } else {
+                                self.status_text =
+                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
+                            }
+                            cx.notify();
+                            return None;
+                        }
+                        "/scaffold" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) first, then run `/scaffold story|business|novel`",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            let Some(kind) = ProjectScaffoldKind::parse(&arg) else {
+                                self.status_text = SharedString::from(
+                                    "Usage: /scaffold story | business | novel",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            let sid = self.active_session_id.clone();
+                            let cmd_text = format!("/scaffold {arg}");
+                            if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_text, "", "") {
+                                self.turns.push(u);
+                            }
+                            let reply = match scaffold_project_workspace(&root, kind) {
+                                Ok(created) => {
+                                    self.refresh_workspace_files();
+                                    self.open_workspace_doc(
+                                        kind.default_open_file(),
+                                        Some(window),
+                                        cx,
+                                    );
+                                    self.refresh_predictive_sources();
+                                    if created.is_empty() {
+                                        format!(
+                                            "{} workspace scaffold files already exist.",
+                                            kind.label()
+                                        )
+                                    } else {
+                                        let list = created
+                                            .iter()
+                                            .map(|p| format!("- `{p}`"))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        format!(
+                                            "### {} Workspace Initialized\n\nCreated:\n{list}\n\n*Pinned KV-cache context pack is now active automatically when chatting or running `/write`.*",
+                                            kind.label()
+                                        )
+                                    }
+                                }
+                                Err(err) => format!("Failed to scaffold {}: {err}", kind.label()),
+                            };
+                            if let Ok(a) = self.store.append_turn(&sid, "assistant", &reply, "", "") {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text =
+                                SharedString::from(format!("{} scaffold ready", kind.label()));
+                            cx.notify();
+                            return None;
+                        }
+                        "/edit" => {
+                            if arg.is_empty() {
+                                self.start_edit_ws_file_in_prompt(None, window, cx);
+                                return None;
+                            }
+                            if arg.contains("::") {
+                                self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                                return None;
+                            }
+                            if let Some(known_rel) = self.resolve_workspace_rel_by_name(&arg) {
+                                self.start_edit_ws_file_in_prompt(Some(known_rel), window, cx);
+                                return None;
+                            }
+                            let is_active_target = self
+                                .active_structured
+                                .as_ref()
+                                .is_some_and(|d| d.find_node_by_target(&arg).is_some())
+                                || self.active_table.as_ref().is_some_and(|wb| {
+                                    wb.sheet_index_by_name(arg.trim()).is_some()
+                                        || parse_table_snippet_target(
+                                            wb,
+                                            self.active_table_sheet,
+                                            &arg,
+                                        )
+                                        .is_some()
+                                })
+                                || (!self.active_md_sections.is_empty()
+                                    && find_markdown_section(&self.active_md_sections, &arg)
+                                        .is_some());
+                            let looks_like_file_path = arg.contains('/')
+                                || arg.ends_with(".md")
+                                || arg.ends_with(".txt")
+                                || arg.ends_with(".json")
+                                || arg.ends_with(".yaml")
+                                || arg.ends_with(".yml")
+                                || arg.ends_with(".toml")
+                                || arg.ends_with(".xml")
+                                || arg.ends_with(".csv")
+                                || arg.ends_with(".tsv")
+                                || arg.ends_with(".xlsx");
+                            if is_active_target
+                                || (!looks_like_file_path
+                                    && (self.active_structured.is_some()
+                                        || self.active_table.is_some()
+                                        || !self.active_md_sections.is_empty()
+                                        || self.active_pdf.is_some()
+                                        || self.active_html.is_some()
+                                        || self.active_deck.is_some()))
+                            {
+                                self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                                return None;
+                            }
+                            self.start_edit_ws_file_in_prompt(Some(arg), window, cx);
+                            return None;
+                        }
+                        "/read" => {
+                            if !arg.is_empty() {
+                                self.open_workspace_doc(&arg, Some(window), cx);
+                                *prompt = format!("Let's review and discuss `{arg}`.");
+                                lock_online_off_for_turn = true;
+                            } else {
+                                self.status_text = SharedString::from("Usage: /read <file.md>");
+                                cx.notify();
+                                return None;
+                            }
+                        }
+                        "/save" => {
+                            if self.workspace_dir.is_none() {
+                                self.status_text =
+                                    SharedString::from("Attach a Workspace folder first (Alt+W)");
+                                cx.notify();
+                                return None;
+                            }
+                            let target = if !arg.is_empty() {
+                                arg
+                            } else if let Some(active) = self.workspace_active_doc.clone() {
+                                active
+                            } else {
+                                "notes.md".to_string()
+                            };
+                            if let Some(last_asst) = self
+                                .turns
+                                .iter()
+                                .rev()
+                                .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
+                            {
+                                self.propose_or_apply_ws_write(
+                                    ProposedFileWrite {
+                                        rel_path: target,
+                                        new_content: last_asst.content.clone(),
+                                    },
+                                    cx,
+                                );
+                            } else {
+                                self.status_text =
+                                    SharedString::from("No assistant reply to save yet");
+                                cx.notify();
+                            }
+                            return None;
+                        }
+                        "/open" => {
+                            if let (Some(root), false) = (self.workspace_dir.clone(), arg.is_empty()) {
+                                match resolve_workspace_path(&root, &arg, false) {
+                                    Ok((abs, _rel)) => {
+                                        open_external_target(&format!("file://{}", abs.display()));
+                                        self.status_text =
+                                            SharedString::from(format!("Opened {}", abs.display()));
+                                    }
+                                    Err(err) => {
+                                        self.status_text =
+                                            SharedString::from(format!("Cannot open '{arg}': {err}"));
+                                    }
+                                }
+                            } else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder & pass a filename: /open <file>",
+                                );
+                            }
+                            cx.notify();
+                            return None;
+                        }
+                        "/table" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) and open a .csv / .tsv / .xlsx file first",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            let parts: Vec<&str> = arg.split_whitespace().collect();
+                            match parts.as_slice() {
+                                [] => {
+                                    if let Some((rel, report)) = self.active_table.as_ref().map(|wb| {
+                                        (
+                                            wb.rel_path.clone(),
+                                            build_table_context_for_llm(
+                                                wb,
+                                                self.active_table_sheet,
+                                                "",
+                                                15,
+                                                false,
+                                            ),
+                                        )
+                                    }) {
+                                        let sid = self.active_session_id.clone();
+                                        if let Ok(u) = self.store.append_turn(&sid, "user", "/table", "", "") {
+                                            self.turns.push(u);
+                                        }
+                                        if let Ok(a) = self.store.append_turn(&sid, "assistant", &report, "", "") {
+                                            self.turns.push(a);
+                                        }
+                                        self.sync_results_views(Some(window), cx);
+                                        if self.results_autoscroll {
+                                            self.results_scroll.scroll_to_bottom();
+                                        }
+                                        self.status_text = SharedString::from(format!(
+                                            "Table summary generated for {rel}"
+                                        ));
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Open a .csv, .tsv, or .xlsx file first (Ctrl+P)",
+                                        );
+                                    }
+                                }
+                                ["sheet", name @ ..] if !name.is_empty() => {
+                                    let target_name = name.join(" ");
+                                    if let Some(idx) = self
+                                        .active_table
+                                        .as_ref()
+                                        .and_then(|wb| wb.sheet_index_by_name(&target_name))
+                                    {
+                                        self.active_table_sheet = idx;
+                                        self.active_table_page = 0;
+                                        self.active_table_selected_col = None;
+                                        self.status_text = SharedString::from(format!(
+                                            "Switched to sheet '{target_name}'"
+                                        ));
+                                    } else {
+                                        self.status_text = SharedString::from(format!(
+                                            "Sheet not found: '{target_name}'"
+                                        ));
+                                    }
+                                }
+                                ["delim" | "delimiter", spec] => {
+                                    if let Some(d) = DelimitedConfig::parse_delimiter(spec) {
+                                        self.update_active_table_delim_config(
+                                            |c| c.delimiter = d,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Usage: /table delim , | tab | pipe | semi | <single-char>",
+                                        );
+                                    }
+                                }
+                                ["header" | "headers", val] => {
+                                    let on = matches!(
+                                        val.to_ascii_lowercase().as_str(),
+                                        "on" | "true" | "1" | "yes"
+                                    );
+                                    self.update_active_table_delim_config(
+                                        |c| c.has_header = on,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                                ["quotes" | "quote", val] => {
+                                    let on = matches!(
+                                        val.to_ascii_lowercase().as_str(),
+                                        "on" | "true" | "1" | "yes"
+                                    );
+                                    self.update_active_table_delim_config(
+                                        |c| c.double_quoted = on,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                                ["write-quotes" | "write_quotes", val] => {
+                                    if let Some(pol) = QuoteWritePolicy::parse(val) {
+                                        self.update_active_table_delim_config(
+                                            |c| c.quote_on_write = pol,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Usage: /table write-quotes minimal | always | never",
+                                        );
+                                    }
+                                }
+                                ["export", out_rel] => {
+                                    if let Some(wb) = self.active_table.as_ref().cloned() {
+                                        match export_workbook_to_path(
+                                            &root,
+                                            out_rel,
+                                            &wb,
+                                            self.active_table_sheet,
+                                        ) {
+                                            Ok((written, bytes)) => {
+                                                self.refresh_workspace_files();
+                                                self.refresh_predictive_sources();
+                                                self.status_text = SharedString::from(format!(
+                                                    "Exported {written} ({:.1} KiB)",
+                                                    bytes as f64 / 1024.0
+                                                ));
+                                            }
+                                            Err(err) => {
+                                                self.status_text = SharedString::from(format!(
+                                                    "Export failed: {err}"
+                                                ));
+                                            }
+                                        }
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Open a table file first before exporting",
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    self.status_text = SharedString::from(
+                                        "Usage: /table [sheet <name> | delim <char|tab> | header on|off | quotes on|off | write-quotes minimal|always|never | export <out.xlsx|out.csv>]",
+                                    );
+                                }
+                            }
+                            cx.notify();
+                            return None;
+                        }
+                        "/validate" => {
+                            self.validate_active_structured_doc_to_results(Some(window), cx);
+                            return None;
+                        }
+                        "/format" => {
+                            self.format_active_structured_doc(cx);
+                            return None;
+                        }
+                        "/go" => {
+                            self.navigate_to_dataspace_address(&arg, false, Some(window), cx);
+                            return None;
+                        }
+                        "/yank" => {
+                            self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                            return None;
+                        }
+                        "/manuscript" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder (Alt+W) first, then run `/manuscript init`",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            let sid = self.active_session_id.clone();
+                            let cmd_text = if arg.is_empty() {
+                                "/manuscript".to_string()
+                            } else {
+                                format!("/manuscript {arg}")
+                            };
+                            if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_text, "", "") {
+                                self.turns.push(u);
+                            }
+                            let reply = if arg.eq_ignore_ascii_case("init") {
+                                match scaffold_manuscript_workspace(&root) {
+                                    Ok(created) => {
+                                        self.refresh_workspace_files();
+                                        self.open_workspace_doc(
+                                            "chapters/01-opening.md",
+                                            Some(window),
+                                            cx,
+                                        );
+                                        if created.is_empty() {
+                                            "Manuscript structure already exists (`bible/`, `outline/`, `chapters/`).".to_string()
+                                        } else {
+                                            let list = created
+                                                .iter()
+                                                .map(|p| format!("- `{p}`"))
+                                                .collect::<Vec<_>>()
+                                                .join("\n");
+                                            format!(
+                                                "### Manuscript Workspace Initialized\n\nCreated:\n{list}\n\n*Context Pack is now active automatically when chatting or running `/write`.*"
+                                            )
+                                        }
+                                    }
+                                    Err(err) => format!("Failed to scaffold manuscript: {err}"),
+                                }
+                            } else {
+                                self.refresh_workspace_files();
+                                let st = analyze_manuscript(&root);
+                                let delta_str = self
+                                    .manuscript_baseline_words
+                                    .as_ref()
+                                    .map(|(_, base)| {
+                                        let diff = st.total_words as isize - *base as isize;
+                                        if diff > 0 {
+                                            format!(" (+{diff} this session)")
+                                        } else if diff < 0 {
+                                            format!(" ({diff} this session)")
+                                        } else {
+                                            String::new()
+                                        }
+                                    })
+                                    .unwrap_or_default();
+                                let mut md = format!(
+                                    "### Manuscript Dashboard\n\n- **Total workspace words:** {}{delta_str} across {} docs\n- **Chapters:** {} ({} words) • **Story Bible files:** {} • **Style Guide:** {} • **Summaries:** {}\n",
+                                    st.total_words,
+                                    st.doc_count,
+                                    st.chapter_count,
+                                    st.chapter_words,
+                                    st.bible_files,
+                                    if st.has_style_guide { "yes" } else { "no" },
+                                    if st.has_summaries { "yes" } else { "no" }
+                                );
+                                if !st.chapters.is_empty() {
+                                    md.push_str("\n| Chapter | Words |\n| --- | ---: |\n");
+                                    for ch in &st.chapters {
+                                        md.push_str(&format!("| `{}` | {} |\n", ch.rel_path, ch.words));
+                                    }
+                                } else {
+                                    md.push_str("\n*Run `/manuscript init` to scaffold `bible/`, `outline/`, and `chapters/`.*\n");
+                                }
+                                md
+                            };
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &reply, "", "Manuscript")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from("Manuscript dashboard updated");
+                            cx.notify();
+                            return None;
+                        }
+                        "/radar" => {
+                            let (label, target_text) = if let (Some(root), Some(rel)) =
+                                (self.workspace_dir.as_ref(), self.workspace_active_doc.as_deref())
+                            {
+                                let content = read_workspace_file(root, rel)
+                                    .map(|(_, c)| c)
+                                    .unwrap_or_else(|_| self.doc_content.to_string());
+                                (rel.to_string(), content)
+                            } else {
+                                ("Document Preview".to_string(), self.doc_content.to_string())
+                            };
+                            let banned = self
+                                .workspace_dir
+                                .as_deref()
+                                .and_then(read_style_guide)
+                                .map(|sg| parse_style_guide_banned_words(&sg))
+                                .unwrap_or_default();
+                            let report = analyze_prose(&target_text, &banned);
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(&sid, "user", "/radar", "", "") {
+                                self.turns.push(u);
+                            }
+                            let md = report.format_markdown(&label);
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &md, "", "Prose Radar")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from(format!(
+                                "Prose Radar ({label}): {} echoes • {} filter verbs • {} banned",
+                                report.echoes.len(),
+                                report.filter_words.len(),
+                                report.banned_hits.len()
+                            ));
+                            cx.notify();
+                            return None;
+                        }
+                        "/summarize" => {
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(&sid, "user", "/summarize", "", "") {
+                                self.turns.push(u);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            self.summarize_active_chapter(cx);
+                            return None;
+                        }
+                        "/continuity" => {
+                            let Some(root) = self.workspace_dir.clone() else {
+                                self.status_text = SharedString::from(
+                                    "Attach a Workspace folder first: /continuity <term>",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            if arg.is_empty() {
+                                self.status_text = SharedString::from("Usage: /continuity <name, item, or phrase>");
+                                cx.notify();
+                                return None;
+                            }
+                            let hits = search_manuscript_continuity(&root, &arg, 40);
+                            let sid = self.active_session_id.clone();
+                            if let Ok(u) = self.store.append_turn(
+                                &sid,
+                                "user",
+                                &format!("/continuity {arg}"),
+                                "",
+                                "",
+                            ) {
+                                self.turns.push(u);
+                            }
+                            let reply = if hits.is_empty() {
+                                format!("No mentions of **`{arg}`** found across this workspace.")
+                            } else {
+                                let mut md = format!(
+                                    "### Continuity Search — `{arg}` ({} mentions)\n\n",
+                                    hits.len()
+                                );
+                                for h in &hits {
+                                    md.push_str(&format!(
+                                        "- **`{}`** *(L{})*: {}\n",
+                                        h.rel_path, h.line_no, h.snippet
+                                    ));
+                                }
+                                md
+                            };
+                            if let Ok(a) =
+                                self.store.append_turn(&sid, "assistant", &reply, "", "Continuity")
+                            {
+                                self.turns.push(a);
+                            }
+                            self.sync_results_views(Some(window), cx);
+                            if self.results_autoscroll {
+                                self.results_scroll.scroll_to_bottom();
+                            }
+                            self.status_text = SharedString::from(format!(
+                                "Continuity: {} mention(s) of '{arg}'",
+                                hits.len()
+                            ));
+                            cx.notify();
+                            return None;
+                        }
+                        "/export" => {
+                            let _ = self.run_unified_export_command(&arg, Some(window), cx);
+                            return None;
+                        }
+                        "/vim" => {
+                            self.toggle_vim_mode(window, cx);
+                            return None;
+                        }
+                        "/spell" => {
+                            self.toggle_spellcheck(cx);
+                            return None;
+                        }
+                        "/font" => {
+                            self.toggle_font_modal(cx);
+                            return None;
+                        }
+                        "/zen" => {
+                            self.toggle_zen_mode(window, cx);
+                            return None;
+                        }
+                        "/workflow" => {
+                            if arg.is_empty() {
+                                let names: Vec<&str> = self
+                                    .comfy_workflows
+                                    .iter()
+                                    .map(|w| w.stem.as_str())
+                                    .collect();
+                                let active =
+                                    self.comfy_active_workflow.as_deref().unwrap_or("(none)");
+                                self.status_text = SharedString::from(if names.is_empty() {
+                                    "No ComfyUI workflows in ~/.config/jinrai/comfy-workflows"
+                                        .to_string()
+                                } else {
+                                    format!(
+                                        "Active workflow: {active} • Available: {}",
+                                        names.join(", ")
+                                    )
+                                });
+                                cx.notify();
+                            } else {
+                                self.set_session_comfy_workflow(&arg, cx);
+                            }
+                            return None;
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        } else if self.editing_turn.is_some() && was_direct_comfy {
+            // Re-executing an edited ComfyUI entry (including raw-text ComfyUI entries) goes straight back
+            // to ComfyUI and updates that specific render in place without touching the LLM!
+            if !self.diffusion_enabled {
+                self.status_text = SharedString::from(
+                    "Enable Diffusion (Ctrl+Shift+G) first to re-render ComfyUI entry",
+                );
+                cx.notify();
+                return None;
+            }
+            if clear_main_prompt {
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+            }
+            let session_id = self.active_session_id.clone();
+            let _ = self.store.push_prompt_history(&session_id, &prompt);
+            self.prompt_history.push(prompt.clone());
+            if let Some((edit_tid, _, _)) = self.editing_turn.take() {
+                self.edit_saved_draft.clear();
+                let _ = self.store.update_turn_content(&edit_tid, &prompt);
+                self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                self.sync_results_views(Some(window), cx);
+                self.render_in_comfy(prompt.clone(), RenderOverrides::default(), Some(edit_tid), cx);
+            }
+            return None;
+        } else if self.editing_turn.is_some() && was_wikimedia {
+            if !self.online_enabled {
+                self.status_text = SharedString::from(
+                    "Enable Search (Ctrl+Shift+W) first to re-run photo lookup",
+                );
+                cx.notify();
+                return None;
+            }
+            if clear_main_prompt {
+                self.prompt_input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                });
+            }
+            let in_place_uid = self.editing_turn.take().map(|(id, _, _)| {
+                self.edit_saved_draft.clear();
+                id
+            });
+            self.run_pic_lookup(prompt.clone(), in_place_uid, window, cx);
+            return None;
+        } else if self.editing_turn.is_none() {
+            // Natural-language ComfyUI asset prompt update, e.g.:
+            // "Update the prompt for moss-turbo_20261217_091533_01.png to tree in the clouds."
+            let mut known_imgs = extract_session_turn_images(&self.turns, 100);
+            for img in &self.cached_comfy_images {
+                if !known_imgs.iter().any(|x| x.eq_ignore_ascii_case(img)) {
+                    known_imgs.push(img.clone());
+                }
+            }
+            if let Some((target_img, new_img_prompt)) =
+                parse_image_prompt_update(&prompt, &known_imgs)
+            {
+                if !self.diffusion_enabled {
+                    self.status_text = SharedString::from(
+                        "Enable Diffusion (Ctrl+Shift+G) first to update ComfyUI image renders",
+                    );
+                    cx.notify();
+                    return None;
+                }
+                if clear_main_prompt {
+                    self.prompt_input.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                    });
+                }
+                let session_id = self.active_session_id.clone();
+                let _ = self.store.push_prompt_history(&session_id, &prompt);
+                self.prompt_history.push(prompt.clone());
+                let target_low = target_img.to_lowercase();
+                // Locate the newest assistant render turn containing target_img and its paired preceding user turn
+                let paired_user_turn = self
+                    .turns
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, t)| {
+                        t.role == "assistant" && t.content.to_lowercase().contains(&target_low)
+                    })
+                    .and_then(|(asst_idx, _)| {
+                        self.turns[..asst_idx]
+                            .iter()
+                            .rev()
+                            .find(|t| t.role == "user")
+                            .cloned()
+                    });
+                let in_place_uid = if let Some(u_turn) = paired_user_turn {
+                    let stored = if u_turn.content.trim_start().starts_with("/comfy ") {
+                        format!("/comfy {new_img_prompt}")
+                    } else {
+                        new_img_prompt.clone()
+                    };
+                    let _ = self.store.update_turn_content(&u_turn.id, &stored);
+                    self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                    self.sync_results_views(Some(window), cx);
+                    Some(u_turn.id)
+                } else {
+                    if let Ok(turn) = self.store.append_turn(
+                        &session_id,
+                        "user",
+                        &format!("/comfy {new_img_prompt}"),
+                        "",
+                        "",
+                    ) {
+                        self.turns.push(turn);
+                        self.sync_results_views(Some(window), cx);
+                    }
+                    None
+                };
+                self.render_in_comfy(new_img_prompt, RenderOverrides::default(), in_place_uid, cx);
+                return None;
+            }
+        }
+        Some(SlashPromptPrep {
+            force_ws_write,
+            auto_render_after_draw,
+            draw_render_overrides,
+            extra_system_prompt,
+            web_search_query,
+            lock_online_off_for_turn,
+        })
+    }
+}

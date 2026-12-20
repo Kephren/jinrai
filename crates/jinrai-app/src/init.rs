@@ -1,0 +1,1060 @@
+use crate::*;
+
+impl JinraiApp {
+    pub(crate) fn new(
+        rt: Arc<tokio::runtime::Runtime>,
+        config: JinraiConfig,
+        config_path: Option<PathBuf>,
+        store: JinraiStore,
+        auto_fetch_models: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let default_sess = store
+            .ensure_default_session()
+            .expect("failed to initialize default Jinrai session");
+        let mut sessions = store
+            .list_sessions()
+            .unwrap_or_else(|_| vec![default_sess.clone()]);
+        let session_sort_by = SessionSortBy::from_config_str(&config.ui.session_sort);
+        let session_sort_asc = config.ui.session_sort_asc;
+        // Always open the most recently accessed session on launch (falling back to sort_order ASC
+        // when no session has been explicitly accessed yet).
+        let active_session_id = sessions
+            .iter()
+            .max_by(|a, b| {
+                a.last_accessed_at
+                    .cmp(&b.last_accessed_at)
+                    .then_with(|| b.sort_order.cmp(&a.sort_order))
+            })
+            .map(|s| s.id.clone())
+            .unwrap_or(default_sess.id);
+        sort_sessions_vec(&mut sessions, session_sort_by, session_sort_asc);
+        let active = sessions
+            .iter()
+            .find(|s| s.id == active_session_id)
+            .cloned()
+            .unwrap();
+        let turns = store.list_turns(&active_session_id).unwrap_or_default();
+
+        let api_base = if !active.api_base.is_empty() {
+            active.api_base.clone()
+        } else if !config.ollama.default_url.is_empty() {
+            config.ollama.default_url.clone()
+        } else {
+            DEFAULT_OLLAMA_URL.to_string()
+        };
+
+        let api_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://localhost:11434")
+                .default_value(api_base.clone())
+        });
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("New session name…"));
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find in Results…"));
+        let global_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search across all sessions (FTS5)…")
+        });
+        let history_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
+        });
+        let init_ws_dir_str = active.workspace_dir.clone().unwrap_or_default();
+        let ws_dir_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/Documents/planning-workspace")
+                .default_value(init_ws_dir_str)
+        });
+        let ws_new_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("New empty file (e.g. notes/plan.md) — Enter to create…")
+        });
+        let picker_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type to filter…"));
+        let vim_cmd_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("w, q, wq, s/old/new/g, set spell, help…")
+        });
+        let lexicon_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Look up any word… (Enter)")
+        });
+        let help_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter shortcuts, keys, or commands…")
+        });
+        let ai_drawer_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Ask AI or run any /command (Enter to run • Tab completes /cmd)…")
+        });
+        let table_editor_cell_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Cell value or =formula… (Enter commits & moves down • Tab next col)")
+        });
+        let table_editor_focus = cx.focus_handle();
+        let ai_drawer_md_state = cx.new(|cx| TextViewState::markdown("", cx));
+        let mut picker_trigger_bounds = HashMap::new();
+        for kind in [
+            PickerKind::Session,
+            PickerKind::Provider,
+            PickerKind::ComfyBar,
+            PickerKind::ProviderEditProfile,
+            PickerKind::ProviderAddPreset,
+            PickerKind::ProviderProtocol,
+            PickerKind::ComfyEditProfile,
+            PickerKind::ComfyAddPreset,
+            PickerKind::ComfyAuthMode,
+            PickerKind::Model,
+            PickerKind::WorkspaceDoc,
+            PickerKind::ComfyWorkflow,
+            PickerKind::ComfyAspect,
+            PickerKind::ComfySampler,
+            PickerKind::ComfyScheduler,
+            PickerKind::UiFont,
+            PickerKind::MonoFont,
+            PickerKind::DocFont,
+            PickerKind::TableDelimiter,
+            PickerKind::TableWriteQuotes,
+            PickerKind::TableSheet,
+            PickerKind::StructuredPath,
+            PickerKind::PdfPage,
+            PickerKind::HtmlSection,
+            PickerKind::DeckSlide,
+            PickerKind::MarkdownSection,
+            PickerKind::ExportDoc,
+        ] {
+            picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
+        }
+        let secrets_path = config_path
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.join("secrets.toml")))
+            .or_else(|| SecretsStore::default_path().ok());
+        let secrets = secrets_path
+            .as_deref()
+            .map(SecretsStore::load_or_default)
+            .unwrap_or_default();
+        let mut config = config;
+        config.providers.normalize(&config.ollama.default_url);
+        config.providers.normalize_comfy(&config.comfyui);
+        let initial_provider_id = if !active.provider_id.is_empty()
+            && config.providers.find_by_id(&active.provider_id).is_some()
+        {
+            active.provider_id.clone()
+        } else if let Some(found) = config.providers.llm.iter().find(|p| {
+            p.base_url
+                .trim_end_matches('/')
+                .eq_ignore_ascii_case(active.api_base.trim_end_matches('/'))
+        }) {
+            found.id.clone()
+        } else {
+            config.providers.default_llm_id.clone()
+        };
+        let mut initial_provider_models = active.provider_models.clone();
+        if !initial_provider_id.is_empty() && !active.model.trim().is_empty() {
+            initial_provider_models
+                .entry(initial_provider_id.clone())
+                .or_insert_with(|| active.model.clone());
+        }
+        let initial_edit_prov = config
+            .providers
+            .find_by_id(&initial_provider_id)
+            .cloned()
+            .unwrap_or_default();
+        let initial_edit_key = secrets.raw_llm_key(&initial_edit_prov.id);
+        let provider_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Provider display name (e.g. Ollama LAN, OpenAI)…")
+                .default_value(initial_edit_prov.name.clone())
+        });
+        let provider_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Base URL (e.g. http://localhost:11434 or https://api.openai.com/v1)…")
+                .default_value(initial_edit_prov.base_url.clone())
+        });
+        let provider_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("API key or env:OPENAI_API_KEY (saved in 0600 secrets.toml)…")
+                .default_value(initial_edit_key)
+                .masked(true)
+        });
+        let initial_oauth_cid = initial_edit_prov
+            .oauth_client_id
+            .clone()
+            .unwrap_or_default();
+        let initial_oauth_csec = secrets
+            .oauth_record(&initial_edit_prov.id)
+            .map(|r| r.client_secret.clone())
+            .unwrap_or_default();
+        let provider_oauth_client_id_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Google Cloud Desktop OAuth Client ID (optional)…")
+                .default_value(initial_oauth_cid)
+        });
+        let provider_oauth_client_secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Desktop OAuth Client Secret (optional, saved in 0600 secrets.toml)…")
+                .default_value(initial_oauth_csec)
+                .masked(true)
+        });
+        let initial_comfy_prov = config
+            .providers
+            .active_comfy(&config.providers.default_comfy_id);
+        let comfy_edit_id = initial_comfy_prov.id.clone();
+        let comfy_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ComfyUI server name (e.g. Local GPU, LAN Box, RunPod)…")
+                .default_value(initial_comfy_prov.name.clone())
+        });
+        let comfy_auth_user_val = match initial_comfy_prov.auth_mode {
+            ComfyAuthMode::Header => initial_comfy_prov.auth_header_name.clone(),
+            _ => initial_comfy_prov.auth_username.clone(),
+        };
+        let comfy_auth_user_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Username (Basic) or Header Name (e.g. X-API-Key)…")
+                .default_value(comfy_auth_user_val)
+        });
+        let initial_comfy_tok = secrets.raw_comfy_token(&comfy_edit_id);
+        let comfy_auth_token_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Bearer token / password / header secret (saved in 0600 secrets.toml)…")
+                .default_value(initial_comfy_tok)
+                .masked(true)
+        });
+
+        let comfy_workflows_dir = default_comfy_workflows_dir().ok();
+        let comfy_workflows = comfy_workflows_dir
+            .as_deref()
+            .map(list_comfy_workflows)
+            .unwrap_or_default();
+        let comfy_active_workflow = active
+            .comfy_workflow
+            .clone()
+            .filter(|w| !w.trim().is_empty())
+            .or_else(|| {
+                resolve_comfy_workflow(&comfy_workflows, "").map(|w| w.stem)
+            });
+        let init_comfy_url = config.comfyui.url.clone();
+        let comfy_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://127.0.0.1:8188")
+                .default_value(init_comfy_url)
+        });
+        let init_comfy_out = config.comfyui.output_dir.clone();
+        let comfy_out_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/Pictures/jinrai")
+                .default_value(init_comfy_out)
+        });
+        let init_max_mp = format!("{:.1}", config.comfyui.max_mp);
+        let comfy_max_mp_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("3.0")
+                .default_value(init_max_mp)
+        });
+        let init_wf_summary = resolve_comfy_workflow(
+            &comfy_workflows,
+            comfy_active_workflow.as_deref().unwrap_or(""),
+        );
+        let mut mp_items: Vec<SharedString> =
+            vec![comfy_default_mp_label(init_wf_summary.as_ref())];
+        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let mp_idx = config
+            .comfyui
+            .megapixels
+            .and_then(|v| {
+                mp_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        let comfy_mp_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(mp_items), Some(IndexPath::new(mp_idx)), window, cx)
+        });
+        let batch_items: Vec<SharedString> = ["1", "2", "3", "4"]
+            .iter()
+            .map(|s| SharedString::from(*s))
+            .collect();
+        let batch_idx = (config.comfyui.batch_count.clamp(1, 4) - 1) as usize;
+        let comfy_batch_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(batch_items),
+                Some(IndexPath::new(batch_idx)),
+                window,
+                cx,
+            )
+        });
+        let thumb_items: Vec<SharedString> = ["224", "320", "400", "512", "640", "768"]
+            .iter()
+            .map(|s| SharedString::from(*s))
+            .collect();
+        let thumb_idx = thumb_items
+            .iter()
+            .position(|s| s.parse::<u32>().ok() == Some(config.comfyui.thumb_px))
+            .unwrap_or(1);
+        let comfy_thumb_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(thumb_items),
+                Some(IndexPath::new(thumb_idx)),
+                window,
+                cx,
+            )
+        });
+        let mut steps_items: Vec<SharedString> =
+            vec![comfy_default_steps_label(init_wf_summary.as_ref())];
+        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let steps_idx = config
+            .comfyui
+            .steps
+            .and_then(|v| {
+                steps_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<u32>().ok() == Some(v))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        let comfy_steps_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(steps_items),
+                Some(IndexPath::new(steps_idx)),
+                window,
+                cx,
+            )
+        });
+        let mut cfg_items: Vec<SharedString> =
+            vec![comfy_default_cfg_label(init_wf_summary.as_ref())];
+        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| SharedString::from(*s)));
+        let cfg_idx = config
+            .comfyui
+            .cfg
+            .and_then(|v| {
+                cfg_items
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .map(|(i, _)| i)
+            })
+            .unwrap_or(0);
+        let comfy_cfg_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(cfg_items),
+                Some(IndexPath::new(cfg_idx)),
+                window,
+                cx,
+            )
+        });
+        let workspace_dir = active
+            .workspace_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let workspace_mode = if active.workspace_mode.eq_ignore_ascii_case("yolo") {
+            WorkspaceMode::Yolo
+        } else {
+            WorkspaceMode::Approval
+        };
+        let workspace_active_doc = active.workspace_active_doc.clone();
+        let db_prompt_history = store
+            .list_prompt_history(&active_session_id, 200)
+            .unwrap_or_default();
+        let prompt_history = merge_session_prompt_history(&turns, &db_prompt_history);
+        let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
+        let spell_enabled = config.editor.spellcheck;
+        let vim_enabled = config.editor.vim_mode;
+        let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
+        let spell_for_ed = spell_checker.clone();
+        let prompt_input = cx.new(|cx| {
+            let mut ed = EditorState::new(window, cx)
+                .placeholder("Type a prompt… (Ctrl+Enter to send • Tab accepts ghost predict)")
+                .line_number(vim_enabled)
+                .soft_wrap(true)
+                .searchable(false)
+                .auto_close(false)
+                .smart_indent(false)
+                .indent_with_tab(false);
+            if spell_enabled {
+                ed = ed.spell_checker(GpuSpellChecker {
+                    inner: spell_for_ed,
+                });
+            }
+            ed
+        });
+        let ctx_items: Vec<SharedString> = CTX_PRESETS
+            .iter()
+            .map(|&v| ctx_to_label(v, None))
+            .collect();
+        let ctx_idx = CTX_PRESETS
+            .iter()
+            .position(|&p| p == active.ctx_override)
+            .unwrap_or(0);
+        let ctx_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(ctx_items),
+                Some(IndexPath::new(ctx_idx)),
+                window,
+                cx,
+            )
+        });
+        let temp_items: Vec<SharedString> = TEMP_PRESETS.iter().map(|&v| temp_to_label(v)).collect();
+        let temp_idx = TEMP_PRESETS
+            .iter()
+            .position(|&p| match (p, active.temp_override) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        let temp_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(temp_items),
+                Some(IndexPath::new(temp_idx)),
+                window,
+                cx,
+            )
+        });
+        let rep_items: Vec<SharedString> = REP_PRESETS.iter().map(|&v| rep_to_label(v)).collect();
+        let rep_idx = REP_PRESETS
+            .iter()
+            .position(|&p| match (p, active.repeat_penalty) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        let rep_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(rep_items),
+                Some(IndexPath::new(rep_idx)),
+                window,
+                cx,
+            )
+        });
+        let results_md_images = cx.new(|cx| TextViewState::markdown("", cx));
+        let results_md_links = cx.new(|cx| TextViewState::markdown("", cx));
+        let results_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        let doc_md_state = cx.new(|cx| TextViewState::markdown(DEFAULT_WELCOME_DOC, cx));
+        let doc_raw_state = cx.new(|cx| TextareaState::new(window, cx).soft_wrap(true));
+        let discovered_skills = discover_user_skills();
+        let manual_skills = active.manual_skills.clone();
+        let thumbs_dir = default_thumbs_cache_dir().ok();
+        let brand_logo = Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/jinrai-64.png").to_vec(),
+        ));
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &api_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    this.save_api_base(true, window, cx);
+                }
+                InputEvent::Blur => {
+                    let cur = this
+                        .api_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .trim_end_matches('/')
+                        .to_string();
+                    if !cur.is_empty() && cur != this.api_base {
+                        this.save_api_base(true, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.commit_rename_session(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &find_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.recompute_find_matches(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &global_search_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.recompute_global_search(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &history_search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.recompute_history_matches(cx),
+                InputEvent::PressEnter { .. } => this.accept_selected_history(window, cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ws_dir_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.attach_workspace_from_input(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ws_new_name_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.create_ws_file_from_input(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &picker_search_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.recompute_picker_matches(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &help_search_input,
+            |_this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &vim_cmd_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.vim.cmdline = this.vim_cmd_input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ai_drawer_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_ai_drawer(window, cx);
+                }
+                InputEvent::Change => {
+                    let val = this.ai_drawer_input.read(cx).value().to_string();
+                    this.ai_drawer_slash_matches = filter_slash_commands(&val);
+                    if this.ai_drawer_slash_idx >= this.ai_drawer_slash_matches.len() {
+                        this.ai_drawer_slash_idx = 0;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &table_editor_cell_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { secondary, shift } => {
+                    if *secondary {
+                        this.save_table_editor_to_disk(true, Some(window), cx);
+                    } else {
+                        this.table_editor_commit_cell_input(cx);
+                        let delta_r = if *shift { -1 } else { 1 };
+                        this.table_editor_move(delta_r, 0, false, false, window, cx);
+                    }
+                }
+                InputEvent::Blur => {
+                    this.table_editor_commit_cell_input(cx);
+                }
+                _ => {}
+            },
+        ));
+        subs.push(cx.observe(&results_md_images, |this, _, cx| {
+            if this.results_autoscroll {
+                this.results_scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.observe(&results_md_links, |this, _, cx| {
+            if this.results_autoscroll {
+                this.results_scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe_in(
+            &comfy_url_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    let url = this.comfy_url_input.read(cx).value().trim().to_string();
+                    if !url.is_empty() {
+                        this.config.comfyui.url = url;
+                        if matches!(ev, InputEvent::PressEnter { .. }) {
+                            this.persist_config();
+                            this.test_comfy_connection(window, cx);
+                        }
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_max_mp_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change | InputEvent::PressEnter { .. })
+                    && let Ok(val) = this.comfy_max_mp_input.read(cx).value().trim().parse::<f32>()
+                {
+                    this.config.comfyui.max_mp = val.clamp(0.5, 16.0);
+                    this.persist_config();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_mp_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
+                        None
+                    } else {
+                        s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_batch_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev
+                    && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
+                {
+                    this.config.comfyui.batch_count = n.clamp(1, 4);
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_thumb_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev
+                    && let Ok(px_v) = chosen.as_ref().trim().parse::<u32>()
+                {
+                    this.config.comfyui.thumb_px = px_v.clamp(120, 1200);
+                    this.persist_config();
+                    this.sync_results_views(None, cx);
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_steps_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.steps = if is_auto_dropdown_label(s) {
+                        None
+                    } else {
+                        s.parse::<u32>().ok()
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &comfy_cfg_select,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    let s = chosen.as_ref().trim();
+                    this.config.comfyui.cfg = if is_auto_dropdown_label(s) {
+                        None
+                    } else {
+                        s.parse::<f32>().ok()
+                    };
+                    this.persist_config();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe(
+            &prompt_input,
+            |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.on_prompt_changed(cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &ctx_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.ctx_override = parse_ctx_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.ctx_override {
+                        Some(c) => format!("Context size: {c} — saved"),
+                        None => "Context size: Auto (✦) — saved".to_string(),
+                    });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &temp_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.temp_override = parse_temp_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.temp_override {
+                        Some(t) => format!("Temperature: {t:.1} — saved"),
+                        None => "Temperature: Auto (✦) — saved".to_string(),
+                    });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &rep_select,
+            window,
+            |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                if let SelectEvent::Confirm(Some(chosen)) = ev {
+                    this.repeat_penalty = parse_rep_label(chosen.as_ref());
+                    this.persist_model_params();
+                    this.status_text = SharedString::from(match this.repeat_penalty {
+                        Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
+                        None => "Repeat penalty: Auto (✦) — saved".to_string(),
+                    });
+                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }
+            },
+        ));
+
+        let dark_mode = if config.ui.follow_omarchy_theme {
+            load_omarchy_palette()
+                .map(|p| p.is_dark)
+                .unwrap_or_else(|| !config.ui.theme_mode.eq_ignore_ascii_case("light"))
+        } else {
+            !config.ui.theme_mode.eq_ignore_ascii_case("light")
+        };
+        let sidebar_open = active.sidebar_open.unwrap_or(config.ui.sidebar_open);
+        let markdown_formatted = config.ui.markdown_formatted;
+        let brief_mode = config.ui.brief_mode;
+        let sidebar_width = active
+            .sidebar_width
+            .unwrap_or(config.ui.sidebar_width)
+            .clamp(160.0, 380.0);
+        let doc_width = active
+            .doc_width
+            .unwrap_or(config.ui.doc_column_width)
+            .clamp(260.0, 920.0);
+        let prompt_height = active
+            .prompt_height
+            .unwrap_or(config.ui.prompt_height)
+            .clamp(120.0, 560.0);
+
+        let mut app = Self {
+            rt,
+            config,
+            config_path,
+            store,
+            sessions,
+            session_sort_by,
+            session_sort_asc,
+            active_session_id,
+            turns,
+            models: Vec::new(),
+            selected_model: active.model.clone(),
+            api_base,
+            sidebar_open,
+            doc_col_open: active.workspace_pane_open,
+            dark_mode,
+            markdown_formatted,
+            brief_mode,
+            images_enabled: active.images,
+            thinking_enabled: active.thinking,
+            diffusion_enabled: active.comfy_enabled,
+            online_enabled: active.online,
+            ctx_override: active.ctx_override,
+            temp_override: active.temp_override,
+            repeat_penalty: active.repeat_penalty,
+            gpu_pct: None,
+            gpu_badge: SharedString::from("GPU --"),
+            gpu_tooltip: SharedString::from("No model loaded in Ollama — click to refresh (/api/ps)"),
+            running_model_ctx: None,
+            last_tok_per_sec: None,
+            last_prompt_tokens: None,
+            ctx_select,
+            temp_select,
+            rep_select,
+            param_selects_dirty: false,
+            root_focus_handle: cx.focus_handle(),
+            active_picker: None,
+            picker_search_input,
+            picker_all_items: Vec::new(),
+            picker_filtered: Vec::new(),
+            picker_selected_idx: 0,
+            picker_scroll: ScrollHandle::new(),
+            picker_trigger_bounds,
+            editing_turn: None,
+            in_place_streaming_turn_id: None,
+            pending_delete_turn: None,
+            pending_delete_session: None,
+            edit_saved_draft: String::new(),
+            last_cleared_prompt: String::new(),
+            thinking_overrides: HashMap::new(),
+            error_details_expanded: std::collections::HashSet::new(),
+            render_prompt_expanded: std::collections::HashSet::new(),
+            pending_validator_repairs: HashMap::new(),
+            find_bar_open: false,
+            find_regex: false,
+            find_case: false,
+            find_match_count: 0,
+            find_error: None,
+            global_search_open: false,
+            global_search_all: false,
+            global_search_hits: Vec::new(),
+            global_search_selected_idx: 0,
+            global_search_scroll: ScrollHandle::new(),
+            prompt_history,
+            history_cursor: None,
+            history_saved_draft: String::new(),
+            history_popup_open: false,
+            history_search_input,
+            history_matches: Vec::new(),
+            history_selected_idx: 0,
+            slash_matches: Vec::new(),
+            slash_selected_idx: 0,
+            predictive_popup_open: false,
+            predictive_items: Vec::new(),
+            predictive_selected_idx: 0,
+            ghost_suggestion: None,
+            session_vocab,
+            cached_workspace_docs: Vec::new(),
+            cached_doc_structures: Vec::new(),
+            cached_file_structures: HashMap::new(),
+            cached_comfy_images: Vec::new(),
+            spell_enabled,
+            spell_checker,
+            vim_enabled,
+            vim: VimEngine::default(),
+            vim_cmd_input,
+            vim_undo_stack: Vec::new(),
+            vim_redo_stack: Vec::new(),
+            lexicon_db_path: default_lexicon_db_path()
+                .unwrap_or_else(|_| PathBuf::from("lexicon.db")),
+            lexicon_store: None,
+            lexicon_open: false,
+            lexicon_tab_full_def: false,
+            lexicon_register: LexiconRegister::Prose,
+            lexicon_span: None,
+            lexicon_replace_span: false,
+            lexicon_scratch_word: None,
+            lexicon_history: Vec::new(),
+            lexicon_search_input,
+            lexicon_sentence: String::new(),
+            lexicon_entry: None,
+            lexicon_candidates: Vec::new(),
+            lexicon_suggestions: Vec::new(),
+            lexicon_selected_idx: 0,
+            lexicon_scroll: ScrollHandle::new(),
+            lexicon_ai_busy: false,
+            lexicon_ai_picks: Vec::new(),
+            lexicon_ai_note: None,
+            lexicon_install_progress: None,
+            renaming_session: false,
+            busy: false,
+            status_text: SharedString::from("Ready — local & private"),
+            streaming_thinking: String::new(),
+            streaming_content: String::new(),
+            thinking_started_at: None,
+            thinking_finished_elapsed: None,
+            thinking_tick: 0,
+            cancel_flag: None,
+            api_input,
+            rename_input,
+            find_input,
+            global_search_input,
+            prompt_input,
+            active_resize: None,
+            results_scroll: ScrollHandle::new(),
+            results_autoscroll: true,
+            results_last_metrics: Rc::new(Cell::new((0.0, 0.0))),
+            results_md_images,
+            results_md_links,
+            results_raw_state,
+            results_images_dirty: true,
+            results_links_dirty: true,
+            results_raw_dirty: true,
+            doc_md_state,
+            doc_raw_state,
+            doc_raw_dirty: true,
+            sidebar_width,
+            doc_width,
+            prompt_height,
+            workspace_dir,
+            workspace_mode,
+            workspace_files: Vec::new(),
+            workspace_active_doc,
+            ws_panel_open: false,
+            ws_dir_input,
+            ws_new_name_input,
+            pending_ws_approvals: Vec::new(),
+            pending_ws_idx: 0,
+            approval_return_doc: None,
+            draft_stash: HashMap::new(),
+            dataspace_depth: 1,
+            prompt_intent_override: IntentOverride::Auto,
+            editing_ws_file: None,
+            editing_ws_snippet: None,
+            ws_edit_saved_draft: String::new(),
+            ws_edit_original_content: String::new(),
+            manuscript_stats: None,
+            manuscript_baseline_words: None,
+            manuscript_style_register: None,
+            workspace_target_words: None,
+            active_table: None,
+            active_table_sheet: 0,
+            active_table_selected_col: None,
+            active_table_selected_row: None,
+            active_table_selected_cell: None,
+            active_table_page: 0,
+            active_table_loading: false,
+            active_table_load_seq: 0,
+            table_delim_configs: HashMap::new(),
+            table_scroll: ScrollHandle::new(),
+            table_h_scroll: ScrollHandle::new(),
+            table_col_x_spans: Rc::new(RefCell::new(Vec::new())),
+            pending_table_scroll: None,
+            pending_table_h_col: None,
+            active_table_editor: None,
+            table_editor_cell_input,
+            table_editor_focus,
+            table_editor_scroll: ScrollHandle::new(),
+            active_structured: None,
+            active_structured_node: None,
+            active_structured_page: 0,
+            structured_scroll: ScrollHandle::new(),
+            pending_structured_scroll: None,
+            active_md_sections: Vec::new(),
+            active_md_section: None,
+            active_pdf: None,
+            active_pdf_page: 0,
+            active_pdf_loading: false,
+            active_pdf_load_seq: 0,
+            active_pdf_image_mode: has_pdftoppm(),
+            active_pdf_page_image: None,
+            active_pdf_image_seq: 0,
+            pdf_scroll: ScrollHandle::new(),
+            active_html: None,
+            active_html_section: None,
+            active_deck: None,
+            active_deck_slide: 0,
+            active_deck_show_notes: true,
+            active_deck_loading: false,
+            active_deck_load_seq: 0,
+            secrets_path,
+            secrets,
+            active_provider_id: initial_provider_id,
+            session_provider_models: initial_provider_models,
+            global_online_confirm_open: false,
+            providers_modal_tab: ProvidersModalTab::Llm,
+            provider_edit_id: initial_edit_prov.id,
+            provider_name_input,
+            provider_url_input,
+            provider_key_input,
+            provider_key_revealed: false,
+            provider_oauth_client_id_input,
+            provider_oauth_client_secret_input,
+            provider_oauth_cancel: None,
+            provider_oauth_in_flight: false,
+            provider_test_status: SharedString::default(),
+            unavailable_models: std::collections::HashSet::new(),
+            comfy_edit_id,
+            comfy_name_input,
+            comfy_auth_user_input,
+            comfy_auth_token_input,
+            comfy_auth_revealed: false,
+            comfy_modal_open: false,
+            comfy_workflows_dir,
+            comfy_workflows,
+            comfy_active_workflow,
+            comfy_server_info: ComfyServerInfo::default(),
+            comfy_conn_status: SharedString::default(),
+            comfy_progress: None,
+            comfy_started_at: None,
+            comfy_is_remote: false,
+            comfy_url_input,
+            comfy_out_input,
+            comfy_max_mp_input,
+            comfy_mp_select,
+            comfy_batch_select,
+            comfy_thumb_select,
+            comfy_steps_select,
+            comfy_cfg_select,
+            comfy_params_dirty: false,
+            skills_modal_open: false,
+            font_modal_open: false,
+            installed_fonts: Vec::new(),
+            discovered_skills,
+            manual_skills,
+            help_modal: None,
+            help_search_input,
+            zen_mode: false,
+            zen_preview_open: false,
+            zen_auto_opened_doc: false,
+            ai_drawer_open: false,
+            ai_drawer_mode: AiDrawerMode::Session,
+            ai_drawer_input,
+            ai_drawer_slash_matches: Vec::new(),
+            ai_drawer_slash_idx: 0,
+            ai_drawer_reply_raw: String::new(),
+            ai_drawer_md_state,
+            ai_drawer_scroll: ScrollHandle::new(),
+            ai_drawer_busy: false,
+            ai_drawer_cancel: None,
+            thumbs_dir,
+            brand_logo,
+            cached_transcript_raw: String::new(),
+            doc_title: SharedString::from("shortcuts.md"),
+            doc_content: SharedString::from(DEFAULT_WELCOME_DOC),
+            _subscriptions: subs,
+        };
+
+        app.refresh_workspace_files();
+        app.ensure_lexicon_loaded();
+        if let Some(rel) = app.workspace_active_doc.clone() {
+            app.restore_workspace_doc(&rel, Some(window), cx);
+        }
+        app.refresh_predictive_sources();
+        app.sync_results_views(Some(window), cx);
+        app.results_scroll.scroll_to_bottom();
+        app.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        if auto_fetch_models {
+            app.refresh_models(cx);
+            app.refresh_gpu_telemetry(cx);
+        }
+        app
+    }
+
+}

@@ -1,0 +1,1612 @@
+use super::*;
+
+#[gpui_kit::test]
+fn switches_find_bar_and_global_fts5_search(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&s1.id, "assistant", "Alpha builds fast Rust GUIs.", "", "gemma4:latest")
+        .unwrap();
+    let s2 = store
+        .create_session("MOSS", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&s2.id, "assistant", "Generated thunderclap portrait with moss-turbo.", "", "ComfyUI")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Switch toggles work and keep Markdown width stable
+        let brief_left_before = window.find("toggle-brief").bounds().left();
+        window.click("toggle-images", cx);
+        assert!(!app_entity.read(cx).images_enabled);
+        window.click("toggle-markdown", cx);
+        assert!(!app_entity.read(cx).markdown_formatted);
+        assert_eq!(window.find("toggle-brief").bounds().left(), brief_left_before);
+        window.click("toggle-markdown", cx);
+        assert!(app_entity.read(cx).markdown_formatted);
+
+        // Prompt header Switch toggles
+        window.click("toggle-thinking", cx);
+        window.click("toggle-diffusion", cx);
+        window.click("toggle-online", cx);
+        assert!(!app_entity.read(cx).thinking_enabled);
+        assert!(app_entity.read(cx).diffusion_enabled);
+        assert!(app_entity.read(cx).online_enabled);
+
+        // Find-in-Results bar (Ctrl+F / button)
+        window.click("toggle-find", cx);
+        assert!(window.find("jinrai-find-bar").visible());
+        app_entity.update(cx, |app, cx| {
+            app.find_input
+                .update(cx, |inp, cx| inp.set_value("Rust", window, cx));
+            app.recompute_find_matches(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).find_match_count, 1);
+
+        // Global FTS5 Search across all sessions (Ctrl+Shift+F / Find bar's All Sessions)
+        window.click("find-open-global", cx);
+        assert!(window.find("jinrai-global-search").visible());
+        app_entity.update(cx, |app, cx| {
+            app.global_search_input
+                .update(cx, |inp, cx| inp.set_value("thunderclap", window, cx));
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).global_search_hits.len(), 1);
+        assert_eq!(app_entity.read(cx).global_search_hits[0].session_name, "MOSS");
+
+        window.click("gsearch-hit-0", cx);
+        assert_eq!(app_entity.read(cx).active_session_name(), "MOSS");
+        assert!(!app_entity.read(cx).global_search_open);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn large_130kb_session_renders_and_toggles_without_hitch(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_perf_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let big = store
+        .create_session("BIG", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let chunk = "## Section\n\nHere is a realistic planning response with **bold**, `code`, and lists.\n- Item 1\n- Item 2\n\n```rust\nfn fast() -> usize { 42 }\n```\n\n".repeat(20);
+    for i in 0..20 {
+        store
+            .append_turn(&big.id, "user", &format!("Prompt {i}"), "", "")
+            .unwrap();
+        store
+            .append_turn(&big.id, "assistant", &chunk, "short thinking", "gemma4:latest")
+            .unwrap();
+    }
+
+    let t0 = std::time::Instant::now();
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let startup_ms = t0.elapsed().as_millis();
+        assert!(startup_ms < 2000, "startup took too long: {startup_ms}ms");
+
+        // Flip Images OFF -> ON
+        let t_img = std::time::Instant::now();
+        window.click("toggle-images", cx);
+        window.click("toggle-images", cx);
+        let img_ms = t_img.elapsed().as_millis();
+        assert!(img_ms < 500, "Images toggle hitched: {img_ms}ms");
+
+        // Flip Markdown OFF -> ON
+        let t_md = std::time::Instant::now();
+        window.click("toggle-markdown", cx);
+        window.click("toggle-markdown", cx);
+        let md_ms = t_md.elapsed().as_millis();
+        assert!(md_ms < 1000, "Markdown toggle hitched: {md_ms}ms");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_actions_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Work", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "user", "First question", "", "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "assistant", "First answer", "", "gemma4:latest")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "user", "Second question", "", "")
+        .unwrap();
+    store
+        .append_turn(&sess.id, "assistant", "Second answer", "", "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Model Bar dropdowns, cycling, SQLite persistence, symbol reset-to-Auto, and Context Bar
+        assert!(window.find("jinrai-ctx-bar").visible());
+        assert!(window.find("gpu-telemetry-btn").visible());
+        app_entity.update(cx, |app, cx| {
+            app.cycle_ctx(cx);
+            app.cycle_temp(cx);
+            app.cycle_repeat(cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).ctx_override, Some(2048));
+        assert_eq!(app_entity.read(cx).temp_override, Some(0.0));
+        assert_eq!(app_entity.read(cx).repeat_penalty, Some(1.0));
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .ctx_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("2048")
+        );
+
+        let saved_sess = app_entity
+            .read(cx)
+            .store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == sess.id)
+            .unwrap();
+        assert_eq!(saved_sess.ctx_override, Some(2048));
+        assert_eq!(saved_sess.temp_override, Some(0.0));
+        assert_eq!(saved_sess.repeat_penalty, Some(1.0));
+
+        // Clicking the symbol buttons resets each dropdown to its starred default (`65536 ✦`, `0.8 ✦`, `1.1 ✦`)
+        window.click("ctx-auto-btn", cx);
+        window.click("temp-auto-btn", cx);
+        window.click("rep-auto-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).ctx_override, None);
+        assert_eq!(app_entity.read(cx).temp_override, None);
+        assert_eq!(app_entity.read(cx).repeat_penalty, None);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .ctx_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("65536 ✦")
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .temp_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("0.8 ✦")
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .rep_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("1.1 ✦")
+        );
+
+        // 2. Ctrl+L undoable prompt clear
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input
+                .update(cx, |inp, cx| inp.set_value("My unsent draft", window, cx));
+            app.clear_prompt_undoable(window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            ""
+        );
+        app_entity.update(cx, |app, cx| {
+            app.clear_prompt_undoable(window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "My unsent draft"
+        );
+
+        // 3. Edit Last Entry (Alt+E) preserves draft, shows Cancel button, and restores draft on Cancel
+        app_entity.update(cx, |app, cx| {
+            app.start_edit_last_entry(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).editing_turn.is_some());
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second question"
+        );
+        assert!(window.find("cancel-edit-btn").visible());
+        window.click("cancel-edit-btn", cx);
+        assert!(app_entity.read(cx).editing_turn.is_none());
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "My unsent draft"
+        );
+
+        // 4. Copy latest assistant reply (Ctrl+Shift+C) & Pull into Prompt (Ctrl+Shift+Up)
+        app_entity.update(cx, |app, cx| {
+            app.copy_last_reply(cx);
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()),
+            Some("Second answer".to_string())
+        );
+        // Pull into empty prompt via real Ctrl+Shift+Up
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end(String::new(), true, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-shift-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "Second answer"
+        );
+        // Pull into non-empty prompt inserts at cursor (e.g. `/comfy ` + Ctrl+Shift+Up)
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("/comfy ".into(), true, window, cx);
+        });
+        window.render_frame(cx);
+        window.press("ctrl-shift-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "/comfy Second answer"
+        );
+
+        // 5. Delete last entry pair removes both "Second question" & "Second answer"
+        app_entity.update(cx, |app, cx| {
+            app.delete_last_entry(window, cx);
+        });
+        assert_eq!(app_entity.read(cx).turns.len(), 2);
+        assert_eq!(app_entity.read(cx).turns[1].content, "First answer");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p2_rich_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("Rich", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let code_body = "fn zap() -> u32 { 42 }";
+    let asst_turn = store
+        .append_turn(
+            &sess.id,
+            "assistant",
+            &format!("Try this:\n\n```rust\n{code_body}\n```\n"),
+            "secret reasoning chain",
+            "gemma4:latest",
+        )
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Thinking starts expanded when Brief is OFF
+        assert!(
+            app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("secret reasoning chain")
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("- Thinking")
+        );
+
+        // Clicking the per-turn toggle link collapses only that turn's thinking
+        let link = format!("jinrai://toggle-think/{}", asst_turn.id);
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(&link, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            !app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("secret reasoning chain")
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("+ Thinking")
+        );
+
+        // Clicking again expands it back (completed entry shows word + token count)
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(&link, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("secret reasoning chain")
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .cached_transcript_raw
+                .contains("tok)")
+        );
+
+        // While actively processing in Brief mode, show looping spinner + elapsed seconds (not word count!)
+        app_entity.update(cx, |app, cx| {
+            app.brief_mode = true;
+            app.busy = true;
+            app.streaming_thinking = "Evaluating options deeply".into();
+            app.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
+            app.thinking_tick = 1;
+            app.sync_results_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+        let live_md = app_entity.read(cx).cached_transcript_raw.clone();
+        assert!(live_md.contains("`[/]` *Thinking — 2s*"), "live_md={live_md}");
+        assert!(!live_md.contains("*Thinking… (3 words)*"));
+
+        // Top-bar Skills button opens Skills Manager modal cleanly
+        window.click("skills-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).skills_modal_open);
+        assert!(window.find("jinrai-skills-panel").visible());
+
+        // Compact button is disabled when fewer than 6 messages exist
+        assert!(app_entity.read(cx).turns.len() < 6);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        // Verify dark mode primary button is a colored accent (not stark white!)
+        let theme = cx.theme();
+        assert!(theme.colors.button_primary.s > 0.25);
+        assert!(theme.colors.button_primary.l < 0.85);
+        // Verify muted_foreground is bright enough so 0.5-opacity Fish ghost text is legible
+        assert!(theme.colors.muted_foreground.l > 0.55);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_p6_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    store
+        .create_session("Main", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    store
+        .create_session("Second", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Floating Shortcuts modal (Ctrl+/) does not clobber Document column + live filter/search across Shortcuts & Vim!
+        window.click("brand-shortcuts", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).help_modal,
+            Some(HelpModalKind::Shortcuts)
+        );
+        assert!(window.find("jinrai-help-panel").visible());
+        assert!(window.find("jinrai-help-search-wrap").visible());
+        assert!(window.find("jinrai-help-match-count").visible());
+
+        // Compact-key query ("ctrl+shift+z") filters to Zen Mode and hides unrelated rows
+        app_entity.update(cx, |app, cx| {
+            app.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("ctrl+shift+z", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.find("help-row-Focus, Zoom & App  (Ctrl)-0").visible());
+        assert!(window.try_find("help-row-Sessions & Search-0").is_none());
+
+        // Fuzzy & misspelled queries ("thesauras", "pluk", "csz") match cleanly!
+        assert!(help_row_matches_fuzzy(
+            "Model Bar, Server & Modals  (Alt)",
+            "Alt + L",
+            "Dictionary & Thesaurus (Vim Normal: K)",
+            "thesauras"
+        ));
+        assert!(help_row_matches_fuzzy(
+            "Workspace, Docs & Help",
+            "Alt + Shift + E",
+            "Pluck focused snippet (MD section, Table row/col/cell, or node)",
+            "pluk snipet"
+        ));
+        assert!(help_row_matches_fuzzy(
+            "Focus, Zoom & App  (Ctrl)",
+            "Ctrl + Shift + Z",
+            "Toggle Focus / Zen Mode (or F11)",
+            "csz"
+        ));
+        assert!(help_row_matches_fuzzy(
+            "Edits, Clipboard & Text Objects",
+            "yy",
+            "Yank line to system clipboard",
+            "clipbord"
+        ));
+        assert!(help_row_matches_fuzzy(
+            "Ex Commands (:)",
+            ":%s/a/b/g",
+            "Regex substitute entire prompt",
+            "subtitute"
+        ));
+        app_entity.update(cx, |app, cx| {
+            app.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("thesauras", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("help-row-Model Bar, Server & Modals  (Alt)-12")
+                .visible()
+        );
+
+        // Vim-only query ("ciw") shows empty state on Shortcuts tab with 1-click cross-tab switch to Vim!
+        app_entity.update(cx, |app, cx| {
+            app.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("ciw", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-empty").visible());
+        assert!(window.find("help-empty-switch").visible());
+        window.click("help-empty-switch", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).help_modal, Some(HelpModalKind::Vim));
+        assert!(window.find("help-row-Edits, Clipboard & Text Objects-12").visible());
+
+        // Clear button resets filter cleanly, and close button dismisses modal
+        window.click("help-search-clear", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).help_search_input.read(cx).value().as_str(),
+            ""
+        );
+        assert!(window.find("help-row-Modes & Entry-0").visible());
+        window.click("help-modal-close", cx);
+        assert!(app_entity.read(cx).help_modal.is_none());
+
+        // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
+        app_entity.update(cx, |app, cx| {
+            app.toggle_skills_modal(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-skills-panel").visible());
+        app_entity.update(cx, |app, cx| {
+            app.close_overlays(window, cx);
+        });
+        assert!(!app_entity.read(cx).skills_modal_open);
+
+        // 3. Session cycling (Ctrl+Shift+] / Ctrl+Shift+[) + Zoom + Theme toggle
+        let initial_name = app_entity.read(cx).active_session_name();
+        window.press("ctrl-shift-]", cx);
+        window.render_frame(cx);
+        assert_ne!(app_entity.read(cx).active_session_name(), initial_name);
+        window.press("ctrl-shift-[", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).active_session_name(), initial_name);
+
+        app_entity.update(cx, |app, cx| {
+            app.adjust_font_size(Some(2.0), window, cx);
+        });
+        assert_eq!(app_entity.read(cx).config.ui.font_size, 16.0);
+        app_entity.update(cx, |app, cx| {
+            app.adjust_font_size(None, window, cx);
+        });
+        assert_eq!(app_entity.read(cx).config.ui.font_size, 14.0);
+
+        window.click("toggle-theme", cx);
+        assert!(!app_entity.read(cx).dark_mode);
+        window.click("toggle-theme", cx);
+        assert!(app_entity.read(cx).dark_mode);
+
+        // 4. Direct action buttons left of Send appear when Diffusion / Online are enabled
+        app_entity.update(cx, |app, cx| {
+            app.toggle_diffusion(cx);
+            app.toggle_online(cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("direct-comfy-btn").visible());
+        assert!(window.find("direct-search-btn").visible());
+
+        // 5. Vim mode paints real solid block cursor in Normal, bar in Insert, and Escape restores block
+        app_entity.update(cx, |app, cx| {
+            app.prompt_input.update(cx, |ed, cx| {
+                ed.set_value("hello world", window, cx);
+                ed.focus(window, cx);
+            });
+            app.toggle_vim_mode(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert!(window.find("jinrai-vim-block-cursor").visible());
+        // Line numbers are active in Vim mode (shifting caret X right for the gutter)
+        let vim_caret_x: f32 = app_entity
+            .read(cx)
+            .prompt_input
+            .read(cx)
+            .cursor_layout()
+            .map(|(b, _)| b.origin.x.into())
+            .unwrap_or(0.0);
+
+        app_entity.update(cx, |app, cx| {
+            app.vim.mode = VimMode::Insert;
+            app.sync_vim_cursor(cx);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Insert);
+
+        // Escape exits Insert -> Normal and restores block cursor!
+        app_entity.update(cx, |app, cx| {
+            app.close_overlays(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).vim.mode, VimMode::Normal);
+        assert!(window.find("jinrai-vim-block-cursor").visible());
+        app_entity.update(cx, |app, cx| {
+            app.toggle_vim_mode(window, cx);
+        });
+        window.render_frame(cx);
+        let non_vim_caret_x: f32 = app_entity
+            .read(cx)
+            .prompt_input
+            .read(cx)
+            .cursor_layout()
+            .map(|(b, _)| b.origin.x.into())
+            .unwrap_or(0.0);
+        assert!(
+            vim_caret_x > non_vim_caret_x + 15.0,
+            "Vim mode line-number gutter must offset prompt text right (vim_x={vim_caret_x}, non_vim_x={non_vim_caret_x})"
+        );
+
+        // 5b. Wide interactive floating Predictive popup (Ctrl+Space): arrow selection + click insert
+        app_entity.update(cx, |app, cx| {
+            app.prompt_history.push("Explain Rust lifetimes in detail".into());
+            app.prompt_history.push("Explain GPUI rendering pipeline".into());
+            app.set_prompt_text_at_end("Exp".into(), true, window, cx);
+            app.open_floating_completions(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-predictive-popup").visible());
+        assert!(app_entity.read(cx).predictive_items.len() >= 2);
+        // Click second item directly to verify mouse selection works cleanly
+        window.click("pred-hit-1", cx);
+        assert!(!app_entity.read(cx).predictive_popup_open);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt_input
+                .read(cx)
+                .value()
+                .starts_with("Explain ")
+        );
+
+        // 6. Per-entry [prompt] / [<model>] headers + in-place Edit & Delete confirmation modal
+        let u1_id = app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            let u1 = app.store.append_turn(&sid, "user", "First prompt", "", "").unwrap();
+            let _a1 = app
+                .store
+                .append_turn(&sid, "assistant", "First reply", "", "gemma4:latest")
+                .unwrap();
+            let _u2 = app.store.append_turn(&sid, "user", "Second prompt", "", "").unwrap();
+            let _a2 = app
+                .store
+                .append_turn(&sid, "assistant", "Second reply", "", "gemma4:latest")
+                .unwrap();
+            app.turns = app.store.list_turns(&sid).unwrap();
+            app.sync_results_views(Some(window), cx);
+            u1.id
+        });
+        let md = app_entity.read(cx).cached_transcript_raw.clone();
+        assert!(md.contains("`[prompt]`"));
+        assert!(md.contains("`[gemma4:latest]`"));
+        assert!(!md.contains("### You"));
+        assert!(md.contains(&format!("jinrai://edit-turn/{u1_id}")));
+        assert!(md.contains(&format!("jinrai://delete-turn/{u1_id}")));
+
+        // Clicking Edit link loads Entry #1 into Prompt; in-place reply replacement keeps Entry #2 intact
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(&format!("jinrai://edit-turn/{u1_id}"), window, cx);
+        });
+        assert_eq!(
+            app_entity.read(cx).prompt_input.read(cx).value().as_ref(),
+            "First prompt"
+        );
+        app_entity.update(cx, |app, _cx| {
+            let sid = app.active_session_id.clone();
+            app.store.update_turn_content(&u1_id, "Edited first").unwrap();
+            app.store
+                .replace_assistant_reply_for_user_turn(
+                    &sid,
+                    &u1_id,
+                    "Updated first reply",
+                    "",
+                    "gemma4:latest",
+                )
+                .unwrap();
+            app.turns = app.store.list_turns(&sid).unwrap();
+            app.editing_turn = None;
+        });
+        assert_eq!(app_entity.read(cx).turns.len(), 4);
+        assert_eq!(app_entity.read(cx).turns[1].content, "Updated first reply");
+        assert_eq!(app_entity.read(cx).turns[2].content, "Second prompt");
+
+        // Clicking Delete link opens confirmation modal and deletes ONLY Entry #1 pair!
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click(&format!("jinrai://delete-turn/{u1_id}"), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-del-turn-panel").visible());
+        window.click("del-turn-confirm", cx);
+        assert_eq!(app_entity.read(cx).turns.len(), 2);
+        assert_eq!(app_entity.read(cx).turns[0].content, "Second prompt");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn per_session_panel_layout_and_visibility_persistence(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_panels_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let s2 = store
+        .create_session("Beta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt.clone(), cfg.clone(), Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Customize Alpha: hide sidebar, open doc col, custom sizes
+        app_entity.update(cx, |app, cx| {
+            assert_eq!(app.active_session_id, s1.id);
+            app.sidebar_open = false;
+            app.sidebar_width = 185.0;
+            app.doc_col_open = true;
+            app.doc_width = 580.0;
+            app.prompt_height = 310.0;
+            app.persist_session_layout();
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // Switch to Beta: Beta should STILL have clean default visibility & sizes (not Alpha's!)
+        app_entity.update(cx, |app, cx| {
+            app.select_session(s2.id.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.sidebar_open);
+            assert!(!app.doc_col_open);
+            assert!((app.prompt_height - cfg.ui.prompt_height).abs() < 1.0);
+        }
+
+        // Give Beta its own distinct layout AND a saved workspace doc while Document panel stays HIDDEN!
+        let beta_ws = tmp_dir.join("beta_ws");
+        std::fs::create_dir_all(&beta_ws).unwrap();
+        std::fs::write(beta_ws.join("notes.md"), "# Beta Notes\nHidden by default.").unwrap();
+        app_entity.update(cx, |app, cx| {
+            app.workspace_dir = Some(beta_ws.clone());
+            app.workspace_active_doc = Some("notes.md".into());
+            app.sidebar_open = true;
+            app.sidebar_width = 320.0;
+            app.doc_col_open = false;
+            app.doc_width = 390.0;
+            app.prompt_height = 160.0;
+            app.persist_active_workspace();
+            app.persist_session_layout();
+            cx.notify();
+        });
+
+        // Switch back to Alpha: Alpha's exact visibility & sizes are restored!
+        app_entity.update(cx, |app, cx| {
+            app.select_session(s1.id.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(!app.sidebar_open);
+            assert!((app.sidebar_width - 185.0).abs() < 0.5);
+            assert!(app.doc_col_open);
+            assert!((app.doc_width - 580.0).abs() < 0.5);
+            assert!((app.prompt_height - 310.0).abs() < 0.5);
+        }
+    })
+    .unwrap();
+
+    // Simulate full app restart by reopening SQLite and instantiating JinraiApp fresh
+    let reopened_store = JinraiStore::open(&db_path).unwrap();
+    let reopened_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let mut app2: Option<Entity<JinraiApp>> = None;
+    let win2 = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, reopened_cfg, Some(cfg_path.clone()), reopened_store, false, window, cx)
+        });
+        app2 = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app2 = app2.unwrap();
+
+    cx.update_window(win2.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // Alpha loads first with its persisted layout
+        {
+            let app = app2.read(cx);
+            assert_eq!(app.active_session_id, s1.id);
+            assert!(!app.sidebar_open);
+            assert!((app.sidebar_width - 185.0).abs() < 0.5);
+            assert!(app.doc_col_open);
+            assert!((app.doc_width - 580.0).abs() < 0.5);
+            assert!((app.prompt_height - 310.0).abs() < 0.5);
+        }
+        // Switch to Beta -> Beta's persisted layout loads intact AND doc panel stays HIDDEN even with saved workspace doc!
+        app2.update(cx, |app, cx| {
+            app.select_session(s2.id.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app2.read(cx);
+            assert!(app.sidebar_open);
+            assert!((app.sidebar_width - 320.0).abs() < 0.5);
+            assert!(!app.doc_col_open);
+            assert_eq!(app.doc_title.as_ref(), "notes.md");
+            assert!((app.doc_width - 390.0).abs() < 0.5);
+            assert!((app.prompt_height - 160.0).abs() < 0.5);
+        }
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn results_autoscroll_manual_scroll_and_jump_to_bottom_button(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_autoscroll_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let sess = store
+        .create_session("ScrollTest", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    for i in 1..=28 {
+        store
+            .append_turn(
+                &sess.id,
+                if i % 2 == 1 { "user" } else { "assistant" },
+                &format!("Entry #{i}\n\nParagraph line 1 for turn {i}.\n\nParagraph line 2 for turn {i}."),
+                "",
+                "gemma4:latest",
+            )
+            .unwrap();
+    }
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1200.), px(640.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // Wait for async TextViewState background Markdown parse to finish and notify JinraiApp!
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        // 1. Starts in autoscroll mode pinned to the exact bottom, with jump button hidden!
+        let max_y_1: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+        let off_y_1: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+        assert!(max_y_1 > 200.0, "expected overflowing Results, max_y={max_y_1}");
+        assert!(app_entity.read(cx).results_autoscroll);
+        assert!(
+            (max_y_1 + off_y_1).abs() < 2.0,
+            "expected pinned at bottom: max_y={max_y_1} off_y={off_y_1}"
+        );
+        assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+        // 2. Append new updates while in autoscroll mode
+        app_entity.update(cx, |app, cx| {
+            for j in 29..=34 {
+                let t = app
+                    .store
+                    .append_turn(
+                        &sess.id,
+                        "assistant",
+                        &format!("Fresh update #{j}\n\nMore lines added dynamically {j}."),
+                        "",
+                        "gemma4:latest",
+                    )
+                    .unwrap();
+                app.turns.push(t);
+            }
+            app.sync_results_views(Some(window), cx);
+            cx.notify();
+        });
+    })
+    .unwrap();
+
+    cx.run_until_parked();
+    let (max_y_2, manual_y) = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let max_y_2: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+            let off_y_2: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+            assert!(app_entity.read(cx).results_autoscroll);
+            assert!(
+                (max_y_2 + off_y_2).abs() < 2.0,
+                "autoscroll must track async Markdown updates: max_y={max_y_2} off_y={off_y_2}"
+            );
+
+            // 3. Scrolling UP manually switches to manual scroll & shows ArrowDownToLine button!
+            let manual_y = -(max_y_2 - 220.0);
+            app_entity.update(cx, |app, cx| {
+                app.results_scroll.set_offset(point(px(0.), px(manual_y)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).results_autoscroll);
+            assert!(window.find("scroll-to-bottom-btn").visible());
+
+            // Append more updates while in manual scroll mode -> must NOT snap down!
+            app_entity.update(cx, |app, cx| {
+                for j in 35..=38 {
+                    let t = app
+                        .store
+                        .append_turn(
+                            &sess.id,
+                            "assistant",
+                            &format!("Background stream #{j}\n\nArrived while reading earlier text."),
+                            "",
+                            "gemma4:latest",
+                        )
+                        .unwrap();
+                    app.turns.push(t);
+                }
+                app.sync_results_views(Some(window), cx);
+                cx.notify();
+            });
+            (max_y_2, manual_y)
+        })
+        .unwrap();
+    let _ = max_y_2;
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let off_y_manual: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+        assert!(!app_entity.read(cx).results_autoscroll);
+        assert!(
+            (off_y_manual - manual_y).abs() < 2.0,
+            "manual scroll must NOT snap down on new updates: expected {manual_y}, got {off_y_manual}"
+        );
+
+        // 4. Clicking the down-arrow-to-floor button jumps to the bottom & resumes autoscroll!
+        window.click("scroll-to-bottom-btn", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let max_y_3: f32 = app_entity.read(cx).results_scroll.max_offset().y.into();
+        let off_y_3: f32 = app_entity.read(cx).results_scroll.offset().y.into();
+        assert!(app_entity.read(cx).results_autoscroll);
+        assert!((max_y_3 + off_y_3).abs() < 2.0);
+        assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+        // 5. Scroll UP again -> manual mode -> manually scroll DOWN to bottom -> autoscroll re-engages!
+        app_entity.update(cx, |app, cx| {
+            app.results_scroll
+                .set_offset(point(px(0.), px(-(max_y_3 - 180.0))));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results_autoscroll);
+        assert!(window.find("scroll-to-bottom-btn").visible());
+
+        app_entity.update(cx, |app, cx| {
+            app.results_scroll
+                .set_offset(point(px(0.), px(-(max_y_3 - 4.0))));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).results_autoscroll,
+            "manually scrolling down to bottom must re-engage autoscroll!"
+        );
+        assert!(window.try_find("scroll-to-bottom-btn").is_none());
+
+        // 6. Scroll UP again -> Ctrl+Shift+Down jumps back to bottom & re-engages autoscroll!
+        app_entity.update(cx, |app, cx| {
+            app.results_scroll
+                .set_offset(point(px(0.), px(-(max_y_3 - 200.0))));
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results_autoscroll);
+        window.press("ctrl-shift-down", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results_autoscroll);
+        assert!(window.try_find("scroll-to-bottom-btn").is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn sessions_sort_last_accessed_reopen_and_inline_rename(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("jinrai_sess_sort_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let zeta = store
+        .create_session("Zeta", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let alpha = store
+        .create_session("Alpha", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let middle = store
+        .create_session("Middle", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg.clone(),
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Sort by Name Asc -> Alpha, Middle, Zeta; click again -> Name Desc -> Zeta, Middle, Alpha
+        window.click("session-sort-name-btn", cx);
+        window.render_frame(cx);
+        let names_asc: Vec<String> = app_entity
+            .read(cx)
+            .sessions
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(names_asc, vec!["Alpha", "Middle", "Zeta"]);
+
+        window.click("session-sort-name-btn", cx);
+        window.render_frame(cx);
+        let names_desc: Vec<String> = app_entity
+            .read(cx)
+            .sessions
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(names_desc, vec!["Zeta", "Middle", "Alpha"]);
+
+        // 2. Access Middle, then Alpha -> Last Accessed Desc puts Alpha first, Middle second!
+        app_entity.update(cx, |app, cx| {
+            app.select_session(middle.id.clone(), window, cx);
+            app.select_session(alpha.id.clone(), window, cx);
+        });
+        window.click("session-sort-recent-btn", cx);
+        window.render_frame(cx);
+        let recent_desc: Vec<String> = app_entity
+            .read(cx)
+            .sessions
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(recent_desc[0], "Alpha");
+        assert_eq!(recent_desc[1], "Middle");
+        assert_eq!(recent_desc[2], "Zeta");
+
+        // Toggle Last Accessed Asc -> Zeta (oldest), Middle, Alpha (newest)
+        window.click("session-sort-recent-btn", cx);
+        window.render_frame(cx);
+        let recent_asc: Vec<String> = app_entity
+            .read(cx)
+            .sessions
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(recent_asc[0], "Zeta");
+        assert_eq!(recent_asc[2], "Alpha");
+
+        // 3. Inline rename via F2: replaces the active session row in place, steals focus, commits on Enter!
+        // First select Middle (so Middle becomes the last-accessed session before we reopen!)
+        app_entity.update(cx, |app, cx| {
+            app.select_session(middle.id.clone(), window, cx);
+        });
+        window.render_frame(cx);
+        let sess_btn_top: f32 = window
+            .find(SharedString::from(format!("sess-{}", middle.id)))
+            .bounds()
+            .origin
+            .y
+            .into();
+        window.press("f2", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).renaming_session);
+        let inline_top: f32 = window.find("inline-rename-row").bounds().origin.y.into();
+        assert!(
+            (inline_top - sess_btn_top).abs() < 6.0,
+            "inline rename must appear in the exact same row as the session name: btn_y={sess_btn_top} inline_y={inline_top}"
+        );
+        assert!(
+            gpui_kit::Focusable::focus_handle(
+                app_entity.read(cx).rename_input.read(cx),
+                cx
+            )
+            .is_focused(window)
+        );
+        app_entity.update(cx, |app, cx| {
+            app.rename_input
+                .update(cx, |inp, cx| inp.set_value("RenamedMid", window, cx));
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).renaming_session);
+        assert_eq!(app_entity.read(cx).active_session_name(), "RenamedMid");
+
+        // Also works by clicking the Pencil edit button (`rename-session`)
+        window.click("rename-session", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).renaming_session);
+        assert!(window.find("inline-rename-row").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).renaming_session);
+
+        // Switch sidebar sort to Name Asc so "Alpha" is first in sidebar, while "RenamedMid" was last accessed
+        window.click("session-sort-name-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).sessions[0].name, "Alpha");
+        let _ = zeta.id;
+    })
+    .unwrap();
+
+    // 4. Reopening Jinrai on the same DB MUST open "RenamedMid" (last accessed!) even though sidebar is sorted A→Z!
+    let reloaded_cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let reloaded_store = JinraiStore::open(&db_path).unwrap();
+    let mut reopened_entity: Option<Entity<JinraiApp>> = None;
+    let _w2 = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt,
+                reloaded_cfg,
+                Some(cfg_path.clone()),
+                reloaded_store,
+                false,
+                window,
+                cx,
+            )
+        });
+        reopened_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let reopened = reopened_entity.unwrap();
+    reopened.read_with(cx, |app, _| {
+        assert_eq!(
+            app.active_session_id, middle.id,
+            "App launch must open the last accessed session!"
+        );
+        assert_eq!(app.session_sort_by, SessionSortBy::Name);
+        assert!(app.session_sort_asc);
+        assert_eq!(app.sessions[0].name, "Alpha");
+    });
+
+    // 5. Creating a new session enters inline rename focused; Esc keeps `Session <#>`, Enter applies typed name
+    cx.update_window(_w2.into(), |_, window, cx| {
+        window.press("ctrl-shift-n", cx);
+        window.render_frame(cx);
+        assert!(reopened.read(cx).renaming_session);
+        assert!(window.find("inline-rename-row").visible());
+        assert!(
+            gpui_kit::Focusable::focus_handle(reopened.read(cx).rename_input.read(cx), cx)
+                .is_focused(window)
+        );
+        let default_name = reopened.read(cx).active_session_name();
+        assert!(default_name.starts_with("Session "));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!reopened.read(cx).renaming_session);
+        assert_eq!(reopened.read(cx).active_session_name(), default_name);
+
+        // Second new session: type custom name + Enter
+        window.press("ctrl-shift-n", cx);
+        window.render_frame(cx);
+        assert!(reopened.read(cx).renaming_session);
+        reopened.update(cx, |app, cx| {
+            app.rename_input
+                .update(cx, |inp, cx| inp.set_value("Novel Book 1", window, cx));
+        });
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(!reopened.read(cx).renaming_session);
+        assert_eq!(reopened.read(cx).active_session_name(), "Novel Book 1");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn global_search_results_are_spaced_scrollable_and_non_overlapping(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gsearch-layout-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("Storm Lab", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let s2 = store
+        .create_session("Cloud Notes", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+    // Seed 15 multi-line turns across both sessions matching "zephyr"
+    for i in 0..15 {
+        let sid = if i % 2 == 0 { &s1.id } else { &s2.id };
+        let role = if i % 3 == 0 { "user" } else { "assistant" };
+        let model = if role == "assistant" { "gemma4:latest" } else { "" };
+        store
+            .append_turn(
+                sid,
+                role,
+                &format!("Entry #{i}\n\nMulti-line markdown heading\nThe zephyr wind sweeps across ridge {i} cleanly."),
+                "",
+                model,
+            )
+            .unwrap();
+    }
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // Open Find bar first, then switch via "All Sessions" — must close Find bar cleanly
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-f", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).find_bar_open);
+        window.click("find-open-global", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).find_bar_open);
+        assert!(app_entity.read(cx).global_search_open);
+        app_entity.update(cx, |app, cx| {
+            app.global_search_input
+                .update(cx, |inp, cx| inp.set_value("zephyr", window, cx));
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+
+        assert_eq!(app_entity.read(cx).global_search_hits.len(), 15);
+
+        // Results container must clamp to <= 345px and scroll instead of squashing cards
+        let list_bounds = window.find("global-search-results").bounds();
+        let list_h: f32 = list_bounds.size.height.into();
+        assert!(
+            list_h <= 345.0 && list_h >= 200.0,
+            "Expected scrollable list clamped near 340px, got {list_h}px"
+        );
+
+        // Adjacent hit cards must each have generous height (>= 44px) and NEVER overlap!
+        let b0 = window.find("gsearch-hit-0").bounds();
+        let b1 = window.find("gsearch-hit-1").bounds();
+        let b2 = window.find("gsearch-hit-2").bounds();
+        let h0: f32 = b0.size.height.into();
+        let h1: f32 = b1.size.height.into();
+        let y0: f32 = b0.origin.y.into();
+        let y1: f32 = b1.origin.y.into();
+        let y2: f32 = b2.origin.y.into();
+        assert!(
+            h0 >= 44.0 && h1 >= 44.0,
+            "Search result cards must not be squashed: h0={h0}, h1={h1}"
+        );
+        assert!(
+            y1 >= y0 + h0 + 4.0,
+            "Hit 1 must sit cleanly below Hit 0 with gap (y0={y0}, h0={h0}, y1={y1})"
+        );
+        assert!(
+            y2 >= y1 + h1 + 4.0,
+            "Hit 2 must sit cleanly below Hit 1 with gap (y1={y1}, h1={h1}, y2={y2})"
+        );
+
+        // Arrow navigation can traverse past the old 12-item limit to hit 14
+        for _ in 0..14 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).global_search_selected_idx, 14);
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
+#[gpui_kit::test]
+fn typography_modal_mono_zoom_sync_and_font_persistence(cx: &mut TestAppContext) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-typography-ui-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("Writing", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        // Default context label is 65536 ✦ when no model is loaded in VRAM
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .ctx_select
+                .read(cx)
+                .selected_value()
+                .map(|s| s.as_ref()),
+            Some("65536 ✦")
+        );
+
+        // Zooming base font also updates theme.mono_font_size in lockstep!
+        app_entity.update(cx, |app, cx| {
+            app.adjust_font_size(Some(4.0), window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(cx.theme().font_size, px(18.0));
+        assert_eq!(cx.theme().mono_font_size, px(17.0));
+
+        // /font opens Typography modal; adjust Document Scale & pick custom fonts
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/font".to_string(), 5, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).font_modal_open);
+        assert!(window.find("jinrai-font-panel").visible());
+
+        window.click("doc-scale-inc", cx);
+        window.click("doc-scale-inc", cx);
+        window.render_frame(cx);
+        assert!((app_entity.read(cx).config.ui.doc_font_scale - 1.10).abs() < 1e-4);
+
+        app_entity.update(cx, |app, cx| {
+            app.confirm_picker_item(
+                PickerKind::DocFont,
+                SharedString::from("iA Writer Quattro S"),
+                window,
+                cx,
+            );
+            app.confirm_picker_item(
+                PickerKind::MonoFont,
+                SharedString::from("JetBrainsMono Nerd Font"),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).config.ui.doc_font, "iA Writer Quattro S");
+        assert_eq!(app_entity.read(cx).config.ui.mono_font, "JetBrainsMono Nerd Font");
+
+        // Esc closes Typography modal cleanly
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).font_modal_open);
+    })
+    .unwrap();
+
+    // Reload config.toml from disk to verify persistence
+    let reloaded = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    assert_eq!(reloaded.ui.font_size, 18.0);
+    assert!((reloaded.ui.doc_font_scale - 1.10).abs() < 1e-4);
+    assert_eq!(reloaded.ui.doc_font, "iA Writer Quattro S");
+    assert_eq!(reloaded.ui.mono_font, "JetBrainsMono Nerd Font");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

@@ -1,0 +1,2674 @@
+use crate::*;
+
+impl JinraiApp {
+    pub(crate) fn expand_user_path(raw: &str) -> PathBuf {
+        let trimmed = raw.trim();
+        if let Some(rest) = trimmed.strip_prefix("~/")
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            return PathBuf::from(home).join(rest);
+        }
+        if trimmed == "~"
+            && let Some(home) = std::env::var_os("HOME")
+        {
+            return PathBuf::from(home);
+        }
+        PathBuf::from(trimmed)
+    }
+
+
+    pub(crate) fn persist_active_workspace(&mut self) {
+        let dir_str = self
+            .workspace_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string());
+        let active_doc = self.workspace_active_doc.clone();
+        let _ = self.store.update_session_workspace(
+            &self.active_session_id,
+            dir_str.as_deref(),
+            self.doc_col_open,
+            active_doc.as_deref(),
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_dir = dir_str;
+            s.workspace_pane_open = self.doc_col_open;
+            s.workspace_active_doc = active_doc;
+        }
+    }
+
+
+    pub(crate) fn refresh_workspace_files(&mut self) {
+        self.workspace_files = self
+            .workspace_dir
+            .as_ref()
+            .and_then(|root| list_workspace_files(root, 500).ok())
+            .unwrap_or_default();
+        if let Some(root) = self.workspace_dir.clone() {
+            let stats = analyze_manuscript(&root);
+            let same_root = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(p, _)| p == &root)
+                .unwrap_or(false);
+            if !same_root {
+                self.manuscript_baseline_words = Some((root.clone(), stats.total_words));
+                self.manuscript_style_register = None;
+            }
+            if let Some(reg) = detect_style_guide_register(&root) {
+                if self.manuscript_style_register != Some(reg) {
+                    self.lexicon_register = reg;
+                    self.manuscript_style_register = Some(reg);
+                }
+            }
+            self.workspace_target_words =
+                read_style_guide(&root).and_then(|sg| parse_style_guide_target_words(&sg));
+            self.manuscript_stats = Some(stats);
+        } else {
+            self.manuscript_stats = None;
+            self.manuscript_baseline_words = None;
+            self.manuscript_style_register = None;
+            self.workspace_target_words = None;
+        }
+    }
+
+
+    pub(crate) fn summarize_active_chapter(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first to use /summarize");
+            cx.notify();
+            return;
+        };
+        let Some(rel) = self.workspace_active_doc.clone() else {
+            self.status_text = SharedString::from("Open a chapter/document in the Document Column first");
+            cx.notify();
+            return;
+        };
+        let content = read_workspace_file(&root, &rel)
+            .map(|(_, c)| c)
+            .unwrap_or_else(|_| self.doc_content.to_string());
+        if content.trim().is_empty() {
+            self.status_text = SharedString::from(format!("'{rel}' is empty — nothing to summarize"));
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model first to summarize");
+            cx.notify();
+            return;
+        }
+
+        let msgs = build_chapter_summary_prompt(&rel, &content);
+        let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
+        let rt = self.rt.clone();
+        let session_id = self.active_session_id.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        self.busy = true;
+        self.status_text = SharedString::from(format!("Summarizing '{rel}' into outline/summaries.md…"));
+        cx.notify();
+
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let _ = api_base;
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: Some(0.3),
+                repeat_penalty: Some(1.05),
+            };
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            let mut cancelled = false;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => acc.push_str(&s),
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.cancel_flag = None;
+                if cancelled {
+                    app.status_text = SharedString::from("Chapter summary cancelled");
+                } else if let Some(err) = err_msg {
+                    app.status_text = SharedString::from(format!("Summarize error: {err}"));
+                } else if !acc.trim().is_empty() {
+                    match upsert_chapter_summary(&root, &rel, &acc) {
+                        Ok(target_rel) => {
+                            app.refresh_workspace_files();
+                            let reply = format!(
+                                "### Updated `{target_rel}` — `{rel}`\n\n{}",
+                                acc.trim()
+                            );
+                            if let Ok(t) = app.store.append_turn(
+                                &session_id,
+                                "assistant",
+                                &reply,
+                                "",
+                                "Manuscript",
+                            ) {
+                                app.turns.push(t);
+                            }
+                            app.sync_results_views(None, cx);
+                            if app.results_autoscroll {
+                                app.results_scroll.scroll_to_bottom();
+                            }
+                            app.status_text = SharedString::from(format!(
+                                "Saved continuity summary for '{rel}' → {target_rel}"
+                            ));
+                        }
+                        Err(err) => {
+                            app.status_text =
+                                SharedString::from(format!("Failed to save summary: {err}"));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn toggle_workspace_panel(&mut self, cx: &mut Context<Self>) {
+        self.ws_panel_open = !self.ws_panel_open;
+        if self.ws_panel_open {
+            self.refresh_workspace_files();
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn browse_workspace_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from("Select Planning Workspace Folder")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(chosen) = paths.into_iter().next()
+            {
+                let chosen_str = chosen.to_string_lossy().to_string();
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.ws_dir_input.update(cx, |inp, cx| {
+                        inp.set_value(chosen_str, window, cx);
+                    });
+                    app.attach_workspace_from_input(window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn tag_workspace_file_into_prompt(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_workspace_doc(rel, Some(window), cx);
+        let cur = self.prompt_input.read(cx).value().to_string();
+        let tag = format!("`{rel}`");
+        if !cur.contains(&tag) {
+            let next = if cur.is_empty() {
+                format!("{tag} ")
+            } else if cur.ends_with(char::is_whitespace) {
+                format!("{cur}{tag} ")
+            } else {
+                format!("{cur} {tag} ")
+            };
+            let end = next.len();
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(next, window, cx);
+                ed.set_selections(vec![(end..end, false)], cx);
+            });
+            self.on_prompt_changed(cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Tagged {rel} in prompt & preloaded in Document column"
+        ));
+        cx.notify();
+    }
+
+
+    pub(crate) fn clear_doc_panel(
+        &mut self,
+        close_panel: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_active_doc = None;
+        self.clear_pending_ws_approvals();
+        self.editing_ws_file = None;
+        self.editing_ws_snippet = None;
+        self.active_table = None;
+        self.active_table_sheet = 0;
+        self.active_table_selected_col = None;
+        self.active_table_selected_row = None;
+        self.active_table_selected_cell = None;
+        self.active_table_editor = None;
+        self.active_table_page = 0;
+        self.active_table_loading = false;
+        self.active_structured = None;
+        self.active_structured_node = None;
+        self.active_structured_page = 0;
+        self.active_md_sections.clear();
+        self.active_md_section = None;
+        self.active_pdf = None;
+        self.active_pdf_page = 0;
+        self.active_pdf_loading = false;
+        self.active_pdf_page_image = None;
+        self.active_html = None;
+        self.active_html_section = None;
+        self.active_deck = None;
+        self.active_deck_slide = 0;
+        self.active_deck_loading = false;
+        self.doc_title = SharedString::from("No document open");
+        self.doc_content = SharedString::from("");
+        self.sync_doc_views(window, cx);
+        if close_panel && self.doc_col_open {
+            self.doc_col_open = false;
+            self.persist_session_layout();
+        }
+        self.refresh_predictive_sources();
+    }
+
+
+    pub(crate) fn attach_workspace_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.ws_dir_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.status_text = SharedString::from("Enter a folder path to attach as Workspace");
+            cx.notify();
+            return;
+        }
+        let path = Self::expand_user_path(&raw);
+        if !path.exists()
+            && let Err(err) = std::fs::create_dir_all(&path)
+        {
+            self.status_text = SharedString::from(format!("Could not create folder: {err}"));
+            cx.notify();
+            return;
+        }
+        match path.canonicalize() {
+            Ok(canon) if canon.is_dir() => {
+                let canon_str = canon.to_string_lossy().to_string();
+                self.workspace_dir = Some(canon);
+                self.ws_dir_input.update(cx, |inp, cx| {
+                    inp.set_value(canon_str.clone(), window, cx);
+                });
+                self.refresh_workspace_files();
+                if let Some(first) = self.workspace_files.first().map(|f| f.rel.clone()) {
+                    self.doc_col_open = true;
+                    self.open_workspace_doc(&first, Some(window), cx);
+                    self.persist_session_layout();
+                } else {
+                    self.clear_doc_panel(true, Some(window), cx);
+                    self.persist_active_workspace();
+                }
+                self.refresh_predictive_sources();
+                self.ws_panel_open = false;
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!(
+                    "Attached workspace: {} ({} files)",
+                    canon_str,
+                    self.workspace_files.len()
+                ));
+            }
+            Ok(_) => {
+                self.status_text = SharedString::from("Workspace path must be a folder");
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Invalid workspace path: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn detach_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_dir = None;
+        self.workspace_files.clear();
+        self.ws_dir_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        self.refresh_workspace_files();
+        self.clear_doc_panel(true, Some(window), cx);
+        self.persist_active_workspace();
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from("Detached session workspace");
+        cx.notify();
+    }
+
+
+    pub(crate) fn set_workspace_mode(&mut self, mode: WorkspaceMode, cx: &mut Context<Self>) {
+        self.workspace_mode = mode;
+        let mode_str = match mode {
+            WorkspaceMode::Approval => "approval",
+            WorkspaceMode::Yolo => "yolo",
+        };
+        let _ = self
+            .store
+            .update_session_workspace_mode(&self.active_session_id, mode_str);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.workspace_mode = mode_str.to_string();
+        }
+        self.status_text = SharedString::from(match mode {
+            WorkspaceMode::Approval => "Workspace mode: Approval / Diff (review every LLM edit)",
+            WorkspaceMode::Yolo => "Workspace mode: YOLO (direct writes with rolling backups)",
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn create_ws_file_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first");
+            cx.notify();
+            return;
+        };
+        let name = self.ws_new_name_input.read(cx).value().trim().to_string();
+        match create_empty_workspace_files(&root, &name) {
+            Ok(created) => {
+                self.ws_new_name_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.refresh_workspace_files();
+                if let Some(first) = created.first() {
+                    self.open_workspace_doc(first, Some(window), cx);
+                }
+                self.refresh_predictive_sources();
+                if created.len() == 1 {
+                    self.status_text =
+                        SharedString::from(format!("Created empty file '{}'", created[0]));
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "Created {} files: {}",
+                        created.len(),
+                        created.join(", ")
+                    ));
+                }
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Create file failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    /// Preloads a session's saved active workspace document without forcing the Document panel open
+    /// (respecting the session's persisted `doc_col_open` / `workspace_pane_open` visibility).
+    pub(crate) fn restore_workspace_doc(
+        &mut self,
+        rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        if is_table_path(std::path::Path::new(rel)) {
+            self.load_table_workspace_doc(rel, false, window, cx);
+            return;
+        }
+        if is_pdf_path(std::path::Path::new(rel)) {
+            self.load_pdf_workspace_doc(rel, false, window, cx);
+            return;
+        }
+        if is_html_path(std::path::Path::new(rel)) {
+            self.load_html_workspace_doc(rel, false, window, cx);
+            return;
+        }
+        if is_deck_path(std::path::Path::new(rel)) {
+            self.load_deck_workspace_doc(rel, false, window, cx);
+            return;
+        }
+        if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
+            self.active_table = None;
+            self.active_table_loading = false;
+            self.active_pdf = None;
+            self.active_pdf_loading = false;
+            self.active_pdf_page_image = None;
+            self.active_html = None;
+            self.active_html_section = None;
+            self.active_deck = None;
+            self.active_deck_loading = false;
+            self.refresh_active_structured_from_doc(&norm_rel, &content);
+            self.workspace_active_doc = Some(norm_rel.clone());
+            self.doc_title = SharedString::from(norm_rel);
+            self.doc_content = SharedString::from(content);
+            self.sync_doc_views(window, cx);
+            self.refresh_predictive_sources();
+        }
+    }
+
+
+    pub(crate) fn open_workspace_doc(
+        &mut self,
+        rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        if is_table_path(std::path::Path::new(rel)) {
+            self.load_table_workspace_doc(rel, true, window, cx);
+            return;
+        }
+        if is_pdf_path(std::path::Path::new(rel)) {
+            self.load_pdf_workspace_doc(rel, true, window, cx);
+            return;
+        }
+        if is_html_path(std::path::Path::new(rel)) {
+            self.load_html_workspace_doc(rel, true, window, cx);
+            return;
+        }
+        if is_deck_path(std::path::Path::new(rel)) {
+            self.load_deck_workspace_doc(rel, true, window, cx);
+            return;
+        }
+        match read_workspace_file(&root, rel) {
+            Ok((norm_rel, content)) => {
+                self.active_table = None;
+                self.active_table_sheet = 0;
+                self.active_table_selected_col = None;
+                self.active_table_selected_row = None;
+                self.active_table_page = 0;
+                self.active_table_loading = false;
+                self.active_pdf = None;
+                self.active_pdf_loading = false;
+                self.active_pdf_page_image = None;
+                self.active_html = None;
+                self.active_html_section = None;
+                self.active_deck = None;
+                self.active_deck_loading = false;
+                let switching_doc =
+                    self.workspace_active_doc.as_deref() != Some(norm_rel.as_str());
+                // In Zen mode, smoothly auto-save any dirty edits to the previous chapter before switching.
+                if self.zen_mode
+                    && let Some(prev_rel) = self.editing_ws_file.clone()
+                    && prev_rel != norm_rel
+                {
+                    let cur_txt = self.prompt_input.read(cx).value().to_string();
+                    if cur_txt != self.doc_content.as_ref() {
+                        let _ = write_workspace_file(&root, &prev_rel, &cur_txt, true);
+                        self.refresh_workspace_files();
+                    }
+                }
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &content);
+                if switching_doc {
+                    self.active_md_section = None;
+                    self.reset_doc_md_scroll(cx);
+                }
+                self.refresh_active_md_sections(&norm_rel, &content);
+                self.doc_content = SharedString::from(content.clone());
+                if !self.zen_mode {
+                    self.doc_col_open = true;
+                }
+                self.clear_pending_ws_approvals();
+                self.persist_active_workspace();
+                if self.zen_mode {
+                    if self.editing_ws_file.is_none() {
+                        self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                        self.zen_auto_opened_doc = true;
+                    }
+                    self.editing_ws_file = Some(norm_rel.clone());
+                    if let Some(win) = window {
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(content, win, cx);
+                        });
+                        self.sync_doc_views(Some(win), cx);
+                    } else {
+                        self.sync_doc_views(None, cx);
+                    }
+                    self.status_text = SharedString::from(format!("Zen: {norm_rel}"));
+                } else {
+                    self.sync_doc_views(window, cx);
+                    self.status_text = SharedString::from(format!("Viewing {norm_rel}"));
+                }
+                self.refresh_predictive_sources();
+                if self.editing_ws_file.is_none() {
+                    self.on_prompt_changed(cx);
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot read '{rel}': {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+
+    pub(crate) fn cycle_workspace_doc(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_files.is_empty() {
+            self.refresh_workspace_files();
+        }
+        if self.workspace_files.is_empty() {
+            self.status_text = SharedString::from("No files in active Workspace");
+            cx.notify();
+            return;
+        }
+        let len = self.workspace_files.len() as isize;
+        let cur = self
+            .workspace_active_doc
+            .as_deref()
+            .and_then(|a| self.workspace_files.iter().position(|f| f.rel == a))
+            .map(|i| i as isize)
+            .unwrap_or(0);
+        let next = ((cur + delta) % len + len) % len;
+        let rel = self.workspace_files[next as usize].rel.clone();
+        self.open_workspace_doc(&rel, Some(window), cx);
+    }
+
+
+    pub(crate) fn run_workspace_export(
+        &mut self,
+        format: ExportFormat,
+        raw_arg: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let Some(root) = self.workspace_dir.clone() else {
+            let msg = "Attach a Workspace folder (Alt+W) first to export".to_string();
+            self.status_text = SharedString::from(msg.clone());
+            cx.notify();
+            return Err(msg);
+        };
+        let req = parse_export_args(raw_arg, format);
+        if self.active_pdf.is_some()
+            && !req.compile_all
+            && req.source_rel.is_none()
+        {
+            let msg = format!(
+                "Active file is already a PDF — open a .md/.csv/.xlsx/.json/.yaml/.toml/.xml/.html/.pptx/.odp file, or run `/export-{} all`",
+                format.ext()
+            );
+            self.status_text = SharedString::from(msg.clone());
+            cx.notify();
+            return Err(msg);
+        }
+        let active_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+
+        match export_workspace_document(&root, active_rel.as_deref(), &req, format) {
+            Ok(outcome) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                self.open_workspace_doc(&outcome.output_rel, window, cx);
+                let size_str = if outcome.bytes >= 1024 {
+                    format!("{:.1} KiB", outcome.bytes as f64 / 1024.0)
+                } else {
+                    format!("{} B", outcome.bytes)
+                };
+                let pages_part = if format == ExportFormat::Pdf {
+                    format!(
+                        "{} page{} • ",
+                        outcome.pages,
+                        if outcome.pages == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                };
+                let msg = format!(
+                    "Exported {} ({} • {pages_part}{size_str} • {:.1} ms) → {}",
+                    outcome.format.label(),
+                    outcome.preset.label(),
+                    outcome.elapsed_ms,
+                    outcome.output_rel
+                );
+                self.status_text = SharedString::from(msg.clone());
+                cx.notify();
+                Ok(msg)
+            }
+            Err(err) => {
+                let msg = format!("{} export failed: {err}", format.label());
+                self.status_text = SharedString::from(msg.clone());
+                cx.notify();
+                Err(msg)
+            }
+        }
+    }
+
+
+    pub(crate) fn export_active_table_quick(&mut self, to_xlsx: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let Some(wb) = self.active_table.as_ref().cloned() else {
+            return;
+        };
+        let stem = std::path::Path::new(&wb.rel_path)
+            .with_extension("")
+            .to_string_lossy()
+            .to_string();
+        let out_rel = if to_xlsx {
+            format!("{stem}.xlsx")
+        } else {
+            format!("{stem}.csv")
+        };
+        match export_workbook_to_path(&root, &out_rel, &wb, self.active_table_sheet) {
+            Ok((written_rel, bytes)) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                self.status_text = SharedString::from(format!(
+                    "Exported table -> {written_rel} ({:.1} KiB)",
+                    bytes as f64 / 1024.0
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Table export failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn open_active_ws_doc_external(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let target_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+        let Some(rel) = target_rel else {
+            return;
+        };
+        if let Ok((abs, _)) = resolve_workspace_path(&root, &rel, false) {
+            open_external_target(&format!("file://{}", abs.display()));
+            self.status_text = SharedString::from(format!("Opened {}", abs.display()));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn start_edit_ws_file_in_prompt(
+        &mut self,
+        rel_opt: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        if let Some(te) = self.active_table_editor.clone()
+            && (rel_opt.is_none() || rel_opt.as_deref() == Some(te.rel_path.as_str()))
+        {
+            if !self.table_editor_is_dirty(cx) {
+                self.cancel_table_editor(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Closed table editor for {} (no changes)",
+                    te.rel_path
+                ));
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "Unsaved table edits in {} — press Ctrl+Enter to commit or Ctrl+L to discard",
+                    te.rel_path
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(active_edit) = self.editing_ws_file.clone()
+            && self.editing_ws_snippet.is_none()
+            && (rel_opt.is_none() || rel_opt.as_deref() == Some(active_edit.as_str()))
+        {
+            let cur_text = self.prompt_input.read(cx).value().to_string();
+            if cur_text == self.ws_edit_original_content {
+                self.editing_ws_file = None;
+                self.editing_ws_snippet = None;
+                self.ws_edit_original_content.clear();
+                let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(restored, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.open_workspace_doc(&active_edit, Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Closed editor for {active_edit} (no changes)"
+                ));
+            } else {
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!(
+                    "Unsaved changes in {active_edit} — press Ctrl+Enter to commit or Ctrl+L to clear and discard changes"
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first (Alt+W)");
+            cx.notify();
+            return;
+        };
+        let rel = rel_opt
+            .or_else(|| self.workspace_active_doc.clone())
+            .or_else(|| self.workspace_files.first().map(|f| f.rel.clone()));
+        let Some(rel) = rel else {
+            self.status_text = SharedString::from("No Workspace file to edit — create one first");
+            cx.notify();
+            return;
+        };
+        if is_table_path(std::path::Path::new(&rel)) {
+            if self
+                .workspace_active_doc
+                .as_deref()
+                .map(|cur| !cur.eq_ignore_ascii_case(&rel))
+                .unwrap_or(true)
+            {
+                self.open_workspace_doc(&rel, Some(window), cx);
+            }
+            if let Some(wb) = self.active_table.as_ref() {
+                if wb.kind.is_writable() {
+                    let norm = wb.rel_path.clone();
+                    self.start_table_editor_in_prompt(&norm, window, cx);
+                } else {
+                    self.status_text = SharedString::from(format!(
+                        "{} is read-only ({}) — export to .xlsx or .csv first (`/table export out.xlsx`)",
+                        wb.rel_path,
+                        wb.kind.label()
+                    ));
+                    cx.notify();
+                }
+            } else {
+                self.status_text = SharedString::from(
+                    "Wait for table to finish loading, then press Alt+E to open the Prompt Table Editor",
+                );
+                cx.notify();
+            }
+            return;
+        }
+        if is_readonly_doc_path(std::path::Path::new(&rel)) {
+            self.status_text = SharedString::from(
+                "PDF, HTML & Slide Deck files are read-only — ask AI to summarize, critique, cite pages/slides, or extract into a new .md/.csv file",
+            );
+            cx.notify();
+            return;
+        }
+        match read_workspace_file(&root, &rel) {
+            Ok((norm_rel, content)) => {
+                if self.editing_ws_file.is_none() {
+                    self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                }
+                self.editing_turn = None;
+                self.clear_pending_ws_approvals();
+                self.ws_panel_open = false;
+                self.editing_ws_file = Some(norm_rel.clone());
+                self.editing_ws_snippet = None;
+                self.ws_edit_original_content = content.clone();
+                self.workspace_active_doc = Some(norm_rel.clone());
+                self.doc_col_open = true;
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &content);
+                self.refresh_active_md_sections(&norm_rel, &content);
+                self.doc_content = SharedString::from(content.clone());
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(content, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.persist_active_workspace();
+                self.sync_doc_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Editing {norm_rel} — Ctrl+Enter commits • Alt+E / Ctrl+L closes • Vim :w / :wq"
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Edit failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+
+    pub(crate) fn start_edit_ws_snippet_in_prompt(
+        &mut self,
+        target_opt: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        // Quick-undo toggle when pressing Alt+Shift+E again while already editing a snippet
+        if let Some(active_snip) = self.editing_ws_snippet.clone()
+            && let Some(active_file) = self.editing_ws_file.clone()
+        {
+            let active_lbl = active_snip.display_label(self.active_table.as_ref());
+            let same_target = target_opt.is_none()
+                || target_opt.is_some_and(|t| t.trim().eq_ignore_ascii_case(&active_lbl));
+            if same_target {
+                let cur_text = self.prompt_input.read(cx).value().to_string();
+                if cur_text == self.ws_edit_original_content {
+                    self.editing_ws_file = None;
+                    self.editing_ws_snippet = None;
+                    self.ws_edit_original_content.clear();
+                    let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(restored, window, cx);
+                        ed.focus(window, cx);
+                    });
+                    self.status_text = SharedString::from(format!(
+                        "Closed snippet editor for {active_file} :: {active_lbl} (no changes)"
+                    ));
+                } else {
+                    self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                    self.status_text = SharedString::from(format!(
+                        "Unsaved snippet edits in {active_lbl} — press Ctrl+Enter to commit or Ctrl+L to discard"
+                    ));
+                }
+                cx.notify();
+                return;
+            }
+        }
+
+        // 1. Structured Data (JSON / YAML / TOML / XML)
+        if let Some(doc) = self.active_structured.as_ref().cloned() {
+            let node = if let Some(tgt) = target_opt {
+                doc.find_node_by_target(tgt).cloned()
+            } else {
+                self.active_structured_node
+                    .and_then(|i| doc.nodes.get(i))
+                    .or_else(|| doc.nodes.first())
+                    .cloned()
+            };
+            let Some(node) = node else {
+                self.status_text = SharedString::from(if let Some(tgt) = target_opt {
+                    format!("No structural node matching '{tgt}' in {}", doc.rel_path)
+                } else {
+                    format!("No selectable structural node found in {}", doc.rel_path)
+                });
+                cx.notify();
+                return;
+            };
+            if node.entry_start >= node.byte_end || node.byte_end > doc.raw.len() {
+                self.status_text = SharedString::from("Could not resolve node byte range");
+                cx.notify();
+                return;
+            }
+            let snippet = doc.raw[node.entry_start..node.byte_end]
+                .strip_suffix('\n')
+                .unwrap_or(&doc.raw[node.entry_start..node.byte_end])
+                .to_string();
+
+            if self.editing_ws_file.is_none() {
+                self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+            }
+            self.editing_turn = None;
+            self.clear_pending_ws_approvals();
+            self.ws_panel_open = false;
+            self.doc_col_open = true;
+            self.editing_ws_file = Some(doc.rel_path.clone());
+            self.editing_ws_snippet = Some(ActiveSnippetEdit::Structured(node.path.clone()));
+            self.ws_edit_original_content = snippet.clone();
+            self.focus_structured_post_save(Some(&node.path), Some(node.line_start), cx);
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(snippet, window, cx);
+                ed.focus(window, cx);
+            });
+            self.status_text = SharedString::from(format!(
+                "Editing snippet {} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
+                doc.rel_path,
+                node.path,
+                node.line_span_label()
+            ));
+            cx.notify();
+            return;
+        }
+
+        // 2. Tabular Data (CSV / TSV / Excel .xlsx) — extrapolates cells, rows, columns, and ranges to raw values & live formulas!
+        if let Some(wb) = self.active_table.as_ref().cloned() {
+            if !wb.kind.is_writable() {
+                self.status_text = SharedString::from(format!(
+                    "{} is read-only ({}) — export to .xlsx or .csv first (`/table export out.xlsx`)",
+                    wb.rel_path,
+                    wb.kind.label()
+                ));
+                cx.notify();
+                return;
+            }
+            // Bare worksheet name (`/yank Projections` or `/yank ["Q1 / Q2 Budget"]`) -> switch sheet & open Interactive Table Editor!
+            if let Some(tgt) = target_opt {
+                let bare_sheet = strip_file_anchor(tgt)
+                    .trim()
+                    .trim_start_matches("[\"")
+                    .trim_end_matches("\"]")
+                    .trim_matches('"')
+                    .trim_end_matches(['/', '!', '.']);
+                if let Some(sheet_idx) = wb.sheet_index_by_name(bare_sheet) {
+                    self.active_table_sheet = sheet_idx;
+                    self.active_table_page = 0;
+                    self.active_table_selected_col = None;
+                    self.active_table_selected_row = None;
+                    self.start_table_editor_in_prompt(&wb.rel_path, window, cx);
+                    return;
+                }
+            }
+            let target = if let Some(tgt) = target_opt {
+                parse_table_snippet_target(&wb, self.active_table_sheet, tgt)
+            } else if let Some(r_idx) = self.active_table_selected_row {
+                Some(TableSnippetTarget::Row {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    row_idx: r_idx,
+                })
+            } else if let Some(c_idx) = self.active_table_selected_col {
+                Some(TableSnippetTarget::Column {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    col_idx: c_idx,
+                })
+            } else {
+                Some(TableSnippetTarget::Row {
+                    sheet_idx: self.active_table_sheet.min(wb.sheets.len().saturating_sub(1)),
+                    row_idx: 0,
+                })
+            };
+            let Some(target) = target else {
+                self.status_text = SharedString::from(format!(
+                    "No cell/row/column matching '{}' in {} (try B2, row 2, col B, or A1:D4)",
+                    target_opt.unwrap_or(""),
+                    wb.rel_path
+                ));
+                cx.notify();
+                return;
+            };
+            let (label, snippet) = match extract_table_snippet(&wb, &target) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    self.status_text = SharedString::from(format!("Snippet extract failed: {err}"));
+                    cx.notify();
+                    return;
+                }
+            };
+            if self.editing_ws_file.is_none() {
+                self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+            }
+            self.editing_turn = None;
+            self.clear_pending_ws_approvals();
+            self.ws_panel_open = false;
+            self.doc_col_open = true;
+            self.active_table_sheet = target.sheet_idx();
+            let focus_r = target.focus_data_row(&wb);
+            let focus_c = target.focus_col();
+            if let Some(r) = focus_r {
+                self.active_table_selected_row = Some(r);
+            }
+            if let Some(c) = focus_c {
+                self.active_table_selected_col = Some(c);
+            }
+            if let TableSnippetTarget::Cell {
+                row_idx: Some(r),
+                col_idx,
+                ..
+            } = &target
+            {
+                self.active_table_selected_cell = Some((*r, *col_idx));
+            }
+            self.scroll_table_row_col_into_view(focus_r, focus_c, true);
+            self.editing_ws_file = Some(wb.rel_path.clone());
+            self.editing_ws_snippet = Some(ActiveSnippetEdit::Table(target));
+            self.ws_edit_original_content = snippet.clone();
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(snippet, window, cx);
+                ed.focus(window, cx);
+            });
+            self.status_text = SharedString::from(format!(
+                "Editing table snippet {} :: {} — Ctrl+Enter writes back (raw values & =formulas) • Alt+Shift+E / Ctrl+L cancels",
+                wb.rel_path, label
+            ));
+            cx.notify();
+            return;
+        }
+
+        // 3. Read-Only PDF, HTML & Slide Deck guard
+        if self.active_pdf.is_some() || self.active_html.is_some() || self.active_deck.is_some() {
+            self.status_text = SharedString::from(
+                "PDF, HTML & Slide Deck files are read-only — use `/go` to navigate, or ask AI to extract into a new .md/.csv",
+            );
+            cx.notify();
+            return;
+        }
+
+        // 4. Markdown / Prose Documents (Section-level plucking via ATX # headings!)
+        if let Some(rel) = self.workspace_active_doc.clone() {
+            if self.active_md_sections.is_empty() {
+                let raw_doc = self.doc_content.clone();
+                self.refresh_active_md_sections(&rel, raw_doc.as_ref());
+            }
+            if !self.active_md_sections.is_empty() {
+                let sec = if let Some(tgt) = target_opt {
+                    find_markdown_section(&self.active_md_sections, tgt).cloned()
+                } else {
+                    self.active_md_section
+                        .and_then(|i| self.active_md_sections.get(i))
+                        .or_else(|| self.active_md_sections.first())
+                        .cloned()
+                };
+                let Some(sec) = sec else {
+                    self.status_text = SharedString::from(format!(
+                        "No Markdown section matching '{}' in {rel}",
+                        target_opt.unwrap_or("")
+                    ));
+                    cx.notify();
+                    return;
+                };
+                let snippet = sec.snippet(self.doc_content.as_ref()).to_string();
+                if self.editing_ws_file.is_none() {
+                    self.ws_edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+                }
+                self.editing_turn = None;
+                self.clear_pending_ws_approvals();
+                self.ws_panel_open = false;
+                self.doc_col_open = true;
+                let section_changed = self.active_md_section != Some(sec.index);
+                self.active_md_section = Some(sec.index);
+                self.sync_doc_views(Some(window), cx);
+                if section_changed {
+                    self.reset_doc_md_scroll(cx);
+                }
+                self.editing_ws_file = Some(rel.clone());
+                self.editing_ws_snippet = Some(ActiveSnippetEdit::MarkdownSection(sec.slug.clone()));
+                self.ws_edit_original_content = snippet.clone();
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(snippet, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!(
+                    "Editing section {rel} :: {} ({}) — Ctrl+Enter splices back • Alt+Shift+E / Ctrl+L cancels",
+                    sec.slug,
+                    sec.line_span_label()
+                ));
+                cx.notify();
+                return;
+            }
+            self.status_text = SharedString::from(format!(
+                "No # headings found in {rel} — press Alt+E to edit the full document"
+            ));
+            cx.notify();
+            return;
+        }
+
+        self.status_text = SharedString::from(
+            "Open a Workspace document first (Ctrl+P) to pluck a snippet (Alt+Shift+E)",
+        );
+        cx.notify();
+    }
+
+
+    pub(crate) fn save_ws_file_from_prompt(
+        &mut self,
+        close_after: bool,
+        discuss: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rel) = self.editing_ws_file.clone() else {
+            return;
+        };
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let new_content = self.prompt_input.read(cx).value().to_string();
+        if let Some(active_snip) = self.editing_ws_snippet.clone() {
+            match active_snip {
+                ActiveSnippetEdit::Structured(target_path) => {
+                    let Some(fmt) = StructuredFormat::from_path(std::path::Path::new(&rel)) else {
+                        self.status_text = SharedString::from(format!(
+                            "Cannot splice snippet into unsupported file {rel}"
+                        ));
+                        cx.notify();
+                        return;
+                    };
+                    let base_doc = match read_workspace_file(&root, &rel) {
+                        Ok((norm_rel, disk_raw)) => {
+                            analyze_structured_doc(&norm_rel, &disk_raw, fmt)
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let saved_line_start = base_doc
+                        .find_node_by_target(&target_path)
+                        .map(|n| n.line_start);
+                    let splice = ProposedStructuredSplice {
+                        rel_path: base_doc.rel_path.clone(),
+                        target: Some(target_path.clone()),
+                        line_range: None,
+                        replacement: new_content.clone(),
+                    };
+                    let spliced_full = match apply_structured_splice(&base_doc, &splice) {
+                        Ok((full_text, _)) => full_text,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!(
+                                "Snippet splice blocked: {err} — fix syntax or press Ctrl+L to discard"
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    match write_workspace_file(&root, &rel, &spliced_full, true) {
+                        Ok((norm_rel, diff)) => {
+                            self.doc_title = SharedString::from(norm_rel.clone());
+                            self.refresh_active_structured_from_doc(&norm_rel, &spliced_full);
+                            self.doc_content = SharedString::from(spliced_full);
+                            self.sync_doc_views(Some(window), cx);
+                            // If an XML attribute/key was renamed (e.g. id="CUST-88" -> id="CUST-80"),
+                            // resolve the updated path at the same line so focus & repeat `:w` saves keep working!
+                            let next_target_path = self
+                                .active_structured
+                                .as_ref()
+                                .and_then(|d| {
+                                    if d.find_node_by_target(&target_path).is_some() {
+                                        Some(target_path.clone())
+                                    } else {
+                                        saved_line_start
+                                            .and_then(|ln| d.innermost_node_at_line(ln))
+                                            .and_then(|idx| d.nodes.get(idx))
+                                            .map(|n| n.path.clone())
+                                    }
+                                })
+                                .unwrap_or_else(|| target_path.clone());
+                            self.focus_structured_post_save(
+                                Some(&next_target_path),
+                                saved_line_start,
+                                cx,
+                            );
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {next_target_path} in {norm_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {norm_rel} :: {next_target_path} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.editing_ws_snippet =
+                                    Some(ActiveSnippetEdit::Structured(next_target_path.clone()));
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved snippet {norm_rel} :: {next_target_path} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
+                    }
+                }
+                ActiveSnippetEdit::MarkdownSection(slug) => {
+                    let (norm_rel, disk_raw) = match read_workspace_file(&root, &rel) {
+                        Ok(pair) => pair,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Read failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let fresh_sections = index_markdown_sections(&disk_raw);
+                    let Some(sec) = find_markdown_section(&fresh_sections, &slug).cloned() else {
+                        self.status_text = SharedString::from(format!(
+                            "Section '{slug}' no longer exists in {norm_rel} — press Ctrl+L to cancel"
+                        ));
+                        cx.notify();
+                        return;
+                    };
+                    let (spliced_full, _) = match splice_markdown_section(
+                        &disk_raw,
+                        &norm_rel,
+                        &sec,
+                        &new_content,
+                    ) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Section splice failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    match write_workspace_file(&root, &norm_rel, &spliced_full, true) {
+                        Ok((written_rel, diff)) => {
+                            let sec_line_start = sec.line_start;
+                            self.doc_title = SharedString::from(written_rel.clone());
+                            self.doc_content = SharedString::from(spliced_full.clone());
+                            self.refresh_active_md_sections(&written_rel, &spliced_full);
+                            let next_slug = find_markdown_section(&self.active_md_sections, &slug)
+                                .or_else(|| {
+                                    self.active_md_sections
+                                        .iter()
+                                        .find(|s| s.line_start == sec_line_start)
+                                })
+                                .map(|s| {
+                                    self.active_md_section = Some(s.index);
+                                    s.slug.clone()
+                                })
+                                .unwrap_or_else(|| slug.clone());
+                            self.sync_doc_views(Some(window), cx);
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {next_slug} in {written_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Spliced {written_rel} :: {next_slug} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.editing_ws_snippet =
+                                    Some(ActiveSnippetEdit::MarkdownSection(next_slug.clone()));
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved section {written_rel} :: {next_slug} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Save failed: {err}"));
+                        }
+                    }
+                }
+                ActiveSnippetEdit::Table(target) => {
+                    let cfg_override = self.table_delim_configs.get(&rel).copied();
+                    let base_wb = match resolve_workspace_path(&root, &rel, true)
+                        .and_then(|(canon, norm_rel)| {
+                            load_workbook_file(&canon, &norm_rel, cfg_override)
+                        }) {
+                        Ok(wb) => wb,
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Workbook reload failed: {err}"));
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    let label = target.display_label(&base_wb);
+                    let (updated_wb, diff) =
+                        match apply_table_snippet(&base_wb, &target, &new_content) {
+                            Ok(res) => res,
+                            Err(err) => {
+                                self.status_text = SharedString::from(format!(
+                                    "Table snippet blocked: {err} — fix syntax or press Ctrl+L to discard"
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                        };
+                    match write_workbook_file_with_backup(&root, &rel, &updated_wb, true) {
+                        Ok((written_rel, _bytes)) => {
+                            let keep_sheet = target.sheet_idx();
+                            let keep_row = target.focus_data_row(&updated_wb);
+                            let keep_col = target.focus_col();
+                            self.active_table_sheet = keep_sheet;
+                            self.active_table_selected_row = keep_row;
+                            if let Some(c) = keep_col {
+                                self.active_table_selected_col = Some(c);
+                            }
+                            if let TableSnippetTarget::Cell {
+                                row_idx: Some(r),
+                                col_idx,
+                                ..
+                            } = &target
+                            {
+                                self.active_table_selected_cell = Some((*r, *col_idx));
+                            }
+                            if let Ok((canon, _)) = resolve_workspace_path(&root, &written_rel, true) {
+                                self.apply_loaded_workbook(updated_wb, &canon, Some(window), cx);
+                            }
+                            self.scroll_table_row_col_into_view(keep_row, keep_col, false);
+                            self.refresh_workspace_files();
+                            self.refresh_predictive_sources();
+                            if close_after {
+                                self.editing_ws_file = None;
+                                self.editing_ws_snippet = None;
+                                self.ws_edit_original_content.clear();
+                                let next_prompt = if discuss {
+                                    format!("Let's discuss {label} in {written_rel}: ")
+                                } else {
+                                    std::mem::take(&mut self.ws_edit_saved_draft)
+                                };
+                                self.ws_edit_saved_draft.clear();
+                                self.prompt_input.update(cx, |ed, cx| {
+                                    ed.set_value(next_prompt, window, cx);
+                                });
+                                self.status_text = SharedString::from(format!(
+                                    "Committed {written_rel} :: {label} (+{} / -{})",
+                                    diff.added, diff.removed
+                                ));
+                            } else {
+                                self.ws_edit_original_content = new_content;
+                                self.status_text = SharedString::from(format!(
+                                    "Saved table snippet {written_rel} :: {label} (+{} / -{}) — still editing",
+                                    diff.added, diff.removed
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            self.status_text = SharedString::from(format!("Workbook write failed: {err}"));
+                        }
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        match write_workspace_file(&root, &rel, &new_content, true) {
+            Ok((norm_rel, diff)) => {
+                self.doc_title = SharedString::from(norm_rel.clone());
+                self.refresh_active_structured_from_doc(&norm_rel, &new_content);
+                self.refresh_active_md_sections(&norm_rel, &new_content);
+                self.doc_content = SharedString::from(new_content);
+                self.sync_doc_views(Some(window), cx);
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                if close_after {
+                    self.editing_ws_file = None;
+                    self.ws_edit_original_content.clear();
+                    let next_prompt = if discuss {
+                        format!("Let's discuss {norm_rel}: ")
+                    } else {
+                        std::mem::take(&mut self.ws_edit_saved_draft)
+                    };
+                    self.ws_edit_saved_draft.clear();
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(next_prompt, window, cx);
+                    });
+                    self.status_text = SharedString::from(format!(
+                        "Committed {norm_rel} (+{} / -{})",
+                        diff.added, diff.removed
+                    ));
+                } else {
+                    self.ws_edit_original_content = self.doc_content.to_string();
+                    self.status_text = SharedString::from(format!(
+                        "Saved {norm_rel} (+{} / -{}) — still editing",
+                        diff.added, diff.removed
+                    ));
+                }
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Save failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn cancel_edit_ws_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rel) = self.editing_ws_file.take() else {
+            return;
+        };
+        let was_snippet = self.editing_ws_snippet.take();
+        let saved_table_focus = match was_snippet.as_ref() {
+            Some(ActiveSnippetEdit::Table(target)) => {
+                let row = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| target.focus_data_row(wb))
+                    .or(self.active_table_selected_row);
+                let col = target.focus_col().or(self.active_table_selected_col);
+                let cell = match target {
+                    TableSnippetTarget::Cell {
+                        row_idx: Some(r),
+                        col_idx,
+                        ..
+                    } => Some((*r, *col_idx)),
+                    _ => self.active_table_selected_cell,
+                };
+                Some((target.sheet_idx(), row, col, cell))
+            }
+            _ => None,
+        };
+        self.ws_edit_original_content.clear();
+        let restored = std::mem::take(&mut self.ws_edit_saved_draft);
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(restored, window, cx);
+        });
+        // Reload original on-disk content back into Column 2
+        self.open_workspace_doc(&rel, Some(window), cx);
+        if let Some(snip) = was_snippet {
+            let lbl = snip.display_label(self.active_table.as_ref());
+            match &snip {
+                ActiveSnippetEdit::Structured(path) => {
+                    self.focus_structured_post_save(Some(path), None, cx);
+                }
+                ActiveSnippetEdit::Table(_) => {
+                    if let Some((sh, row, col, cell)) = saved_table_focus {
+                        self.active_table_sheet = sh;
+                        self.active_table_selected_row = row;
+                        self.active_table_selected_col = col;
+                        self.active_table_selected_cell = cell;
+                        self.scroll_table_row_col_into_view(row, col, false);
+                    }
+                }
+                ActiveSnippetEdit::MarkdownSection(slug) => {
+                    if let Some(sec) = find_markdown_section(&self.active_md_sections, slug) {
+                        self.active_md_section = Some(sec.index);
+                        self.sync_doc_views(Some(window), cx);
+                    }
+                }
+            }
+            self.status_text = SharedString::from(format!(
+                "Discarded unsaved snippet edits to {rel} :: {lbl}"
+            ));
+        } else {
+            self.status_text = SharedString::from(format!("Discarded unsaved edits to {rel}"));
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 14: Prompt-Area Interactive Table Editor (Option A/C) & Copy-Only Preview
+    // -----------------------------------------------------------------------
+
+
+    pub(crate) fn current_overlay_state(&self) -> OverlayState {
+        if self.pending_delete_session.is_some() || self.pending_delete_turn.is_some() {
+            OverlayState::ConfirmDelete
+        } else if self.global_online_confirm_open {
+            OverlayState::SettingsModal
+        } else if let Some(pk) = self.active_picker {
+            OverlayState::Picker(pk)
+        } else if self.ai_drawer_open {
+            OverlayState::CommandPopup
+        } else if self.lexicon_open {
+            OverlayState::Lexicon
+        } else if self.global_search_open {
+            OverlayState::GlobalSearch
+        } else if self.find_bar_open {
+            OverlayState::FindBar
+        } else if self.help_modal.is_some() {
+            OverlayState::HelpModal
+        } else if self.comfy_modal_open
+            || self.skills_modal_open
+            || self.font_modal_open
+            || self.ws_panel_open
+        {
+            OverlayState::SettingsModal
+        } else {
+            OverlayState::None
+        }
+    }
+
+
+    pub(crate) fn current_workbench_state(&self) -> PromptWorkbenchState {
+        if self.zen_mode {
+            PromptWorkbenchState::ZenEditor
+        } else if self.active_table_editor.is_some() {
+            PromptWorkbenchState::TableEditor
+        } else if self.editing_ws_file.is_some() {
+            PromptWorkbenchState::MarkdownEditor
+        } else {
+            PromptWorkbenchState::Chat
+        }
+    }
+
+
+    pub(crate) fn current_document_view_state(&self) -> DocumentViewState {
+        if !self.doc_col_open {
+            DocumentViewState::Closed
+        } else if !self.pending_ws_approvals.is_empty() {
+            DocumentViewState::ApprovalDiff
+        } else {
+            DocumentViewState::Preview
+        }
+    }
+
+
+    pub(crate) fn active_editing_doc_rel(&self) -> Option<String> {
+        self.active_table_editor
+            .as_ref()
+            .map(|te| te.rel_path.clone())
+            .or_else(|| self.editing_ws_file.clone())
+    }
+
+
+    pub(crate) fn latest_stashed_draft_rel(&self) -> Option<String> {
+        let active = self.active_editing_doc_rel();
+        let mut keys: Vec<&String> = self
+            .draft_stash
+            .keys()
+            .filter(|k| active.as_deref() != Some(k.as_str()))
+            .collect();
+        keys.sort();
+        keys.into_iter().next().cloned()
+    }
+
+
+    /// Stashes the active Prompt Markdown/Snippet or Table Editor into `self.draft_stash` if dirty,
+    /// cleanly clearing the Prompt editor slot without writing to disk or losing unsaved edits.
+    pub(crate) fn stash_active_editor_if_dirty(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        match self.current_workbench_state() {
+            PromptWorkbenchState::Chat => None,
+            PromptWorkbenchState::TableEditor => {
+                let te = self.active_table_editor.clone()?;
+                self.table_editor_commit_cell_input(cx);
+                let dirty = self.table_editor_is_dirty(cx);
+                let saved_h = te.saved_prompt_height;
+                if dirty
+                    && let Some(live_sheet) = self
+                        .active_table
+                        .as_ref()
+                        .and_then(|wb| wb.sheets.get(te.sheet_idx))
+                        .cloned()
+                {
+                    let rel = te.rel_path.clone();
+                    let sheet_idx = te.sheet_idx;
+                    self.draft_stash.insert(
+                        rel.clone(),
+                        StashedDraft::Table {
+                            sheet_idx,
+                            live_sheet,
+                            editor: te,
+                        },
+                    );
+                    self.active_table_editor = None;
+                    self.prompt_height = saved_h;
+                    return Some(rel);
+                }
+                self.active_table_editor = None;
+                self.prompt_height = saved_h;
+                None
+            }
+            PromptWorkbenchState::MarkdownEditor | PromptWorkbenchState::ZenEditor => {
+                let rel = self.editing_ws_file.take()?;
+                let cur_txt = self.prompt_input.read(cx).value().to_string();
+                let orig = std::mem::take(&mut self.ws_edit_original_content);
+                let snip = self.editing_ws_snippet.take();
+                if cur_txt != orig {
+                    self.draft_stash.insert(
+                        rel.clone(),
+                        StashedDraft::Text {
+                            content: cur_txt,
+                            original: orig,
+                            snippet: snip,
+                        },
+                    );
+                    return Some(rel);
+                }
+                None
+            }
+        }
+    }
+
+
+    /// Restores a previously stashed unsaved draft (Markdown/Snippet or Table Grid) for `rel`.
+    pub(crate) fn restore_stashed_draft(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(stashed) = self.draft_stash.remove(rel) else {
+            return false;
+        };
+        let _ = self.stash_active_editor_if_dirty(cx);
+        match stashed {
+            StashedDraft::Text {
+                content,
+                original,
+                snippet,
+            } => {
+                self.open_workspace_doc(rel, Some(window), cx);
+                self.editing_ws_file = Some(rel.to_string());
+                self.editing_ws_snippet = snippet;
+                self.ws_edit_original_content = original;
+                self.doc_col_open = true;
+                self.doc_title = SharedString::from(rel.to_string());
+                if self.editing_ws_snippet.is_none() {
+                    self.doc_content = SharedString::from(content.clone());
+                    self.sync_doc_views(Some(window), cx);
+                }
+                self.prompt_input.update(cx, |ed, cx| {
+                    ed.set_value(content, window, cx);
+                    ed.focus(window, cx);
+                });
+                self.status_text = SharedString::from(format!("Restored stashed draft: {rel}"));
+                cx.notify();
+                true
+            }
+            StashedDraft::Table {
+                sheet_idx,
+                live_sheet,
+                editor,
+            } => {
+                self.open_workspace_doc(rel, Some(window), cx);
+                if let Some(wb) = self.active_table.as_mut()
+                    && let Some(sh) = wb.sheets.get_mut(sheet_idx)
+                {
+                    *sh = live_sheet;
+                }
+                self.active_table_sheet = sheet_idx;
+                if self.prompt_height < 280.0 {
+                    self.prompt_height = 280.0;
+                }
+                let active_row = editor.active_row;
+                let active_col = editor.active_col;
+                self.active_table_editor = Some(editor);
+                self.table_editor_select_cell(active_row, active_col, false, Some(window), cx);
+                self.table_editor_sync_raw_preview(cx);
+                self.status_text =
+                    SharedString::from(format!("Restored stashed table grid: {rel}"));
+                cx.notify();
+                true
+            }
+        }
+    }
+
+
+    /// Switches both Document Column and Prompt Editor to `rel`, auto-stashing any dirty draft first.
+    pub(crate) fn switch_to_edit_with_stash(
+        &mut self,
+        rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_editing_doc_rel().as_deref() == Some(rel) {
+            return;
+        }
+        let stashed = self.stash_active_editor_if_dirty(cx);
+        if self.restore_stashed_draft(rel, window, cx) {
+            return;
+        }
+        self.open_workspace_doc(rel, Some(window), cx);
+        self.start_edit_ws_file_in_prompt(Some(rel.to_string()), window, cx);
+        if let Some(prev) = stashed {
+            self.status_text = SharedString::from(format!(
+                "Stashed {prev} ● — now editing {rel}"
+            ));
+            cx.notify();
+        }
+    }
+
+
+    /// Snaps the Document Column back to the user's open Prompt editor file after resolving
+    /// a cross-file ApprovalDiff (Region 3 orthogonal auto-snap-back!).
+    pub(crate) fn snap_doc_col_back_to_editor(
+        &mut self,
+        return_rel: &str,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(te) = self.active_table_editor.as_ref()
+            && te.rel_path == return_rel
+            && self
+                .active_table
+                .as_ref()
+                .is_some_and(|wb| wb.rel_path == return_rel)
+        {
+            self.workspace_active_doc = Some(return_rel.to_string());
+            self.doc_title = SharedString::from(return_rel.to_string());
+            self.table_editor_sync_raw_preview(cx);
+            return;
+        }
+        if self.editing_ws_file.as_deref() == Some(return_rel) {
+            self.workspace_active_doc = Some(return_rel.to_string());
+            self.doc_title = SharedString::from(return_rel.to_string());
+            if self.editing_ws_snippet.is_none() {
+                let cur_txt = self.prompt_input.read(cx).value().to_string();
+                self.doc_content = SharedString::from(cur_txt);
+                self.sync_doc_views(window, cx);
+            } else {
+                self.open_workspace_doc(return_rel, window, cx);
+            }
+            return;
+        }
+        self.open_workspace_doc(return_rel, window, cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Phase 15: Unified /go, /yank, /export <pdf|html|md> & 2D Dataspace Nav
+    // -----------------------------------------------------------------------
+
+
+    pub(crate) fn current_pending_ws_approval(&self) -> Option<&PendingWsApproval> {
+        self.pending_ws_approvals.get(self.pending_ws_idx)
+    }
+
+
+    pub(crate) fn clear_pending_ws_approvals(&mut self) {
+        self.pending_ws_approvals.clear();
+        self.pending_ws_idx = 0;
+    }
+
+
+    pub(crate) fn sync_pending_approval_diff_view(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.pending_ws_approvals.len();
+        if total == 0 {
+            self.pending_ws_idx = 0;
+            return;
+        }
+        if self.pending_ws_idx >= total {
+            self.pending_ws_idx = total - 1;
+        }
+        let pos = self.pending_ws_idx + 1;
+        let pending = self.pending_ws_approvals[self.pending_ws_idx].clone();
+        let queue_tag = if total > 1 {
+            format!(" ({pos} of {total})")
+        } else {
+            String::new()
+        };
+        let diff_md = format!(
+            "### Proposed edit{queue_tag} to `{}` (+{} / -{})\n\n```diff\n{}\n```\n",
+            pending.rel_path,
+            pending.diff.added,
+            pending.diff.removed,
+            if pending.diff.unified.trim().is_empty() {
+                "(no line changes)".to_string()
+            } else {
+                pending.diff.unified.clone()
+            }
+        );
+        self.doc_col_open = true;
+        self.ws_panel_open = false;
+        self.doc_title = SharedString::from(format!("Diff{queue_tag}: {}", pending.rel_path));
+        self.doc_content = SharedString::from(diff_md);
+        self.sync_doc_views(window, cx);
+    }
+
+
+    pub(crate) fn step_pending_ws_approval(
+        &mut self,
+        delta: isize,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let len = self.pending_ws_approvals.len();
+        if len <= 1 {
+            return;
+        }
+        let next = ((self.pending_ws_idx as isize + delta).rem_euclid(len as isize)) as usize;
+        self.pending_ws_idx = next;
+        self.sync_pending_approval_diff_view(window, cx);
+        if let Some(p) = self.current_pending_ws_approval() {
+            self.status_text = SharedString::from(format!(
+                "Review diff ({} of {len}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                self.pending_ws_idx + 1,
+                p.rel_path
+            ));
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn propose_or_apply_table_patches(
+        &mut self,
+        patches: Vec<ProposedTablePatch>,
+        cx: &mut Context<Self>,
+    ) -> Option<PendingValidatorRepair> {
+        if patches.is_empty() {
+            return None;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return None;
+        };
+
+        let mut prepared: Vec<PendingWsApproval> = Vec::new();
+        let mut last_err: Option<String> = None;
+        let mut first_repair: Option<PendingValidatorRepair> = None;
+
+        for patch in patches {
+            let (target, norm_rel) = match resolve_workspace_path(&root, &patch.rel_path, false) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    continue;
+                }
+            };
+            let Some(kind) = TableFileKind::from_path(&target) else {
+                last_err = Some(format!("unsupported table file: {norm_rel}"));
+                continue;
+            };
+            if !kind.is_writable() {
+                last_err = Some(format!("{} is read-only", kind.label()));
+                continue;
+            }
+            let base_wb = if let Some(active) = self.active_table.as_ref()
+                && active.rel_path == norm_rel
+            {
+                active.clone()
+            } else if target.is_file() {
+                let cfg_override = self.table_delim_configs.get(&norm_rel).copied();
+                match load_workbook_file(&target, &norm_rel, cfg_override) {
+                    Ok(wb) => wb,
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                        continue;
+                    }
+                }
+            } else {
+                LoadedWorkbook {
+                    rel_path: norm_rel.clone(),
+                    kind,
+                    delimited: kind.is_delimited().then(|| DelimitedConfig {
+                        delimiter: if kind == TableFileKind::Tsv { b'\t' } else { b',' },
+                        ..DelimitedConfig::default()
+                    }),
+                    sheets: vec![jinrai_core::TableSheet::from_raw_rows(
+                        patch.sheet.clone().unwrap_or_else(|| "Sheet1".to_string()),
+                        Vec::new(),
+                        true,
+                    )],
+                    total_bytes: 0,
+                    parse_ms: 0.0,
+                }
+            };
+
+            match apply_table_patch(&base_wb, &patch) {
+                Ok((updated_wb, diff)) => {
+                    prepared.push(PendingWsApproval {
+                        rel_path: norm_rel,
+                        new_content: String::new(),
+                        diff,
+                        workbook_write: Some(updated_wb),
+                        focus_target: None,
+                        focus_line: None,
+                    });
+                }
+                Err(err) => {
+                    let err_str = err.to_string();
+                    if first_repair.is_none() {
+                        first_repair = Some(PendingValidatorRepair {
+                            turn_id: String::new(),
+                            rel_path: norm_rel,
+                            target: patch.sheet.clone(),
+                            kind: ValidatorRepairKind::TablePatch,
+                            error_msg: err_str.clone(),
+                            failed_block: format_table_patch_json(&patch),
+                        });
+                    }
+                    last_err = Some(err_str);
+                }
+            }
+        }
+
+        if prepared.is_empty() {
+            if let Some(err) = last_err {
+                self.status_text = SharedString::from(format!("Table patch error: {err}"));
+                cx.notify();
+            }
+            return first_repair;
+        }
+
+        match self.workspace_mode {
+            WorkspaceMode::Yolo => {
+                let mut written: Vec<String> = Vec::new();
+                for item in prepared {
+                    if let Some(wb) = item.workbook_write.as_ref()
+                        && let Ok((rel, _)) =
+                            write_workbook_file_with_backup(&root, &item.rel_path, wb, true)
+                    {
+                        written.push(rel);
+                    }
+                }
+                if let Some(first) = written.first() {
+                    self.load_table_workspace_doc(first, true, None, cx);
+                    self.refresh_workspace_files();
+                    self.persist_active_workspace();
+                    self.refresh_predictive_sources();
+                    self.status_text = SharedString::from(format!(
+                        "YOLO updated table(s): {}",
+                        written.join(", ")
+                    ));
+                }
+            }
+            WorkspaceMode::Approval => {
+                let mut first_idx: Option<usize> = None;
+                for item in prepared {
+                    if let Some(existing) = self
+                        .pending_ws_approvals
+                        .iter()
+                        .position(|p| p.rel_path == item.rel_path)
+                    {
+                        self.pending_ws_approvals[existing] = item;
+                        if first_idx.is_none() {
+                            first_idx = Some(existing);
+                        }
+                    } else {
+                        let idx = self.pending_ws_approvals.len();
+                        self.pending_ws_approvals.push(item);
+                        if first_idx.is_none() {
+                            first_idx = Some(idx);
+                        }
+                    }
+                }
+                self.pending_ws_idx = first_idx.unwrap_or(0);
+                self.sync_pending_approval_diff_view(None, cx);
+                let total = self.pending_ws_approvals.len();
+                if let Some(cur) = self.current_pending_ws_approval() {
+                    self.status_text = SharedString::from(if total == 1 {
+                        format!(
+                            "Review table diff for {} — Alt+Y Approve • Alt+N Reject",
+                            cur.rel_path
+                        )
+                    } else {
+                        format!(
+                            "Review diffs ({} of {total}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                            self.pending_ws_idx + 1,
+                            cur.rel_path
+                        )
+                    });
+                }
+            }
+        }
+        cx.notify();
+        first_repair
+    }
+
+
+    pub(crate) fn propose_or_apply_structured_splices(
+        &mut self,
+        splices: Vec<ProposedStructuredSplice>,
+        cx: &mut Context<Self>,
+    ) -> Option<PendingValidatorRepair> {
+        if splices.is_empty() {
+            return None;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return None;
+        };
+
+        // Chain multiple splices targeting the same file in order so every targeted edit survives,
+        // while tracking original on-disk content + target location for post-save auto-jump & no-op detection.
+        struct WorkingSpliceDoc {
+            rel_path: String,
+            orig_raw: String,
+            doc: LoadedStructuredDoc,
+            focus_target: Option<String>,
+            focus_line: Option<usize>,
+        }
+        let mut working_docs: Vec<WorkingSpliceDoc> = Vec::new();
+        let mut last_err: Option<String> = None;
+        let mut first_repair: Option<PendingValidatorRepair> = None;
+
+        for splice in splices {
+            let (target, norm_rel) = match resolve_workspace_path(&root, &splice.rel_path, true) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    last_err = Some(err.to_string());
+                    continue;
+                }
+            };
+            let Some(fmt) = StructuredFormat::from_path(&target) else {
+                last_err = Some(format!("unsupported structured file: {norm_rel}"));
+                continue;
+            };
+            let existing_pos = working_docs.iter().position(|w| w.rel_path == norm_rel);
+            let base_doc = if let Some(pos) = existing_pos {
+                working_docs[pos].doc.clone()
+            } else if let Some(active) = self.active_structured.as_ref()
+                && active.rel_path == norm_rel
+            {
+                active.clone()
+            } else {
+                match std::fs::read_to_string(&target) {
+                    Ok(raw) => analyze_structured_doc(&norm_rel, &raw, fmt),
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                        continue;
+                    }
+                }
+            };
+
+            let focus_line = splice
+                .target
+                .as_deref()
+                .and_then(|t| base_doc.find_node_by_target(t))
+                .map(|n| n.line_start)
+                .or_else(|| splice.line_range.map(|(a, _)| a));
+
+            match apply_structured_splice(&base_doc, &splice) {
+                Ok((updated_text, _diff)) => {
+                    let next_doc = analyze_structured_doc(&norm_rel, &updated_text, fmt);
+                    if let Some(pos) = existing_pos {
+                        working_docs[pos].doc = next_doc;
+                        if splice.target.is_some() {
+                            working_docs[pos].focus_target = splice.target.clone();
+                        }
+                        if focus_line.is_some() {
+                            working_docs[pos].focus_line = focus_line;
+                        }
+                    } else {
+                        working_docs.push(WorkingSpliceDoc {
+                            rel_path: norm_rel,
+                            orig_raw: base_doc.raw,
+                            doc: next_doc,
+                            focus_target: splice.target.clone(),
+                            focus_line,
+                        });
+                    }
+                }
+                Err(err) => {
+                    let err_str = err.to_string();
+                    if first_repair.is_none() {
+                        first_repair = Some(PendingValidatorRepair {
+                            turn_id: String::new(),
+                            rel_path: norm_rel,
+                            target: splice.target.clone(),
+                            kind: ValidatorRepairKind::StructuredSplice,
+                            error_msg: err_str.clone(),
+                            failed_block: splice.replacement.clone(),
+                        });
+                    }
+                    last_err = Some(err_str);
+                }
+            }
+        }
+
+        if working_docs.is_empty() {
+            if let Some(err) = last_err {
+                self.status_text = SharedString::from(format!("Structured splice rejected: {err}"));
+                cx.notify();
+            }
+            return first_repair;
+        }
+
+        // Guard against no-op splices (e.g. repeated request when value is already on disk):
+        // never queue an empty (+0/-0) diff — jump straight to the node & confirm it's already up to date!
+        let mut changed: Vec<(ProposedFileWrite, Option<String>, Option<usize>)> = Vec::new();
+        let mut first_noop: Option<(String, Option<String>, Option<usize>)> = None;
+        for w in working_docs {
+            if w.doc.raw == w.orig_raw {
+                if first_noop.is_none() {
+                    first_noop = Some((w.rel_path, w.focus_target, w.focus_line));
+                }
+            } else {
+                changed.push((
+                    ProposedFileWrite {
+                        rel_path: w.rel_path,
+                        new_content: w.doc.raw,
+                    },
+                    w.focus_target,
+                    w.focus_line,
+                ));
+            }
+        }
+
+        if changed.is_empty() {
+            if let Some((rel, tgt, line)) = first_noop {
+                if self.workspace_active_doc.as_deref() == Some(rel.as_str()) {
+                    self.focus_structured_post_save(tgt.as_deref(), line, cx);
+                }
+                let loc = match (tgt.as_deref(), line) {
+                    (Some(t), Some(l)) => format!("{t} (L{l})"),
+                    (Some(t), None) => t.to_string(),
+                    (None, Some(l)) => format!("L{l}"),
+                    (None, None) => rel,
+                };
+                self.status_text = SharedString::from(format!(
+                    "Already up to date: {loc} (no changes needed)"
+                ));
+                cx.notify();
+            }
+            return first_repair;
+        }
+
+        self.propose_or_apply_ws_writes_with_focus(changed, cx);
+        first_repair
+    }
+
+
+    pub(crate) fn propose_or_apply_ws_write(
+        &mut self,
+        proposal: ProposedFileWrite,
+        cx: &mut Context<Self>,
+    ) {
+        self.propose_or_apply_ws_writes(vec![proposal], cx);
+    }
+
+
+    pub(crate) fn propose_or_apply_ws_writes(
+        &mut self,
+        proposals: Vec<ProposedFileWrite>,
+        cx: &mut Context<Self>,
+    ) {
+        let wrapped = proposals
+            .into_iter()
+            .map(|p| (p, None, None))
+            .collect();
+        self.propose_or_apply_ws_writes_with_focus(wrapped, cx);
+    }
+
+
+    pub(crate) fn propose_or_apply_ws_writes_with_focus(
+        &mut self,
+        proposals: Vec<(ProposedFileWrite, Option<String>, Option<usize>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if proposals.is_empty() {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+
+        let mut prepared: Vec<PendingWsApproval> = Vec::new();
+        let mut blocked_err: Option<String> = None;
+        let mut skipped_noop: Option<String> = None;
+        for (proposal, focus_target, focus_line) in proposals {
+            if is_readonly_doc_path(std::path::Path::new(&proposal.rel_path)) {
+                blocked_err = Some(format!("{} is read-only", proposal.rel_path));
+                continue;
+            }
+            match resolve_workspace_path(&root, &proposal.rel_path, false) {
+                Ok((target, norm_rel)) => {
+                    let exists = target.is_file();
+                    let old_content = if exists {
+                        std::fs::read_to_string(&target).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    if exists && old_content == proposal.new_content {
+                        if skipped_noop.is_none() {
+                            skipped_noop = Some(norm_rel);
+                        }
+                        continue;
+                    }
+                    let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
+                    prepared.push(PendingWsApproval {
+                        rel_path: norm_rel,
+                        new_content: proposal.new_content,
+                        diff,
+                        workbook_write: None,
+                        focus_target,
+                        focus_line,
+                    });
+                }
+                Err(err) => {
+                    blocked_err = Some(err.to_string());
+                }
+            }
+        }
+        if prepared.is_empty() {
+            if let Some(err) = blocked_err {
+                self.status_text = SharedString::from(format!("Blocked workspace write: {err}"));
+                cx.notify();
+            } else if let Some(rel) = skipped_noop {
+                self.status_text =
+                    SharedString::from(format!("Already up to date: {rel} (no changes needed)"));
+                cx.notify();
+            }
+            return;
+        }
+
+        match self.workspace_mode {
+            WorkspaceMode::Yolo => {
+                let mut written: Vec<(String, DiffSummary, String, Option<String>, Option<usize>)> =
+                    Vec::new();
+                let mut last_err: Option<String> = None;
+                for item in prepared {
+                    match write_workspace_file(&root, &item.rel_path, &item.new_content, true) {
+                        Ok((written_rel, d)) => {
+                            written.push((
+                                written_rel,
+                                d,
+                                item.new_content,
+                                item.focus_target,
+                                item.focus_line,
+                            ));
+                        }
+                        Err(err) => {
+                            last_err = Some(err.to_string());
+                        }
+                    }
+                }
+                if let Some((first_rel, first_d, first_content, focus_tgt, focus_ln)) =
+                    written.first()
+                {
+                    self.workspace_active_doc = Some(first_rel.clone());
+                    self.doc_col_open = true;
+                    self.doc_title = SharedString::from(first_rel.clone());
+                    self.refresh_active_structured_from_doc(first_rel, first_content);
+                    self.refresh_active_md_sections(first_rel, first_content);
+                    self.doc_content = SharedString::from(first_content.clone());
+                    self.sync_doc_views(None, cx);
+                    self.refresh_workspace_files();
+                    self.persist_active_workspace();
+                    self.refresh_predictive_sources();
+                    if focus_tgt.is_some() || focus_ln.is_some() {
+                        self.focus_structured_post_save(focus_tgt.as_deref(), *focus_ln, cx);
+                    }
+                    if written.len() == 1 {
+                        self.status_text = SharedString::from(format!(
+                            "YOLO saved {first_rel} (+{} / -{})",
+                            first_d.added, first_d.removed
+                        ));
+                    } else {
+                        let names = written
+                            .iter()
+                            .map(|(r, _, _, _, _)| r.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.status_text = SharedString::from(format!(
+                            "YOLO saved {} files: {names}",
+                            written.len()
+                        ));
+                    }
+                } else if let Some(err) = last_err {
+                    self.status_text = SharedString::from(format!("YOLO write failed: {err}"));
+                }
+            }
+            WorkspaceMode::Approval => {
+                // Record return-to-doc when reviewing a cross-file diff while editing File A in Prompt!
+                if self.pending_ws_approvals.is_empty() {
+                    let editing_rel = self.active_editing_doc_rel();
+                    let first_target = prepared.first().map(|p| p.rel_path.as_str());
+                    if let Some(ed_rel) = editing_rel
+                        && Some(ed_rel.as_str()) != first_target
+                    {
+                        self.approval_return_doc = Some(ed_rel);
+                    } else {
+                        self.approval_return_doc = None;
+                    }
+                }
+                let mut first_inserted_idx: Option<usize> = None;
+                for item in prepared {
+                    if let Some(existing_idx) = self
+                        .pending_ws_approvals
+                        .iter()
+                        .position(|p| p.rel_path == item.rel_path)
+                    {
+                        self.pending_ws_approvals[existing_idx] = item;
+                        if first_inserted_idx.is_none() {
+                            first_inserted_idx = Some(existing_idx);
+                        }
+                    } else {
+                        let idx = self.pending_ws_approvals.len();
+                        self.pending_ws_approvals.push(item);
+                        if first_inserted_idx.is_none() {
+                            first_inserted_idx = Some(idx);
+                        }
+                    }
+                }
+                self.pending_ws_idx = first_inserted_idx.unwrap_or(0);
+                self.sync_pending_approval_diff_view(None, cx);
+                let total = self.pending_ws_approvals.len();
+                if let Some(cur) = self.current_pending_ws_approval() {
+                    if total == 1 {
+                        self.status_text = SharedString::from(format!(
+                            "Review diff for {} — Alt+Y Approve • Alt+N Reject",
+                            cur.rel_path
+                        ));
+                    } else {
+                        self.status_text = SharedString::from(format!(
+                            "Review diffs ({} of {total}): {} — Alt+Y Approve • Alt+Shift+Y Approve All • Alt+N Reject",
+                            self.pending_ws_idx + 1,
+                            cur.rel_path
+                        ));
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn resolve_pending_ws_approval(
+        &mut self,
+        approve: bool,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_ws_approvals.is_empty() {
+            return;
+        }
+        let idx = self.pending_ws_idx.min(self.pending_ws_approvals.len() - 1);
+        let req = self.pending_ws_approvals.remove(idx);
+        if self.pending_ws_idx >= self.pending_ws_approvals.len() && !self.pending_ws_approvals.is_empty() {
+            self.pending_ws_idx = self.pending_ws_approvals.len() - 1;
+        }
+
+        if !approve {
+            if !self.pending_ws_approvals.is_empty() {
+                self.sync_pending_approval_diff_view(window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Rejected {} — {} remaining in approval queue",
+                    req.rel_path,
+                    self.pending_ws_approvals.len()
+                ));
+            } else {
+                if let Some(ret_rel) = self.approval_return_doc.take() {
+                    self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Rejected edit to {} — returned preview to {ret_rel}",
+                        req.rel_path
+                    ));
+                } else {
+                    if let Some(active) = self.workspace_active_doc.clone() {
+                        if self.active_table_editor.as_ref().is_some_and(|te| te.rel_path == active) {
+                            self.doc_title = SharedString::from(active);
+                        } else if self.editing_ws_file.as_deref() == Some(active.as_str()) {
+                            let cur_txt = self.prompt_input.read(cx).value().to_string();
+                            self.doc_title = SharedString::from(active);
+                            self.doc_content = SharedString::from(cur_txt);
+                            self.sync_doc_views(window, cx);
+                        } else {
+                            self.open_workspace_doc(&active, window, cx);
+                        }
+                    }
+                    self.status_text = SharedString::from(format!("Rejected edit to {}", req.rel_path));
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let write_result: Result<(String, DiffSummary), anyhow::Error> =
+            if let Some(wb) = req.workbook_write.as_ref() {
+                write_workbook_file_with_backup(&root, &req.rel_path, wb, true)
+                    .map(|(norm_rel, _)| (norm_rel, req.diff.clone()))
+            } else {
+                write_workspace_file(&root, &req.rel_path, &req.new_content, true)
+            };
+        match write_result {
+            Ok((norm_rel, d)) => {
+                self.workspace_active_doc = Some(norm_rel.clone());
+                if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
+                    && let Some(win) = window.as_deref_mut()
+                {
+                    self.ws_edit_original_content = req.new_content.clone();
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(req.new_content.clone(), win, cx);
+                    });
+                }
+                self.refresh_workspace_files();
+                self.persist_active_workspace();
+                self.refresh_predictive_sources();
+                if !self.pending_ws_approvals.is_empty() {
+                    self.sync_pending_approval_diff_view(window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{}) — {} remaining",
+                        d.added,
+                        d.removed,
+                        self.pending_ws_approvals.len()
+                    ));
+                } else if let Some(ret_rel) = self.approval_return_doc.take()
+                    && ret_rel != norm_rel
+                    && self.active_editing_doc_rel().as_deref() == Some(ret_rel.as_str())
+                {
+                    self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{}) — returned preview to {ret_rel}",
+                        d.added, d.removed
+                    ));
+                } else if is_table_path(std::path::Path::new(&norm_rel)) {
+                    let prev_sheet = self
+                        .active_table
+                        .as_ref()
+                        .and_then(|wb| wb.active_sheet(self.active_table_sheet))
+                        .cloned();
+                    self.load_table_workspace_doc(&norm_rel, true, window.as_deref_mut(), cx);
+                    if let Some(te) = self.active_table_editor.as_mut()
+                        && te.rel_path == norm_rel
+                    {
+                        if let Some(prev) = prev_sheet {
+                            te.undo_stack.push(prev);
+                        }
+                        if let Some(new_sh) = self
+                            .active_table
+                            .as_ref()
+                            .and_then(|wb| wb.active_sheet(te.sheet_idx))
+                            .cloned()
+                        {
+                            te.original_sheet = new_sh;
+                        }
+                        self.table_editor_sync_cell_input(window, cx);
+                    }
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{})",
+                        d.added, d.removed
+                    ));
+                } else {
+                    self.doc_title = SharedString::from(norm_rel.clone());
+                    self.refresh_active_structured_from_doc(&norm_rel, &req.new_content);
+                    self.refresh_active_md_sections(&norm_rel, &req.new_content);
+                    self.doc_content = SharedString::from(req.new_content);
+                    self.sync_doc_views(window, cx);
+                    if req.focus_target.is_some() || req.focus_line.is_some() {
+                        self.focus_structured_post_save(
+                            req.focus_target.as_deref(),
+                            req.focus_line,
+                            cx,
+                        );
+                    }
+                    let loc_hint = match (req.focus_target.as_deref(), req.focus_line) {
+                        (Some(t), Some(l)) => format!(" • {t} (L{l})"),
+                        (Some(t), None) => format!(" • {t}"),
+                        (None, Some(l)) => format!(" • L{l}"),
+                        (None, None) => String::new(),
+                    };
+                    self.status_text = SharedString::from(format!(
+                        "Approved & saved {norm_rel} (+{} / -{}){loc_hint}",
+                        d.added, d.removed
+                    ));
+                }
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Write failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn approve_all_pending_ws_approvals(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending_ws_approvals.is_empty() {
+            return;
+        }
+        let Some(root) = self.workspace_dir.clone() else {
+            return;
+        };
+        let queued: Vec<PendingWsApproval> = std::mem::take(&mut self.pending_ws_approvals);
+        self.pending_ws_idx = 0;
+
+        let mut saved: Vec<(String, String, Option<String>, Option<usize>)> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        for req in queued {
+            let res: Result<String, anyhow::Error> = if let Some(wb) = req.workbook_write.as_ref() {
+                write_workbook_file_with_backup(&root, &req.rel_path, wb, true).map(|(r, _)| r)
+            } else {
+                write_workspace_file(&root, &req.rel_path, &req.new_content, true).map(|(r, _)| r)
+            };
+            match res {
+                Ok(norm_rel) => {
+                    if self.editing_ws_file.as_deref() == Some(norm_rel.as_str())
+                        && let Some(win) = window.as_deref_mut()
+                    {
+                        self.ws_edit_original_content = req.new_content.clone();
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(req.new_content.clone(), win, cx);
+                        });
+                    }
+                    saved.push((norm_rel, req.new_content, req.focus_target, req.focus_line));
+                }
+                Err(err) => {
+                    errors.push(format!("{}: {err}", req.rel_path));
+                }
+            }
+        }
+
+        if let Some(ret_rel) = self.approval_return_doc.take()
+            && self.active_editing_doc_rel().as_deref() == Some(ret_rel.as_str())
+        {
+            self.snap_doc_col_back_to_editor(&ret_rel, window, cx);
+        } else if let Some((last_rel, last_content, focus_tgt, focus_ln)) = saved.last() {
+            if is_table_path(std::path::Path::new(last_rel)) {
+                self.load_table_workspace_doc(last_rel, true, window, cx);
+            } else {
+                self.workspace_active_doc = Some(last_rel.clone());
+                self.doc_title = SharedString::from(last_rel.clone());
+                self.refresh_active_structured_from_doc(last_rel, last_content);
+                self.refresh_active_md_sections(last_rel, last_content);
+                self.doc_content = SharedString::from(last_content.clone());
+                self.sync_doc_views(window, cx);
+                if focus_tgt.is_some() || focus_ln.is_some() {
+                    self.focus_structured_post_save(focus_tgt.as_deref(), *focus_ln, cx);
+                }
+            }
+        }
+        self.refresh_workspace_files();
+        self.persist_active_workspace();
+        self.refresh_predictive_sources();
+
+        if errors.is_empty() {
+            let names = saved
+                .iter()
+                .map(|(r, _, _, _)| r.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.status_text = SharedString::from(format!(
+                "Approved & saved all {} file(s): {names}",
+                saved.len()
+            ));
+        } else {
+            self.status_text = SharedString::from(format!(
+                "Saved {} file(s); {} failed ({})",
+                saved.len(),
+                errors.len(),
+                errors.join("; ")
+            ));
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.zen_mode {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.font_modal_open = false;
+            self.help_modal = None;
+            self.global_search_open = false;
+            self.find_bar_open = false;
+            self.active_picker = None;
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.slash_matches.clear();
+
+            self.zen_mode = true;
+            if self.editing_ws_file.is_none()
+                && self.workspace_dir.is_some()
+                && (self.workspace_active_doc.is_some() || !self.workspace_files.is_empty())
+            {
+                self.start_edit_ws_file_in_prompt(None, window, cx);
+                self.zen_auto_opened_doc = self.editing_ws_file.is_some();
+            } else {
+                self.zen_auto_opened_doc = false;
+            }
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from(
+                "Zen Mode — Ctrl+I AI Drawer • Ctrl+S Save • Alt+D Preview • Ctrl+Shift+Z Exit",
+            );
+        } else {
+            self.ai_drawer_open = false;
+            self.active_picker = None;
+            if self.zen_auto_opened_doc && self.editing_ws_file.is_some() {
+                self.save_ws_file_from_prompt(true, false, window, cx);
+            }
+            self.zen_mode = false;
+            self.zen_auto_opened_doc = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from("Exited Zen Mode");
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn save_active_doc_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_table_editor.is_some() {
+            self.save_table_editor_to_disk(false, Some(window), cx);
+        } else if self.editing_ws_file.is_some() {
+            self.save_ws_file_from_prompt(false, false, window, cx);
+        } else {
+            self.status_text =
+                SharedString::from("No Workspace file open in editor (press Alt+E to edit active doc)");
+            cx.notify();
+        }
+    }
+
+}

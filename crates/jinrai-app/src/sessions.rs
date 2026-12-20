@@ -1,0 +1,2157 @@
+use crate::*;
+
+impl JinraiApp {
+    /// Rebuilds the cached transcript text and updates ONLY the currently visible view.
+    /// Alternate views (Raw, Images OFF) stay dirty and sync lazily on first toggle (0 ms idle cost!).
+    pub(crate) fn sync_results_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let raw_md = self.build_transcript_markdown();
+        self.cached_transcript_raw = raw_md;
+        self.results_images_dirty = true;
+        self.results_links_dirty = true;
+        self.results_raw_dirty = true;
+        self.ensure_active_results_view_synced(window, cx);
+        if self.markdown_formatted && self.images_enabled {
+            let md_snapshot = self.cached_transcript_raw.clone();
+            self.prewarm_session_thumbnails(&md_snapshot, cx);
+        }
+    }
+
+
+    pub(crate) fn ensure_active_results_view_synced(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.markdown_formatted {
+            if self.results_raw_dirty
+                && let Some(win) = window
+            {
+                let raw = self.cached_transcript_raw.clone();
+                self.results_raw_state.update(cx, |st, cx| {
+                    st.set_value(raw, win, cx);
+                });
+                self.results_raw_dirty = false;
+            }
+            return;
+        }
+        if self.images_enabled {
+            if self.results_images_dirty {
+                let raw = self.cached_transcript_raw.clone();
+                self.results_md_images.update(cx, |st, cx| {
+                    st.set_text(&raw, cx);
+                });
+                self.results_images_dirty = false;
+            }
+        } else if self.results_links_dirty {
+            let links = strip_markdown_images_to_links(&self.cached_transcript_raw);
+            self.results_md_links.update(cx, |st, cx| {
+                st.set_text(&links, cx);
+            });
+            self.results_links_dirty = false;
+        }
+    }
+
+
+    pub(crate) fn active_doc_raw_text(&self) -> String {
+        if self.pending_ws_approvals.is_empty() {
+            if let Some(html) = self.active_html.as_ref() {
+                return html.raw_html.clone();
+            }
+            if let Some(pdf) = self.active_pdf.as_ref() {
+                return pdf
+                    .page(self.active_pdf_page)
+                    .map(|p| p.text.clone())
+                    .unwrap_or_default();
+            }
+            if let Some(deck) = self.active_deck.as_ref() {
+                return deck.slide_plain_text(self.active_deck_slide, self.active_deck_show_notes);
+            }
+        }
+        self.doc_content.to_string()
+    }
+
+
+    pub(crate) fn sync_doc_views(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let md_content = if self.pending_ws_approvals.is_empty()
+            && self.active_table.is_none()
+            && self.active_structured.is_none()
+            && self.active_pdf.is_none()
+            && self.active_html.is_none()
+            && self.active_deck.is_none()
+            && let Some(sec) = self
+                .active_md_section
+                .and_then(|i| self.active_md_sections.get(i))
+        {
+            sec.snippet(self.doc_content.as_ref()).to_string()
+        } else {
+            self.doc_content.to_string()
+        };
+        self.doc_md_state.update(cx, |st, cx| {
+            st.set_text(&md_content, cx);
+        });
+        self.doc_raw_dirty = true;
+        if !self.markdown_formatted
+            && let Some(win) = window
+        {
+            let raw_content = self.active_doc_raw_text();
+            self.doc_raw_state.update(cx, |st, cx| {
+                st.set_value(raw_content, win, cx);
+            });
+            self.doc_raw_dirty = false;
+        }
+    }
+
+
+    pub(crate) fn active_session_name(&self) -> String {
+        self.sessions
+            .iter()
+            .find(|s| s.id == self.active_session_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| "Default".to_string())
+    }
+
+
+    pub(crate) fn persist_config(&mut self) {
+        self.config.ollama.default_url = self.api_base.clone();
+        self.config.ui.theme_mode = if self.dark_mode {
+            "dark".to_string()
+        } else {
+            "light".to_string()
+        };
+        self.config.ui.markdown_formatted = self.markdown_formatted;
+        self.config.ui.brief_mode = self.brief_mode;
+        self.config.ui.show_images = self.images_enabled;
+        self.config.editor.spellcheck = self.spell_enabled;
+        self.config.editor.vim_mode = self.vim_enabled;
+        if let Some(path) = &self.config_path {
+            let _ = self.config.save(path);
+        }
+    }
+
+
+    pub(crate) fn persist_session_layout(&mut self) {
+        let _ = self.store.update_session_layout(
+            &self.active_session_id,
+            self.sidebar_open,
+            self.sidebar_width,
+            self.doc_col_open,
+            self.doc_width,
+            self.prompt_height,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.sidebar_open = Some(self.sidebar_open);
+            s.sidebar_width = Some(self.sidebar_width);
+            s.workspace_pane_open = self.doc_col_open;
+            s.doc_width = Some(self.doc_width);
+            s.prompt_height = Some(self.prompt_height);
+        }
+    }
+
+
+    pub(crate) fn apply_session_layout(&mut self, sess: &SessionRecord) {
+        self.sidebar_open = sess.sidebar_open.unwrap_or(self.config.ui.sidebar_open);
+        self.sidebar_width = sess
+            .sidebar_width
+            .unwrap_or(self.config.ui.sidebar_width)
+            .clamp(160.0, 380.0);
+        self.doc_col_open = sess.workspace_pane_open;
+        self.doc_width = sess
+            .doc_width
+            .unwrap_or(self.config.ui.doc_column_width)
+            .clamp(260.0, 920.0);
+        self.prompt_height = sess
+            .prompt_height
+            .unwrap_or(self.config.ui.prompt_height)
+            .clamp(120.0, 560.0);
+    }
+
+
+    pub(crate) fn persist_session_toggles(&mut self) {
+        let _ = self.store.update_session_toggles(
+            &self.active_session_id,
+            self.thinking_enabled,
+            self.online_enabled,
+            self.images_enabled,
+            self.diffusion_enabled,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.thinking = self.thinking_enabled;
+            s.online = self.online_enabled;
+            s.images = self.images_enabled;
+            s.comfy_enabled = self.diffusion_enabled;
+        }
+    }
+
+
+    /// Tracks manual scroll-up vs scroll-down-to-bottom on Results and keeps the viewport pinned
+    /// to the most recent prompt, streaming token, or newly decoded ComfyUI image when autoscroll is active.
+    pub(crate) fn sync_results_scroll_state(&mut self) {
+        let cur_off_y: f32 = self.results_scroll.offset().y.into();
+        let cur_max_y: f32 = self.results_scroll.max_offset().y.into();
+        let (prev_off_y, prev_max_y) = self.results_last_metrics.get();
+
+        if cur_max_y <= 1.0 {
+            self.results_autoscroll = true;
+        } else if self.results_autoscroll {
+            // Detect manual upward scroll (e.g., scrollbar thumb drag upward).
+            // Content growth only increases `max_y` and never pushes `offset.y` upward.
+            if cur_off_y > prev_off_y + 2.0 && cur_max_y >= prev_max_y - 2.0 {
+                self.results_autoscroll = false;
+            }
+        } else {
+            // In manual scroll mode: if user scrolled/dragged back down to the bottom, re-engage autoscroll!
+            let dist_from_bottom = cur_max_y + cur_off_y;
+            if dist_from_bottom <= 16.0 && cur_off_y < prev_off_y - 0.5 {
+                self.results_autoscroll = true;
+            }
+        }
+
+        if self.results_autoscroll {
+            self.results_scroll.scroll_to_bottom();
+        }
+    }
+
+
+    pub(crate) fn jump_results_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.results_autoscroll = true;
+        self.results_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+
+    pub(crate) fn start_edit_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before editing");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        let mut found: Option<TurnRecord> = None;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    found = Some(t.clone());
+                    break;
+                }
+            }
+        }
+        let Some(target) = found else {
+            self.status_text = SharedString::from("Entry not found in this session");
+            cx.notify();
+            return;
+        };
+        if self.editing_turn.is_none() {
+            self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        }
+        self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
+        self.set_prompt_text_at_end(target.content.clone(), true, window, cx);
+        if self.vim_enabled {
+            self.vim.mode = VimMode::Insert;
+            self.sync_vim_cursor(cx);
+        }
+        let is_comfy_entry = parse_slash_command(&target.content)
+            .map(|(s, _)| matches!(s.cmd, "/comfy" | "/render"))
+            .unwrap_or(false)
+            || self
+                .turns
+                .iter()
+                .position(|t| t.id == target.id)
+                .and_then(|idx| self.turns.get(idx + 1))
+                .map(|next| next.role == "assistant" && next.model.starts_with("ComfyUI"))
+                .unwrap_or(false);
+        self.status_text = SharedString::from(if is_comfy_entry {
+            format!(
+                "Editing ComfyUI Entry #{entry_num} — Ctrl+Enter re-renders directly in ComfyUI, Esc cancels"
+            )
+        } else {
+            format!("Editing Entry #{entry_num} in place — Ctrl+Enter updates & re-runs, Esc cancels")
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn start_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(last_id) = self
+            .turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "user")
+            .map(|t| t.id.clone())
+        {
+            self.start_edit_turn_by_id(&last_id, window, cx);
+        } else {
+            self.status_text = SharedString::from("No user entry to edit in this session");
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn request_delete_entry_by_id(&mut self, turn_id: &str, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    let preview: String = t
+                        .content
+                        .replace('\n', " ")
+                        .chars()
+                        .take(96)
+                        .collect();
+                    self.pending_delete_turn = Some((t.id.clone(), entry_num, preview));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+    }
+
+
+    pub(crate) fn confirm_delete_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((turn_id, entry_num, _)) = self.pending_delete_turn.take() else {
+            return;
+        };
+        if self
+            .editing_turn
+            .as_ref()
+            .map(|(id, _, _)| id == &turn_id)
+            .unwrap_or(false)
+        {
+            self.editing_turn = None;
+        }
+        match self
+            .store
+            .delete_entry_by_user_turn_id(&self.active_session_id, &turn_id)
+        {
+            Ok(n) if n > 0 => {
+                self.turns = self
+                    .store
+                    .list_turns(&self.active_session_id)
+                    .unwrap_or_default();
+                self.reload_session_prompt_intelligence();
+                self.sync_results_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Deleted Entry #{entry_num} ({n} {}) — removed from context",
+                    if n == 1 { "message" } else { "messages" }
+                ));
+            }
+            Ok(_) => {
+                self.status_text = SharedString::from("Entry already removed");
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Delete failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn cancel_edit_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing_turn.is_none() {
+            return;
+        }
+        self.editing_turn = None;
+        let restored = std::mem::take(&mut self.edit_saved_draft);
+        self.set_prompt_text_at_end(restored, false, window, cx);
+        self.status_text = SharedString::from("Entry edit cancelled");
+        cx.notify();
+    }
+
+
+    pub(crate) fn request_delete_last_entry(&mut self, cx: &mut Context<Self>) {
+        if let Some(last_user) = self.turns.iter().rev().find(|t| t.role == "user") {
+            let id = last_user.id.clone();
+            self.request_delete_entry_by_id(&id, cx);
+        } else {
+            self.status_text = SharedString::from("No entries to delete");
+            cx.notify();
+        }
+    }
+
+
+    #[cfg(test)]
+    pub(crate) fn delete_last_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting");
+            cx.notify();
+            return;
+        }
+        self.editing_turn = None;
+        match self.store.delete_last_entry_pair(&self.active_session_id) {
+            Ok(0) => {
+                self.status_text = SharedString::from("No entries to delete");
+            }
+            Ok(n) => {
+                self.turns = self
+                    .store
+                    .list_turns(&self.active_session_id)
+                    .unwrap_or_default();
+                self.sync_results_views(Some(window), cx);
+                self.status_text = SharedString::from(format!(
+                    "Deleted last entry ({n} {}) — removed from context",
+                    if n == 1 { "message" } else { "messages" }
+                ));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Delete failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn latest_result_text(&self) -> Option<(String, bool)> {
+        if let Some(card) = extract_latest_prompt_card(&self.turns) {
+            return Some((card, true));
+        }
+        self.turns
+            .iter()
+            .rev()
+            .find(|t| t.role == "assistant" && !t.content.trim().is_empty())
+            .and_then(|t| {
+                let best = extract_best_snippet(&t.content)?;
+                let is_snippet = best.trim() != t.content.trim();
+                Some((best, is_snippet))
+            })
+    }
+
+
+    pub(crate) fn copy_last_reply(&mut self, cx: &mut Context<Self>) {
+        let Some((text, is_card)) = self.latest_result_text() else {
+            self.status_text = SharedString::from("No assistant reply to copy");
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from(if is_card {
+            "Copied latest snippet to clipboard"
+        } else {
+            "Copied latest reply to clipboard"
+        });
+        cx.notify();
+    }
+
+
+    /// Smart `Ctrl+Shift+C`: if an editable input/prompt has an active text selection,
+    /// copy the selection (Linux terminal convention); otherwise fall back to copying
+    /// the latest prompt card or assistant reply.
+    pub(crate) fn smart_copy_or_last_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            let ed = self.prompt_input.read(cx);
+            let r = ed.selected_range();
+            let text = ed.value().to_string();
+            let s = r.start.min(text.len());
+            let e = r.end.min(text.len());
+            if s < e && text.is_char_boundary(s) && text.is_char_boundary(e) {
+                cx.write_to_clipboard(ClipboardItem::new_string(text[s..e].to_string()));
+                self.status_text = SharedString::from("Copied selection to clipboard");
+                cx.notify();
+                return;
+            }
+        }
+        self.copy_last_reply(cx);
+    }
+
+
+    pub(crate) fn pull_text_into_prompt(
+        &mut self,
+        pulled: String,
+        status: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (cur_text, sel_start, sel_end) = {
+            let ed = self.prompt_input.read(cx);
+            let r = ed.selected_range();
+            (ed.value().to_string(), r.start, r.end)
+        };
+        let (next_text, next_cursor) = if cur_text.trim().is_empty() {
+            let end = pulled.len();
+            (pulled, end)
+        } else {
+            let s = sel_start.min(cur_text.len());
+            let e = sel_end.min(cur_text.len()).max(s);
+            let mut out = String::with_capacity(cur_text.len() + pulled.len());
+            out.push_str(&cur_text[..s]);
+            out.push_str(&pulled);
+            let cur_after = out.len();
+            out.push_str(&cur_text[e..]);
+            (out, cur_after)
+        };
+        self.history_cursor = None;
+        self.set_prompt_text_at(next_text, next_cursor, true, window, cx);
+        self.on_prompt_changed(cx);
+        self.sync_vim_cursor(cx);
+        self.status_text = status.into();
+        cx.notify();
+    }
+
+
+    pub(crate) fn pull_last_result_into_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pulled, is_card)) = self.latest_result_text() else {
+            self.status_text = SharedString::from("No assistant reply to pull into Prompt");
+            cx.notify();
+            return;
+        };
+        let status = if is_card {
+            "Pulled latest snippet into Prompt"
+        } else {
+            "Pulled latest reply into Prompt"
+        };
+        self.pull_text_into_prompt(pulled, status, window, cx);
+    }
+
+
+    pub(crate) fn clear_prompt_undoable(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Ctrl+L cancels/discards the active Prompt Table Editor or Workspace file editor
+        if self.active_table_editor.is_some() {
+            self.cancel_table_editor(Some(window), cx);
+            return;
+        }
+        if self.editing_ws_file.is_some() {
+            self.cancel_edit_ws_file(window, cx);
+            return;
+        }
+        let cur = self.prompt_input.read(cx).value().to_string();
+        if !cur.trim().is_empty() {
+            self.last_cleared_prompt = cur;
+            self.prompt_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.status_text = SharedString::from("Prompt cleared (Ctrl+L again to restore)");
+        } else if !self.last_cleared_prompt.is_empty() {
+            let restored = std::mem::take(&mut self.last_cleared_prompt);
+            self.set_prompt_text_at_end(restored, false, window, cx);
+            self.status_text = SharedString::from("Restored cleared prompt");
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_turn_thinking(&mut self, turn_id: &str, cx: &mut Context<Self>) {
+        let currently_open = self
+            .thinking_overrides
+            .get(turn_id)
+            .copied()
+            .unwrap_or(!self.brief_mode);
+        let next_open = !currently_open;
+        self.thinking_overrides
+            .insert(turn_id.to_string(), next_open);
+        self.sync_results_views(None, cx);
+        self.status_text = SharedString::from(if next_open {
+            "Expanded thinking block"
+        } else {
+            "Collapsed thinking block"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn handle_markdown_link_click(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-think/") {
+            self.toggle_turn_thinking(turn_id, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://edit-turn/") {
+            self.start_edit_turn_by_id(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-turn/") {
+            self.retry_failed_turn_by_id(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-local/") {
+            self.retry_turn_on_local(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-comfy-1mp/") {
+            self.retry_comfy_turn_at_1mp(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://dismiss-err/") {
+            self.dismiss_failed_turn_by_id(turn_id, window, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-err-details/") {
+            if !self.error_details_expanded.remove(turn_id) {
+                self.error_details_expanded.insert(turn_id.to_string());
+            }
+            self.sync_results_views(Some(window), cx);
+            cx.notify();
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-render-prompt/") {
+            if !self.render_prompt_expanded.remove(turn_id) {
+                self.render_prompt_expanded.insert(turn_id.to_string());
+            }
+            self.sync_results_views(Some(window), cx);
+            cx.notify();
+            return;
+        }
+        if let Some(tab) = url.strip_prefix("jinrai://open-providers/") {
+            let which = if tab == "comfy" {
+                ProvidersModalTab::ComfyUi
+            } else {
+                ProvidersModalTab::Llm
+            };
+            self.open_providers_modal(which, Some(window), cx);
+            return;
+        }
+        if url == "jinrai://unlock-online" {
+            if !self.config.providers.global_online {
+                self.global_online_confirm_open = true;
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://delete-turn/") {
+            self.request_delete_entry_by_id(turn_id, cx);
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                if self.busy {
+                    self.status_text = SharedString::from("Busy — stop current run before rendering");
+                    cx.notify();
+                } else {
+                    self.render_in_comfy(card, RenderOverrides::default(), None, cx);
+                }
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://pull-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                self.pull_text_into_prompt(card, "Pulled prompt card into Prompt", window, cx);
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://copy-card/") {
+            let card_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
+            if let Some(card) = card_opt {
+                cx.write_to_clipboard(ClipboardItem::new_string(card));
+                self.status_text = SharedString::from("Copied prompt card to clipboard");
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://retry-repair/") {
+            if self.busy {
+                self.status_text = SharedString::from("Busy — wait or press Esc before retrying repair");
+                cx.notify();
+                return;
+            }
+            if let Some(repair) = self.pending_validator_repairs.get(turn_id).cloned() {
+                self.run_validator_repair_once(repair, false, cx);
+            } else {
+                self.status_text = SharedString::from("No pending validation error for that turn");
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://copy-csv/") {
+            if let Some(turn) = self.turns.iter().find(|t| t.id == turn_id) {
+                let csvs = extract_markdown_tables_as_csv(&turn.content);
+                if !csvs.is_empty() {
+                    let joined = csvs.join("\n\n");
+                    cx.write_to_clipboard(ClipboardItem::new_string(joined));
+                    self.status_text = SharedString::from(if csvs.len() == 1 {
+                        "Copied Results table as CSV".to_string()
+                    } else {
+                        format!("Copied {} Results tables as CSV", csvs.len())
+                    });
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://save-csv/") {
+            let Some(root) = self.workspace_dir.clone() else {
+                self.status_text =
+                    SharedString::from("Attach a Workspace folder (Alt+W) first to save CSV");
+                cx.notify();
+                return;
+            };
+            let csv_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| extract_markdown_tables_as_csv(&t.content).into_iter().next());
+            if let Some(csv_body) = csv_opt {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let fname = format!("table-{ts}.csv");
+                match write_workspace_file(&root, &fname, &csv_body, true) {
+                    Ok((norm_rel, _)) => {
+                        self.refresh_workspace_files();
+                        self.open_workspace_doc(&norm_rel, Some(window), cx);
+                        self.status_text =
+                            SharedString::from(format!("Saved Results table → {norm_rel}"));
+                    }
+                    Err(err) => {
+                        self.status_text =
+                            SharedString::from(format!("Save CSV failed: {err}"));
+                    }
+                }
+                cx.notify();
+            }
+            return;
+        }
+        if url.starts_with("file://")
+            || url.starts_with("http://")
+            || url.starts_with("https://")
+        {
+            open_external_target(url);
+            self.status_text = SharedString::from(format!("Opened {url}"));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn toggle_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.markdown_formatted = !self.markdown_formatted;
+        self.ensure_active_results_view_synced(Some(window), cx);
+        if !self.markdown_formatted && self.doc_raw_dirty {
+            let doc_raw = self.active_doc_raw_text();
+            self.doc_raw_state.update(cx, |st, cx| {
+                st.set_value(doc_raw, window, cx);
+            });
+            self.doc_raw_dirty = false;
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(if self.markdown_formatted {
+            "Rich view ON"
+        } else {
+            "Rich view OFF (raw text)"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.markdown_formatted {
+            self.status_text = SharedString::from("Enable Rich view (Ctrl+Shift+R) to toggle Brief");
+            cx.notify();
+            return;
+        }
+        self.brief_mode = !self.brief_mode;
+        self.thinking_overrides.clear();
+        self.persist_config();
+        self.sync_results_views(Some(window), cx);
+        self.status_text = SharedString::from(if self.brief_mode {
+            "Brief ON (thinking collapsed)"
+        } else {
+            "Brief OFF"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_images(&mut self, cx: &mut Context<Self>) {
+        if !self.markdown_formatted {
+            self.status_text = SharedString::from("Enable Rich view (Ctrl+Shift+R) to toggle Images");
+            cx.notify();
+            return;
+        }
+        self.images_enabled = !self.images_enabled;
+        self.ensure_active_results_view_synced(None, cx);
+        if self.images_enabled {
+            let md_snapshot = self.cached_transcript_raw.clone();
+            self.prewarm_session_thumbnails(&md_snapshot, cx);
+        }
+        self.persist_session_toggles();
+        self.persist_config();
+        self.status_text = SharedString::from(if self.images_enabled {
+            "Inline images ON — saved"
+        } else {
+            "Inline images OFF (links only) — saved"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_thinking(&mut self, cx: &mut Context<Self>) {
+        self.thinking_enabled = !self.thinking_enabled;
+        self.persist_session_toggles();
+        self.status_text = SharedString::from(if self.thinking_enabled {
+            "Thinking ON — saved"
+        } else {
+            "Thinking OFF — saved"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_diffusion(&mut self, cx: &mut Context<Self>) {
+        self.diffusion_enabled = !self.diffusion_enabled;
+        self.persist_session_toggles();
+        self.refresh_predictive_sources();
+        self.on_prompt_changed(cx);
+        self.status_text = SharedString::from(if self.diffusion_enabled {
+            "Diffusion (LAN ComfyUI) ON — saved"
+        } else {
+            "Diffusion OFF — saved"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_online(&mut self, cx: &mut Context<Self>) {
+        self.online_enabled = !self.online_enabled;
+        self.persist_session_toggles();
+        self.status_text = SharedString::from(if self.online_enabled {
+            "Search ON — /web & /pic enabled for this session (independent of Global Online)"
+        } else {
+            "Search OFF — web & photo search disabled for this session"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_doc_column(&mut self, cx: &mut Context<Self>) {
+        self.doc_col_open = !self.doc_col_open;
+        self.persist_session_layout();
+        self.status_text = SharedString::from(if self.doc_col_open {
+            "Document column opened"
+        } else {
+            "Document column hidden"
+        });
+        self.refresh_predictive_sources();
+        self.on_prompt_changed(cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn open_find_bar(&mut self, cx: &mut Context<Self>) {
+        self.find_bar_open = !self.find_bar_open;
+        if self.find_bar_open {
+            self.recompute_find_matches(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn recompute_find_matches(&mut self, cx: &mut Context<Self>) {
+        let q = self.find_input.read(cx).value().to_string();
+        match count_matches(
+            &self.cached_transcript_raw,
+            &q,
+            self.find_regex,
+            self.find_case,
+        ) {
+            Ok(n) => {
+                self.find_match_count = n;
+                self.find_error = None;
+            }
+            Err(err) => {
+                self.find_match_count = 0;
+                self.find_error = Some(SharedString::from(err));
+            }
+        }
+        cx.notify();
+    }
+
+    // ─── Unified Searchable Picker Engine (Session, Model, WorkspaceDoc, ComfyUI) ───
+
+
+    pub(crate) fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.global_search_open = !self.global_search_open;
+        if self.global_search_open {
+            self.find_bar_open = false;
+            self.active_picker = None;
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.slash_matches.clear();
+            self.global_search_selected_idx = 0;
+            self.global_search_scroll.scroll_to_item(0);
+            self.global_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+            self.recompute_global_search(cx);
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn recompute_global_search(&mut self, cx: &mut Context<Self>) {
+        let q = self.global_search_input.read(cx).value().trim().to_string();
+        if q.is_empty() {
+            self.global_search_hits.clear();
+            self.global_search_selected_idx = 0;
+            self.global_search_scroll.scroll_to_item(0);
+            cx.notify();
+            return;
+        }
+        let mut hits = self.store.search_global(&q, 40).unwrap_or_default();
+        if self.global_search_all {
+            let ql = q.to_lowercase();
+            for s in &self.sessions {
+                let meta = format!(
+                    "{} {} {} {}",
+                    s.name,
+                    s.model,
+                    s.api_base,
+                    s.workspace_dir.as_deref().unwrap_or("")
+                );
+                if meta.to_lowercase().contains(&ql)
+                    && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
+                {
+                    let mut parts = vec![
+                        format!("Model: {}", s.model),
+                        format!("API: {}", s.api_base),
+                    ];
+                    if let Some(ws) = s.workspace_dir.as_deref()
+                        && !ws.is_empty()
+                    {
+                        parts.push(format!("Workspace: {ws}"));
+                    }
+                    hits.push(SearchHit {
+                        session_id: s.id.clone(),
+                        session_name: s.name.clone(),
+                        turn_id: format!("meta-{}", s.id),
+                        role: "settings".to_string(),
+                        model: s.model.clone(),
+                        snippet: parts.join("  •  "),
+                    });
+                }
+            }
+        }
+        self.global_search_hits = hits;
+        self.global_search_selected_idx = 0;
+        self.global_search_scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_global_search_hit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.global_search_hits.get(idx).cloned() else {
+            return;
+        };
+        self.global_search_open = false;
+        self.select_session(hit.session_id, window, cx);
+        self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_selected_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.global_search_hits.is_empty() {
+            self.recompute_global_search(cx);
+        }
+        if !self.global_search_hits.is_empty() {
+            let idx = self
+                .global_search_selected_idx
+                .min(self.global_search_hits.len() - 1);
+            self.accept_global_search_hit(idx, window, cx);
+        }
+    }
+
+
+    pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.active_picker.is_some() {
+            self.close_picker(window, cx);
+            return;
+        } else if self.global_online_confirm_open {
+            self.global_online_confirm_open = false;
+            self.status_text = SharedString::from("Stayed Local-Only (Global Online remains OFF)");
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.pending_delete_session.take().is_some() {
+            changed = true;
+        } else if self.pending_delete_turn.take().is_some() {
+            changed = true;
+        } else if self.lexicon_open {
+            self.lexicon_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.help_modal.is_some() {
+            self.help_modal = None;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.ai_drawer_busy {
+            self.stop_ai_drawer(cx);
+            return;
+        } else if self.ai_drawer_open {
+            self.ai_drawer_open = false;
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
+            changed = true;
+        } else if let Some(te) = self.active_table_editor.as_mut()
+            && te.editing_cell
+        {
+            self.table_editor_commit_cell_input(cx);
+            if let Some(te2) = self.active_table_editor.as_mut() {
+                te2.editing_cell = false;
+            }
+            window.focus(&self.table_editor_focus, cx);
+            changed = true;
+        } else if self.font_modal_open {
+            self.font_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.skills_modal_open {
+            self.skills_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.comfy_modal_open {
+            self.comfy_modal_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.ws_panel_open {
+            self.ws_panel_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.history_popup_open {
+            self.history_popup_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.predictive_popup_open {
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if !self.slash_matches.is_empty() {
+            self.slash_matches.clear();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.global_search_open {
+            self.global_search_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.find_bar_open {
+            self.find_bar_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.renaming_session {
+            self.renaming_session = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.editing_turn.is_some() {
+            self.cancel_edit_last_entry(window, cx);
+            return;
+        } else if self.vim_enabled && self.vim.mode != VimMode::Normal {
+            // Belt-and-suspenders: guarantee Escape ALWAYS leaves Vim Insert/Visual/Command -> Normal!
+            let was_insert = self.vim.mode == VimMode::Insert;
+            let was_command = self.vim.mode == VimMode::Command;
+            self.vim.mode = VimMode::Normal;
+            self.vim.cmdline.clear();
+            self.vim.reset_pending();
+            if was_command {
+                self.vim_cmd_input
+                    .update(cx, |inp, cx| inp.set_value("", window, cx));
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            } else if was_insert {
+                self.prompt_input.update(cx, |ed, cx| {
+                    let cur = ed.cursor();
+                    if cur > 0 {
+                        let txt = ed.value().to_string();
+                        let prev = txt[..cur.min(txt.len())]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        ed.set_selections(vec![(prev..prev, false)], cx);
+                    }
+                });
+            }
+            self.sync_vim_cursor(cx);
+            self.status_text = SharedString::from("-- NORMAL --");
+            changed = true;
+        } else if self.busy {
+            self.stop_generation(cx);
+            return;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn show_shortcuts_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.help_modal == Some(HelpModalKind::Shortcuts) {
+            self.help_modal = None;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.help_modal = Some(HelpModalKind::Shortcuts);
+        self.ws_panel_open = false;
+        self.comfy_modal_open = false;
+        self.skills_modal_open = false;
+        self.font_modal_open = false;
+        self.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn apply_current_theme(&self, window: Option<&mut Window>, cx: &mut App) {
+        apply_jinrai_theme_with_fonts(
+            self.dark_mode,
+            self.config.ui.follow_omarchy_theme,
+            self.config.ui.font_size,
+            &self.config.ui.ui_font,
+            &self.config.ui.mono_font,
+            window,
+            cx,
+        );
+    }
+
+
+    pub(crate) fn toggle_theme_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark_mode = !self.dark_mode;
+        self.apply_current_theme(Some(window), cx);
+        self.persist_config();
+        self.status_text = SharedString::from(if self.dark_mode {
+            "Theme: Dark"
+        } else {
+            "Theme: Light"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn adjust_font_size(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match delta {
+            Some(d) => (self.config.ui.font_size + d).clamp(10.0, 24.0),
+            None => 14.0,
+        };
+        self.config.ui.font_size = next;
+        self.apply_current_theme(Some(window), cx);
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Font size: {:.0}px", next));
+        cx.notify();
+    }
+
+
+    pub(crate) fn cycle_session(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.sessions.len() <= 1 {
+            return;
+        }
+        let Some(cur) = self
+            .sessions
+            .iter()
+            .position(|s| s.id == self.active_session_id)
+        else {
+            return;
+        };
+        let len = self.sessions.len() as i32;
+        let next = (cur as i32 + delta).rem_euclid(len) as usize;
+        let target_id = self.sessions[next].id.clone();
+        self.select_session(target_id, window, cx);
+    }
+
+
+    pub(crate) fn toggle_skills_modal(&mut self, cx: &mut Context<Self>) {
+        self.skills_modal_open = !self.skills_modal_open;
+        if self.skills_modal_open {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.font_modal_open = false;
+            self.help_modal = None;
+            self.discovered_skills = discover_user_skills();
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_font_modal(&mut self, cx: &mut Context<Self>) {
+        self.font_modal_open = !self.font_modal_open;
+        if self.font_modal_open {
+            self.ws_panel_open = false;
+            self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.help_modal = None;
+            if self.installed_fonts.is_empty() {
+                self.installed_fonts = cx.text_system().all_font_names();
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn adjust_doc_font_scale(&mut self, delta: Option<f32>, cx: &mut Context<Self>) {
+        let next = match delta {
+            Some(d) => ((self.config.ui.doc_font_scale + d) * 100.0).round() / 100.0,
+            None => 1.0,
+        }
+        .clamp(0.85, 1.5);
+        self.config.ui.doc_font_scale = next;
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Document font scale: {:.0}%", next * 100.0));
+        cx.notify();
+    }
+
+
+    pub(crate) fn focus_after_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(te) = self.active_table_editor.as_ref() {
+            if te.editing_cell {
+                self.table_editor_cell_input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            } else {
+                window.focus(&self.table_editor_focus, cx);
+            }
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+    }
+
+
+    pub(crate) fn toggle_manual_skill(&mut self, path_str: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.manual_skills.iter().position(|p| p == &path_str) {
+            self.manual_skills.remove(pos);
+        } else {
+            self.manual_skills.push(path_str);
+        }
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.manual_skills = self.manual_skills.clone();
+            let _ = self.store.update_session_skills(&s.id, &self.manual_skills);
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        self.persist_session_layout();
+        cx.notify();
+    }
+
+
+    pub(crate) fn reload_sessions_sorted(&mut self) {
+        self.sessions = self.store.list_sessions().unwrap_or_default();
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
+    }
+
+
+    pub(crate) fn toggle_session_sort(&mut self, field: SessionSortBy, cx: &mut Context<Self>) {
+        if self.session_sort_by == field {
+            self.session_sort_asc = !self.session_sort_asc;
+        } else {
+            self.session_sort_by = field;
+            self.session_sort_asc = match field {
+                SessionSortBy::Name => true,
+                SessionSortBy::Recent => false,
+                SessionSortBy::Manual => true,
+            };
+        }
+        self.config.ui.session_sort = self.session_sort_by.as_config_str().to_string();
+        self.config.ui.session_sort_asc = self.session_sort_asc;
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
+        self.persist_config();
+        let dir = if self.session_sort_asc { "ascending" } else { "descending" };
+        let label = match self.session_sort_by {
+            SessionSortBy::Recent => format!("Sessions sorted by Last Accessed ({dir})"),
+            SessionSortBy::Name => format!("Sessions sorted by Name ({dir})"),
+            SessionSortBy::Manual => "Sessions sorted manually".to_string(),
+        };
+        self.status_text = SharedString::from(label);
+        cx.notify();
+    }
+
+
+    pub(crate) fn select_session(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || session_id == self.active_session_id {
+            return;
+        }
+        if let Some(sess) = self.sessions.iter().find(|s| s.id == session_id).cloned() {
+            self.renaming_session = false;
+            self.active_session_id = sess.id.clone();
+            if let Ok(ts) = self.store.touch_session_accessed(&sess.id) {
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sess.id) {
+                    s.last_accessed_at = ts;
+                }
+                sort_sessions_vec(
+                    &mut self.sessions,
+                    self.session_sort_by,
+                    self.session_sort_asc,
+                );
+            }
+            self.turns = self.store.list_turns(&sess.id).unwrap_or_default();
+            let prev_provider_id = self.active_provider_id.clone();
+            if !sess.provider_id.is_empty()
+                && self.config.providers.find_by_id(&sess.provider_id).is_some()
+            {
+                self.active_provider_id = sess.provider_id.clone();
+            } else if let Some(found) = self.config.providers.llm.iter().find(|p| {
+                p.base_url
+                    .trim_end_matches('/')
+                    .eq_ignore_ascii_case(sess.api_base.trim_end_matches('/'))
+            }) {
+                self.active_provider_id = found.id.clone();
+            } else {
+                self.active_provider_id = self.config.providers.default_llm_id.clone();
+            }
+            self.session_provider_models = sess.provider_models.clone();
+            if !sess.model.is_empty() {
+                self.selected_model = sess.model.clone();
+                if !self.active_provider_id.is_empty() {
+                    self.session_provider_models
+                        .entry(self.active_provider_id.clone())
+                        .or_insert_with(|| sess.model.clone());
+                }
+            } else if let Some(saved) = self.session_provider_models.get(&self.active_provider_id) {
+                self.selected_model = saved.clone();
+            } else {
+                self.selected_model.clear();
+            }
+            if self.active_provider_id != prev_provider_id {
+                self.models.clear();
+                self.refresh_models(cx);
+            }
+            self.active_picker = None;
+            self.param_selects_dirty = true;
+            if !sess.api_base.is_empty() && sess.api_base != self.api_base {
+                self.api_base = sess.api_base.clone();
+                self.api_input.update(cx, |inp, cx| {
+                    inp.set_value(sess.api_base.clone(), window, cx);
+                });
+            }
+            self.thinking_enabled = sess.thinking;
+            self.online_enabled = sess.online;
+            self.images_enabled = sess.images;
+            self.diffusion_enabled = sess.comfy_enabled;
+            self.comfy_active_workflow = sess
+                .comfy_workflow
+                .clone()
+                .filter(|w| !w.trim().is_empty())
+                .or_else(|| {
+                    resolve_comfy_workflow(&self.comfy_workflows, "").map(|w| w.stem)
+                });
+            self.comfy_params_dirty = true;
+            self.comfy_modal_open = false;
+            self.skills_modal_open = false;
+            self.manual_skills = sess.manual_skills.clone();
+            self.ctx_override = sess.ctx_override;
+            self.temp_override = sess.temp_override;
+            self.repeat_penalty = sess.repeat_penalty;
+            self.apply_session_layout(&sess);
+            self.workspace_dir = sess
+                .workspace_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            self.workspace_mode = if sess.workspace_mode.eq_ignore_ascii_case("yolo") {
+                WorkspaceMode::Yolo
+            } else {
+                WorkspaceMode::Approval
+            };
+            self.workspace_active_doc = sess.workspace_active_doc.clone();
+            self.ws_dir_input.update(cx, |inp, cx| {
+                inp.set_value(sess.workspace_dir.clone().unwrap_or_default(), window, cx);
+            });
+            self.ws_panel_open = false;
+            self.clear_pending_ws_approvals();
+            self.editing_ws_file = None;
+            self.refresh_workspace_files();
+            if let Some(rel) = self.workspace_active_doc.clone() {
+                self.restore_workspace_doc(&rel, Some(window), cx);
+            } else {
+                self.clear_doc_panel(false, Some(window), cx);
+            }
+            self.editing_turn = None;
+            self.thinking_overrides.clear();
+            self.error_details_expanded.clear();
+            self.render_prompt_expanded.clear();
+            self.pending_validator_repairs.clear();
+            self.last_tok_per_sec = None;
+            self.last_prompt_tokens = None;
+            self.streaming_thinking.clear();
+            self.streaming_content.clear();
+            self.reload_session_prompt_intelligence();
+            self.sync_results_views(Some(window), cx);
+            self.results_autoscroll = true;
+            self.results_scroll.scroll_to_bottom();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from(format!("Session: {}", sess.name));
+            if self.find_bar_open {
+                self.recompute_find_matches(cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+
+    pub(crate) fn create_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.renaming_session = false;
+        let mut idx = self.sessions.len() + 1;
+        let name = loop {
+            let cand = format!("Session {idx}");
+            if !self
+                .sessions
+                .iter()
+                .any(|s| s.name.eq_ignore_ascii_case(&cand))
+            {
+                break cand;
+            }
+            idx += 1;
+        };
+        if let Ok(rec) = self
+            .store
+            .create_session(&name, &self.api_base, &self.selected_model)
+        {
+            let _ = self.store.touch_session_accessed(&rec.id);
+            let _ = self.store.update_session_provider(
+                &rec.id,
+                &self.active_provider_id,
+                &self.api_base,
+            );
+            if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+                let _ = self.store.update_session_provider_model(
+                    &rec.id,
+                    &self.active_provider_id,
+                    &self.selected_model,
+                );
+            }
+            self.reload_sessions_sorted();
+            self.active_session_id = rec.id.clone();
+            self.session_provider_models.clear();
+            if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+                self.session_provider_models
+                    .insert(self.active_provider_id.clone(), self.selected_model.clone());
+            }
+            self.turns.clear();
+            self.thinking_enabled = rec.thinking;
+            self.online_enabled = rec.online;
+            self.images_enabled = rec.images;
+            self.diffusion_enabled = rec.comfy_enabled;
+            self.ctx_override = rec.ctx_override;
+            self.temp_override = rec.temp_override;
+            self.repeat_penalty = rec.repeat_penalty;
+            self.param_selects_dirty = true;
+            self.apply_session_layout(&rec);
+            self.workspace_dir = None;
+            self.workspace_files.clear();
+            self.ws_dir_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.ws_panel_open = false;
+            self.refresh_workspace_files();
+            self.clear_doc_panel(true, Some(window), cx);
+            self.editing_turn = None;
+            self.thinking_overrides.clear();
+            self.error_details_expanded.clear();
+            self.render_prompt_expanded.clear();
+            self.pending_validator_repairs.clear();
+            self.last_tok_per_sec = None;
+            self.last_prompt_tokens = None;
+            self.reload_session_prompt_intelligence();
+            self.sync_results_views(Some(window), cx);
+            // Enter inline rename mode immediately so the user can type a name right away;
+            // pressing Esc (or Enter on empty) keeps the default `Session <#>`.
+            self.sidebar_open = true;
+            self.renaming_session = true;
+            self.rename_input.update(cx, |inp, cx| {
+                inp.set_placeholder(name.clone(), window, cx);
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            self.persist_session_layout();
+            self.status_text = SharedString::from(format!(
+                "Created '{name}' — type a name and press Enter (or Esc to keep '{name}')"
+            ));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn duplicate_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.renaming_session = false;
+        match self.store.duplicate_session(&self.active_session_id) {
+            Ok(dup) => {
+                let _ = self.store.touch_session_accessed(&dup.id);
+                self.reload_sessions_sorted();
+                self.active_session_id = dup.id.clone();
+                self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
+                self.ctx_override = dup.ctx_override;
+                self.temp_override = dup.temp_override;
+                self.repeat_penalty = dup.repeat_penalty;
+                self.param_selects_dirty = true;
+                self.apply_session_layout(&dup);
+                self.editing_turn = None;
+                self.last_tok_per_sec = None;
+                self.last_prompt_tokens = None;
+                self.sync_results_views(Some(window), cx);
+                self.status_text = SharedString::from(format!("Duplicated as '{}'", dup.name));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Duplicate failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+
+    pub(crate) fn request_delete_active_session(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before deleting session");
+            cx.notify();
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        let name = self.active_session_name();
+        let count = self.turns.len();
+        self.pending_delete_session = Some((sid, name, count));
+        cx.notify();
+    }
+
+
+    pub(crate) fn confirm_delete_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_delete_session.take().is_none() {
+            return;
+        }
+        self.delete_active_session(window, cx);
+    }
+
+
+    pub(crate) fn delete_active_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.renaming_session = false;
+        let old_name = self.active_session_name();
+        let _ = self.store.delete_session(&self.active_session_id);
+        let fallback = self
+            .store
+            .ensure_default_session()
+            .expect("failed to ensure fallback session");
+        self.sessions = self
+            .store
+            .list_sessions()
+            .unwrap_or_else(|_| vec![fallback.clone()]);
+        sort_sessions_vec(
+            &mut self.sessions,
+            self.session_sort_by,
+            self.session_sort_asc,
+        );
+        let next = self.sessions.first().cloned().unwrap_or(fallback);
+        let _ = self.store.touch_session_accessed(&next.id);
+        self.active_session_id = next.id.clone();
+        self.turns = self.store.list_turns(&next.id).unwrap_or_default();
+        self.thinking_enabled = next.thinking;
+        self.online_enabled = next.online;
+        self.images_enabled = next.images;
+        self.diffusion_enabled = next.comfy_enabled;
+        self.ctx_override = next.ctx_override;
+        self.temp_override = next.temp_override;
+        self.repeat_penalty = next.repeat_penalty;
+        self.param_selects_dirty = true;
+        self.apply_session_layout(&next);
+        self.editing_turn = None;
+        self.last_tok_per_sec = None;
+        self.last_prompt_tokens = None;
+        if !next.api_base.is_empty() && next.api_base != self.api_base {
+            self.api_base = next.api_base.clone();
+            self.api_input.update(cx, |inp, cx| {
+                inp.set_value(next.api_base.clone(), window, cx);
+            });
+        }
+        self.reload_session_prompt_intelligence();
+        self.sync_results_views(Some(window), cx);
+        self.status_text = SharedString::from(format!("Deleted '{old_name}'"));
+        cx.notify();
+    }
+
+
+    pub(crate) fn move_active_session(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if let Ok(true) = self.store.move_session(&self.active_session_id, delta) {
+            self.session_sort_by = SessionSortBy::Manual;
+            self.config.ui.session_sort = "manual".to_string();
+            self.persist_config();
+            self.reload_sessions_sorted();
+            self.status_text = SharedString::from(format!(
+                "Moved '{}' {}",
+                self.active_session_name(),
+                if delta < 0 { "up" } else { "down" }
+            ));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn start_rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let cur = self.active_session_name();
+        self.renaming_session = true;
+        self.sidebar_open = true;
+        self.rename_input.update(cx, |inp, cx| {
+            inp.set_placeholder("New session name…", window, cx);
+            inp.set_value(cur, window, cx);
+            inp.focus(window, cx);
+        });
+        self.persist_session_layout();
+        cx.notify();
+    }
+
+
+    pub(crate) fn commit_rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new_name = self.rename_input.read(cx).value().trim().to_string();
+        if new_name.is_empty() {
+            self.renaming_session = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        match self
+            .store
+            .rename_session(&self.active_session_id, &new_name)
+        {
+            Ok(()) => {
+                self.reload_sessions_sorted();
+                self.renaming_session = false;
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!("Renamed session to '{new_name}'"));
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Rename failed: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn format_streaming_thinking_banner(&self) -> String {
+        const FRAMES: &[&str] = &["|", "/", "-", "\\"];
+        if let Some(done_dur) = self.thinking_finished_elapsed {
+            return format!("> *Thought for {}s*\n\n", done_dur.as_secs());
+        }
+        let secs = self
+            .thinking_started_at
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(0);
+        let frame = FRAMES[self.thinking_tick % FRAMES.len()];
+        format!("> `[{frame}]` *Thinking — {secs}s*\n\n")
+    }
+
+
+    pub(crate) fn build_transcript_markdown(&self) -> String {
+        if self.turns.is_empty()
+            && !self.busy
+            && self.streaming_content.is_empty()
+            && self.streaming_thinking.is_empty()
+        {
+            let active_prov = self.active_llm_provider();
+            return format!(
+                "*迅雷 (Jinrai) — Fast, private, local-first native Rust + GPUI workstation.*\n\n- **Provider:** {} (`{}`)\n- **Model:** `{}`\n- **Config:** `~/.config/jinrai/config.toml` • **Sessions:** `~/.local/share/jinrai/jinrai.db`\n- Click **`jinr.ai`** (top-right) or press **`Ctrl+/`** to view keyboard shortcuts.\n",
+                active_prov.name,
+                active_prov.base_url,
+                if self.selected_model.is_empty() {
+                    "(none selected)"
+                } else {
+                    &self.selected_model
+                }
+            );
+        }
+
+        let mut md = String::new();
+        let streaming_in_place_id = self.in_place_streaming_turn_id.as_deref();
+        let mut idx = 0usize;
+        while idx < self.turns.len() {
+            let t = &self.turns[idx];
+            if t.role == "user" {
+                let is_streaming_here = self.busy && streaming_in_place_id == Some(t.id.as_str());
+                if is_streaming_here {
+                    md.push_str("`[prompt]` · *reprocessing in place…*\n\n");
+                } else {
+                    md.push_str(&format!(
+                        "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [✕ Delete](jinrai://delete-turn/{})\n\n",
+                        t.id, t.id
+                    ));
+                }
+                md.push_str(&t.content);
+                md.push_str("\n\n");
+
+                if is_streaming_here {
+                    let mlabel = if self.selected_model.is_empty() {
+                        "assistant"
+                    } else {
+                        self.selected_model.as_str()
+                    };
+                    md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
+                    if !self.streaming_thinking.trim().is_empty()
+                        || (self.thinking_enabled && self.streaming_content.is_empty())
+                    {
+                        if self.brief_mode || self.streaming_thinking.trim().is_empty() {
+                            md.push_str(&self.format_streaming_thinking_banner());
+                        } else {
+                            let secs = self
+                                .thinking_finished_elapsed
+                                .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            md.push_str(&format!("> **Thinking** *({secs}s)*: "));
+                            md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
+                            md.push_str("\n\n");
+                        }
+                    }
+                    md.push_str(&self.streaming_content);
+                    md.push_str("\n\n---\n\n");
+                    // Skip the old paired assistant/error reply while streaming its replacement in place
+                    if idx + 1 < self.turns.len()
+                        && matches!(self.turns[idx + 1].role.as_str(), "assistant" | "error")
+                    {
+                        idx += 2;
+                        continue;
+                    }
+                } else {
+                    md.push_str("---\n\n");
+                }
+            } else if t.role == "error" {
+                let is_comfy_err = t.model.starts_with("ComfyUI");
+                let domain = if is_comfy_err {
+                    ErrorDomain::ComfyUi
+                } else {
+                    ErrorDomain::Llm
+                };
+                let diag = diagnose_error(domain, &t.content);
+                let mlabel = if t.model.is_empty() {
+                    if is_comfy_err { "ComfyUI" } else { "provider" }
+                } else {
+                    t.model.as_str()
+                };
+                let prev_user_id = if idx > 0 && self.turns[idx - 1].role == "user" {
+                    Some(self.turns[idx - 1].id.as_str())
+                } else {
+                    None
+                };
+
+                let mut actions: Vec<String> = Vec::new();
+                if let Some(uid) = prev_user_id {
+                    let retry_lbl = if is_comfy_err {
+                        "↻ Retry Render"
+                    } else {
+                        "↻ Retry"
+                    };
+                    actions.push(format!("[{retry_lbl}](jinrai://retry-turn/{uid})"));
+                    if is_comfy_err && diag.category == ErrorCategory::OutOfVram {
+                        actions.push(format!("[↻ Retry at 1mp](jinrai://retry-comfy-1mp/{uid})"));
+                    }
+                    if !is_comfy_err
+                        && !self.active_llm_provider().is_local()
+                        && self.config.providers.llm.iter().any(|p| p.is_local())
+                        && matches!(
+                            diag.category,
+                            ErrorCategory::RateLimited
+                                | ErrorCategory::QuotaExhausted
+                                | ErrorCategory::ModelUnavailable
+                                | ErrorCategory::ColdStartTimeout
+                                | ErrorCategory::HostUnreachable
+                                | ErrorCategory::AuthRejected
+                                | ErrorCategory::GlobalOnlineLocked
+                        )
+                    {
+                        actions.push(format!("[⇄ Retry on Local](jinrai://retry-local/{uid})"));
+                    }
+                }
+                if diag.category == ErrorCategory::GlobalOnlineLocked
+                    && !self.config.providers.global_online
+                {
+                    actions.push("[⚡ Unlock Online](jinrai://unlock-online)".to_string());
+                }
+                if matches!(
+                    diag.category,
+                    ErrorCategory::AuthRejected
+                        | ErrorCategory::HostUnreachable
+                        | ErrorCategory::MissingAssetOrNode
+                ) {
+                    if is_comfy_err {
+                        actions.push("[⚙ Comfy Settings](jinrai://open-providers/comfy)".to_string());
+                    } else {
+                        actions.push("[⚙ Open Providers](jinrai://open-providers/llm)".to_string());
+                    }
+                }
+                if let Some(uid) = prev_user_id {
+                    actions.push(format!("[✕ Dismiss](jinrai://dismiss-err/{uid})"));
+                }
+
+                if actions.is_empty() {
+                    md.push_str(&format!("`[{mlabel}]` · *unavailable*\n\n"));
+                } else {
+                    md.push_str(&format!(
+                        "`[{mlabel}]` · *unavailable* · {}\n\n",
+                        actions.join(" · ")
+                    ));
+                }
+                md.push_str(&format!(
+                    "> **{}** — {} *(not included in context)*\n",
+                    diag.headline, diag.hint
+                ));
+                if !diag.raw_details.is_empty() {
+                    if self.error_details_expanded.contains(&t.id) {
+                        md.push_str(&format!(
+                            "> [- Hide technical details](jinrai://toggle-err-details/{})\n>\n> `{}`\n\n---\n\n",
+                            t.id,
+                            diag.raw_details.replace('\n', " ")
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "> [+ Technical details](jinrai://toggle-err-details/{})\n\n---\n\n",
+                            t.id
+                        ));
+                    }
+                } else {
+                    md.push_str("\n---\n\n");
+                }
+            } else {
+                let mlabel = if t.model.is_empty() {
+                    "assistant"
+                } else {
+                    t.model.as_str()
+                };
+                let has_md_table = t.content.contains('|')
+                    && !extract_markdown_tables_as_csv(&t.content).is_empty();
+                let rendered_img_prompt = split_rendered_image_prompt(mlabel, &t.content);
+                let has_prompt_card = rendered_img_prompt.is_none()
+                    && !extract_prompt_cards(&t.content).is_empty();
+                let pending_repair = self.pending_validator_repairs.get(&t.id);
+                let mut actions: Vec<String> = Vec::new();
+                if has_md_table {
+                    actions.push(format!("[⧉ Copy CSV](jinrai://copy-csv/{})", t.id));
+                    if self.workspace_dir.is_some() {
+                        actions.push(format!("[↓ Save .csv](jinrai://save-csv/{})", t.id));
+                    }
+                }
+                if has_prompt_card {
+                    actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
+                    actions.push(format!("[↑ Pull](jinrai://pull-card/{})", t.id));
+                    actions.push(format!("[⧉ Copy](jinrai://copy-card/{})", t.id));
+                }
+                if pending_repair.is_some() {
+                    actions.push(format!("[↻ Retry Repair](jinrai://retry-repair/{})", t.id));
+                }
+                if actions.is_empty() {
+                    md.push_str(&format!("`[{mlabel}]`\n\n"));
+                } else {
+                    md.push_str(&format!("`[{mlabel}]` · {}\n\n", actions.join(" · ")));
+                }
+                if !t.thinking.trim().is_empty() {
+                    let words = t.thinking.split_whitespace().count();
+                    let est_toks = (t.thinking.len() / 4).max(1);
+                    let expanded = self
+                        .thinking_overrides
+                        .get(&t.id)
+                        .copied()
+                        .unwrap_or(!self.brief_mode);
+                    if !expanded {
+                        md.push_str(&format!(
+                            "> [+ Thinking ({words} words • ~{est_toks} tok) — click to expand](jinrai://toggle-think/{})\n\n",
+                            t.id
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "> [- Thinking ({words} words • ~{est_toks} tok) — click to collapse](jinrai://toggle-think/{})\n>\n> ",
+                            t.id
+                        ));
+                        md.push_str(&t.thinking.trim().replace('\n', "\n> "));
+                        md.push_str("\n\n");
+                    }
+                }
+                if let Some((img_body, prompt_text)) = rendered_img_prompt {
+                    md.push_str(&normalize_image_caption_breaks(img_body));
+                    let expanded = self.render_prompt_expanded.contains(&t.id);
+                    let bar_actions = format!(
+                        "[↑ Pull](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
+                        id = t.id
+                    );
+                    if !expanded {
+                        let preview = format_render_prompt_preview(prompt_text, 76);
+                        md.push_str(&format!(
+                            "\n\n> [\"{preview}\"](jinrai://toggle-render-prompt/{}) · {bar_actions}",
+                            t.id
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "\n\n> [Hide](jinrai://toggle-render-prompt/{}) · {bar_actions}\n\n```prompt\n{prompt_text}\n```",
+                            t.id
+                        ));
+                    }
+                } else {
+                    md.push_str(&normalize_image_caption_breaks(&t.content));
+                }
+                if let Some(rep) = pending_repair {
+                    md.push_str(&format!(
+                        "\n\n> **Validation error (`{}` → `{}`):** {} · [↻ Retry Repair](jinrai://retry-repair/{})",
+                        rep.kind.block_tag(),
+                        rep.rel_path,
+                        rep.error_msg,
+                        t.id
+                    ));
+                }
+                md.push_str("\n\n---\n\n");
+            }
+            idx += 1;
+        }
+
+        if self.busy
+            && let Some(ref prog) = self.comfy_progress
+        {
+            let elapsed = self
+                .comfy_started_at
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(prog.elapsed_secs);
+            md.push_str(&format!("`[ComfyUI ({})]` *(rendering…)*\n\n", prog.workflow));
+            if self.comfy_is_remote
+                && elapsed >= 3
+                && prog.step.is_none()
+                && matches!(
+                    prog.stage.as_str(),
+                    "queuing" | "re-rendering" | "connecting"
+                )
+            {
+                md.push_str(&format!(
+                    "> **Waking remote ComfyUI container…** *({elapsed}s — cold starts can take 15–45s; press Esc to cancel)*\n"
+                ));
+            } else {
+                md.push_str(&format!("> *{}*\n", prog.format_status()));
+            }
+        } else if self.busy
+            && streaming_in_place_id.is_none()
+            && self.comfy_progress.is_none()
+            && (self.thinking_enabled
+                || !self.streaming_thinking.is_empty()
+                || !self.streaming_content.is_empty())
+        {
+            let mlabel = if self.selected_model.is_empty() {
+                "assistant"
+            } else {
+                self.selected_model.as_str()
+            };
+            md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
+            if !self.streaming_thinking.trim().is_empty()
+                || (self.thinking_enabled && self.streaming_content.is_empty())
+            {
+                if self.brief_mode || self.streaming_thinking.trim().is_empty() {
+                    md.push_str(&self.format_streaming_thinking_banner());
+                } else {
+                    let secs = self
+                        .thinking_finished_elapsed
+                        .or_else(|| self.thinking_started_at.map(|t| t.elapsed()))
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    md.push_str(&format!("> **Thinking** *({secs}s)*: "));
+                    md.push_str(&self.streaming_thinking.trim().replace('\n', "\n> "));
+                    md.push_str("\n\n");
+                }
+            }
+            md.push_str(&self.streaming_content);
+            md.push('\n');
+        }
+        md
+    }
+
+
+    pub(crate) fn doc_stats_label(&self) -> String {
+        if let Some(wb) = self.active_table.as_ref()
+            && self.pending_ws_approvals.is_empty()
+            && self.markdown_formatted
+            && let Some(sheet) = wb.active_sheet(self.active_table_sheet)
+        {
+            let delim_tag = wb
+                .delimited
+                .map(|c| format!(" ({})", c.delimiter_short()))
+                .unwrap_or_default();
+            let hdr_tag = if !sheet.has_header {
+                " • No header"
+            } else {
+                ""
+            };
+            return format!(
+                "{}{delim_tag} • {} • {} rows × {} cols{hdr_tag} • {:.1} ms",
+                wb.kind.label(),
+                sheet.name,
+                sheet.rows.len(),
+                sheet.columns.len(),
+                wb.parse_ms
+            );
+        }
+        if let Some(doc) = self.active_structured.as_ref()
+            && self.pending_ws_approvals.is_empty()
+            && self.markdown_formatted
+        {
+            return format!(
+                "{} • {} lines • {} nodes • {} • {:.1} ms",
+                doc.format.label(),
+                doc.line_index.line_count(),
+                doc.nodes.len(),
+                doc.validation.badge(doc.format),
+                doc.parse_ms
+            );
+        }
+        if let Some(pdf) = self.active_pdf.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let cur = pdf
+                .page(self.active_pdf_page)
+                .map(|p| p.page_num)
+                .unwrap_or(1);
+            let mode = if !self.markdown_formatted {
+                "Extracted Text"
+            } else if self.active_pdf_image_mode && has_pdftoppm() {
+                "Page Image"
+            } else {
+                "Formatted Text"
+            };
+            return format!(
+                "PDF • Page {cur}/{} • {} words • {mode} • Read-Only • {:.1} ms",
+                pdf.page_count().max(1),
+                pdf.total_words,
+                pdf.parse_ms
+            );
+        }
+        if let Some(html) = self.active_html.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let view = if self.markdown_formatted {
+                "Rendered"
+            } else {
+                "Raw HTML"
+            };
+            return format!(
+                "HTML ({view}) • {} sections • {} words • Read-Only • {:.1} ms",
+                html.sections.len(),
+                html.total_words,
+                html.parse_ms
+            );
+        }
+        if let Some(deck) = self.active_deck.as_ref()
+            && self.pending_ws_approvals.is_empty()
+        {
+            let cur = deck
+                .slide(self.active_deck_slide)
+                .map(|s| s.slide_num)
+                .unwrap_or(1);
+            let mode = if self.markdown_formatted {
+                if self.active_deck_show_notes {
+                    "Slide + Notes"
+                } else {
+                    "Slide"
+                }
+            } else {
+                "Plain Text"
+            };
+            return format!(
+                "{} • Slide {cur}/{} • {} words • {mode} • Read-Only • {:.1} ms",
+                deck.kind.label(),
+                deck.slide_count().max(1),
+                deck.total_words,
+                deck.parse_ms
+            );
+        }
+        let text = self.doc_content.as_ref();
+        let lines = text.lines().count();
+        let words = text.split_whitespace().count();
+        let est_tok = text.len() / 4;
+        let view = if self.markdown_formatted {
+            "Rich"
+        } else {
+            "Raw"
+        };
+        let read_part = if words > 0 {
+            format!(" • ~{} min read", estimate_reading_minutes(words))
+        } else {
+            String::new()
+        };
+        let target_part = self.workspace_target_words.map(|target| {
+            let pct = ((words as f64 / target as f64) * 100.0).round() as usize;
+            format!(" • Target: {words}/{target} ({pct}%)")
+        }).unwrap_or_default();
+
+        if let Some(ms) = self.manuscript_stats.as_ref()
+            && (ms.is_structured || ms.chapter_count > 0)
+        {
+            let delta = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(_, base)| ms.total_words as isize - *base as isize)
+                .unwrap_or(0);
+            let delta_str = if delta > 0 {
+                format!(" (+{delta})")
+            } else if delta < 0 {
+                format!(" ({delta})")
+            } else {
+                String::new()
+            };
+            let ch_part = if ms.chapter_count > 0 {
+                format!(" • {} ch", ms.chapter_count)
+            } else {
+                String::new()
+            };
+            return format!(
+                "{view} • {words} words{read_part}{target_part} • Book: {} words{delta_str}{ch_part}",
+                ms.chapter_words.max(ms.total_words)
+            );
+        }
+        format!("{view} • {lines} lines • {words} words{read_part}{target_part} • ~{est_tok} tok")
+    }
+
+}

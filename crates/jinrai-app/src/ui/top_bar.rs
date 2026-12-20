@@ -1,0 +1,1230 @@
+use crate::*;
+
+impl JinraiApp {
+    /// Native spring-animated pill Switch + icon + fixed label (zero layout shift on toggle!)
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_toggle_switch(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        checked: bool,
+        disabled: bool,
+        tooltip: &'static str,
+        on_toggle: impl Fn(&mut Self, &bool, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let icon_color = if disabled {
+            theme.muted_foreground.opacity(0.4)
+        } else if checked {
+            theme.primary
+        } else {
+            theme.muted_foreground
+        };
+        let text_color = if disabled {
+            theme.muted_foreground.opacity(0.45)
+        } else if checked {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+
+        let on_toggle = Rc::new(on_toggle);
+        let on_toggle_sw = on_toggle.clone();
+        let on_toggle_lbl = on_toggle;
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(
+                Switch::new(id)
+                    .xsmall()
+                    .checked(checked)
+                    .disabled(disabled)
+                    .tooltip(tooltip)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, next, window, cx| {
+                        (on_toggle_sw)(this, next, window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("{id}-label")))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip).build(window, cx)
+                    })
+                    .when(!disabled, |el| {
+                        el.cursor_pointer().on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let next = !checked;
+                                (on_toggle_lbl)(this, &next, window, cx);
+                            },
+                        ))
+                    })
+                    .child(Icon::new(icon).xsmall().text_color(icon_color))
+                    .child(div().text_sm().text_color(text_color).child(label)),
+            )
+    }
+
+
+    /// Top bar: [Sidebar] [Local Only / ONLINE] [Providers] [Skills] ... [Font] [Theme] ⚡ jinr.ai
+    pub(crate) fn render_top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let global_on = self.config.providers.global_online;
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+
+        div()
+            .w_full()
+            .h(px(44.))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::PanelLeft))
+                            .tooltip("Toggle Sessions sidebar (Ctrl+B)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_sidebar(cx);
+                            })),
+                    )
+                    .child({
+                        let global_tip = if global_on {
+                            "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
+                        } else {
+                            "Global Online is OFF — Local / LAN / Tailscale only (toggle ON to unlock external LLM & ComfyUI providers; independent of session Search)"
+                        };
+                        div()
+                            .id("global-online-wrap")
+                            .test_support()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .border_1()
+                            .when(global_on, |el| {
+                                el.bg(online_amber.opacity(0.20))
+                                    .border_color(online_amber)
+                            })
+                            .when(!global_on, |el| {
+                                el.border_color(gpui_kit::transparent_black())
+                            })
+                            .child(
+                                Switch::new("global-online-switch")
+                                    .xsmall()
+                                    .checked(global_on)
+                                    .tooltip(global_tip)
+                                    .accessibility_label("Global Online mode")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_toggle_global_online(cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("global-online-label")
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .cursor_pointer()
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(global_tip)
+                                            .build(window, cx)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.request_toggle_global_online(cx);
+                                    }))
+                                    .child(
+                                        Icon::new(if global_on {
+                                            IconName::Globe
+                                        } else {
+                                            IconName::Shield
+                                        })
+                                        .xsmall()
+                                        .text_color(if global_on {
+                                            online_amber
+                                        } else {
+                                            theme.muted_foreground
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(if global_on {
+                                                online_amber
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .child(if global_on { "ONLINE" } else { "Online" }),
+                                    ),
+                            )
+                    })
+                    .child({
+                        let btn = Button::new("providers-btn")
+                            .small()
+                            .icon(Icon::new(IconName::Server))
+                            .label("Providers")
+                            .tooltip("Unified LLM Providers (Ollama, OpenAI, Anthropic, Gemini) & ComfyUI settings (Alt+A / Alt+G)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.comfy_modal_open {
+                                    this.save_comfy_settings(true, cx);
+                                } else {
+                                    this.open_providers_modal(
+                                        ProvidersModalTab::Llm,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                            }));
+                        if self.comfy_modal_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
+                    .child({
+                        let btn = Button::new("skills-btn")
+                            .small()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .label("Skills")
+                            .tooltip("Open Skills Manager (Alt+K)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_skills_modal(cx);
+                            }));
+                        if self.skills_modal_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child({
+                        let btn = Button::new("font-modal-btn")
+                            .small()
+                            .icon(Icon::new(IconName::ALargeSmall))
+                            .label("Font")
+                            .tooltip("Typography & Font settings (/font • Ctrl+= / - / 0 zoom)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_font_modal(cx);
+                            }));
+                        if self.font_modal_open {
+                            btn.primary()
+                        } else {
+                            btn.outline()
+                        }
+                    })
+                    .child(
+                        Button::new("toggle-theme")
+                            .outline()
+                            .small()
+                            .icon(Icon::new(if self.dark_mode {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            }))
+                            .label(if self.dark_mode { "Light" } else { "Dark" })
+                            .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_theme_mode(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("brand-shortcuts")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.list_hover))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(format!(
+                                    "Shortcuts (Ctrl+/) • {}",
+                                    env!("JINRAI_BUILD_VERSION")
+                                ))
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_shortcuts_doc(window, cx);
+                            }))
+                            .child(img(self.brand_logo.clone()).w(px(20.)).h(px(20.)))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child("jinr.ai"),
+                            ),
+                    ),
+            )
+    }
+
+
+    /// Renders a compact searchable dropdown trigger button whose live window bounds are recorded
+    /// during prepaint so the unified floating picker anchors cleanly above or below it.
+    pub(crate) fn render_picker_trigger(
+        &self,
+        kind: PickerKind,
+        trigger_id: &'static str,
+        placeholder: &'static str,
+        small: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let label = self.picker_display_label(kind);
+        let is_empty = label.trim().is_empty();
+        let is_open = self.active_picker == Some(kind);
+        let bounds_cell = self
+            .picker_trigger_bounds
+            .get(&kind)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+
+        div()
+            .id(trigger_id)
+            .test_support()
+            .w_full()
+            .h(if small { px(28.) } else { px(26.) })
+            .px_2()
+            .rounded_md()
+            .bg(theme.background)
+            .border_1()
+            .border_color(if is_open { theme.primary } else { theme.input })
+            .hover(|s| s.border_color(theme.primary))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .on_prepaint(move |bounds, _window, _cx| {
+                bounds_cell.set(bounds);
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.toggle_picker(kind, window, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .truncate()
+                    .text_color(if is_empty {
+                        theme.muted_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .child(if is_empty {
+                        SharedString::from(placeholder)
+                    } else {
+                        label
+                    }),
+            )
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .xsmall()
+                    .text_color(if is_open {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }),
+            )
+    }
+
+
+    /// Model bar matching ollama-gui 1:1:
+    /// Left: icon-only microchip Preload (Alt+P) + expanding Model dropdown (Alt+M)
+    /// Right: [Database] Ctx dropdown, [Thermometer] Temp dropdown, [Repeat] Rep dropdown, [RefreshCw]
+    pub(crate) fn render_model_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let active_prov = self.active_llm_provider();
+        let caps = provider_capabilities(&active_prov, &self.selected_model, self.thinking_enabled);
+        let refresh_tip = if self.models.is_empty() {
+            if caps.supports_gpu_telemetry {
+                "Refresh models & GPU VRAM (F5)".to_string()
+            } else {
+                "Refresh models (F5)".to_string()
+            }
+        } else {
+            format!(
+                "Refresh models{} (F5 — {} {})",
+                if caps.supports_gpu_telemetry {
+                    " & GPU VRAM"
+                } else {
+                    ""
+                },
+                self.models.len(),
+                if self.models.len() == 1 {
+                    "model"
+                } else {
+                    "models"
+                }
+            )
+        };
+
+        let ctx_auto_btn = Button::new("ctx-auto-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Database))
+            .tooltip("Context size / num_ctx (Alt+C) — click or Alt+Shift+C to reset to Auto (✦)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reset_ctx(cx);
+            }));
+        let ctx_auto_btn = if self.ctx_override.is_some() {
+            ctx_auto_btn.primary()
+        } else {
+            ctx_auto_btn.outline()
+        };
+
+        let temp_auto_btn = Button::new("temp-auto-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Thermometer))
+            .tooltip("Temperature (Alt+T) — click or Alt+Shift+T to reset to Auto (✦)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reset_temp(cx);
+            }));
+        let temp_auto_btn = if self.temp_override.is_some() {
+            temp_auto_btn.primary()
+        } else {
+            temp_auto_btn.outline()
+        };
+
+        let rep_auto_btn = Button::new("rep-auto-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Repeat))
+            .tooltip("Repeat penalty (Alt+R) — click or Alt+Shift+R to reset to Auto (✦)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reset_repeat(cx);
+            }));
+        let rep_auto_btn = if self.repeat_penalty.is_some() {
+            rep_auto_btn.primary()
+        } else {
+            rep_auto_btn.outline()
+        };
+
+        div()
+            .w_full()
+            .h(px(38.))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .bg(theme.background)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                // Left partition: LLM Provider + Model + Model settings (Ctx / Temp / Rep / Refresh)
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(caps.supports_preload, |el| {
+                        el.child(
+                            Button::new("preload-model")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Microchip))
+                                .tooltip("Preload selected model into VRAM (Alt+P — uses current Ctx)")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.preload_model(cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div().w(px(154.)).flex_shrink_0().child(
+                            self.render_picker_trigger(
+                                PickerKind::Provider,
+                                "provider-select",
+                                "Provider…",
+                                false,
+                                cx,
+                            ),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(130.)).max_w(px(280.)).child(
+                            self.render_picker_trigger(
+                                PickerKind::Model,
+                                "model-select",
+                                "Select model…",
+                                false,
+                                cx,
+                            ),
+                        ),
+                    )
+                    .when(
+                        !active_prov.is_local() && !self.config.providers.global_online,
+                        |el| {
+                            el.child(
+                                div()
+                                    .id("provider-locked-badge")
+                                    .test_support()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(0xf59e0b).opacity(0.16))
+                                    .border_1()
+                                    .border_color(rgb(0xf59e0b).opacity(0.6))
+                                    .text_xs()
+                                    .text_color(rgb(0xf59e0b))
+                                    .child("Online OFF"),
+                            )
+                        },
+                    )
+                    .when(caps.supports_num_ctx, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(ctx_auto_btn)
+                                .child(
+                                    div().w(px(86.)).child(
+                                        Select::new(&self.ctx_select)
+                                            .id("ctx-select")
+                                            .xsmall()
+                                            .accessibility_label("Context size")
+                                            .menu_width(px(104.)),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(caps.supports_temperature, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(temp_auto_btn)
+                                .child(
+                                    div().w(px(66.)).child(
+                                        Select::new(&self.temp_select)
+                                            .id("temp-select")
+                                            .xsmall()
+                                            .accessibility_label("Temperature")
+                                            .menu_width(px(84.)),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(caps.supports_repeat_penalty, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(rep_auto_btn)
+                                .child(
+                                    div().w(px(68.)).child(
+                                        Select::new(&self.rep_select)
+                                            .id("rep-select")
+                                            .xsmall()
+                                            .accessibility_label("Repeat penalty")
+                                            .menu_width(px(84.)),
+                                    ),
+                                ),
+                        )
+                    })
+                    .child(
+                        Button::new("refresh-models")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip(refresh_tip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_models(cx);
+                            })),
+                    ),
+            )
+            .child(
+                // Right partition: Vertical divider + ComfyUI Server selector
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(IconName::Paintbrush)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div().w(px(180.)).child(
+                                    self.render_picker_trigger(
+                                        PickerKind::ComfyBar,
+                                        "comfy-bar-select",
+                                        "ComfyUI…",
+                                        false,
+                                        cx,
+                                    ),
+                                ),
+                            ),
+                    ),
+            )
+    }
+
+
+    /// Shared Response header bar (1:1 minimal parity with ollama-gui):
+    /// Left: Markdown, Brief, Images switches
+    /// Right: Doc (Alt+D), Find (Ctrl+F), Compact (Ctrl+Shift+A), ctx meter + bar, GPU %, tok/s
+    /// (Edit Last = Alt+E, Copy Last = Ctrl+Shift+C, Global Search = Ctrl+Shift+F — shortcuts, not button clutter!)
+    pub(crate) fn render_response_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted = cx.theme().muted;
+        let muted_fg = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let warning = cx.theme().warning;
+        let danger = cx.theme().danger;
+        let success = cx.theme().success;
+        let md_on = self.markdown_formatted;
+
+        let find_btn = Button::new("toggle-find")
+            .xsmall()
+            .icon(Icon::new(IconName::Search))
+            .tooltip("Find in Results (Ctrl+F • Global Search: Ctrl+Shift+F)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_find_bar(cx);
+            }));
+        let find_btn = if self.find_bar_open {
+            find_btn.primary()
+        } else {
+            find_btn.outline()
+        };
+
+        let ws_btn = Button::new("workspace-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Folder))
+            .tooltip("Open Planning Workspace settings & files (Alt+W)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_workspace_panel(cx);
+            }));
+        let ws_btn = if self.ws_panel_open {
+            ws_btn.primary()
+        } else {
+            ws_btn.outline()
+        };
+
+        let doc_btn = Button::new("toggle-doc")
+            .xsmall()
+            .icon(Icon::new(IconName::FileText))
+            .tooltip("Toggle Document column (Alt+D)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.toggle_doc_column(cx);
+            }));
+        let doc_btn = if self.doc_col_open {
+            doc_btn.primary()
+        } else {
+            doc_btn.outline()
+        };
+
+        let est_tokens = self
+            .last_prompt_tokens
+            .unwrap_or_else(|| (self.cached_transcript_raw.len() / 4) as u64);
+        let effective_ctx = self.ctx_override.or(self.running_model_ctx);
+        let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as f32;
+        let fill_ratio = effective_ctx
+            .map(|c| ((est_tokens as f32) / (c.max(1) as f32)).clamp(0.0, 1.0))
+            .unwrap_or_else(|| ((est_tokens as f32) / 32768.0).clamp(0.0, 1.0));
+        let fill_pct = fill_ratio * 100.0;
+        let ctx_near_full = effective_ctx.is_some() && fill_pct >= threshold_pct;
+        let bar_color = if fill_pct >= threshold_pct {
+            danger
+        } else if fill_pct >= 65.0 {
+            warning
+        } else {
+            primary
+        };
+        let bar_w_px = 76.0_f32;
+        let fill_w_px = (bar_w_px * fill_ratio).round().clamp(
+            if est_tokens > 0 { 2.0 } else { 0.0 },
+            bar_w_px,
+        );
+
+        let tok_str = if est_tokens >= 1000 {
+            format!("~{:.1}k", (est_tokens as f64) / 1000.0)
+        } else {
+            format!("~{est_tokens}")
+        };
+        let ctx_label = match effective_ctx {
+            Some(c) if c >= 1024 && c % 1024 == 0 => format!("{tok_str}/{}k", c / 1024),
+            Some(c) => format!("{tok_str}/{c}"),
+            None => tok_str,
+        };
+
+        let compact_btn = Button::new("compact-session-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Archive))
+            .disabled(self.busy || self.turns.len() < 6)
+            .tooltip("Compact context now (Ctrl+Shift+K / /compact)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.compact_session(cx);
+            }));
+        let compact_btn = if ctx_near_full && self.turns.len() >= 6 {
+            compact_btn.primary()
+        } else {
+            compact_btn.outline()
+        };
+
+        let gpu_color = match self.gpu_pct {
+            Some(100) => success,
+            Some(p) if p > 0 => warning,
+            _ => muted_fg,
+        };
+        let gpu_pill = div()
+            .id("gpu-telemetry-btn")
+            .test_support()
+            .cursor_pointer()
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .text_sm()
+            .font_semibold()
+            .text_color(gpu_color)
+            .tooltip({
+                let tip = self.gpu_tooltip.clone();
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.refresh_gpu_telemetry(cx);
+            }))
+            .child(self.gpu_badge.clone());
+
+        let doc_controls = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(ws_btn)
+            .child(doc_btn);
+
+        let results_right_group = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .child(find_btn)
+            .child(compact_btn)
+            .child(
+                div()
+                    .id("jinrai-ctx-meter")
+                    .test_support()
+                    .aria_label(ctx_label.clone())
+                    .ml_1()
+                    .text_sm()
+                    .text_color(if ctx_near_full { danger } else { muted_fg })
+                    .child(ctx_label),
+            )
+            .child(
+                div()
+                    .id("jinrai-ctx-bar")
+                    .test_support()
+                    .w(px(bar_w_px))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(muted)
+                    .border_1()
+                    .border_color(border)
+                    .overflow_hidden()
+                    .child(div().h_full().w(px(fill_w_px)).bg(bar_color)),
+            )
+            .when(
+                provider_capabilities(
+                    &self.active_llm_provider(),
+                    &self.selected_model,
+                    self.thinking_enabled,
+                )
+                .supports_gpu_telemetry,
+                |el| el.child(gpu_pill),
+            )
+            .when_some(self.last_tok_per_sec, |el, tps| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(primary)
+                        .child(format!("{tps:.1} tok/s")),
+                )
+            });
+
+        let results_header = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(self.render_toggle_switch(
+                        "toggle-markdown",
+                        IconName::FileText,
+                        "Rich",
+                        self.markdown_formatted,
+                        false,
+                        "Toggle Rich view across Results & Document Panel (turn off for raw text — Ctrl+Shift+R)",
+                        |this, _, window, cx| this.toggle_markdown(window, cx),
+                        cx,
+                    ))
+                    .child(self.render_toggle_switch(
+                        "toggle-brief",
+                        IconName::Minimize2,
+                        "Brief",
+                        self.brief_mode,
+                        !md_on,
+                        "Collapse thinking traces (Ctrl+Shift+H)",
+                        |this, _, window, cx| this.toggle_brief(window, cx),
+                        cx,
+                    ))
+                    .child(self.render_toggle_switch(
+                        "toggle-images",
+                        IconName::Image,
+                        "Images",
+                        self.images_enabled,
+                        !md_on,
+                        "Show inline images in Results (Ctrl+Shift+I)",
+                        |this, _, _, cx| this.toggle_images(cx),
+                        cx,
+                    )),
+            )
+            .child(results_right_group);
+
+        let doc_w = self.doc_width;
+        div()
+            .w_full()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(results_header)
+            .child(if self.doc_col_open {
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("doc-header-double-border")
+                            .test_support()
+                            .w(px(6.))
+                            .h_full()
+                            .bg(bg)
+                            .border_l_1()
+                            .border_color(border),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-doc-breadcrumb-bar")
+                            .test_support()
+                            .w(px(doc_w))
+                            .h_full()
+                            .px_2()
+                            .border_l_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(self.render_doc_breadcrumb_indicator(cx))
+                            .child(doc_controls),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .h_full()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .child(doc_controls)
+                    .into_any_element()
+            })
+    }
+
+
+    pub(crate) fn render_doc_breadcrumb_indicator(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let mono_font = theme.mono_font_family.clone();
+
+        let (addr, tip) = self.doc_breadcrumb_address();
+
+        let addr_el = if let Some((file_part, node_part)) = addr.split_once("::") {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .font_family(mono_font)
+                .text_xs()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(px(160.))
+                        .text_color(muted_fg)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(file_part.to_string()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(primary.opacity(0.85))
+                        .font_semibold()
+                        .child("::"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(fg)
+                        .font_medium()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(node_part.to_string()),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_family(mono_font)
+                .text_xs()
+                .font_medium()
+                .text_color(fg)
+                .whitespace_nowrap()
+                .truncate()
+                .child(addr)
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-doc-breadcrumb-trigger")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .px_1()
+            .py_0p5()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .overflow_hidden()
+            .cursor_pointer()
+            .rounded_sm()
+            .hover(|s| s.bg(theme.list_hover.opacity(0.45)))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.insert_focused_dataspace_path(true, window, cx);
+            }))
+            .child(
+                div()
+                    .id("jinrai-doc-breadcrumb-icon")
+                    .test_support()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(Icon::new(IconName::Waypoints).xsmall().text_color(primary)),
+            )
+            .child(addr_el)
+    }
+
+
+    /// Sessions sidebar matching ollama-gui: session list on top, 2x3 icon toolbar anchored at the BOTTOM
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let active_id = self.active_session_id.clone();
+
+        let sort_name_btn = {
+            let icon = if self.session_sort_by == SessionSortBy::Name && !self.session_sort_asc {
+                IconName::ArrowUpZA
+            } else {
+                IconName::ArrowDownAZ
+            };
+            let tip = if self.session_sort_by == SessionSortBy::Name {
+                if self.session_sort_asc {
+                    "Sorted by Name (A→Z) — click for Z→A"
+                } else {
+                    "Sorted by Name (Z→A) — click for A→Z"
+                }
+            } else {
+                "Sort sessions by Name (A→Z)"
+            };
+            let btn = Button::new("session-sort-name-btn")
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_session_sort(SessionSortBy::Name, cx);
+                }));
+            if self.session_sort_by == SessionSortBy::Name {
+                btn.primary()
+            } else {
+                btn.ghost()
+            }
+        };
+
+        let sort_recent_btn = {
+            let icon = if self.session_sort_by == SessionSortBy::Recent && self.session_sort_asc {
+                IconName::ClockArrowUp
+            } else {
+                IconName::ClockArrowDown
+            };
+            let tip = if self.session_sort_by == SessionSortBy::Recent {
+                if self.session_sort_asc {
+                    "Sorted by Last Accessed (oldest first) — click for newest first"
+                } else {
+                    "Sorted by Last Accessed (newest first) — click for oldest first"
+                }
+            } else {
+                "Sort sessions by Last Accessed (newest first)"
+            };
+            let btn = Button::new("session-sort-recent-btn")
+                .xsmall()
+                .icon(Icon::new(icon))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_session_sort(SessionSortBy::Recent, cx);
+                }));
+            if self.session_sort_by == SessionSortBy::Recent {
+                btn.primary()
+            } else {
+                btn.ghost()
+            }
+        };
+
+        let mut list = div().flex().flex_col().gap_1().p_2().flex_1().min_h_0();
+        for sess in &self.sessions {
+            let sid = sess.id.clone();
+            let is_active = sid == active_id;
+            if is_active && self.renaming_session {
+                list = list.child(
+                    div()
+                        .id("inline-rename-row")
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.rename_input)
+                                    .id("rename-session-input")
+                                    .aria_label("Rename session")
+                                    .xsmall(),
+                            ),
+                        )
+                        .child(
+                            Button::new("rename-confirm")
+                                .primary()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Check))
+                                .tooltip("Save session name (Enter)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.commit_rename_session(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("rename-cancel")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::X))
+                                .tooltip("Cancel rename (Esc)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.renaming_session = false;
+                                    this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            } else {
+                let btn = Button::new(SharedString::from(format!("sess-{sid}")))
+                    .small()
+                    .label(sess.name.clone())
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_session(sid.clone(), window, cx);
+                    }));
+                let btn = if is_active {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                };
+                list = list.child(btn);
+            }
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h(px(36.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.muted_foreground)
+                            .child("SESSIONS"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(sort_name_btn)
+                            .child(sort_recent_btn),
+                    ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("move-session-up")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::ArrowUp))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_active_session(-1, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("move-session-down")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::ArrowDown))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.move_active_session(1, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("rename-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Pencil))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_rename_session(window, cx);
+                                        })),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("new-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Plus))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_new_session(window, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("dup-session")
+                                        .outline()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Copy))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.duplicate_active_session(window, cx);
+                                        })),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Button::new("del-session")
+                                        .danger()
+                                        .xsmall()
+                                        .w_full()
+                                        .icon(Icon::new(IconName::Minus))
+                                        .tooltip("Delete active session (Ctrl+Shift+Backspace)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.request_delete_active_session(cx);
+                                        })),
+                                ),
+                            ),
+                    ),
+            )
+    }
+
+}

@@ -1,0 +1,2883 @@
+use crate::*;
+
+impl JinraiApp {
+    /// Header: Document dropdown (Alt+F, cycle Alt+[/]) + ONLY [Edit], [External], [Close]
+    /// High-performance windowed GPUI table viewer for `.csv`, `.tsv`, `.xlsx`, `.xls`, and `.ods`.
+    pub(crate) fn render_table_viewer(&self, doc_px: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let warning = theme.warning;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(wb) = self.active_table.as_ref() else {
+            return div()
+                .id("jinrai-table-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("Loading table…")
+                .into_any_element();
+        };
+        let Some(sheet) = wb.active_sheet(self.active_table_sheet) else {
+            return div()
+                .id("jinrai-table-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("Empty workbook.")
+                .into_any_element();
+        };
+
+        let total_rows = sheet.rows.len();
+        let total_pages = total_rows.div_ceil(TABLE_PAGE_SIZE).max(1);
+        let page = self.active_table_page.min(total_pages - 1);
+        let start_row = page * TABLE_PAGE_SIZE;
+        let end_row = (start_row + TABLE_PAGE_SIZE).min(total_rows);
+        let visible_rows = &sheet.rows[start_row..end_row];
+
+        let selected_col_idx = self
+            .active_table_selected_col
+            .filter(|&c| c < sheet.columns.len())
+            .or_else(|| {
+                sheet
+                    .columns
+                    .iter()
+                    .find(|c| c.col_type.is_numeric())
+                    .map(|c| c.index)
+            })
+            .or_else(|| (!sheet.columns.is_empty()).then_some(0));
+
+        // Delimited Configuration Toolbar (CSV / TSV only): Delimiter Dropdown + Symbol Toggles with Hover Tooltips
+        let delim_bar = wb.delimited.map(|cfg| {
+            let header_tip = if cfg.has_header {
+                "First row is header: ON — click to treat row 1 as data (auto keys: col_1, col_2, …)"
+            } else {
+                "First row is header: OFF (auto keys: col_1, col_2, …) — click to use row 1 as headers"
+            };
+            let quotes_tip = if cfg.double_quoted {
+                "Double-quoted strings (\"): ON — parses \"...\" as quoted fields"
+            } else {
+                "Double-quoted strings (\"): OFF — treats \" literally"
+            };
+            let write_quote_tip = match cfg.quote_on_write {
+                QuoteWritePolicy::Minimal => {
+                    "Quote on write: Minimal — quotes fields only when needed (All / Minimal / Never)"
+                }
+                QuoteWritePolicy::Always => {
+                    "Quote on write: All — double-quotes every field on write (All / Minimal / Never)"
+                }
+                QuoteWritePolicy::Never => {
+                    "Quote on write: Never — writes fields unquoted (All / Minimal / Never)"
+                }
+            };
+
+            let header_toggle = div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Switch::new("table-toggle-header-btn")
+                        .xsmall()
+                        .checked(cfg.has_header)
+                        .tooltip(header_tip)
+                        .accessibility_label("Header")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.has_header = !c.has_header,
+                                Some(window),
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    div()
+                        .id("table-header-icon-tip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(header_tip)
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.has_header = !c.has_header,
+                                Some(window),
+                                cx,
+                            );
+                        }))
+                        .child(
+                            Icon::new(IconName::PanelTop)
+                                .xsmall()
+                                .text_color(if cfg.has_header { primary } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if cfg.has_header { fg } else { muted_fg })
+                                .child("Header"),
+                        ),
+                );
+
+            let quotes_toggle = div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    Switch::new("table-toggle-quotes-btn")
+                        .xsmall()
+                        .checked(cfg.double_quoted)
+                        .tooltip(quotes_tip)
+                        .accessibility_label("Quotes")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.double_quoted = !c.double_quoted,
+                                Some(window),
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    div()
+                        .id("table-quotes-icon-tip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(quotes_tip)
+                                .build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.update_active_table_delim_config(
+                                |c| c.double_quoted = !c.double_quoted,
+                                Some(window),
+                                cx,
+                            );
+                        }))
+                        .child(
+                            Icon::new(IconName::Quote)
+                                .xsmall()
+                                .text_color(if cfg.double_quoted { primary } else { muted_fg }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if cfg.double_quoted { fg } else { muted_fg })
+                                .child("Quotes"),
+                        ),
+                );
+
+            let write_quote_dropdown = div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("table-write-quote-icon-tip")
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(write_quote_tip)
+                                .build(window, cx)
+                        })
+                        .child(
+                            Icon::new(IconName::TextQuote)
+                                .xsmall()
+                                .text_color(if cfg.quote_on_write == QuoteWritePolicy::Never {
+                                    muted_fg
+                                } else {
+                                    primary
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(94.))
+                        .flex_shrink_0()
+                        .child(self.render_picker_trigger(
+                            PickerKind::TableWriteQuotes,
+                            "table-write-quote-select",
+                            "Minimal",
+                            false,
+                            cx,
+                        )),
+                );
+
+            div()
+                .id("jinrai-table-delim-bar")
+                .test_support()
+                .w_full()
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .bg(bg)
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    div()
+                        .w(px(126.))
+                        .flex_shrink_0()
+                        .child(self.render_picker_trigger(
+                            PickerKind::TableDelimiter,
+                            "table-delim-select",
+                            "Delimiter…",
+                            false,
+                            cx,
+                        )),
+                )
+                .child(header_toggle)
+                .child(quotes_toggle)
+                .child(write_quote_dropdown)
+        });
+
+        // Compute smart per-column pixel widths from header + first 40 visible rows (tighter Phase 14 density!)
+        let cell_px = (doc_px - 2.0).clamp(11.0, 15.0);
+        let col_widths: Vec<f32> = sheet
+            .columns
+            .iter()
+            .map(|col| {
+                let mut max_ch = col.header.chars().count().max(col.key.chars().count() + 4);
+                for row in visible_rows.iter().take(40) {
+                    if let Some(cell) = row.get(col.index) {
+                        max_ch = max_ch.max(cell.display().chars().count());
+                    }
+                }
+                ((max_ch.min(28) as f32) * (cell_px * 0.60) + 16.0).clamp(72.0, 224.0)
+            })
+            .collect();
+        {
+            let mut spans = self.table_col_x_spans.borrow_mut();
+            spans.clear();
+            let mut x = 42.0_f32;
+            for &w in &col_widths {
+                spans.push((x, x + w));
+                x += w;
+            }
+        }
+
+        // 3. Sticky Column Header Row (tight, copy-only preview + click-to-focus when Table Editor is open)
+        let editor_on_this_sheet = self.active_table_editor.as_ref().is_some_and(|te| {
+            te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet
+        });
+        let editor_active_coord = self
+            .active_table_editor
+            .as_ref()
+            .filter(|te| te.rel_path == wb.rel_path && te.sheet_idx == self.active_table_sheet)
+            .map(|te| (te.active_row, te.active_col));
+
+        let mut header_row = div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .w(px(42.))
+                    .flex_shrink_0()
+                    .px_1()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("#"),
+            );
+
+        for col in &sheet.columns {
+            let ci = col.index;
+            let w = col_widths[ci];
+            let is_sel = selected_col_idx == Some(ci);
+            let is_hdr_active = editor_active_coord == Some((None, ci));
+            let type_glyph = match col.col_type {
+                ColumnType::Currency => "$",
+                ColumnType::Percent => "%",
+                ColumnType::Number => "#",
+                ColumnType::Bool => "✓",
+                ColumnType::Date => "D",
+                ColumnType::Text => "Aa",
+                ColumnType::Empty => "·",
+            };
+            let sub_key = format!("{} • {} • {type_glyph}", col.excel_col, col.key);
+            header_row = header_row.child(
+                div()
+                    .id(SharedString::from(format!("table-col-hdr-{ci}")))
+                    .test_support()
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(if is_hdr_active { primary } else { border })
+                    .bg(if is_hdr_active {
+                        primary.opacity(0.24)
+                    } else if is_sel {
+                        primary.opacity(0.16)
+                    } else {
+                        secondary
+                    })
+                    .hover(|s| s.bg(primary.opacity(0.12)))
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .gap(px(0.5))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.active_table_selected_col = Some(ci);
+                            this.active_table_selected_row = None;
+                            this.active_table_selected_cell = None;
+                            if editor_on_this_sheet {
+                                this.table_editor_select_cell(None, ci, false, Some(window), cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(cell_px))
+                            .font_semibold()
+                            .whitespace_nowrap()
+                            .text_color(if is_sel || is_hdr_active { primary } else { fg })
+                            .truncate()
+                            .child(col.header.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .whitespace_nowrap()
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(sub_key),
+                    ),
+            );
+        }
+
+        // 4. Windowed Data Rows (max TABLE_PAGE_SIZE = 200 rows per frame -> constant 60-120 fps!)
+        let mut rows_col = div()
+            .id("jinrai-table-rows")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.table_scroll);
+
+        if visible_rows.is_empty() {
+            rows_col = rows_col.child(
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_sm()
+                    .text_color(muted_fg)
+                    .child("No data rows in this sheet yet. Ask AI to populate it with `/write`."),
+            );
+        } else {
+            let selected_row_idx = self.active_table_selected_row;
+            let selected_cell = self.active_table_selected_cell;
+            for (offset, row) in visible_rows.iter().enumerate() {
+                let data_row_idx = start_row + offset;
+                let r_num = data_row_idx + 1;
+                let is_row_sel = selected_row_idx == Some(data_row_idx);
+                let row_bg = if is_row_sel {
+                    primary.opacity(0.12)
+                } else if offset % 2 == 1 {
+                    secondary.opacity(0.32)
+                } else {
+                    bg
+                };
+                let mut row_el = div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
+                    .bg(row_bg)
+                    .border_b_1()
+                    .border_color(border.opacity(0.45))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("table-row-num-{data_row_idx}")))
+                            .test_support()
+                            .w(px(42.))
+                            .flex_shrink_0()
+                            .px_1()
+                            .py_0p5()
+                            .border_r_1()
+                            .border_color(border.opacity(0.65))
+                            .bg(if is_row_sel {
+                                primary.opacity(0.22)
+                            } else {
+                                row_bg
+                            })
+                            .hover(|s| s.bg(primary.opacity(0.14)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .text_color(if is_row_sel { primary } else { muted_fg })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    if editor_on_this_sheet {
+                                        let cur_c = this
+                                            .active_table_editor
+                                            .as_ref()
+                                            .map(|te| te.active_col)
+                                            .unwrap_or(0);
+                                        this.table_editor_select_cell(
+                                            Some(data_row_idx),
+                                            cur_c,
+                                            false,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    } else {
+                                        if this.active_table_selected_row == Some(data_row_idx)
+                                            && this.active_table_selected_cell.is_none()
+                                        {
+                                            this.active_table_selected_row = None;
+                                        } else {
+                                            this.active_table_selected_row = Some(data_row_idx);
+                                            this.active_table_selected_cell = None;
+                                        }
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(r_num.to_string()),
+                    );
+
+                for col in &sheet.columns {
+                    let ci = col.index;
+                    let w = col_widths[ci];
+                    let is_sel = selected_col_idx == Some(ci);
+                    let is_cell_sel = selected_cell == Some((data_row_idx, ci))
+                        || editor_active_coord == Some((Some(data_row_idx), ci));
+                    let cell = row.get(ci).unwrap_or(&CellValue::Empty);
+                    let is_num = col.col_type.is_numeric() || cell.is_numeric_like();
+                    let is_formula = matches!(cell, CellValue::Formula { .. });
+                    let disp = cell.display();
+
+                    let mut cell_div = div()
+                        .id(SharedString::from(format!("doc-tbl-c-{data_row_idx}-{ci}")))
+                        .w(px(w))
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .border_r_1()
+                        .border_color(if is_cell_sel {
+                            primary
+                        } else {
+                            border.opacity(0.45)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(primary.opacity(0.10)))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(cell_px))
+                        .text_color(if is_formula { warning } else { fg })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.active_table_selected_row = Some(data_row_idx);
+                                this.active_table_selected_col = Some(ci);
+                                this.active_table_selected_cell = Some((data_row_idx, ci));
+                                if editor_on_this_sheet {
+                                    this.table_editor_select_cell(
+                                        Some(data_row_idx),
+                                        ci,
+                                        false,
+                                        Some(window),
+                                        cx,
+                                    );
+                                } else {
+                                    cx.notify();
+                                }
+                            }),
+                        );
+                    if is_cell_sel {
+                        cell_div = cell_div.bg(primary.opacity(0.20));
+                    } else if is_sel {
+                        cell_div = cell_div.bg(primary.opacity(0.07));
+                    }
+                    if is_num {
+                        cell_div = cell_div
+                            .justify_end()
+                            .font_family(mono_font.clone());
+                    }
+                    cell_div = cell_div.child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(disp),
+                    );
+                    row_el = row_el.child(cell_div);
+                }
+                rows_col = rows_col.child(row_el);
+            }
+        }
+
+        // 5. Instant Column Summary Bar + Copy-Only Action + Pluck Snippet + Pagination Controls
+        let summary_text = if let Some((r, c)) = self.active_table_selected_cell
+            && let Some(col) = sheet.columns.get(c)
+        {
+            let coord = format!(
+                "{}{}",
+                col.excel_col,
+                if sheet.has_header { r + 2 } else { r + 1 }
+            );
+            let raw_val = sheet.raw_cell_text(Some(r), c);
+            format!("{coord} = {raw_val}  |  {}", col.format_summary())
+        } else {
+            selected_col_idx
+                .and_then(|ci| sheet.columns.get(ci))
+                .map(|c| c.format_summary())
+                .unwrap_or_else(|| "Click any cell, column header, or row # to inspect & copy".to_string())
+        };
+        let copy_label = if let Some((r, c)) = self.active_table_selected_cell {
+            format!(
+                "Copy {}{}",
+                excel_col_letter(c),
+                if sheet.has_header { r + 2 } else { r + 1 }
+            )
+        } else if let Some(r) = self.active_table_selected_row {
+            format!("Copy row {}", r + 1)
+        } else {
+            "Copy TSV".to_string()
+        };
+        let table_pluck_label = if let Some(r) = self.active_table_selected_row {
+            format!("Pluck row {}", r + 1)
+        } else if let Some(ci) = selected_col_idx
+            && let Some(col) = sheet.columns.get(ci)
+        {
+            format!("Pluck col {}", col.excel_col)
+        } else {
+            "Pluck".to_string()
+        };
+        let table_writable = wb.kind.is_writable();
+
+        let summary_bar = div()
+            .id("jinrai-table-summary-bar")
+            .test_support()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .bg(secondary.opacity(0.75))
+            .border_t_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(fg)
+                    .truncate()
+                    .child(summary_text),
+            )
+            .child(
+                Button::new("table-copy-btn")
+                    .xsmall()
+                    .outline()
+                    .icon(Icon::new(IconName::Copy))
+                    .label(copy_label)
+                    .tooltip("Copy selected cell, row, or full sheet as TSV (Document Panel is Copy-Only)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copy_doc_table_selection(false, cx);
+                    })),
+            )
+            .when(table_writable, |bar| {
+                let pluck_btn = Button::new("table-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .label(table_pluck_label)
+                    .tooltip("Pluck selected row/column as raw values & =formulas into Prompt (Alt+Shift+E • or `/edit B2`, `/edit row 2`, `/edit col B`, `/edit A1:D4`)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                bar.child(if self.editing_ws_snippet.is_some() {
+                    pluck_btn.primary()
+                } else {
+                    pluck_btn.outline()
+                })
+            })
+            .when(total_pages > 1, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("table-page-prev-btn")
+                                .xsmall()
+                                .outline()
+                                .disabled(page == 0)
+                                .label("«")
+                                .tooltip("Previous 200 rows")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.active_table_page > 0 {
+                                        this.active_table_page -= 1;
+                                        this.table_scroll.scroll_to_item(0);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(mono_font.clone())
+                                .text_color(muted_fg)
+                                .child(format!(
+                                    "{}–{} / {}",
+                                    start_row + 1,
+                                    end_row,
+                                    total_rows
+                                )),
+                        )
+                        .child(
+                            Button::new("table-page-next-btn")
+                                .xsmall()
+                                .outline()
+                                .disabled(page + 1 >= total_pages)
+                                .label("»")
+                                .tooltip("Next 200 rows")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.active_table_page + 1 < total_pages {
+                                        this.active_table_page += 1;
+                                        this.table_scroll.scroll_to_item(0);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+            });
+
+        let total_grid_w: f32 = 48.0 + col_widths.iter().sum::<f32>();
+
+        div()
+            .id("jinrai-table-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .when_some(delim_bar, |el, bar| el.child(bar))
+            .child(
+                div()
+                    .id("jinrai-table-hscroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.table_h_scroll)
+                    .child(
+                        div()
+                            .min_w(px(total_grid_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(header_row)
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(rows_col)
+                                    .child(Scrollbar::vertical(&self.table_scroll)),
+                            ),
+                    ),
+            )
+            .child(summary_bar)
+            .into_any_element()
+    }
+
+
+    pub(crate) fn render_prompt_table_editor(&self, editor_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let title_bar = theme.title_bar;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let warning = theme.warning;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(te) = self.active_table_editor.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(sheet) = self
+            .active_table
+            .as_ref()
+            .and_then(|wb| wb.sheets.get(te.sheet_idx))
+        else {
+            return div()
+                .id("jinrai-prompt-table-editor")
+                .test_support()
+                .h(px(editor_h))
+                .p_2()
+                .text_xs()
+                .text_color(muted_fg)
+                .child("Table sheet unavailable.")
+                .into_any_element();
+        };
+
+        let coord_lbl = te.coord_label(sheet);
+        let undo_count = te.undo_stack.len();
+        let active_row = te.active_row;
+        let active_col = te.active_col;
+        let allow_truncate = self.markdown_formatted;
+        let cell_px = (self.config.ui.font_size - 2.0).clamp(11.0, 14.0);
+
+        // Window around active row (up to 60 rows around cursor for instant 120 fps editing)
+        let total_rows = sheet.rows.len();
+        let focus_r = active_row.unwrap_or(0).min(total_rows.saturating_sub(1));
+        let win_start = focus_r.saturating_sub(20);
+        let win_end = (win_start + 60).min(total_rows);
+        let visible_rows = &sheet.rows[win_start..win_end];
+
+        let col_widths: Vec<f32> = sheet
+            .columns
+            .iter()
+            .map(|col| {
+                let mut max_ch = col.header.chars().count().max(6);
+                for row in visible_rows.iter().take(40) {
+                    if let Some(cell) = row.get(col.index) {
+                        max_ch = max_ch.max(cell.display().chars().count());
+                    }
+                }
+                if allow_truncate {
+                    ((max_ch.min(22) as f32) * (cell_px * 0.60) + 14.0).clamp(64.0, 180.0)
+                } else {
+                    ((max_ch as f32) * (cell_px * 0.62) + 18.0).clamp(72.0, 640.0)
+                }
+            })
+            .collect();
+
+        // 1. Compact Header & Action Bar (with Ctrl+I AI/Cmd button!)
+        let header_bar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .bg(title_bar)
+            .border_b_1()
+            .border_color(primary.opacity(0.6))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(primary.opacity(0.18))
+                            .border_1()
+                            .border_color(primary.opacity(0.5))
+                            .text_xs()
+                            .font_family(mono_font.clone())
+                            .font_semibold()
+                            .text_color(primary)
+                            .child(coord_lbl),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(fg)
+                            .truncate()
+                            .child(format!(
+                                "{} ({}×{})",
+                                te.rel_path,
+                                sheet.rows.len(),
+                                sheet.columns.len()
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(
+                        Button::new("tbl-ed-add-row")
+                            .xsmall()
+                            .outline()
+                            .label("+Row")
+                            .tooltip("Insert blank row below active row")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_add_row(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-del-row")
+                            .xsmall()
+                            .outline()
+                            .disabled(active_row.is_none())
+                            .label("−Row")
+                            .tooltip("Delete active row")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_delete_row(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-add-col")
+                            .xsmall()
+                            .outline()
+                            .label("+Col")
+                            .tooltip("Append new column")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_add_col(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-paste")
+                            .xsmall()
+                            .outline()
+                            .label("Paste")
+                            .tooltip("Paste any delimited data (TSV, CSV, |, ;, Markdown table) starting at active cell (Ctrl+V)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_paste_delimited(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-copy")
+                            .xsmall()
+                            .outline()
+                            .icon(Icon::new(IconName::Copy))
+                            .tooltip("Copy active cell (Ctrl+C)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.table_editor_copy_selection(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-undo")
+                            .xsmall()
+                            .outline()
+                            .disabled(undo_count == 0)
+                            .label(if undo_count > 0 {
+                                format!("Undo ({undo_count})")
+                            } else {
+                                "Undo".to_string()
+                            })
+                            .tooltip("Undo last grid edit (Ctrl+Z)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.table_editor_undo(Some(window), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-ai-popup")
+                            .xsmall()
+                            .outline()
+                            .icon(Icon::new(IconName::Sparkles))
+                            .label("AI (Ctrl+I)")
+                            .tooltip("Open Command & AI Popup while keeping your table grid open (Ctrl+I)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_ai_drawer(window, cx);
+                            })),
+                    )
+                    .when_some(self.latest_stashed_draft_rel(), |row, stashed_rel| {
+                        let back_rel = stashed_rel.clone();
+                        row.child(
+                            Button::new("tbl-ed-stash-return")
+                                .xsmall()
+                                .outline()
+                                .label(format!("← {stashed_rel} ●"))
+                                .tooltip(format!(
+                                    "Stash current table edits and return to unsaved draft: {stashed_rel}"
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.restore_stashed_draft(&back_rel, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("tbl-ed-save")
+                            .xsmall()
+                            .primary()
+                            .icon(Icon::new(IconName::Save))
+                            .label("Save")
+                            .tooltip("Commit table edits to disk & return to chat (Ctrl+Enter • Ctrl+S saves in place)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_table_editor_to_disk(true, Some(window), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("tbl-ed-cancel")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Discard unsaved table edits & exit (Ctrl+L)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_table_editor(Some(window), cx);
+                            })),
+                    ),
+            );
+
+        // 2. Full-Width Untruncated Active Cell / Formula Bar
+        let formula_bar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .bg(bg)
+            .border_b_1()
+            .border_color(border)
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if ev.secondary {
+                    this.save_table_editor_to_disk(true, Some(window), cx);
+                } else {
+                    this.table_editor_commit_cell_input(cx);
+                    let delta_r = if ev.shift { -1 } else { 1 };
+                    this.table_editor_move(delta_r, 0, false, false, window, cx);
+                }
+                cx.stop_propagation();
+            }))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.key == "tab" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
+                    this.table_editor_move(
+                        0,
+                        if ks.modifiers.shift { -1 } else { 1 },
+                        true,
+                        true,
+                        window,
+                        cx,
+                    );
+                    cx.stop_propagation();
+                } else if ks.key == "escape" {
+                    this.table_editor_commit_cell_input(cx);
+                    if let Some(te) = this.active_table_editor.as_mut() {
+                        te.editing_cell = false;
+                    }
+                    window.focus(&this.table_editor_focus, cx);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("fx"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(te) = this.active_table_editor.as_mut() {
+                                te.editing_cell = true;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        Input::new(&self.table_editor_cell_input)
+                            .id("tbl-ed-cell-input")
+                            .aria_label("Active table cell value")
+                            .xsmall(),
+                    ),
+            );
+
+        // 3. Compact Scrollable Interactive Grid (single-line nowrap, full keyboard nav)
+        let mut grid_hdr = div()
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .bg(secondary)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .w(px(36.))
+                    .flex_shrink_0()
+                    .px_1()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_family(mono_font.clone())
+                    .text_color(muted_fg)
+                    .child("#"),
+            );
+        for col in &sheet.columns {
+            let ci = col.index;
+            let w = col_widths[ci];
+            let is_active = active_row.is_none() && active_col == ci;
+            let mut label_el = div()
+                .min_w_0()
+                .text_xs()
+                .font_semibold()
+                .whitespace_nowrap()
+                .text_color(if is_active { primary } else { fg });
+            if allow_truncate {
+                label_el = label_el.truncate();
+            }
+            grid_hdr = grid_hdr.child(
+                div()
+                    .id(SharedString::from(format!("tbl-ed-hdr-{ci}")))
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(if is_active { primary } else { border })
+                    .bg(if is_active {
+                        primary.opacity(0.24)
+                    } else {
+                        secondary
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.table_editor_select_cell(
+                                None,
+                                ci,
+                                ev.click_count >= 2,
+                                Some(window),
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(label_el.child(format!("{}: {}", col.excel_col, col.header))),
+            );
+        }
+
+        let mut grid_rows = div()
+            .id("tbl-ed-rows")
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.table_editor_scroll);
+
+        for (off, row) in visible_rows.iter().enumerate() {
+            let r_idx = win_start + off;
+            let is_r_active = active_row == Some(r_idx);
+            let r_bg = if is_r_active {
+                primary.opacity(0.10)
+            } else if off % 2 == 1 {
+                secondary.opacity(0.28)
+            } else {
+                bg
+            };
+            let mut r_el = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_stretch()
+                .bg(r_bg)
+                .border_b_1()
+                .border_color(border.opacity(0.4))
+                .child(
+                    div()
+                        .w(px(36.))
+                        .flex_shrink_0()
+                        .px_1()
+                        .py_0p5()
+                        .border_r_1()
+                        .border_color(border.opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(if is_r_active { primary } else { muted_fg })
+                        .child((r_idx + 1).to_string()),
+                );
+            for col in &sheet.columns {
+                let ci = col.index;
+                let w = col_widths[ci];
+                let is_active = active_row == Some(r_idx) && active_col == ci;
+                let cell = row.get(ci).unwrap_or(&CellValue::Empty);
+                let is_num = col.col_type.is_numeric() || cell.is_numeric_like();
+                let is_formula = matches!(cell, CellValue::Formula { .. });
+                let disp = cell.display();
+                let mut val_div = div().min_w_0().whitespace_nowrap();
+                if allow_truncate {
+                    val_div = val_div.truncate();
+                }
+                let mut c_el = div()
+                    .id(SharedString::from(format!("tbl-ed-c-{r_idx}-{ci}")))
+                    .w(px(w))
+                    .flex_shrink_0()
+                    .px_1p5()
+                    .py_0p5()
+                    .border_r_1()
+                    .border_color(if is_active {
+                        primary
+                    } else {
+                        border.opacity(0.4)
+                    })
+                    .bg(if is_active {
+                        primary.opacity(0.24)
+                    } else {
+                        r_bg
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .text_size(px(cell_px))
+                    .text_color(if is_formula { warning } else { fg })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.table_editor_select_cell(
+                                Some(r_idx),
+                                ci,
+                                ev.click_count >= 2,
+                                Some(window),
+                                cx,
+                            );
+                        }),
+                    );
+                if is_num {
+                    c_el = c_el.justify_end().font_family(mono_font.clone());
+                }
+                r_el = r_el.child(c_el.child(val_div.child(disp)));
+            }
+            grid_rows = grid_rows.child(r_el);
+        }
+
+        let total_w: f32 = 36.0 + col_widths.iter().sum::<f32>();
+
+        div()
+            .id("jinrai-prompt-table-editor")
+            .test_support()
+            .track_focus(&self.table_editor_focus)
+            .w_full()
+            .h(px(editor_h.max(170.0)))
+            .rounded_md()
+            .overflow_hidden()
+            .bg(bg)
+            .border_1()
+            .border_color(primary.opacity(0.7))
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                // Only handle grid navigation keys when focus is on the grid (not inside the cell text input)
+                if this.active_table_editor.as_ref().is_some_and(|te| te.editing_cell) {
+                    return;
+                }
+                let ctrl = ks.modifiers.control || ks.modifiers.platform;
+                let alt = ks.modifiers.alt;
+                if ctrl && !alt {
+                    match ks.key.as_str() {
+                        "v" => {
+                            this.table_editor_paste_delimited(window, cx);
+                            cx.stop_propagation();
+                        }
+                        "c" => {
+                            this.table_editor_copy_selection(ks.modifiers.shift, cx);
+                            cx.stop_propagation();
+                        }
+                        "z" => {
+                            this.table_editor_undo(Some(window), cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                if !ctrl && !alt {
+                    match ks.key.as_str() {
+                        "up" | "k" => {
+                            this.table_editor_move(-1, 0, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "down" | "j" => {
+                            this.table_editor_move(1, 0, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "left" | "h" => {
+                            this.table_editor_move(0, -1, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "right" | "l" => {
+                            this.table_editor_move(0, 1, false, false, window, cx);
+                            cx.stop_propagation();
+                        }
+                        "tab" => {
+                            this.table_editor_move(
+                                0,
+                                if ks.modifiers.shift { -1 } else { 1 },
+                                true,
+                                false,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }
+                        "enter" | "i" | "f2" => {
+                            if let Some(te) = this.active_table_editor.as_mut() {
+                                te.editing_cell = true;
+                            }
+                            this.table_editor_cell_input
+                                .update(cx, |inp, cx| inp.focus(window, cx));
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "u" => {
+                            this.table_editor_undo(Some(window), cx);
+                            cx.stop_propagation();
+                        }
+                        "backspace" | "delete" => {
+                            this.table_editor_cell_input
+                                .update(cx, |inp, cx| inp.set_value("", window, cx));
+                            this.table_editor_commit_cell_input(cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {
+                            // Spreadsheet-style instant type-to-edit on a selected cell!
+                            // (In Vim mode, `h/j/k/l/i/u` stay grid commands above while numbers/formulas/other chars edit right away.)
+                            if let Some(ch_str) = ks.key_char.as_deref()
+                                && ch_str.chars().count() == 1
+                                && !ch_str.chars().next().unwrap().is_control()
+                            {
+                                let initial = ch_str.to_string();
+                                if let Some(te) = this.active_table_editor.as_mut() {
+                                    te.editing_cell = true;
+                                }
+                                this.table_editor_cell_input.update(cx, |inp, cx| {
+                                    inp.set_value(initial, window, cx);
+                                    inp.focus(window, cx);
+                                });
+                                cx.notify();
+                                cx.stop_propagation();
+                            }
+                        }
+                    }
+                }
+            }))
+            .child(header_bar)
+            .child(formula_bar)
+            .child(
+                div()
+                    .id("tbl-ed-x-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_x_scroll()
+                    .child(
+                        div()
+                            .min_w(px(total_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(grid_hdr)
+                            .child(grid_rows),
+                    ),
+            )
+            .into_any_element()
+    }
+
+
+    pub(crate) fn render_structured_viewer(&self, doc_px: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let list_hover = theme.list_hover;
+        let mono_font = theme.mono_font_family.clone();
+        let code_px = (doc_px - 1.0).clamp(11.0, 26.0);
+
+        let Some(doc) = self.active_structured.as_ref() else {
+            return div()
+                .id("jinrai-structured-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No structured document open.")
+                .into_any_element();
+        };
+
+        let all_lines: Vec<&str> = if doc.raw.is_empty() {
+            vec![""]
+        } else {
+            doc.raw.split('\n').collect()
+        };
+        let total_lines = all_lines.len().max(1);
+        let total_pages = total_lines.div_ceil(STRUCTURED_PAGE_SIZE).max(1);
+        let page = self.active_structured_page.min(total_pages - 1);
+        let start_idx = page * STRUCTURED_PAGE_SIZE;
+        let end_idx = (start_idx + STRUCTURED_PAGE_SIZE).min(total_lines);
+
+        let selected_node = self
+            .active_structured_node
+            .and_then(|i| doc.nodes.get(i));
+        let sel_span = selected_node.map(|n| (n.line_start, n.line_end));
+        let err_line = doc.validation.error_line();
+        let is_valid = doc.validation.is_valid();
+        let badge_text = doc.validation.badge(doc.format);
+        let err_detail = match &doc.validation {
+            StructuredValidation::Invalid { message, .. } => Some(message.clone()),
+            StructuredValidation::Valid { .. } => None,
+        };
+
+        // Top utility strip: validation badge (click error to jump), selected path span, Format + pagination
+        let mut toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border);
+
+        let left_strip = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .flex_1()
+            .child(
+                div()
+                    .id("structured-validation-badge")
+                    .test_support()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if is_valid {
+                        primary.opacity(0.45)
+                    } else {
+                        danger.opacity(0.75)
+                    })
+                    .bg(if is_valid {
+                        primary.opacity(0.12)
+                    } else {
+                        danger.opacity(0.16)
+                    })
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(if is_valid { primary } else { danger })
+                    .cursor_pointer()
+                    .tooltip({
+                        let tip = if let Some(msg) = err_detail.clone() {
+                            format!("{msg} — click to jump to error line")
+                        } else {
+                            format!(
+                                "{} valid ({} indexed nodes) — click to post summary to Results",
+                                doc.format.label(),
+                                doc.nodes.len()
+                            )
+                        };
+                        move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(l) = err_line {
+                            this.jump_to_structured_line(l, cx);
+                        } else {
+                            this.validate_active_structured_doc_to_results(Some(window), cx);
+                        }
+                    }))
+                    .child(badge_text),
+            )
+            .when_some(selected_node, |row, node| {
+                row.child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(muted_fg)
+                        .truncate()
+                        .child(format!(
+                            "{} {}  {}",
+                            node.kind.badge(),
+                            node.path,
+                            node.line_span_label()
+                        )),
+                )
+            });
+
+        let right_strip = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .when(total_pages > 1, |row| {
+                row.child(
+                    Button::new("structured-page-prev-btn")
+                        .xsmall()
+                        .outline()
+                        .disabled(page == 0)
+                        .label("«")
+                        .tooltip("Previous 300 lines")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.active_structured_page > 0 {
+                                this.active_structured_page -= 1;
+                                this.structured_scroll.scroll_to_item(0);
+                                cx.notify();
+                            }
+                        })),
+                )
+                .child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(muted_fg)
+                        .child(format!("L{}–L{} / {}", start_idx + 1, end_idx, total_lines)),
+                )
+                .child(
+                    Button::new("structured-page-next-btn")
+                        .xsmall()
+                        .outline()
+                        .disabled(page + 1 >= total_pages)
+                        .label("»")
+                        .tooltip("Next 300 lines")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.active_structured_page + 1 < total_pages {
+                                this.active_structured_page += 1;
+                                this.structured_scroll.scroll_to_item(0);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .child({
+                let pluck_btn = Button::new("structured-pluck-btn")
+                    .xsmall()
+                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .label("Pluck")
+                    .tooltip("Pluck highlighted node into Prompt editor — Ctrl+Enter validates & splices back (Alt+Shift+E)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                    }));
+                if self.editing_ws_snippet.is_some() {
+                    pluck_btn.primary()
+                } else {
+                    pluck_btn.outline()
+                }
+            })
+            .child(
+                Button::new("structured-format-btn")
+                    .xsmall()
+                    .outline()
+                    .icon(Icon::new(IconName::Sparkles))
+                    .label("Format")
+                    .tooltip("Pretty-format active structured file (/format — respects Approval/YOLO)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.format_active_structured_doc(cx);
+                    })),
+            );
+
+        toolbar = toolbar.child(left_strip).child(right_strip);
+
+        // Gutter width scales neatly with total line digit count
+        let digits = total_lines.to_string().len().max(3);
+        let gutter_w = (digits as f32 * (code_px * 0.62) + 18.0).clamp(42.0, 88.0);
+        let format = doc.format;
+
+        let mut lines_col = div()
+            .id("jinrai-structured-lines")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.structured_scroll)
+            .flex()
+            .flex_col()
+            .py_1();
+
+        for (offset, raw_line) in all_lines[start_idx..end_idx].iter().enumerate() {
+            let line_no = start_idx + offset + 1;
+            let line_text = raw_line.trim_end_matches('\r');
+            let is_err = err_line == Some(line_no);
+            let is_selected_start = sel_span.is_some_and(|(s, _)| s == line_no);
+            let is_in_selected = sel_span.is_some_and(|(s, e)| line_no >= s && line_no <= e);
+
+            let row_bg = if is_err {
+                danger.opacity(0.18)
+            } else if is_selected_start {
+                primary.opacity(0.14)
+            } else if is_in_selected {
+                primary.opacity(0.06)
+            } else {
+                bg.opacity(0.0)
+            };
+
+            let gutter_color = if is_err {
+                danger
+            } else if is_selected_start || is_in_selected {
+                primary
+            } else {
+                muted_fg.opacity(0.70)
+            };
+
+            let code_el = render_structured_code_line(
+                line_text,
+                format,
+                fg,
+                primary,
+                muted_fg,
+                warning,
+            );
+
+            lines_col = lines_col.child(
+                div()
+                    .id(("structured-line", line_no))
+                    .w_full()
+                    .min_h(px((code_px * 1.48).round()))
+                    .px_2()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .bg(row_bg)
+                    .hover(move |s| s.bg(list_hover.opacity(0.45)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.jump_to_structured_line(line_no, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(gutter_w))
+                            .flex_shrink_0()
+                            .pr_2()
+                            .border_r_1()
+                            .border_color(if is_err {
+                                danger.opacity(0.6)
+                            } else if is_in_selected {
+                                primary.opacity(0.45)
+                            } else {
+                                border.opacity(0.55)
+                            })
+                            .flex()
+                            .justify_end()
+                            .font_family(mono_font.clone())
+                            .text_size(px(code_px))
+                            .when(is_selected_start || is_err, |d| d.font_semibold())
+                            .text_color(gutter_color)
+                            .child(format!("{line_no}")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(mono_font.clone())
+                            .text_size(px(code_px))
+                            .child(code_el),
+                    ),
+            );
+        }
+
+        div()
+            .id("jinrai-structured-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .when_some(err_detail, |el, msg| {
+                el.child(
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_1()
+                        .bg(danger.opacity(0.10))
+                        .border_b_1()
+                        .border_color(danger.opacity(0.45))
+                        .text_xs()
+                        .font_family(mono_font.clone())
+                        .text_color(danger)
+                        .child(msg),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(lines_col)
+                    .child(Scrollbar::vertical(&self.structured_scroll)),
+            )
+            .into_any_element()
+    }
+
+
+    pub(crate) fn render_pdf_viewer(
+        &self,
+        doc_px: f32,
+        doc_view: gpui_kit::gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(pdf) = self.active_pdf.as_ref() else {
+            return div()
+                .id("jinrai-pdf-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No PDF loaded.")
+                .into_any_element();
+        };
+
+        let total = pdf.page_count().max(1);
+        let page_idx = self.active_pdf_page.min(total - 1);
+        let page = pdf.page(page_idx);
+        let page_num = page.map(|p| p.page_num).unwrap_or(1);
+        let hint = page.map(|p| p.title_hint.as_str()).unwrap_or("");
+        let can_image = has_pdftoppm();
+        let showing_image = self.active_pdf_image_mode && can_image;
+        let cached_png = self
+            .active_pdf_page_image
+            .as_ref()
+            .filter(|(idx, p)| *idx == page_idx && p.is_file())
+            .map(|(_, p)| p.clone());
+
+        let toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("pdf-readonly-badge")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(primary.opacity(0.45))
+                            .bg(primary.opacity(0.12))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(primary)
+                            .child("Read-Only PDF"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(if hint.is_empty() {
+                                pdf.title.clone()
+                            } else {
+                                hint.to_string()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .when(can_image, |row| {
+                        row.child(
+                            Button::new("pdf-mode-toggle-btn")
+                                .xsmall()
+                                .outline()
+                                .icon(Icon::new(if showing_image {
+                                    IconName::FileText
+                                } else {
+                                    IconName::Image
+                                }))
+                                .label(if showing_image { "Text" } else { "Image" })
+                                .tooltip(if showing_image {
+                                    "Switch to selectable extracted Markdown text"
+                                } else {
+                                    "Switch to rendered PDF page image"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.active_pdf_image_mode = !this.active_pdf_image_mode;
+                                    if this.active_pdf_image_mode {
+                                        this.request_pdf_page_raster(cx);
+                                    } else {
+                                        this.sync_doc_views(Some(window), cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("pdf-page-prev-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(page_idx == 0)
+                            .label("«")
+                            .tooltip("Previous PDF page (/page prev)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.active_pdf_page > 0 {
+                                    this.select_pdf_page(this.active_pdf_page - 1, Some(window), cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .font_family(mono_font)
+                            .text_color(fg.opacity(0.85))
+                            .child(format!("{page_num} / {total}")),
+                    )
+                    .child(
+                        Button::new("pdf-page-next-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(page_idx + 1 >= total)
+                            .label("»")
+                            .tooltip("Next PDF page (/page next)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active_pdf_page + 1 < total {
+                                    this.select_pdf_page(this.active_pdf_page + 1, Some(window), cx);
+                                }
+                            })),
+                    ),
+            );
+
+        let body = if showing_image {
+            if let Some(png_path) = cached_png {
+                div()
+                    .id("jinrai-pdf-image-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.pdf_scroll)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(border)
+                            .bg(gpui_kit::gpui::white())
+                            .child(img(png_path).w_full()),
+                    )
+                    .into_any_element()
+            } else {
+                // While `pdftoppm` renders on background thread, show selectable extracted Markdown immediately!
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_4()
+                    .text_size(px(doc_px))
+                    .child(doc_view)
+                    .into_any_element()
+            }
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_4()
+                .text_size(px(doc_px))
+                .child(doc_view)
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-pdf-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .child(body)
+            .into_any_element()
+    }
+
+
+    pub(crate) fn render_deck_viewer(
+        &self,
+        doc_px: f32,
+        doc_font_override: Option<SharedString>,
+        doc_view: gpui_kit::gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        let Some(deck) = self.active_deck.as_ref() else {
+            return div()
+                .id("jinrai-deck-viewer")
+                .test_support()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(muted_fg)
+                .child("No slide deck loaded.")
+                .into_any_element();
+        };
+
+        let total = deck.slide_count().max(1);
+        let slide_idx = self.active_deck_slide.min(total - 1);
+        let slide = deck.slide(slide_idx);
+        let slide_num = slide.map(|s| s.slide_num).unwrap_or(1);
+        let slide_title = slide
+            .map(|s| s.title.as_str())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(deck.title.as_str());
+        let has_notes = slide.is_some_and(|s| !s.notes.trim().is_empty());
+        let media_count = slide.map(|s| s.media.len()).unwrap_or(0);
+        let show_notes = self.active_deck_show_notes;
+
+        let notes_btn = Button::new("deck-toggle-notes-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::FileText))
+            .label(if has_notes { "Notes" } else { "Notes (0)" })
+            .tooltip(if show_notes {
+                "Hide speaker notes in slide viewer"
+            } else {
+                "Show speaker notes in slide viewer"
+            })
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_deck_notes(Some(window), cx);
+            }));
+
+        let toolbar = div()
+            .w_full()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(secondary.opacity(0.65))
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("deck-readonly-badge")
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(primary.opacity(0.45))
+                            .bg(primary.opacity(0.12))
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(primary)
+                            .child(format!("Read-Only {}", deck.kind.label())),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .truncate()
+                            .child(slide_title.to_string()),
+                    )
+                    .when(media_count > 0, |row| {
+                        row.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(border)
+                                .bg(bg.opacity(0.6))
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child(format!("{media_count} media")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .flex_shrink_0()
+                    .child(if show_notes && has_notes {
+                        notes_btn.primary()
+                    } else {
+                        notes_btn.outline()
+                    })
+                    .child(
+                        Button::new("deck-slide-prev-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(slide_idx == 0)
+                            .label("«")
+                            .tooltip("Previous slide (/page prev)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.active_deck_slide > 0 {
+                                    this.select_deck_slide(
+                                        this.active_deck_slide - 1,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .font_family(mono_font)
+                            .text_color(fg.opacity(0.85))
+                            .child(format!("{slide_num} / {total}")),
+                    )
+                    .child(
+                        Button::new("deck-slide-next-btn")
+                            .xsmall()
+                            .outline()
+                            .disabled(slide_idx + 1 >= total)
+                            .label("»")
+                            .tooltip("Next slide (/page next)")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.active_deck_slide + 1 < total {
+                                    this.select_deck_slide(
+                                        this.active_deck_slide + 1,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }
+                            })),
+                    ),
+            );
+
+        let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+        if let Some(fam) = doc_font_override {
+            body_wrap = body_wrap.font_family(fam);
+        }
+
+        div()
+            .id("jinrai-deck-viewer")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(toolbar)
+            .child(body_wrap.child(doc_view))
+            .into_any_element()
+    }
+
+
+    pub(crate) fn render_doc_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let title_bar = cx.theme().title_bar;
+        let border = cx.theme().border;
+        let primary = cx.theme().primary;
+        let fg = cx.theme().foreground;
+        let stats = self.doc_stats_label();
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+        let has_ws = self.workspace_dir.is_some();
+        let has_active_ws_doc = has_ws && self.workspace_active_doc.is_some();
+
+        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
+        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(10.0, 32.0);
+        let doc_font_override = {
+            let trimmed = self.config.ui.doc_font.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SharedString::from(trimmed.to_string()))
+            }
+        };
+
+        let doc_view = if !self.markdown_formatted {
+            Textarea::new(&self.doc_raw_state)
+                .readonly(true)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .into_any_element()
+        } else {
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
+            let tv = TextView::new(&self.doc_md_state)
+                .style(compact_markdown_table_style(
+                    doc_px,
+                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                ))
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, window, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, window, cx);
+                        });
+                    }
+                })
+                .selectable(true)
+                .scrollable(true)
+                .size_full();
+            tv.into_any_element()
+        };
+
+        div()
+            .id("jinrai-doc-column")
+            .test_support()
+            .aria_label(self.doc_title.clone())
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_l_1()
+            .border_color(border)
+            .child(
+                div()
+                    .h(px(36.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1p5()
+                    .bg(secondary)
+                    .border_b_1()
+                    .border_color(border)
+                    .child({
+                        let show_sheet_crumb = self
+                            .active_table
+                            .as_ref()
+                            .is_some_and(|wb| !wb.kind.is_delimited() || wb.sheets.len() > 1);
+                        let show_structured_crumb = !show_sheet_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self
+                                .active_structured
+                                .as_ref()
+                                .is_some_and(|d| !d.nodes.is_empty());
+                        let show_pdf_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self.active_pdf.is_some();
+                        let show_html_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self
+                                .active_html
+                                .as_ref()
+                                .is_some_and(|h| !h.sections.is_empty());
+                        let show_deck_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && !show_html_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && self.active_deck.is_some();
+                        let show_md_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && !show_html_crumb
+                            && !show_deck_crumb
+                            && self.pending_ws_approvals.is_empty()
+                            && !self.active_md_sections.is_empty();
+                        let file_crumb = if has_ws && !self.workspace_files.is_empty() {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(self.render_picker_trigger(
+                                    PickerKind::WorkspaceDoc,
+                                    "ws-doc-select",
+                                    "Select Workspace document…",
+                                    false,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_1()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .truncate()
+                                .child(self.doc_title.clone())
+                                .into_any_element()
+                        };
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(file_crumb)
+                            .when(show_sheet_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(156.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::TableSheet,
+                                            "table-sheet-select",
+                                            "Sheet…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_structured_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(210.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::StructuredPath,
+                                            "structured-path-select",
+                                            "Jump to node / key…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_pdf_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(148.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::PdfPage,
+                                            "pdf-page-select",
+                                            "Page…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_html_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(196.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::HtmlSection,
+                                            "html-section-select",
+                                            "Section…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_deck_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(164.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::DeckSlide,
+                                            "deck-slide-select",
+                                            "Slide…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_md_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(210.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::MarkdownSection,
+                                            "md-section-select",
+                                            "Section…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                    })
+                    .child({
+                        let table_export_info = self.active_table.as_ref().and_then(|wb| {
+                            if !self.pending_ws_approvals.is_empty() {
+                                return None;
+                            }
+                            let stem = std::path::Path::new(&wb.rel_path)
+                                .with_extension("")
+                                .to_string_lossy()
+                                .to_string();
+                            let to_xlsx = wb.kind.is_delimited();
+                            let target_rel = if to_xlsx {
+                                format!("{stem}.xlsx")
+                            } else {
+                                format!("{stem}.csv")
+                            };
+                            let exists = self.workspace_dir.as_ref().is_some_and(|root| {
+                                root.join(&target_rel).exists()
+                                    || self
+                                        .workspace_files
+                                        .iter()
+                                        .any(|f| f.rel.eq_ignore_ascii_case(&target_rel))
+                            });
+                            (!exists).then_some((to_xlsx, target_rel))
+                        });
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when_some(table_export_info, |el, (to_xlsx, target_rel)| {
+                                if to_xlsx {
+                                    el.child(
+                                        Button::new("table-export-xlsx-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("→ .xlsx")
+                                            .tooltip(format!("Export active table to {target_rel}"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_active_table_quick(true, cx);
+                                            })),
+                                    )
+                                } else {
+                                    el.child(
+                                        Button::new("table-export-csv-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("→ .csv")
+                                            .tooltip(format!("Export active sheet to {target_rel}"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.export_active_table_quick(false, cx);
+                                            })),
+                                    )
+                                }
+                            })
+                            .when(has_active_ws_doc, |el| {
+                                let is_readonly = self.active_pdf.is_some()
+                                    || self.active_html.is_some()
+                                    || self.active_deck.is_some();
+                                let edit_btn = Button::new("ws-doc-edit-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Pencil))
+                                    .tooltip("Pull into Prompt editor (Alt+E)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_edit_ws_file_in_prompt(None, window, cx);
+                                    }));
+                                el.when(!is_readonly, |row| {
+                                    row.child(if self.editing_ws_file.is_some()
+                                        || self.active_table_editor.is_some()
+                                    {
+                                        edit_btn.primary()
+                                    } else {
+                                        edit_btn.outline()
+                                    })
+                                    .child(
+                                        Button::new("ws-doc-zen-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Maximize2))
+                                            .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_zen_mode(window, cx);
+                                            })),
+                                    )
+                                })
+                                .child({
+                                    let bounds_cell = self
+                                        .picker_trigger_bounds
+                                        .get(&PickerKind::ExportDoc)
+                                        .cloned()
+                                        .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
+                                    let is_open = self.active_picker == Some(PickerKind::ExportDoc);
+                                    let exp_btn = Button::new("ws-doc-export-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ArrowDownToLine))
+                                        .tooltip("Export to PDF or standalone HTML (/export-pdf, /export-html)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_picker(PickerKind::ExportDoc, window, cx);
+                                        }));
+                                    div()
+                                        .on_prepaint(move |bounds, _, _| bounds_cell.set(bounds))
+                                        .child(if is_open {
+                                            exp_btn.primary()
+                                        } else {
+                                            exp_btn.outline()
+                                        })
+                                })
+                                .child(
+                                    Button::new("ws-doc-open-ext-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ExternalLink))
+                                        .tooltip("Open file in default OS app")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_active_ws_doc_external(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("close-doc")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Hide Document column (Alt+D)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_doc_column(cx);
+                                    })),
+                            )
+                    }),
+            )
+            .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
+                let total = self.pending_ws_approvals.len();
+                let pos = self.pending_ws_idx + 1;
+                let title_lbl = if total > 1 {
+                    format!(
+                        "Proposed edits ({pos} of {total}): {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                } else {
+                    format!(
+                        "Proposed edit: {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                };
+                el.child(
+                    div()
+                        .id("jinrai-ws-approval-bar")
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(title_bar)
+                        .border_b_1()
+                        .border_color(primary)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .truncate()
+                                .child(title_lbl),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("ws-approval-prev-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label("←")
+                                            .tooltip("Previous queued file diff")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.step_pending_ws_approval(
+                                                    -1,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("ws-approval-next-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label("→")
+                                            .tooltip("Next queued file diff")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.step_pending_ws_approval(
+                                                    1,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
+                                .when_some(
+                                    self.approval_return_doc
+                                        .as_ref()
+                                        .filter(|ret| ret.as_str() != pending.rel_path.as_str())
+                                        .cloned(),
+                                    |row, ret_rel| {
+                                        let target_rel = pending.rel_path.clone();
+                                        row.child(
+                                            Button::new("ws-approval-edit-target-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .label(format!("Edit {target_rel}"))
+                                                .tooltip(format!(
+                                                    "Stash unsaved draft ({ret_rel} ●) and switch editor to {target_rel}"
+                                                ))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.clear_pending_ws_approvals();
+                                                        this.approval_return_doc = None;
+                                                        this.switch_to_edit_with_stash(
+                                                            &target_rel,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    },
+                                )
+                                .child(
+                                    Button::new("ws-reject-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Reject")
+                                        .tooltip("Reject proposed workspace edit (Alt+N)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(false, Some(window), cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-approve-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Approve")
+                                        .tooltip("Approve & write to disk (Alt+Y)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(true, Some(window), cx);
+                                        })),
+                                )
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("ws-approve-all-btn")
+                                            .primary()
+                                            .xsmall()
+                                            .label(format!("All ({total})"))
+                                            .tooltip(
+                                                "Approve & write all queued files (Alt+Shift+Y)",
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.approve_all_pending_ws_approvals(
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
+                        )
+                        .test_support(),
+                )
+            })
+            .child({
+                if self.active_table_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Parsing table off-thread…")
+                        .into_any_element()
+                } else if self.active_pdf_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Extracting PDF pages off-thread…")
+                        .into_any_element()
+                } else if self.active_deck_loading && self.pending_ws_approvals.is_empty() {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .text_sm()
+                        .text_color(fg.opacity(0.75))
+                        .child("Parsing slide deck off-thread…")
+                        .into_any_element()
+                } else if self.active_table.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_table_viewer(doc_px, cx))
+                        .into_any_element()
+                } else if self.active_structured.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_structured_viewer(doc_px, cx))
+                        .into_any_element()
+                } else if self.active_pdf.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_pdf_viewer(doc_px, doc_view, cx))
+                        .into_any_element()
+                } else if self.active_deck.is_some()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_deck_viewer(doc_px, doc_font_override, doc_view, cx))
+                        .into_any_element()
+                } else if let Some(html) = self.active_html.as_ref()
+                    && self.pending_ws_approvals.is_empty()
+                    && self.markdown_formatted
+                {
+                    let title = html.title.clone();
+                    let focused_sec = self.active_html_section.is_some();
+                    let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    if let Some(fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam);
+                    }
+                    div()
+                        .id("jinrai-html-viewer")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .bg(secondary.opacity(0.65))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(primary.opacity(0.45))
+                                                .bg(primary.opacity(0.12))
+                                                .text_xs()
+                                                .font_semibold()
+                                                .text_color(primary)
+                                                .child("Read-Only HTML"),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(title),
+                                        ),
+                                )
+                                .when(focused_sec, |row| {
+                                    row.child(
+                                        Button::new("html-show-all-btn")
+                                            .xsmall()
+                                            .outline()
+                                            .label("Show All")
+                                            .tooltip("Show all HTML sections (/page all)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.select_html_section(None, Some(window), cx);
+                                            })),
+                                    )
+                                }),
+                        )
+                        .child(body_wrap.child(doc_view))
+                        .into_any_element()
+                } else {
+                    let focused_md = self
+                        .active_md_section
+                        .and_then(|i| self.active_md_sections.get(i))
+                        .cloned();
+                    let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    if let Some(fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam);
+                    }
+                    if let Some(sec) = focused_md
+                        && self.pending_ws_approvals.is_empty()
+                        && self.markdown_formatted
+                    {
+                        let pluck_btn = Button::new("md-pluck-btn")
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowDownToLine))
+                            .label("Pluck")
+                            .tooltip("Pluck focused Markdown section into Prompt editor (Alt+Shift+E)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            }));
+                        div()
+                            .id("jinrai-md-section-viewer")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_2()
+                                    .py_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .bg(secondary.opacity(0.65))
+                                    .border_b_1()
+                                    .border_color(border)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_xs()
+                                            .text_color(fg)
+                                            .truncate()
+                                            .child(format!(
+                                                "{}  ({})",
+                                                sec.picker_label(),
+                                                sec.slug
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .flex_shrink_0()
+                                            .child(if self.editing_ws_snippet.is_some() {
+                                                pluck_btn.primary()
+                                            } else {
+                                                pluck_btn.outline()
+                                            })
+                                            .child(
+                                                Button::new("md-show-all-btn")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .label("Show All")
+                                                    .tooltip("Show full Markdown document (/path all)")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.select_md_section(
+                                                            None,
+                                                            Some(window),
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .child(body_wrap.child(doc_view))
+                            .into_any_element()
+                    } else {
+                        body_wrap.child(doc_view).into_any_element()
+                    }
+                }
+            })
+            .child(
+                div()
+                    .h(px(30.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(secondary)
+                    .border_t_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(fg.opacity(0.80))
+                            .child(stats),
+                    )
+                    .when(has_ws, |el| {
+                        let ctx_pack = self
+                            .manuscript_stats
+                            .as_ref()
+                            .map(|m| m.is_structured)
+                            .unwrap_or(false);
+                        let mode_str = match self.workspace_mode {
+                            WorkspaceMode::Approval => "Approval / Diff",
+                            WorkspaceMode::Yolo => "YOLO",
+                        };
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(fg.opacity(0.80))
+                                .child(if ctx_pack {
+                                    format!("Context Pack • {mode_str}")
+                                } else {
+                                    mode_str.to_string()
+                                }),
+                        )
+                    }),
+            )
+    }
+}

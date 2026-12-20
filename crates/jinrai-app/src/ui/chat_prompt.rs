@@ -1,0 +1,2216 @@
+use crate::*;
+
+impl JinraiApp {
+    pub(crate) fn render_find_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let count_text = if let Some(err) = &self.find_error {
+            err.to_string()
+        } else {
+            let q = self.find_input.read(cx).value();
+            if q.trim().is_empty() {
+                String::new()
+            } else if self.find_match_count == 1 {
+                "1 match".to_string()
+            } else {
+                format!("{} matches", self.find_match_count)
+            }
+        };
+
+        let regex_btn = Button::new("find-regex")
+            .xsmall()
+            .label(".*")
+            .tooltip("Regular expression")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find_regex = !this.find_regex;
+                this.recompute_find_matches(cx);
+            }));
+        let regex_btn = if self.find_regex {
+            regex_btn.primary()
+        } else {
+            regex_btn.ghost()
+        };
+
+        let case_btn = Button::new("find-case")
+            .xsmall()
+            .label("Aa")
+            .tooltip("Match case")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find_case = !this.find_case;
+                this.recompute_find_matches(cx);
+            }));
+        let case_btn = if self.find_case {
+            case_btn.primary()
+        } else {
+            case_btn.ghost()
+        };
+
+        div()
+            .id("jinrai-find-bar")
+            .test_support()
+            .w_full()
+            .h(px(36.))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(Icon::new(IconName::Search).xsmall().text_color(theme.muted_foreground))
+            .child(
+                div().w(px(260.)).child(
+                    Input::new(&self.find_input)
+                        .id("find-results-input")
+                        .aria_label("Find in Results")
+                        .xsmall(),
+                ),
+            )
+            .child(regex_btn)
+            .child(case_btn)
+            .child(
+                div()
+                    .id("find-match-count")
+                    .test_support()
+                    .aria_label(count_text.clone())
+                    .flex_1()
+                    .text_sm()
+                    .text_color(if self.find_error.is_some() {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(count_text),
+            )
+            .child(
+                Button::new("find-open-global")
+                    .outline()
+                    .xsmall()
+                    .label("All Sessions")
+                    .tooltip("Search across all sessions (Ctrl+Shift+F)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let cur = this.find_input.read(cx).value().to_string();
+                        this.find_bar_open = false;
+                        this.active_picker = None;
+                        this.history_popup_open = false;
+                        this.predictive_popup_open = false;
+                        this.slash_matches.clear();
+                        this.global_search_open = true;
+                        this.global_search_selected_idx = 0;
+                        this.global_search_scroll.scroll_to_item(0);
+                        this.global_search_input.update(cx, |inp, cx| {
+                            if !cur.trim().is_empty() {
+                                inp.set_value(cur, window, cx);
+                            }
+                            inp.focus(window, cx);
+                        });
+                        this.recompute_global_search(cx);
+                    })),
+            )
+            .child(
+                Button::new("find-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.find_bar_open = false;
+                        cx.notify();
+                    })),
+            )
+    }
+
+
+    pub(crate) fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let query_str = self.global_search_input.read(cx).value().trim().to_string();
+        let all_btn = Button::new("global-search-all")
+            .xsmall()
+            .label("All")
+            .tooltip("Include session metadata (model, API URL, workspace)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.global_search_all = !this.global_search_all;
+                this.recompute_global_search(cx);
+            }));
+        let all_btn = if self.global_search_all {
+            all_btn.primary()
+        } else {
+            all_btn.ghost()
+        };
+
+        let mut results_col = div()
+            .id("global-search-results")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .w_full()
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .track_scroll(&self.global_search_scroll)
+            .pr_3();
+
+        if self.global_search_hits.is_empty() {
+            let msg = if query_str.is_empty() {
+                "Type to search across every session with SQLite FTS5…"
+            } else {
+                "No matches across sessions"
+            };
+            results_col = results_col.child(
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(msg),
+            );
+        } else {
+            let match_highlight = HighlightStyle {
+                color: Some(theme.foreground),
+                font_weight: Some(FontWeight::BOLD),
+                background_color: Some(theme.warning.opacity(0.28)),
+                ..Default::default()
+            };
+            for (idx, hit) in self.global_search_hits.iter().enumerate() {
+                let selected = idx == self.global_search_selected_idx;
+                let is_current_session = hit.session_id == self.active_session_id;
+                let row_bg = if selected {
+                    theme.primary.opacity(0.14)
+                } else {
+                    theme.background
+                };
+                let row_border = if selected {
+                    theme.primary
+                } else {
+                    theme.border.opacity(0.65)
+                };
+                let (role_label, role_bg, role_fg) = match hit.role.as_str() {
+                    "user" => (
+                        "prompt".to_string(),
+                        theme.muted,
+                        theme.muted_foreground,
+                    ),
+                    "assistant" => (
+                        if !hit.model.trim().is_empty() {
+                            hit.model.clone()
+                        } else {
+                            "reply".to_string()
+                        },
+                        theme.primary.opacity(0.16),
+                        theme.primary,
+                    ),
+                    "settings" => (
+                        "settings".to_string(),
+                        theme.warning.opacity(0.18),
+                        theme.warning,
+                    ),
+                    other => (
+                        other.to_string(),
+                        theme.muted,
+                        theme.muted_foreground,
+                    ),
+                };
+
+                let (clean_snippet, match_ranges) =
+                    parse_search_snippet(&hit.snippet, &query_str);
+                let display_snippet = if clean_snippet.is_empty() {
+                    "(empty message)".to_string()
+                } else {
+                    clean_snippet
+                };
+                let styled_snippet = StyledText::new(display_snippet).with_highlights(
+                    match_ranges
+                        .into_iter()
+                        .map(|r| (r, match_highlight))
+                        .collect::<Vec<_>>(),
+                );
+
+                results_col = results_col.child(
+                    div()
+                        .id(SharedString::from(format!("gsearch-hit-{idx}")))
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(row_border)
+                        .bg(row_bg)
+                        .hover(|s| {
+                            if selected {
+                                s
+                            } else {
+                                s.bg(theme.list_hover).border_color(theme.border)
+                            }
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.accept_global_search_hit(idx, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(hit.session_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(role_bg)
+                                                .text_xs()
+                                                .text_color(role_fg)
+                                                .child(role_label),
+                                        )
+                                        .when(is_current_session, |el| {
+                                            el.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("current"),
+                                            )
+                                        }),
+                                )
+                                .when(selected, |el| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(theme.primary)
+                                            .child("Enter ↵"),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_sm()
+                                .line_height(px(20.))
+                                .text_color(theme.muted_foreground)
+                                .child(styled_snippet),
+                        ),
+                );
+            }
+        }
+
+        let hits_count = self.global_search_hits.len();
+        let count_label = if hits_count == 1 {
+            "1 match • ↑↓ Enter/Tab Esc".to_string()
+        } else {
+            format!("{hits_count} matches • ↑↓ Enter/Tab Esc")
+        };
+
+        div()
+            .id("jinrai-global-search")
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .p_3()
+            .gap_2p5()
+            .flex()
+            .flex_col()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.primary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(IconName::Search).xsmall().text_color(theme.primary))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.global_search_input)
+                                .id("global-search-input")
+                                .aria_label("Global search across all sessions")
+                                .xsmall(),
+                        ),
+                    )
+                    .child(all_btn)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(count_label),
+                    )
+                    .child(
+                        Button::new("global-search-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.global_search_open = false;
+                                this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(theme.border.opacity(0.6)),
+            )
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(results_col)
+                    .child(Scrollbar::vertical(&self.global_search_scroll)),
+            )
+    }
+
+
+    pub(crate) fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let bg = cx.theme().background;
+        let secondary = cx.theme().secondary;
+        let border = cx.theme().border;
+        let muted_fg = cx.theme().muted_foreground;
+        let busy = self.busy;
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+
+        // Zero-hitch instant view swap: cached background-parsed TextViewState (with/without images)
+        // vs rope-backed read-only Textarea for Raw view (never blocks the UI thread!).
+        let results_view = if !self.markdown_formatted {
+            Textarea::new(&self.results_raw_state)
+                .readonly(true)
+                .appearance(false)
+                .bordered(false)
+                .h_full()
+                .into_any_element()
+        } else {
+            let state = if self.images_enabled {
+                &self.results_md_images
+            } else {
+                &self.results_md_links
+            };
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
+            TextView::new(state)
+                .style(compact_markdown_table_style(self.config.ui.font_size, None))
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, window, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, window, cx);
+                        });
+                    }
+                })
+                .selectable(true)
+                .scrollable(false)
+                .stream_fade(busy)
+                .w_full()
+                .into_any_element()
+        };
+
+        let scroll_for_track = self.results_scroll.clone();
+        let metrics_for_track = self.results_last_metrics.clone();
+        let show_scroll_to_bottom = !self.results_autoscroll
+            && f32::from(self.results_scroll.max_offset().y) > 1.0;
+
+        let results_panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .when(self.find_bar_open, |el| el.child(self.render_find_bar(cx)))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                        let dy: f32 = ev.delta.pixel_delta(window.line_height()).y.into();
+                        let cur_max_y: f32 = this.results_scroll.max_offset().y.into();
+                        let cur_off_y: f32 = this.results_scroll.offset().y.into();
+                        if dy > 0.5 && cur_max_y > 1.0 {
+                            if this.results_autoscroll {
+                                this.results_autoscroll = false;
+                                cx.notify();
+                            }
+                        } else if dy < -0.5 && !this.results_autoscroll {
+                            let projected_off_y = (cur_off_y + dy).clamp(-cur_max_y, 0.0);
+                            if cur_max_y <= 1.0 || (cur_max_y + projected_off_y) <= 16.0 {
+                                this.results_autoscroll = true;
+                                this.results_scroll.scroll_to_bottom();
+                                cx.notify();
+                            }
+                        }
+                    }))
+                    .child({
+                        let show_welcome_brand = self.markdown_formatted
+                            && self.turns.is_empty()
+                            && !self.busy
+                            && self.streaming_content.is_empty()
+                            && self.streaming_thinking.is_empty();
+                        let results_fg = cx.theme().foreground;
+                        div()
+                            .id("results-scroll")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.results_scroll)
+                            .p_4()
+                            .when(show_welcome_brand, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .mb_2()
+                                        .child(img(self.brand_logo.clone()).w(px(28.)).h(px(28.)))
+                                        .child(
+                                            div()
+                                                .text_2xl()
+                                                .font_bold()
+                                                .text_color(results_fg)
+                                                .child("jinr.ai"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(results_fg.opacity(0.62))
+                                                .child(env!("JINRAI_BUILD_VERSION")),
+                                        ),
+                                )
+                            })
+                            .child(results_view)
+                    })
+                    .child(Scrollbar::vertical(&self.results_scroll))
+                    .child(
+                        div()
+                            .absolute()
+                            .size_0()
+                            .child(gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |_, _, _, _| {
+                                    let off_y: f32 = scroll_for_track.offset().y.into();
+                                    let max_y: f32 = scroll_for_track.max_offset().y.into();
+                                    metrics_for_track.set((off_y, max_y));
+                                },
+                            )),
+                    )
+                    .when(show_scroll_to_bottom, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .right(px(18.))
+                                .bottom(px(12.))
+                                .child(
+                                    Button::new("scroll-to-bottom-btn")
+                                        .primary()
+                                        .small()
+                                        .icon(Icon::new(IconName::ArrowDownToLine))
+                                        .tooltip("Jump to most recent entry & resume autoscroll (Ctrl+Shift+↓)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.jump_results_to_bottom(cx);
+                                        })),
+                                ),
+                        )
+                    }),
+            );
+
+        let prompt_h = self.prompt_height;
+        let vim_bar_h = if self.vim_enabled { 24.0 } else { 0.0 };
+        let ws_edit_bar_h = if self.editing_ws_file.is_some() {
+            28.0
+        } else {
+            0.0
+        };
+        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h).clamp(56.0, 520.0);
+        let prompt_panel = div()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .bg(secondary)
+            .when_some(self.editing_ws_file.clone(), |el, rel| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                el.child(
+                    div()
+                        .id("jinrai-ws-edit-bar")
+                        .w_full()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(primary)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new("ws-edit-open-ext")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ExternalLink))
+                                .label(if let Some(ref snip) = self.editing_ws_snippet {
+                                    let lbl = snip.display_label(self.active_table.as_ref());
+                                    format!("Editing snippet: {rel} :: {lbl}")
+                                } else {
+                                    format!("Editing {rel}")
+                                })
+                                .tooltip("Open file in default OS editor")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_active_ws_doc_external(cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("ws-edit-save-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Save))
+                                        .label("Save")
+                                        .tooltip("Save to disk without exiting (:w)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_ws_file_from_prompt(
+                                                false, false, window, cx,
+                                            );
+                                        })),
+                                )
+                                .when_some(self.latest_stashed_draft_rel(), |row, stashed_rel| {
+                                    let back_rel = stashed_rel.clone();
+                                    row.child(
+                                        Button::new("ws-edit-stash-return-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .label(format!("← {stashed_rel} ●"))
+                                            .tooltip(format!(
+                                                "Stash current edits and return to unsaved draft: {stashed_rel}"
+                                            ))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.restore_stashed_draft(&back_rel, window, cx);
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    Button::new("ws-edit-discuss-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .label("Commit & Discuss")
+                                        .tooltip("Commit to disk and return to chat referencing this file")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_ws_file_from_prompt(true, true, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("ws-edit-cancel-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Discard unsaved edits & exit (Ctrl+L / :q!)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_edit_ws_file(window, cx);
+                                        })),
+                                ),
+                        )
+                        .test_support(),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .child({
+                                let caps = provider_capabilities(
+                                    &self.active_llm_provider(),
+                                    &self.selected_model,
+                                    self.thinking_enabled,
+                                );
+                                self.render_toggle_switch(
+                                    "toggle-thinking",
+                                    IconName::Lightbulb,
+                                    "Thinking",
+                                    self.thinking_enabled && caps.supports_thinking,
+                                    !caps.supports_thinking,
+                                    if caps.supports_thinking {
+                                        "Enable/disable model thinking traces (Ctrl+Shift+T)"
+                                    } else {
+                                        "Selected model does not expose thinking traces"
+                                    },
+                                    |this, _, _, cx| this.toggle_thinking(cx),
+                                    cx,
+                                )
+                            })
+                            .child(self.render_toggle_switch(
+                                "toggle-diffusion",
+                                IconName::Paintbrush,
+                                "Diffusion",
+                                self.diffusion_enabled,
+                                false,
+                                "Enable private LAN ComfyUI diffusion (Ctrl+Shift+G)",
+                                |this, _, _, cx| this.toggle_diffusion(cx),
+                                cx,
+                            ))
+                            .child(self.render_toggle_switch(
+                                "toggle-online",
+                                IconName::Search,
+                                "Search",
+                                self.online_enabled,
+                                false,
+                                "Per-session web & photo search (/web, /pic) — independent of Global Online (Ctrl+Shift+W)",
+                                |this, _, _, cx| this.toggle_online(cx),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(self.editing_turn.as_ref(), |el, (_, _, num)| {
+                                let primary = cx.theme().primary;
+                                el.child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .child(format!("Editing Entry #{num}")),
+                                )
+                            })
+                            .child(
+                                div().w(px(176.)).child(self.render_picker_trigger(
+                                    PickerKind::Session,
+                                    "session-select",
+                                    "Session (Alt+S)…",
+                                    false,
+                                    cx,
+                                )),
+                            ),
+                    ),
+            )
+            .child(if self.active_table_editor.is_some() {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(self.render_prompt_table_editor(editor_h, cx))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .gap_1p5()
+                    .child({
+                        let show_vim_block = self.vim_enabled && self.vim.mode == VimMode::Normal;
+                        let primary = cx.theme().primary;
+                        let prompt_for_block = self.prompt_input.clone();
+                        let font_sz = self.config.ui.font_size;
+
+                        div()
+                            .id("jinrai-prompt-wrap")
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(editor_h))
+                            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                let ks = &ev.keystroke;
+                                if this.lexicon_open
+                                    && !ks.modifiers.control
+                                    && !ks.modifiers.alt
+                                    && !ks.modifiers.platform
+                                {
+                                    match ks.key.as_str() {
+                                        "escape" => {
+                                            this.close_overlays(window, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "/" => {
+                                            this.lexicon_search_input.update(cx, |inp, cx| {
+                                                inp.focus(window, cx);
+                                            });
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "r" => {
+                                            this.cycle_lexicon_register(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "a" => {
+                                            this.run_lexicon_ai_fit(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "n" => {
+                                            this.run_lexicon_ask_ai(cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "b" if !this.lexicon_history.is_empty() => {
+                                            this.lexicon_go_back(window, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                            this.navigate_active_popup(true, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                                            this.navigate_active_popup(false, cx);
+                                            cx.stop_propagation();
+                                            return;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if ks.modifiers.control
+                                    && !ks.modifiers.alt
+                                    && !ks.modifiers.platform
+                                    && !ks.modifiers.shift
+                                    && (ks.key == "space" || ks.key == " ")
+                                {
+                                    this.open_floating_completions(window, cx);
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                if this.handle_predictive_keydown(ev, window, cx) {
+                                    return;
+                                }
+                                this.handle_prompt_vim_keydown(ev, window, cx);
+                            }))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.vim_enabled {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child({
+                                let prompt_for_menu = self.prompt_input.clone();
+                                Editor::new(&self.prompt_input)
+                                    .aria_label("Prompt input")
+                                    .gutter_style(
+                                        GutterStyle::default()
+                                            .with_line_number_color(muted_fg.opacity(0.42))
+                                            .with_active_line_number_color(cx.theme().foreground)
+                                            .with_gap(px(10.)),
+                                    )
+                                    .context_menu(move |menu, _, cx| {
+                                        let ed = prompt_for_menu.read(cx);
+                                        let mis = ed.context_menu_misspelling(cx);
+                                        let menu = spelling_context_menu(menu, mis.as_ref());
+                                        menu.menu(
+                                            "Define & Synonyms (Alt+L)",
+                                            Box::new(OpenLexicon),
+                                        )
+                                        .separator()
+                                        .menu("Cut", Box::new(InputCut))
+                                        .menu("Copy", Box::new(InputCopy))
+                                        .menu("Paste", Box::new(InputPaste))
+                                        .separator()
+                                        .menu("Select All", Box::new(InputSelectAll))
+                                    })
+                                    .h(px(editor_h))
+                            })
+                            .when_some(
+                                (!show_vim_block
+                                    && self.editing_ws_file.is_none()
+                                    && self.slash_matches.is_empty()
+                                    && !self.predictive_popup_open
+                                    && !self.history_popup_open
+                                    && self.prompt_at_end_unselected(cx))
+                                    .then(|| {
+                                        self.ghost_suggestion
+                                            .as_ref()
+                                            .map(|g| {
+                                                g.ghost_suffix
+                                                    .lines()
+                                                    .next()
+                                                    .unwrap_or("")
+                                                    .to_string()
+                                            })
+                                            .filter(|s| !s.is_empty())
+                                    })
+                                    .flatten(),
+                                |el, ghost_txt| {
+                                    let prompt_for_ghost = self.prompt_input.clone();
+                                    let ghost_color = muted_fg.opacity(0.55);
+                                    let mono_family = cx.theme().mono_font_family.clone();
+                                    let mono_size = cx.theme().mono_font_size;
+                                    el.child(
+                                        div()
+                                            .id("jinrai-ghost-overlay")
+                                            .absolute()
+                                            .inset_0()
+                                            .child(
+                                                gpui_kit::canvas(
+                                                    |_, _, _| (),
+                                                    move |bounds, _, window, cx| {
+                                                        let ed = prompt_for_ghost.read(cx);
+                                                        if !ed.focus_handle(cx).is_focused(window) {
+                                                            return;
+                                                        }
+                                                        let geom = ed.cursor_layout().or_else(|| {
+                                                            ed.prepaint_caret_geometry().map(|g| {
+                                                                (g.cursor_bounds(), g.line_height())
+                                                            })
+                                                        });
+                                                        if let Some((cb, line_h)) = geom {
+                                                            // Paint directly on `cb.origin.y` (the exact wrapped
+                                                            // visual sub-line!) — fixes upstream gpui-base painting
+                                                            // inline completions at logical `cursor_row_y` above wraps.
+                                                            let text = SharedString::from(ghost_txt.clone());
+                                                            let run = gpui_kit::TextRun {
+                                                                len: text.len(),
+                                                                font: gpui_kit::font(mono_family.clone()),
+                                                                color: ghost_color,
+                                                                background_color: None,
+                                                                underline: None,
+                                                                strikethrough: None,
+                                                            };
+                                                            let shaped = window.text_system().shape_line(
+                                                                text,
+                                                                mono_size,
+                                                                &[run],
+                                                                None,
+                                                            );
+                                                            let origin = point(
+                                                                cb.origin.x + cb.size.width,
+                                                                cb.origin.y,
+                                                            );
+                                                            let mask_w =
+                                                                (bounds.size.width - px(8.)).max(px(0.));
+                                                            let mask_bounds = gpui_kit::Bounds::new(
+                                                                bounds.origin,
+                                                                size(mask_w, bounds.size.height),
+                                                            );
+                                                            window.with_content_mask(
+                                                                Some(gpui_kit::ContentMask {
+                                                                    bounds: mask_bounds,
+                                                                }),
+                                                                |window| {
+                                                                    let _ = shaped.paint(
+                                                                        origin,
+                                                                        line_h,
+                                                                        gpui_kit::TextAlign::Left,
+                                                                        None,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                )
+                                                .size_full(),
+                                            )
+                                            .test_support(),
+                                    )
+                                },
+                            )
+                            .when(show_vim_block, |el| {
+                                el.child(
+                                    div()
+                                        .id("jinrai-vim-block-cursor")
+                                        .absolute()
+                                        .inset_0()
+                                        .child(
+                                            gpui_kit::canvas(
+                                                |_, _, _| (),
+                                                move |_, _, window, cx| {
+                                                    let ed = prompt_for_block.read(cx);
+                                                    let geom = ed.cursor_layout().or_else(|| {
+                                                        ed.prepaint_caret_geometry().map(|g| {
+                                                            (g.cursor_bounds(), g.line_height())
+                                                        })
+                                                    });
+                                                    if let Some((cb, line_h)) = geom {
+                                                        let bw =
+                                                            px((font_sz * 0.62).clamp(8.0, 14.0));
+                                                        let bh = cb
+                                                            .size
+                                                            .height
+                                                            .max(line_h * 0.88);
+                                                        let rect = gpui_kit::Bounds::new(
+                                                            cb.origin,
+                                                            size(bw, bh),
+                                                        );
+                                                        window.paint_quad(gpui_kit::fill(
+                                                            rect,
+                                                            primary.opacity(0.58),
+                                                        ));
+                                                        window.paint_quad(gpui_kit::outline(
+                                                            rect,
+                                                            primary,
+                                                            gpui_kit::BorderStyle::Solid,
+                                                        ));
+                                                    }
+                                                },
+                                            )
+                                            .size_full(),
+                                        )
+                                        .test_support(),
+                                )
+                            })
+                            .test_support()
+                    })
+                    .child(
+                        div()
+                            .id("jinrai-prompt-rail")
+                            .w(px(28.))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child({
+                                let btn = Button::new("rail-vim-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Terminal))
+                                    .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal block, i=Insert bar, ?=Help)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_vim_mode(window, cx);
+                                    }));
+                                if self.vim_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("rail-spell-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::SpellCheck))
+                                    .tooltip("Toggle live Hunspell spellcheck (/spell • right-click for fixes)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_spellcheck(cx);
+                                    }));
+                                if self.spell_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("rail-history-btn")
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Clock))
+                                    .tooltip("Reverse prompt history search — active session (Ctrl+R)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_history_search(window, cx);
+                                    }));
+                                if self.history_popup_open {
+                                    btn.primary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .when(self.vim_enabled && self.active_table_editor.is_none(), |el| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                let is_cmd = self.vim.mode == VimMode::Command;
+                let left_text = {
+                    let pending = self.vim.pending_display();
+                    if pending.is_empty() {
+                        format!("-- {} --", self.vim.mode.label())
+                    } else {
+                        format!("-- {} --   {pending}", self.vim.mode.label())
+                    }
+                };
+                el.child(
+                    div()
+                        .id("jinrai-vim-bar")
+                        .w_full()
+                        .h(if is_cmd { px(30.) } else { px(26.) })
+                        .px_2()
+                        .gap_1p5()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(if is_cmd { primary } else { border })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(if is_cmd {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .font_bold()
+                                        .text_color(primary)
+                                        .child(":"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&self.vim_cmd_input)
+                                            .id("vim-cmd-input")
+                                            .aria_label("Vim Ex command")
+                                            .xsmall(),
+                                    ),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_sm()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .font_semibold()
+                                .text_color(primary)
+                                .child(left_text)
+                                .into_any_element()
+                        })
+                        .child(if is_cmd {
+                            div()
+                                .text_xs()
+                                .text_color(muted_fg)
+                                .child("Enter • Esc")
+                                .into_any_element()
+                        } else {
+                            Button::new("vim-help-btn")
+                                .ghost()
+                                .xsmall()
+                                .label("? Vim Help")
+                                .tooltip("Open Prompt Vim Reference (? in Normal mode or :help)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_vim_help_doc(window, cx);
+                                }))
+                                .into_any_element()
+                        })
+                        .test_support(),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when_some(
+                                self.comfy_progress
+                                    .as_ref()
+                                    .map(|p| (p.fraction(), p.elapsed_secs))
+                                    .or_else(|| {
+                                        self.lexicon_install_progress
+                                            .as_ref()
+                                            .map(|p| (p.fraction, 0u64))
+                                    }),
+                                |el, (frac_opt, elapsed_secs)| {
+                                    let track_w = 110.0_f32;
+                                    let bar_fill = if let Some(frac) = frac_opt {
+                                        div()
+                                            .id("comfy-progress-fill")
+                                            .test_support()
+                                            .h_full()
+                                            .w(px((track_w * frac).clamp(4.0, track_w)))
+                                            .rounded_full()
+                                            .bg(cx.theme().primary)
+                                    } else {
+                                        let phase = (elapsed_secs % 4) as f32;
+                                        let seg_w = 34.0_f32;
+                                        let offset = (phase / 3.0) * (track_w - seg_w);
+                                        div()
+                                            .id("comfy-progress-fill")
+                                            .test_support()
+                                            .h_full()
+                                            .w(px(seg_w))
+                                            .ml(px(offset))
+                                            .rounded_full()
+                                            .bg(cx.theme().primary.opacity(0.75))
+                                    };
+                                    el.child(
+                                        div()
+                                            .id("comfy-progress-bar")
+                                            .test_support()
+                                            .w(px(track_w))
+                                            .h(px(6.))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(border.opacity(0.65))
+                                            .overflow_hidden()
+                                            .child(bar_fill),
+                                    )
+                                },
+                            )
+                            .child(
+                                div()
+                                    .id("jinrai-status")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .text_color(
+                                        if self.comfy_progress.is_some()
+                                            || self.lexicon_install_progress.is_some()
+                                        {
+                                            cx.theme().foreground
+                                        } else {
+                                            cx.theme().foreground.opacity(0.88)
+                                        },
+                                    )
+                                    .truncate()
+                                    .test_support()
+                                    .aria_label(self.status_text.clone())
+                                    .child(self.status_text.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(busy, |el| {
+                                el.child(
+                                    Button::new("stop-btn")
+                                        .danger()
+                                        .small()
+                                        .icon(Icon::new(IconName::Square))
+                                        .label("Stop")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_generation(cx);
+                                        })),
+                                )
+                            })
+                            .when(!busy && self.editing_turn.is_some(), |el| {
+                                el.child(
+                                    Button::new("cancel-edit-btn")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Cancel")
+                                        .tooltip("Cancel entry edit & restore draft (Esc)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.cancel_edit_last_entry(window, cx);
+                                        })),
+                                )
+                            })
+                            .when(
+                                !busy && self.editing_ws_file.is_none() && self.diffusion_enabled,
+                                |el| {
+                                    el.child(
+                                        Button::new("direct-comfy-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(IconName::Paintbrush))
+                                            .tooltip("Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_direct_comfy_from_prompt(window, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            .when(
+                                !busy && self.editing_ws_file.is_none() && self.online_enabled,
+                                |el| {
+                                    el.child(
+                                        Button::new("direct-search-btn")
+                                            .outline()
+                                            .small()
+                                            .icon(Icon::new(IconName::Search))
+                                            .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_direct_search_from_prompt(window, cx);
+                                            })),
+                                    )
+                                },
+                            )
+                            .when(
+                                !busy
+                                    && self.editing_ws_file.is_none()
+                                    && self.active_table_editor.is_none(),
+                                |el| {
+                                    let live_prompt = self.prompt_input.read(cx).value().to_string();
+                                    let live_intent = classify_prompt_intent(
+                                        &live_prompt,
+                                        self.prompt_intent_override,
+                                        self.doc_col_open,
+                                        self.workspace_active_doc.as_deref(),
+                                        &self.workspace_files,
+                                        self.diffusion_enabled,
+                                        self.online_enabled,
+                                        &self.cached_comfy_images,
+                                    );
+                                    let forced = self.prompt_intent_override != IntentOverride::Auto;
+                                    let lbl = live_intent.pill_label(forced);
+                                    let btn = Button::new("jinrai-intent-pill")
+                                        .small()
+                                        .label(lbl)
+                                        .tooltip(
+                                            "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prompt_intent_override =
+                                                this.prompt_intent_override.cycle_next(
+                                                    this.workspace_dir.is_some()
+                                                        && this.workspace_active_doc.is_some(),
+                                                    this.diffusion_enabled,
+                                                    this.online_enabled,
+                                                );
+                                            cx.notify();
+                                        }));
+                                    el.child(if forced
+                                        || !matches!(live_intent, PromptIntent::Chat)
+                                    {
+                                        btn.primary()
+                                    } else {
+                                        btn.outline()
+                                    })
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground.opacity(0.65))
+                                            .px(px(1.0))
+                                            .child("|"),
+                                    )
+                                },
+                            )
+                            .child(
+                                Button::new("send-btn")
+                                    .primary()
+                                    .small()
+                                    .disabled(busy)
+                                    .icon(Icon::new(if self.editing_ws_file.is_some() {
+                                        IconName::Save
+                                    } else if self.editing_turn.is_some() {
+                                        IconName::Check
+                                    } else if self.online_enabled {
+                                        IconName::Globe
+                                    } else {
+                                        IconName::Send
+                                    }))
+                                    .label(if self.editing_ws_file.is_some() {
+                                        "Commit"
+                                    } else if self.editing_turn.is_some() {
+                                        "Update"
+                                    } else {
+                                        "Send"
+                                    })
+                                    .tooltip(if self.editing_ws_file.is_some() {
+                                        "Commit file changes to disk & return to chat (Ctrl+Enter)"
+                                    } else if self.editing_turn.is_some() {
+                                        "Update entry in place and re-run (Ctrl+Enter)"
+                                    } else {
+                                        "Send prompt (Ctrl+Enter)"
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send_prompt(window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("jinrai-chat-column")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
+            // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
+                    return;
+                }
+                if this.lexicon_open {
+                    this.navigate_active_popup(true, cx);
+                    cx.stop_propagation();
+                } else if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.history_selected_idx =
+                        (this.history_selected_idx + 1) % this.history_matches.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.predictive_selected_idx =
+                        (this.predictive_selected_idx + 1) % this.predictive_items.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if !this.slash_matches.is_empty() {
+                    this.slash_selected_idx =
+                        (this.slash_selected_idx + 1) % this.slash_matches.len();
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
+                    this.step_history(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
+                    return;
+                }
+                if this.lexicon_open {
+                    this.navigate_active_popup(false, cx);
+                    cx.stop_propagation();
+                } else if this.history_popup_open && !this.history_matches.is_empty() {
+                    let len = this.history_matches.len();
+                    this.history_selected_idx = (this.history_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    let len = this.predictive_items.len();
+                    this.predictive_selected_idx = (this.predictive_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if !this.slash_matches.is_empty() {
+                    let len = this.slash_matches.len();
+                    this.slash_selected_idx = (this.slash_selected_idx + len - 1) % len;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if this.can_arrow_navigate_history(cx) {
+                    this.step_history(true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                {
+                    return;
+                }
+                if ev.secondary || ev.shift {
+                    return;
+                }
+                if this.lexicon_open {
+                    if this.lexicon_search_focused(window, cx) {
+                        this.submit_lexicon_search(window, cx);
+                    } else if !this.lexicon_suggestions.is_empty() {
+                        this.accept_lexicon_suggestion(this.lexicon_selected_idx, window, cx);
+                    } else if !this.lexicon_candidates.is_empty() && !this.lexicon_tab_full_def {
+                        this.accept_lexicon_synonym(this.lexicon_selected_idx, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode == VimMode::Command {
+                    this.commit_vim_command(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.accept_selected_history(window, cx);
+                    cx.stop_propagation();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                    cx.stop_propagation();
+                } else if !this.slash_matches.is_empty() {
+                    this.accept_slash_item(this.slash_selected_idx, true, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                {
+                    return;
+                }
+                if this.lexicon_open {
+                    if this.lexicon_search_focused(window, cx) {
+                        // Let Backspace delete characters normally inside the Lexicon search box
+                        return;
+                    }
+                    if !this.lexicon_history.is_empty() {
+                        this.lexicon_go_back(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode == VimMode::Command {
+                    if this.vim_cmd_input.read(cx).value().is_empty() {
+                        this.vim.mode = VimMode::Normal;
+                        this.vim.cmdline.clear();
+                        this.vim.reset_pending();
+                        this.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+                        this.sync_vim_cursor(cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
+                if this.vim_enabled && this.vim.mode != VimMode::Insert {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
+                {
+                    return;
+                }
+                if this.vim_enabled
+                    && !matches!(this.vim.mode, VimMode::Insert | VimMode::Command)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || this.active_table_editor.is_some()
+                    || this.ai_drawer_open
+                    || (this.lexicon_open && this.lexicon_search_focused(window, cx))
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
+                    return;
+                }
+                if !this.history_popup_open
+                    && !this.predictive_popup_open
+                    && this.slash_matches.is_empty()
+                    && (!this.vim_enabled || this.vim.mode == VimMode::Insert)
+                    && this.prompt_at_end_unselected(cx)
+                    && let Some(ghost) = this.ghost_suggestion.clone()
+                {
+                    this.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.active_picker.is_some()
+                    || this.global_search_open
+                    || (this.vim_enabled && this.vim.mode == VimMode::Command)
+                {
+                    return;
+                }
+                if this.history_popup_open && !this.history_matches.is_empty() {
+                    this.accept_selected_history(window, cx);
+                    cx.stop_propagation();
+                } else if this.predictive_popup_open && !this.predictive_items.is_empty() {
+                    this.accept_predictive_item(this.predictive_selected_idx, window, cx);
+                    cx.stop_propagation();
+                } else if !this.slash_matches.is_empty() {
+                    this.accept_slash_item(this.slash_selected_idx, false, window, cx);
+                    cx.stop_propagation();
+                } else if this.accept_active_suggestion(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().flex_1().min_h_0().w_full().child(results_panel))
+            .child(
+                div()
+                    .id("prompt-resize-bar")
+                    .w_full()
+                    .h(px(8.))
+                    .bg(secondary)
+                    .border_t_1()
+                    .border_color(border)
+                    .cursor_row_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if ev.click_count >= 2 {
+                                this.prompt_height = 184.0;
+                                this.active_resize = None;
+                                this.persist_session_layout();
+                                cx.notify();
+                                return;
+                            }
+                            this.active_resize =
+                                Some((ResizeKind::Prompt, ev.position, this.prompt_height));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(muted_fg.opacity(0.45)),
+                    )
+                    .test_support(),
+            )
+            .child(div().w_full().h(px(prompt_h)).child(prompt_panel))
+            .when(self.lexicon_open, |el| {
+                el.child(self.render_lexicon_popover(cx))
+            })
+            .when(self.history_popup_open, |el| {
+                el.child(self.render_history_popup(cx))
+            })
+            .when(self.predictive_popup_open && !self.history_popup_open, |el| {
+                el.child(self.render_predictive_popup(cx))
+            })
+            .when(
+                !self.history_popup_open
+                    && !self.predictive_popup_open
+                    && !self.slash_matches.is_empty(),
+                |el| el.child(self.render_slash_popup(cx)),
+            )
+    }
+
+
+    /// Distraction-free Focus / Zen Writing Mode (`Ctrl+Shift+Z` / `F11`).
+    /// Keeps full Vim, Hunspell, offline Lexicon (`K`/`Alt+L`), Ghost/Predictive, live book word count,
+    /// optional side-by-side Markdown preview (`Alt+D`), and the floating `Ctrl+I` AI Command Drawer.
+    pub(crate) fn render_zen_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let primary = theme.primary;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let has_ws_files = self.workspace_dir.is_some() && !self.workspace_files.is_empty();
+        let active_label = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone())
+            .unwrap_or_else(|| "Zen Scratchpad".to_string());
+        let editor_text = self.prompt_input.read(cx).value().to_string();
+        let is_dirty = self.editing_ws_file.is_some() && editor_text != self.doc_content.as_ref();
+
+        let live_words = editor_text.split_whitespace().count();
+        let live_lines = editor_text.lines().count().max(1);
+        let stats_str = if let Some(ref ms) = self.manuscript_stats
+            && ms.is_structured
+        {
+            let saved_words = self.doc_content.split_whitespace().count();
+            let live_book_words = ms
+                .total_words
+                .saturating_sub(saved_words)
+                .saturating_add(live_words);
+            let delta = self
+                .manuscript_baseline_words
+                .as_ref()
+                .map(|(_, base)| live_book_words as isize - *base as isize)
+                .unwrap_or(0);
+            let delta_part = if delta > 0 {
+                format!(" (+{delta})")
+            } else if delta < 0 {
+                format!(" ({delta})")
+            } else {
+                String::new()
+            };
+            format!("{live_words} words • Book: {live_book_words}{delta_part}")
+        } else {
+            format!("{live_words} words • {live_lines} lines")
+        };
+
+        let doc_scale = self.config.ui.doc_font_scale.clamp(0.85, 1.5);
+        let doc_px = (self.config.ui.font_size * doc_scale).round().clamp(11.0, 32.0);
+        let doc_font_override = {
+            let trimmed = self.config.ui.doc_font.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(SharedString::from(trimmed.to_string()))
+            }
+        };
+
+        let show_vim_block = self.vim_enabled && self.vim.mode == VimMode::Normal;
+        let prompt_for_block = self.prompt_input.clone();
+        let prompt_for_menu = self.prompt_input.clone();
+
+        let editor_widget = {
+            let mut ed = Editor::new(&self.prompt_input)
+                .aria_label("Zen writing canvas")
+                .text_size(px(doc_px))
+                .gutter_style(
+                    GutterStyle::default()
+                        .with_line_number_color(muted_fg.opacity(0.35))
+                        .with_active_line_number_color(fg.opacity(0.85))
+                        .with_gap(px(14.)),
+                )
+                .context_menu(move |menu, _, cx| {
+                    let ed = prompt_for_menu.read(cx);
+                    let mis = ed.context_menu_misspelling(cx);
+                    let menu = spelling_context_menu(menu, mis.as_ref());
+                    menu.menu("Define & Synonyms (Alt+L)", Box::new(OpenLexicon))
+                        .separator()
+                        .menu("Cut", Box::new(InputCut))
+                        .menu("Copy", Box::new(InputCopy))
+                        .menu("Paste", Box::new(InputPaste))
+                        .separator()
+                        .menu("Select All", Box::new(InputSelectAll))
+                })
+                .size_full();
+            if let Some(fam) = doc_font_override.clone() {
+                ed = ed.font_family(fam);
+            }
+            ed
+        };
+
+        let zen_editor_wrap = div()
+            .id("jinrai-zen-editor")
+            .test_support()
+            .relative()
+            .size_full()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if this.lexicon_open
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                {
+                    match ks.key.as_str() {
+                        "escape" => {
+                            this.close_overlays(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "/" => {
+                            this.lexicon_search_input.update(cx, |inp, cx| {
+                                inp.focus(window, cx);
+                            });
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "r" => {
+                            this.cycle_lexicon_register(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "a" => {
+                            this.run_lexicon_ai_fit(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "n" => {
+                            this.run_lexicon_ask_ai(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "b" if !this.lexicon_history.is_empty() => {
+                            this.lexicon_go_back(window, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "j" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                            this.navigate_active_popup(true, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "k" if this.vim_enabled && this.vim.mode == VimMode::Normal => {
+                            this.navigate_active_popup(false, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.shift
+                    && (ks.key == "space" || ks.key == " ")
+                {
+                    this.open_floating_completions(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.handle_predictive_keydown(ev, window, cx) {
+                    return;
+                }
+                this.handle_prompt_vim_keydown(ev, window, cx);
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.vim_enabled {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(editor_widget)
+            .when(show_vim_block, |el| {
+                el.child(
+                    div()
+                        .id("jinrai-zen-vim-block-cursor")
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |_, _, window, cx| {
+                                    let ed = prompt_for_block.read(cx);
+                                    let geom = ed.cursor_layout().or_else(|| {
+                                        ed.prepaint_caret_geometry()
+                                            .map(|g| (g.cursor_bounds(), g.line_height()))
+                                    });
+                                    if let Some((cb, line_h)) = geom {
+                                        let bw = px((doc_px * 0.60).clamp(8.0, 16.0));
+                                        let bh = cb.size.height.max(line_h * 0.88);
+                                        let rect = gpui_kit::Bounds::new(cb.origin, size(bw, bh));
+                                        window.paint_quad(gpui_kit::fill(
+                                            rect,
+                                            primary.opacity(0.58),
+                                        ));
+                                        window.paint_quad(gpui_kit::outline(
+                                            rect,
+                                            primary,
+                                            gpui_kit::BorderStyle::Solid,
+                                        ));
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+            });
+
+        let preview_btn = Button::new("zen-preview-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Columns2))
+            .label("Preview")
+            .tooltip("Toggle live Markdown preview split (Alt+D)")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.zen_preview_open = !this.zen_preview_open;
+                cx.notify();
+            }));
+        let preview_btn = if self.zen_preview_open {
+            preview_btn.primary()
+        } else {
+            preview_btn.ghost()
+        };
+
+        let ai_btn = Button::new("zen-ai-btn")
+            .xsmall()
+            .icon(Icon::new(IconName::Sparkles))
+            .label("AI (Ctrl+I)")
+            .tooltip("Open floating AI Command Drawer (Ctrl+I)")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_ai_drawer(window, cx);
+            }));
+        let ai_btn = if self.ai_drawer_open {
+            ai_btn.primary()
+        } else {
+            ai_btn.outline()
+        };
+
+        let is_vim_cmd = self.vim_enabled && self.vim.mode == VimMode::Command;
+        let vim_badge_text = {
+            let pending = self.vim.pending_display();
+            if pending.is_empty() {
+                format!("-- {} --", self.vim.mode.label())
+            } else {
+                format!("-- {} --  {pending}", self.vim.mode.label())
+            }
+        };
+
+        let stage = if self.zen_preview_open {
+            let thumbs_dir = self.thumbs_dir.clone();
+            let thumb_px = self.config.comfyui.thumb_px;
+            let weak_for_copy = cx.weak_entity();
+            let weak_for_link = cx.weak_entity();
+            let tv = TextView::new(&self.doc_md_state)
+                .style(compact_markdown_table_style(
+                    doc_px,
+                    ((doc_scale - 1.0).abs() > 0.01).then_some(doc_px),
+                ))
+                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+                .code_block_actions(move |block, _, cx| {
+                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
+                })
+                .on_link_click(move |url, _, window, cx| {
+                    if let Some(app) = weak_for_link.upgrade() {
+                        let url_s = url.to_string();
+                        app.update(cx, |this, cx| {
+                            this.handle_markdown_link_click(&url_s, window, cx);
+                        });
+                    }
+                })
+                .selectable(true)
+                .scrollable(true)
+                .size_full();
+            let mut preview_wrap = div()
+                .id("jinrai-zen-preview")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px_8()
+                .py_6()
+                .border_l_1()
+                .border_color(border.opacity(0.6))
+                .text_size(px(doc_px));
+            if let Some(fam) = doc_font_override {
+                preview_wrap = preview_wrap.font_family(fam);
+            }
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_row()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px_8()
+                        .py_6()
+                        .child(zen_editor_wrap),
+                )
+                .child(preview_wrap.child(tv))
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(780.))
+                        .h_full()
+                        .px_8()
+                        .py_6()
+                        .child(zen_editor_wrap),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-zen-view")
+            .test_support()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .child(
+                div()
+                    .h(px(38.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .bg(secondary.opacity(0.55))
+                    .border_b_1()
+                    .border_color(border.opacity(0.55))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(if has_ws_files {
+                                div()
+                                    .w(px(260.))
+                                    .child(self.render_picker_trigger(
+                                        PickerKind::WorkspaceDoc,
+                                        "zen-doc-select",
+                                        "Select chapter…",
+                                        false,
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg.opacity(0.85))
+                                    .child(active_label)
+                                    .into_any_element()
+                            })
+                            .when(is_dirty, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(theme.warning.opacity(0.18))
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(theme.warning)
+                                        .child("Modified"),
+                                )
+                            })
+                            .when(self.editing_ws_file.is_some(), |el| {
+                                el.child(
+                                    Button::new("zen-save-btn")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Save))
+                                        .tooltip("Save in place (Ctrl+S / :w)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_active_doc_shortcut(window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("jinrai-zen-stats")
+                                    .test_support()
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.75))
+                                    .child(stats_str),
+                            )
+                            .child(preview_btn)
+                            .child(ai_btn)
+                            .child(
+                                Button::new("zen-exit-btn")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Minimize2))
+                                    .label("Exit Zen")
+                                    .tooltip("Exit Focus / Zen Mode (Ctrl+Shift+Z / F11)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_zen_mode(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
+                let total = self.pending_ws_approvals.len();
+                let pos = self.pending_ws_idx + 1;
+                let title_lbl = if total > 1 {
+                    format!(
+                        "Proposed AI edits ({pos} of {total}): {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                } else {
+                    format!(
+                        "Proposed AI edit: {} (+{} / -{})",
+                        pending.rel_path, pending.diff.added, pending.diff.removed
+                    )
+                };
+                el.child(
+                    div()
+                        .id("jinrai-zen-approval-bar")
+                        .test_support()
+                        .w_full()
+                        .px_4()
+                        .py_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .bg(theme.title_bar)
+                        .border_b_1()
+                        .border_color(primary)
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg)
+                                .child(title_lbl),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("zen-reject-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::X))
+                                        .label("Reject (Alt+N)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(
+                                                false,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    Button::new("zen-approve-btn")
+                                        .primary()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Check))
+                                        .label("Approve (Alt+Y)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.resolve_pending_ws_approval(
+                                                true,
+                                                Some(window),
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .when(total > 1, |row| {
+                                    row.child(
+                                        Button::new("zen-approve-all-btn")
+                                            .primary()
+                                            .xsmall()
+                                            .label(format!("Approve All ({total})"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.approve_all_pending_ws_approvals(
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            .child(stage)
+            .child(
+                div()
+                    .h(px(32.))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .bg(secondary.opacity(0.55))
+                    .border_t_1()
+                    .border_color(border.opacity(0.55))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.vim_enabled, |el| {
+                                el.child(if is_vim_cmd {
+                                    div()
+                                        .w(px(260.))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .font_bold()
+                                                .text_color(primary)
+                                                .child(":"),
+                                        )
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                Input::new(&self.vim_cmd_input)
+                                                    .id("zen-vim-cmd-input")
+                                                    .aria_label("Vim Ex command")
+                                                    .xsmall(),
+                                            ),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .child(vim_badge_text)
+                                        .into_any_element()
+                                })
+                            })
+                            .child(
+                                div()
+                                    .id("jinrai-zen-status")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(fg.opacity(0.84))
+                                    .truncate()
+                                    .child(self.status_text.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(muted_fg)
+                            .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
+                    ),
+            )
+            .when(self.history_popup_open, |el| {
+                el.child(self.render_history_popup(cx))
+            })
+            .when(self.lexicon_open, |el| {
+                el.child(self.render_lexicon_popover(cx))
+            })
+            .when(self.predictive_popup_open && !self.predictive_items.is_empty(), |el| {
+                el.child(self.render_predictive_popup(cx))
+            })
+            .when(!self.slash_matches.is_empty(), |el| {
+                el.child(self.render_slash_popup(cx))
+            })
+    }
+
+}

@@ -1,0 +1,2583 @@
+use crate::*;
+
+impl JinraiApp {
+    pub(crate) fn persist_model_params(&mut self) {
+        let _ = self.store.update_session_model_params(
+            &self.active_session_id,
+            self.ctx_override,
+            self.temp_override,
+            self.repeat_penalty,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.ctx_override = self.ctx_override;
+            s.temp_override = self.temp_override;
+            s.repeat_penalty = self.repeat_penalty;
+        }
+    }
+
+
+    pub(crate) fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.param_selects_dirty {
+            let ctx_items: Vec<SharedString> = CTX_PRESETS
+                .iter()
+                .map(|&v| ctx_to_label(v, self.running_model_ctx))
+                .collect();
+            let ctx_idx = CTX_PRESETS
+                .iter()
+                .position(|&p| p == self.ctx_override)
+                .unwrap_or(0);
+            let temp_lbl = temp_to_label(self.temp_override);
+            let rep_lbl = rep_to_label(self.repeat_penalty);
+            self.ctx_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(ctx_items), window, cx);
+                sel.set_selected_index(Some(IndexPath::new(ctx_idx)), window, cx);
+            });
+            self.temp_select
+                .update(cx, |sel, cx| sel.set_selected_value(&temp_lbl, window, cx));
+            self.rep_select
+                .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
+            self.param_selects_dirty = false;
+        }
+        if self.comfy_params_dirty {
+            self.sync_comfy_param_selects(window, cx);
+            self.comfy_params_dirty = false;
+        }
+    }
+
+
+    pub(crate) fn cycle_ctx(&mut self, cx: &mut Context<Self>) {
+        let cur = CTX_PRESETS
+            .iter()
+            .position(|&p| p == self.ctx_override)
+            .unwrap_or(0);
+        self.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.ctx_override {
+            Some(c) => format!("Context size: {c} — saved"),
+            None => "Context size: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn reset_ctx(&mut self, cx: &mut Context<Self>) {
+        self.ctx_override = None;
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Context size reset to Auto (✦)");
+        cx.notify();
+    }
+
+
+    pub(crate) fn cycle_temp(&mut self, cx: &mut Context<Self>) {
+        let cur = TEMP_PRESETS
+            .iter()
+            .position(|&p| match (p, self.temp_override) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        self.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.temp_override {
+            Some(t) => format!("Temperature: {t:.1} — saved"),
+            None => "Temperature: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn reset_temp(&mut self, cx: &mut Context<Self>) {
+        self.temp_override = None;
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Temperature reset to Auto (✦)");
+        cx.notify();
+    }
+
+
+    pub(crate) fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        let cur = REP_PRESETS
+            .iter()
+            .position(|&p| match (p, self.repeat_penalty) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                _ => false,
+            })
+            .unwrap_or(0);
+        self.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from(match self.repeat_penalty {
+            Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
+            None => "Repeat penalty: Auto (✦) — saved".to_string(),
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn reset_repeat(&mut self, cx: &mut Context<Self>) {
+        self.repeat_penalty = None;
+        self.param_selects_dirty = true;
+        self.persist_model_params();
+        self.status_text = SharedString::from("Repeat penalty reset to Auto (✦)");
+        cx.notify();
+    }
+
+
+    pub(crate) fn persist_secrets(&self) {
+        if let Some(path) = &self.secrets_path {
+            let _ = self.secrets.save_to(path);
+        }
+    }
+
+
+    pub(crate) fn active_llm_provider(&self) -> LlmProviderConfig {
+        self.config
+            .providers
+            .find_by_id(&self.active_provider_id)
+            .cloned()
+            .or_else(|| self.config.providers.llm.first().cloned())
+            .unwrap_or_else(|| LlmProviderConfig::preset_ollama(&self.api_base))
+    }
+
+
+    pub(crate) fn active_llm_api_key(&self, prov: &LlmProviderConfig) -> Option<String> {
+        self.secrets.resolve_llm_api_key(prov)
+    }
+
+
+    pub(crate) fn request_toggle_global_online(&mut self, cx: &mut Context<Self>) {
+        if self.config.providers.global_online {
+            self.config.providers.global_online = false;
+            self.global_online_confirm_open = false;
+            self.persist_config();
+            let prov = self.active_llm_provider();
+            self.status_text = SharedString::from(if !prov.is_local() {
+                format!(
+                    "Global Online OFF (Local-Only) — '{}' is locked until Online is re-enabled",
+                    prov.name
+                )
+            } else {
+                "Global Online OFF — Local / LAN / Tailscale providers only".to_string()
+            });
+            cx.notify();
+        } else {
+            self.global_online_confirm_open = true;
+            self.active_picker = None;
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn confirm_global_online(&mut self, cx: &mut Context<Self>) {
+        self.global_online_confirm_open = false;
+        self.config.providers.global_online = true;
+        self.persist_config();
+        self.status_text = SharedString::from(
+            "Global Online ON — external LLM & ComfyUI providers unlocked",
+        );
+        self.refresh_models(cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn open_providers_modal(
+        &mut self,
+        tab: ProvidersModalTab,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.providers_modal_tab = tab;
+        self.comfy_modal_open = true;
+        self.ws_panel_open = false;
+        self.skills_modal_open = false;
+        self.font_modal_open = false;
+        self.global_online_confirm_open = false;
+        self.reload_comfy_workflows(cx);
+        let edit_id = if self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .is_some()
+        {
+            self.provider_edit_id.clone()
+        } else {
+            self.active_provider_id.clone()
+        };
+        if let Some(win) = window {
+            self.load_provider_into_editor(&edit_id, win, cx);
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn load_provider_into_editor(
+        &mut self,
+        provider_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
+            return;
+        };
+        self.provider_edit_id = prov.id.clone();
+        self.provider_test_status = SharedString::default();
+        self.provider_key_revealed = false;
+        let raw_key = self.secrets.raw_llm_key(&prov.id);
+        let oauth_cid = prov.oauth_client_id.clone().unwrap_or_default();
+        let oauth_csec = self
+            .secrets
+            .oauth_record(&prov.id)
+            .map(|r| r.client_secret.clone())
+            .unwrap_or_default();
+        self.provider_name_input.update(cx, |inp, cx| {
+            inp.set_value(prov.name.clone(), window, cx);
+        });
+        self.provider_url_input.update(cx, |inp, cx| {
+            inp.set_value(prov.base_url.clone(), window, cx);
+        });
+        self.provider_key_input.update(cx, |inp, cx| {
+            inp.set_masked(true, window, cx);
+            inp.set_value(raw_key, window, cx);
+        });
+        self.provider_oauth_client_id_input.update(cx, |inp, cx| {
+            inp.set_value(oauth_cid, window, cx);
+        });
+        self.provider_oauth_client_secret_input.update(cx, |inp, cx| {
+            inp.set_masked(true, window, cx);
+            inp.set_value(oauth_csec, window, cx);
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn save_current_provider_edit(&mut self, cx: &mut Context<Self>) {
+        let name = self.provider_name_input.read(cx).value().trim().to_string();
+        let url = self
+            .provider_url_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let key = self.provider_key_input.read(cx).value().trim().to_string();
+        let oauth_cid = self
+            .provider_oauth_client_id_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let oauth_csec = self
+            .provider_oauth_client_secret_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let edit_id = self.provider_edit_id.clone();
+        if let Some(prov) = self.config.providers.find_by_id_mut(&edit_id) {
+            if !name.is_empty() {
+                prov.name = name;
+            }
+            if !url.is_empty() {
+                prov.base_url = url.clone();
+                if edit_id == DEFAULT_LOCAL_PROVIDER_ID && prov.protocol == LlmProtocol::Ollama {
+                    self.config.ollama.default_url = url.clone();
+                }
+            }
+            prov.oauth_client_id = if oauth_cid.is_empty() {
+                None
+            } else {
+                Some(oauth_cid)
+            };
+        }
+        self.secrets.set_llm_key(&edit_id, &key);
+        self.secrets.set_oauth_client_secret(&edit_id, &oauth_csec);
+        self.unavailable_models.retain(|(pid, _)| pid != &edit_id);
+        self.persist_config();
+        self.persist_secrets();
+        if edit_id == self.active_provider_id {
+            let prov = self.active_llm_provider();
+            self.api_base = prov.base_url.clone();
+            let _ = self.store.update_session_provider(
+                &self.active_session_id,
+                &prov.id,
+                &prov.base_url,
+            );
+            if let Some(s) = self
+                .sessions
+                .iter_mut()
+                .find(|s| s.id == self.active_session_id)
+            {
+                s.provider_id = prov.id.clone();
+                s.api_base = prov.base_url.clone();
+            }
+        }
+        self.status_text = SharedString::from("Saved provider settings & 0600 secrets.toml");
+        cx.notify();
+    }
+
+
+    pub(crate) fn add_provider_preset(
+        &mut self,
+        mut preset: LlmProviderConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_current_provider_edit(cx);
+        let base_id = preset.id.clone();
+        let mut idx = 2usize;
+        while self.config.providers.find_by_id(&preset.id).is_some() {
+            preset.id = format!("{base_id}-{idx}");
+            preset.name = format!("{} #{idx}", preset.name.split(" #").next().unwrap_or(&preset.name));
+            idx += 1;
+        }
+        let new_id = preset.id.clone();
+        self.config.providers.llm.push(preset);
+        self.persist_config();
+        self.load_provider_into_editor(&new_id, window, cx);
+        self.status_text = SharedString::from(format!("Added provider '{new_id}'"));
+        cx.notify();
+    }
+
+
+    pub(crate) fn delete_edited_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.config.providers.llm.len() <= 1 {
+            self.status_text = SharedString::from("Keep at least one LLM provider configured");
+            cx.notify();
+            return;
+        }
+        let del_id = self.provider_edit_id.clone();
+        self.config.providers.llm.retain(|p| p.id != del_id);
+        self.secrets.llm.remove(&del_id);
+        self.secrets.oauth.remove(&del_id);
+        self.config
+            .providers
+            .normalize(&self.config.ollama.default_url);
+        let next_id = self.config.providers.default_llm_id.clone();
+        if self.active_provider_id == del_id {
+            self.switch_active_session_provider(&next_id, cx);
+        }
+        self.persist_config();
+        self.persist_secrets();
+        self.load_provider_into_editor(&next_id, window, cx);
+        self.status_text = SharedString::from(format!("Removed provider '{del_id}'"));
+        cx.notify();
+    }
+
+
+    pub(crate) fn cancel_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.provider_oauth_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if self.provider_oauth_in_flight {
+            self.provider_oauth_in_flight = false;
+            self.provider_test_status = SharedString::from("Browser sign-in cancelled");
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn open_provider_console_keys(&mut self, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(url) = provider_console_key_url(&prov) {
+            if !cfg!(test) {
+                open_external_target(url);
+            }
+            self.provider_test_status = SharedString::from(format!("Opened {url} in browser"));
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn sign_out_provider_oauth(&mut self, cx: &mut Context<Self>) {
+        let eid = self.provider_edit_id.clone();
+        self.secrets.clear_oauth_tokens(&eid);
+        self.persist_secrets();
+        self.provider_test_status = SharedString::from("Signed out of browser OAuth session");
+        cx.notify();
+    }
+
+
+    pub(crate) fn start_provider_browser_auth(&mut self, cx: &mut Context<Self>) {
+        if self.provider_oauth_in_flight {
+            self.cancel_provider_browser_auth(cx);
+            return;
+        }
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.provider_test_status = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let kind = provider_browser_auth_kind(&prov);
+        if matches!(kind, BrowserAuthKind::GoogleOAuth2Pkce)
+            && prov
+                .oauth_client_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            self.provider_test_status = SharedString::from(
+                "Enter a Google Cloud Desktop OAuth Client ID first, or click Get Key ↗ for an AI Studio API key",
+            );
+            cx.notify();
+            return;
+        }
+        if cfg!(test) {
+            self.provider_test_status =
+                SharedString::from(format!("Browser sign-in queued for {}", prov.name));
+            cx.notify();
+            return;
+        }
+
+        let client_secret = self
+            .secrets
+            .oauth_record(&prov.id)
+            .and_then(|r| jinrai_core::resolve_secret_value(&r.client_secret));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.provider_oauth_cancel = Some(cancel.clone());
+        self.provider_oauth_in_flight = true;
+        self.provider_test_status =
+            SharedString::from(format!("Starting local sign-in listener for {}…", prov.name));
+        cx.notify();
+
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<jinrai_core::BrowserAuthStart>();
+        let prov_id = prov.id.clone();
+        let prov_name = prov.name.clone();
+        let rt = self.rt.clone();
+
+        cx.spawn(async move |this, cx| {
+            let auth_handle = rt.spawn(async move {
+                let mut ready_slot = Some(ready_tx);
+                run_browser_oauth_pkce(
+                    &prov,
+                    client_secret.as_deref(),
+                    global_online,
+                    cancel,
+                    move |start| {
+                        open_external_target(&start.auth_url);
+                        if let Some(tx) = ready_slot.take() {
+                            let _ = tx.send(start);
+                        }
+                    },
+                )
+                .await
+            });
+
+            if let Ok(start) = ready_rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.provider_test_status = SharedString::from(format!(
+                        "Browser opened — waiting for {prov_name} callback on 127.0.0.1:{}…",
+                        start.callback_port
+                    ));
+                    cx.notify();
+                });
+            }
+
+            let res = auth_handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.provider_oauth_in_flight = false;
+                app.provider_oauth_cancel = None;
+                match res {
+                    Ok(Ok(BrowserAuthOutcome::ApiKey(key))) => {
+                        app.secrets.set_llm_key(&prov_id, &key);
+                        app.persist_secrets();
+                        app.provider_test_status = SharedString::from(format!(
+                            "Signed in to {prov_name} ✓ — API key saved to 0600 secrets.toml"
+                        ));
+                        app.status_text = app.provider_test_status.clone();
+                        if app.active_provider_id == prov_id {
+                            app.refresh_models(cx);
+                        }
+                    }
+                    Ok(Ok(BrowserAuthOutcome::OAuthTokens {
+                        access_token,
+                        refresh_token,
+                        expires_at_unix,
+                    })) => {
+                        app.secrets.set_oauth_tokens(
+                            &prov_id,
+                            access_token,
+                            refresh_token,
+                            expires_at_unix,
+                        );
+                        app.persist_secrets();
+                        app.provider_test_status = SharedString::from(format!(
+                            "Signed in to {prov_name} (OAuth 2.0) ✓ — tokens saved to 0600 secrets.toml"
+                        ));
+                        app.status_text = app.provider_test_status.clone();
+                        if app.active_provider_id == prov_id {
+                            app.refresh_models(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        app.provider_test_status = SharedString::from(format!("Sign-in: {err}"));
+                    }
+                    Err(e) => {
+                        app.provider_test_status = SharedString::from(format!("Task error: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn test_edited_provider_connection(&mut self, cx: &mut Context<Self>) {
+        self.save_current_provider_edit(cx);
+        let Some(prov) = self
+            .config
+            .providers
+            .find_by_id(&self.provider_edit_id)
+            .cloned()
+        else {
+            return;
+        };
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
+        let global_online = self.config.providers.global_online;
+        let is_cloud_probe = prov.protocol != LlmProtocol::Ollama;
+        self.provider_test_status = SharedString::from(if is_cloud_probe {
+            format!("Testing {} & verifying usable models…", prov.name)
+        } else {
+            format!("Testing {}…", prov.name)
+        });
+        cx.notify();
+
+        let prov_id = prov.id.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let api_key = ensure_fresh_oauth_credential(
+                        &prov,
+                        secrets_path.as_deref(),
+                        &secrets_snap,
+                        global_online,
+                    )
+                    .await;
+                    let key_hash = api_key_fingerprint(api_key.as_deref());
+                    let models =
+                        list_provider_models(&prov, api_key.as_deref(), global_online).await?;
+                    // For cloud providers with a bounded catalog (<= 30 cleaned models), probe each
+                    // candidate against the user's real API key so retired / limit:0 models are hidden.
+                    let probe_results = if prov.protocol != LlmProtocol::Ollama
+                        && !models.is_empty()
+                        && models.len() <= 30
+                    {
+                        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+                        Some(
+                            probe_provider_models_batch(
+                                &prov,
+                                api_key.as_deref(),
+                                global_online,
+                                &names,
+                                4,
+                            )
+                            .await,
+                        )
+                    } else {
+                        None
+                    };
+                    Ok::<_, anyhow::Error>((models, key_hash, probe_results))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok((mut models, key_hash, probe_results))) => {
+                        let mut hidden_count = 0usize;
+                        if let Some(verdicts) = probe_results {
+                            let _ = app.store.clear_model_availability(&prov_id, &key_hash);
+                            app.unavailable_models.retain(|(p, _)| p != &prov_id);
+                            for (mname, outcome, reason) in verdicts {
+                                match outcome {
+                                    ModelProbeOutcome::Usable => {
+                                        let _ = app.store.set_model_availability(
+                                            &prov_id, &key_hash, &mname, true, &reason,
+                                        );
+                                    }
+                                    ModelProbeOutcome::Unusable => {
+                                        let _ = app.store.set_model_availability(
+                                            &prov_id, &key_hash, &mname, false, &reason,
+                                        );
+                                        app.unavailable_models
+                                            .insert((prov_id.clone(), mname.clone()));
+                                        models.retain(|m| m.name != mname);
+                                        hidden_count += 1;
+                                    }
+                                    ModelProbeOutcome::Inconclusive => {}
+                                }
+                            }
+                        }
+                        if app.active_provider_id == prov_id {
+                            app.models = models.clone();
+                            if !app.selected_model.is_empty()
+                                && !app.models.iter().any(|m| m.name == app.selected_model)
+                                && let Some(first) = app.models.first()
+                            {
+                                app.selected_model = first.name.clone();
+                                app.persist_active_session_model();
+                            }
+                        }
+                        app.provider_test_status = SharedString::from(if hidden_count > 0 {
+                            format!(
+                                "Connected • {} usable {} ({hidden_count} unavailable hidden)",
+                                models.len(),
+                                if models.len() == 1 { "model" } else { "models" }
+                            )
+                        } else {
+                            format!(
+                                "Connected • {} {}",
+                                models.len(),
+                                if models.len() == 1 { "model" } else { "models" }
+                            )
+                        });
+                    }
+                    Ok(Err(err)) => {
+                        app.provider_test_status = SharedString::from(format!("Failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.provider_test_status = SharedString::from(format!("Error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn persist_active_session_model(&mut self) {
+        let pid = self.active_provider_id.trim().to_string();
+        let model = self.selected_model.trim().to_string();
+        if !pid.is_empty() && !model.is_empty() {
+            self.session_provider_models
+                .insert(pid.clone(), model.clone());
+        }
+        let _ = self.store.update_session_provider_model(
+            &self.active_session_id,
+            &pid,
+            &model,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.model = model.clone();
+            if !pid.is_empty() && !model.is_empty() {
+                s.provider_models.insert(pid, model);
+            }
+        }
+    }
+
+
+    pub(crate) fn switch_active_session_provider(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        let Some(prov) = self.config.providers.find_by_id(provider_id).cloned() else {
+            return;
+        };
+        if !prov.is_local() && !self.config.providers.global_online {
+            self.status_text = SharedString::from(format!(
+                "Global Online is OFF — toggle Online ON (top-left) to use external provider '{}'",
+                prov.name
+            ));
+            cx.notify();
+            return;
+        }
+        // Persist outgoing provider's selected model for this session before switching away.
+        if !self.active_provider_id.is_empty() && !self.selected_model.trim().is_empty() {
+            self.persist_active_session_model();
+        }
+        self.active_provider_id = prov.id.clone();
+        self.api_base = prov.base_url.clone();
+        self.models.clear();
+        // Restore this session's last selected model for the target provider (if previously used).
+        self.selected_model = self
+            .session_provider_models
+            .get(&prov.id)
+            .cloned()
+            .unwrap_or_default();
+        let _ = self.store.update_session_provider(
+            &self.active_session_id,
+            &prov.id,
+            &prov.base_url,
+        );
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.provider_id = prov.id.clone();
+            s.api_base = prov.base_url.clone();
+        }
+        if !self.selected_model.is_empty() {
+            self.persist_active_session_model();
+        }
+        self.refresh_models(cx);
+        self.status_text = SharedString::from(format!(
+            "Provider: {} ({})",
+            prov.name,
+            prov.scope_badge()
+        ));
+        cx.notify();
+    }
+
+
+    pub(crate) fn refresh_gpu_telemetry(&mut self, cx: &mut Context<Self>) {
+        if cfg!(test) {
+            return;
+        }
+        let prov = self.active_llm_provider();
+        if prov.protocol != LlmProtocol::Ollama {
+            self.gpu_pct = None;
+            if self.running_model_ctx.is_some() {
+                self.running_model_ctx = None;
+                self.param_selects_dirty = true;
+            }
+            self.gpu_badge = SharedString::from(prov.scope_badge());
+            self.gpu_tooltip = SharedString::from(format!(
+                "{} ({}) — GPU VRAM telemetry applies to Ollama servers",
+                prov.name,
+                prov.protocol.label()
+            ));
+            cx.notify();
+            return;
+        }
+        let api_base = prov.base_url.clone();
+        let global_online = self.config.providers.global_online;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    enforce_global_online_gate(&api_base, global_online, "Ollama")?;
+                    let client = OllamaClient::new(api_base)?;
+                    client.list_running_models().await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(running)) if !running.is_empty() => {
+                        let m = running
+                            .iter()
+                            .find(|m| m.name == app.selected_model)
+                            .unwrap_or(&running[0]);
+                        let pct = m.gpu_pct();
+                        let vram_gb = (m.size_vram_bytes as f64) / 1_073_741_824.0;
+                        let total_gb = (m.size_bytes as f64) / 1_073_741_824.0;
+                        app.gpu_pct = Some(pct);
+                        if app.running_model_ctx != m.context_length {
+                            app.running_model_ctx = m.context_length;
+                            app.param_selects_dirty = true;
+                        }
+                        app.gpu_badge = SharedString::from(format!("GPU {pct}%"));
+                        let ctx_part = m
+                            .context_length
+                            .map(|c| format!(" • ctx {c}"))
+                            .unwrap_or_default();
+                        app.gpu_tooltip = SharedString::from(format!(
+                            "{} • {vram_gb:.1}G / {total_gb:.1}G VRAM ({pct}% GPU){ctx_part} — click to refresh",
+                            m.name
+                        ));
+                    }
+                    _ => {
+                        app.gpu_pct = None;
+                        if app.running_model_ctx.is_some() {
+                            app.running_model_ctx = None;
+                            app.param_selects_dirty = true;
+                        }
+                        app.gpu_badge = SharedString::from("GPU --");
+                        app.gpu_tooltip = SharedString::from(
+                            "No model loaded in Ollama — click to refresh (/api/ps)",
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn retry_failed_turn_by_id(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        let mut entry_num = 0usize;
+        let mut found: Option<TurnRecord> = None;
+        for t in &self.turns {
+            if t.role == "user" {
+                entry_num += 1;
+                if t.id == turn_id {
+                    found = Some(t.clone());
+                    break;
+                }
+            }
+        }
+        let Some(target) = found else {
+            self.status_text = SharedString::from("Entry not found in this session");
+            cx.notify();
+            return;
+        };
+        if self.editing_turn.is_none() {
+            self.edit_saved_draft = self.prompt_input.read(cx).value().to_string();
+        }
+        self.editing_turn = Some((target.id.clone(), target.seq, entry_num));
+        self.send_prompt_from_text(target.content, false, window, cx);
+    }
+
+
+    pub(crate) fn retry_turn_on_local(
+        &mut self,
+        turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before retrying");
+            cx.notify();
+            return;
+        }
+        let Some(local_id) = self
+            .config
+            .providers
+            .llm
+            .iter()
+            .find(|p| p.is_local())
+            .map(|p| p.id.clone())
+        else {
+            self.status_text =
+                SharedString::from("No local/LAN LLM provider configured in Providers (Alt+A)");
+            cx.notify();
+            return;
+        };
+        self.switch_active_session_provider(&local_id, cx);
+        if self.selected_model.trim().is_empty() {
+            self.status_text = SharedString::from(
+                "Switched to Local provider — select a model then click Retry",
+            );
+            cx.notify();
+            return;
+        }
+        self.retry_failed_turn_by_id(turn_id, window, cx);
+    }
+
+
+    pub(crate) fn dismiss_failed_turn_by_id(
+        &mut self,
+        user_turn_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        if self
+            .store
+            .delete_entry_by_user_turn_id(&sid, user_turn_id)
+            .is_ok()
+        {
+            self.turns = self.store.list_turns(&sid).unwrap_or_default();
+            self.sync_results_views(Some(window), cx);
+            self.status_text = SharedString::from("Dismissed failed entry");
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn compact_session(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            self.status_text = SharedString::from("Wait for generation to finish before compacting");
+            cx.notify();
+            return;
+        }
+        const KEEP_RECENT: usize = 4;
+        if self.turns.len() <= KEEP_RECENT + 1 {
+            self.status_text = SharedString::from(
+                "Need at least 6 messages in the session to compact older context",
+            );
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.clone();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model before compacting");
+            cx.notify();
+            return;
+        }
+
+        let split_at = self.turns.len() - KEEP_RECENT;
+        let older_turns: Vec<TurnRecord> = self.turns[..split_at]
+            .iter()
+            .enumerate()
+            .filter(|(idx, t)| {
+                t.role != "error"
+                    && !(t.role == "user"
+                        && self.turns[..split_at]
+                            .get(*idx + 1)
+                            .is_some_and(|n| n.role == "error"))
+            })
+            .map(|(_, t)| t.clone())
+            .collect();
+        let msgs = build_compaction_messages(&older_turns);
+        let session_id = self.active_session_id.clone();
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: Some(0.2),
+            repeat_penalty: None,
+        };
+        let rt = self.rt.clone();
+
+        self.busy = true;
+        self.editing_turn = None;
+        self.status_text = SharedString::from(format!(
+            "Compacting {} earlier messages with {model}…",
+            older_turns.len()
+        ));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let model_for_net = model.clone();
+            let res = rt
+                .spawn(async move {
+                    chat_once_provider(
+                        &prov,
+                        api_key.as_deref(),
+                        global_online,
+                        model_for_net,
+                        msgs,
+                        Some(false),
+                        chat_opts,
+                    )
+                    .await
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(Ok(summary)) if !summary.trim().is_empty() => {
+                        match app
+                            .store
+                            .compact_session_turns(&session_id, KEEP_RECENT, &summary)
+                        {
+                            Ok(n) => {
+                                if app.active_session_id == session_id {
+                                    app.turns =
+                                        app.store.list_turns(&session_id).unwrap_or_default();
+                                    app.thinking_overrides.clear();
+                                    app.error_details_expanded.clear();
+                                    app.render_prompt_expanded.clear();
+                                    app.pending_validator_repairs.clear();
+                                    app.last_prompt_tokens = None;
+                                    app.sync_results_views(None, cx);
+                                }
+                                app.status_text = SharedString::from(format!(
+                                    "Compacted {n} earlier messages into context summary"
+                                ));
+                            }
+                            Err(err) => {
+                                app.status_text =
+                                    SharedString::from(format!("Compact save failed: {err}"));
+                            }
+                        }
+                    }
+                    Ok(Ok(_)) => {
+                        app.status_text = SharedString::from("Compaction returned empty summary");
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Compact failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.status_text = SharedString::from(format!("Compact task error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn save_api_base(&mut self, fetch_models: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self
+            .api_input
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if raw.is_empty() {
+            self.status_text = SharedString::from("API URL cannot be empty");
+            cx.notify();
+            return;
+        }
+        self.api_base = raw.clone();
+        self.api_input.update(cx, |inp, cx| {
+            inp.set_value(raw.clone(), window, cx);
+        });
+        let _ = self
+            .store
+            .update_session_api_base(&self.active_session_id, &self.api_base);
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == self.active_session_id)
+        {
+            s.api_base = self.api_base.clone();
+        }
+        self.persist_config();
+        self.status_text = SharedString::from(format!("Saved API URL: {}", self.api_base));
+        if fetch_models {
+            self.refresh_models(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn preload_model(&mut self, cx: &mut Context<Self>) {
+        if self.selected_model.is_empty() {
+            self.status_text = SharedString::from("Select a model before preloading");
+            cx.notify();
+            return;
+        }
+        let prov = self.active_llm_provider();
+        if prov.protocol != LlmProtocol::Ollama {
+            self.status_text = SharedString::from(format!(
+                "Preload into VRAM applies to Ollama providers (active: {})",
+                prov.name
+            ));
+            cx.notify();
+            return;
+        }
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let api_base = prov.base_url.clone();
+        let model = self.selected_model.clone();
+        let ctx_override = self.ctx_override;
+        let rt = self.rt.clone();
+        self.status_text = SharedString::from(format!("Preloading {model} into VRAM…"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let model_for_net = model.clone();
+            let res = rt
+                .spawn(async move {
+                    let client = OllamaClient::new(api_base)?;
+                    client.preload_model(&model_for_net, ctx_override).await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(())) => {
+                        app.status_text = SharedString::from(format!("Loaded {model} into VRAM"));
+                        app.refresh_gpu_telemetry(cx);
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Preload failed: {err}"));
+                    }
+                    Err(err) => {
+                        app.status_text = SharedString::from(format!("Task error: {err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    /// Handles a local-validator failure on an assistant turn:
+    /// - Local/LAN providers: silently runs a single 1-shot repair (capped at 1, cancellable via Esc/Ctrl+.).
+    /// - External (paid) providers: never auto-spends tokens — stores the exact error and surfaces
+    ///   a 1-click `[↻ Retry Repair]` action in Results so the user controls any retry.
+    pub(crate) fn handle_turn_validator_repair(
+        &mut self,
+        mut repair: PendingValidatorRepair,
+        turn_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let tid = turn_id
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .rev()
+                    .find(|t| t.role == "assistant")
+                    .map(|t| t.id.clone())
+            })
+            .unwrap_or_default();
+        repair.turn_id = tid.clone();
+
+        let prov = self.active_llm_provider();
+        if prov.is_local() && !cfg!(test) {
+            self.run_validator_repair_once(repair, true, cx);
+        } else {
+            let rel = repair.rel_path.clone();
+            let err = repair.error_msg.clone();
+            if !tid.is_empty() {
+                self.pending_validator_repairs.insert(tid, repair);
+            }
+            self.status_text = SharedString::from(format!(
+                "Validation error ({rel}): {err} — click [↻ Retry Repair] in Results"
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+        }
+    }
+
+
+    /// Executes a single, strictly bounded (1/1) local-validator repair request against the active
+    /// LLM provider, sending ONLY the exact `L{line}:{col}` error + offending block.
+    pub(crate) fn run_validator_repair_once(
+        &mut self,
+        repair: PendingValidatorRepair,
+        is_auto: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let prov = self.active_llm_provider();
+        if let Err(err) = enforce_global_online_gate(
+            &prov.base_url,
+            self.config.providers.global_online,
+            &prov.name,
+        ) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model before retrying repair");
+            cx.notify();
+            return;
+        }
+
+        let repair_prompt = build_validator_repair_prompt(
+            &repair.rel_path,
+            repair.target.as_deref(),
+            repair.kind.block_tag(),
+            &repair.error_msg,
+            &repair.failed_block,
+        );
+        let messages = vec![
+            ChatMessage {
+                role: "system".to_string(),
+                content: "You are repairing a single syntax or schema error in a Jinrai structured edit block. Return ONLY the single corrected fenced block with no extra commentary.".to_string(),
+            },
+            ChatMessage {
+                role: "user".to_string(),
+                content: repair_prompt,
+            },
+        ];
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.busy = true;
+        self.cancel_flag = Some(cancel.clone());
+        self.status_text = SharedString::from(if is_auto {
+            format!("Repairing syntax error (1/1) for {}…", repair.rel_path)
+        } else {
+            format!("Retrying repair (1/1) for {}…", repair.rel_path)
+        });
+        cx.notify();
+
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: self.temp_override,
+            repeat_penalty: self.repeat_penalty,
+        };
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
+        let global_online = self.config.providers.global_online;
+        let rt = self.rt.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let model_for_net = model.clone();
+
+        rt.spawn(async move {
+            let api_key = ensure_fresh_oauth_credential(
+                &prov,
+                secrets_path.as_deref(),
+                &secrets_snap,
+                global_online,
+            )
+            .await;
+            if cancel.load(Ordering::SeqCst) {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model_for_net,
+                messages,
+                Some(false),
+                chat_opts,
+                cancel,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut cancelled = false;
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(c) => acc.push_str(&c),
+                    StreamDelta::Thinking(_) => {}
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                app.cancel_flag = None;
+                if let Some(err) = err_msg {
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), repair.clone());
+                    }
+                    app.status_text = SharedString::from(format!("Repair failed: {err}"));
+                    app.sync_results_views(None, cx);
+                    cx.notify();
+                    return;
+                }
+                if cancelled {
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), repair.clone());
+                    }
+                    app.status_text = SharedString::from("Repair cancelled");
+                    app.sync_results_views(None, cx);
+                    cx.notify();
+                    return;
+                }
+
+                let norm = normalize_assistant_output(&acc, "");
+                let fallback_rel = Some(repair.rel_path.as_str());
+                let (repaired_ok, next_failure) = match repair.kind {
+                    ValidatorRepairKind::StructuredSplice => {
+                        let splices = extract_structured_splices(&norm.content, fallback_rel);
+                        if splices.is_empty() {
+                            (
+                                false,
+                                Some(PendingValidatorRepair {
+                                    error_msg: "Repair reply did not contain a `jinrai-splice` block"
+                                        .to_string(),
+                                    failed_block: norm.content.clone(),
+                                    ..repair.clone()
+                                }),
+                            )
+                        } else {
+                            let fail = app.propose_or_apply_structured_splices(splices, cx);
+                            (fail.is_none(), fail)
+                        }
+                    }
+                    ValidatorRepairKind::TablePatch => {
+                        let patches = extract_table_patches(&norm.content, fallback_rel);
+                        if patches.is_empty() {
+                            let parse_err = extract_table_patch_errors(&norm.content, fallback_rel)
+                                .into_iter()
+                                .next();
+                            let err_text = parse_err
+                                .as_ref()
+                                .map(|e| e.error_message.clone())
+                                .unwrap_or_else(|| {
+                                    "Repair reply did not contain a valid `jinrai-table` block"
+                                        .to_string()
+                                });
+                            let failed_blk = parse_err
+                                .map(|e| e.raw_block)
+                                .unwrap_or_else(|| norm.content.clone());
+                            (
+                                false,
+                                Some(PendingValidatorRepair {
+                                    error_msg: err_text,
+                                    failed_block: failed_blk,
+                                    ..repair.clone()
+                                }),
+                            )
+                        } else {
+                            let fail = app.propose_or_apply_table_patches(patches, cx);
+                            (fail.is_none(), fail)
+                        }
+                    }
+                };
+
+                if repaired_ok {
+                    app.pending_validator_repairs.remove(&repair.turn_id);
+                    app.status_text = SharedString::from(format!(
+                        "Repaired syntax error (1/1) for {} — review diff (Alt+Y Approve • Alt+N Reject)",
+                        repair.rel_path
+                    ));
+                } else if let Some(mut next_fail) = next_failure {
+                    next_fail.turn_id = repair.turn_id.clone();
+                    let err_txt = next_fail.error_msg.clone();
+                    if !repair.turn_id.is_empty() {
+                        app.pending_validator_repairs
+                            .insert(repair.turn_id.clone(), next_fail);
+                    }
+                    app.status_text = SharedString::from(format!(
+                        "Repair (1/1) still invalid: {err_txt}"
+                    ));
+                }
+                app.sync_results_views(None, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn send_direct_search_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.online_enabled {
+            self.status_text = SharedString::from(
+                "Enable Search (Ctrl+Shift+W) first for direct web search (Ctrl+Shift+Enter)",
+            );
+            cx.notify();
+            return;
+        }
+        let raw = self.prompt_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let prefixed = if raw.starts_with("/web ") {
+            raw
+        } else {
+            format!("/web {raw}")
+        };
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_value(prefixed, window, cx);
+        });
+        self.send_prompt(window, cx);
+    }
+
+
+    pub(crate) fn refresh_models(&mut self, cx: &mut Context<Self>) {
+        let prov = self.active_llm_provider();
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.models.clear();
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        if cfg!(test) {
+            return;
+        }
+        let expected_session_id = self.active_session_id.clone();
+        let prov_id_for_filter = prov.id.clone();
+        let prov_name = prov.name.clone();
+        let prov_for_probe = prov.clone();
+        let rt = self.rt.clone();
+        let rt_for_probe = self.rt.clone();
+        self.status_text = SharedString::from(format!("Connecting to {prov_name}…"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move {
+                    let api_key = ensure_fresh_oauth_credential(
+                        &prov,
+                        secrets_path.as_deref(),
+                        &secrets_snap,
+                        global_online,
+                    )
+                    .await;
+                    let models =
+                        list_provider_models(&prov, api_key.as_deref(), global_online).await?;
+                    Ok::<_, anyhow::Error>((models, api_key))
+                })
+                .await;
+
+            let probe_plan: Option<(Vec<String>, Option<String>, String, usize)> = this
+                .update(cx, |app, cx| {
+                    // Drop stale responses if user switched sessions or providers while connecting.
+                    if app.active_session_id != expected_session_id
+                        || app.active_provider_id != prov_id_for_filter
+                    {
+                        return None;
+                    }
+                    match result {
+                        Ok(Ok((mut models, api_key))) => {
+                            let key_hash = api_key_fingerprint(api_key.as_deref());
+                            let cached_avail = app
+                                .store
+                                .list_model_availability(&prov_id_for_filter, &key_hash)
+                                .unwrap_or_default();
+                            let before_len = models.len();
+                            models.retain(|m| {
+                                !app.unavailable_models
+                                    .contains(&(prov_id_for_filter.clone(), m.name.clone()))
+                                    && cached_avail.get(&m.name) != Some(&false)
+                            });
+                            let hidden_so_far = before_len.saturating_sub(models.len());
+
+                            // On Gemini, auto-probe unverified candidate models ONCE per API key
+                            // so retired / limit:0 catalog entries are removed automatically and
+                            // cached in SQLite (subsequent restarts/switches make 0 probe calls!).
+                            let unverified: Vec<String> =
+                                if prov_for_probe.protocol == LlmProtocol::Gemini
+                                    && api_key.is_some()
+                                {
+                                    models
+                                        .iter()
+                                        .filter(|m| !cached_avail.contains_key(&m.name))
+                                        .take(24)
+                                        .map(|m| m.name.clone())
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+
+                            let count = models.len();
+                            let remembered = app
+                                .session_provider_models
+                                .get(&prov_id_for_filter)
+                                .cloned()
+                                .filter(|m| !m.is_empty());
+                            let desired = if !app.selected_model.is_empty() {
+                                Some(app.selected_model.clone())
+                            } else {
+                                remembered
+                            };
+                            let resolved = desired
+                                .filter(|d| models.is_empty() || models.iter().any(|m| m.name == *d))
+                                .or_else(|| models.first().map(|m| m.name.clone()));
+                            if let Some(chosen) = resolved {
+                                let changed = app.selected_model != chosen
+                                    || app.session_provider_models.get(&prov_id_for_filter)
+                                        != Some(&chosen);
+                                app.selected_model = chosen;
+                                if changed {
+                                    app.persist_active_session_model();
+                                }
+                            }
+                            app.models = models;
+                            app.refresh_gpu_telemetry(cx);
+                            if !unverified.is_empty() {
+                                app.status_text = SharedString::from(format!(
+                                    "{prov_name}: verifying {} {} for your API key…",
+                                    unverified.len(),
+                                    if unverified.len() == 1 {
+                                        "model"
+                                    } else {
+                                        "models"
+                                    }
+                                ));
+                                cx.notify();
+                                return Some((unverified, api_key, key_hash, hidden_so_far));
+                            }
+                            app.status_text = SharedString::from(if hidden_so_far > 0 {
+                                format!(
+                                    "{prov_name} ready • {count} usable {} ({hidden_so_far} unavailable hidden)",
+                                    if count == 1 { "model" } else { "models" }
+                                )
+                            } else {
+                                format!(
+                                    "{prov_name} ready • {count} {}",
+                                    if count == 1 { "model" } else { "models" }
+                                )
+                            });
+                        }
+                        Ok(Err(err)) => {
+                            app.status_text =
+                                SharedString::from(format!("{prov_name} offline: {err}"));
+                        }
+                        Err(join_err) => {
+                            app.status_text = SharedString::from(format!("Task error: {join_err}"));
+                        }
+                    }
+                    cx.notify();
+                    None
+                })
+                .ok()
+                .flatten();
+
+            if let Some((to_probe, api_key, key_hash, mut hidden_total)) = probe_plan {
+                let verdicts = rt_for_probe
+                    .spawn(async move {
+                        probe_provider_models_batch(
+                            &prov_for_probe,
+                            api_key.as_deref(),
+                            global_online,
+                            &to_probe,
+                            4,
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                let _ = this.update(cx, |app, cx| {
+                    for (mname, outcome, reason) in &verdicts {
+                        match outcome {
+                            ModelProbeOutcome::Usable => {
+                                let _ = app.store.set_model_availability(
+                                    &prov_id_for_filter,
+                                    &key_hash,
+                                    mname,
+                                    true,
+                                    reason,
+                                );
+                            }
+                            ModelProbeOutcome::Unusable => {
+                                let _ = app.store.set_model_availability(
+                                    &prov_id_for_filter,
+                                    &key_hash,
+                                    mname,
+                                    false,
+                                    reason,
+                                );
+                                app.unavailable_models
+                                    .insert((prov_id_for_filter.clone(), mname.clone()));
+                                hidden_total += 1;
+                            }
+                            ModelProbeOutcome::Inconclusive => {}
+                        }
+                    }
+                    if app.active_session_id != expected_session_id
+                        || app.active_provider_id != prov_id_for_filter
+                    {
+                        return;
+                    }
+                    app.models.retain(|m| {
+                        !app.unavailable_models
+                            .contains(&(prov_id_for_filter.clone(), m.name.clone()))
+                    });
+                    if !app.selected_model.is_empty()
+                        && !app.models.iter().any(|m| m.name == app.selected_model)
+                        && let Some(first) = app.models.first()
+                    {
+                        app.selected_model = first.name.clone();
+                        app.persist_active_session_model();
+                    }
+                    let count = app.models.len();
+                    app.status_text = SharedString::from(if hidden_total > 0 {
+                        format!(
+                            "{prov_name} ready • {count} usable {} ({hidden_total} unavailable hidden)",
+                            if count == 1 { "model" } else { "models" }
+                        )
+                    } else {
+                        format!(
+                            "{prov_name} ready • {count} {}",
+                            if count == 1 { "model" } else { "models" }
+                        )
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = &self.cancel_flag {
+            flag.store(true, Ordering::Relaxed);
+            self.status_text = SharedString::from("Stopping generation…");
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn run_pic_lookup(
+        &mut self,
+        query: String,
+        in_place_user_turn_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        if !self.online_enabled {
+            self.status_text =
+                SharedString::from("Enable Search (Ctrl+Shift+W) first to use /pic");
+            cx.notify();
+            return;
+        }
+        let clean = query.trim().to_string();
+        if clean.is_empty() {
+            self.status_text = SharedString::from("Usage: /pic <subject>");
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let stored_user = format!("/pic {clean}");
+        if let Some(ref uid) = in_place_user_turn_id {
+            let _ = self.store.update_turn_content(uid, &stored_user);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+            self.sync_results_views(Some(window), cx);
+        } else if let Ok(turn) = self
+            .store
+            .append_turn(&session_id, "user", &stored_user, "", "")
+        {
+            self.turns.push(turn);
+            self.sync_results_views(Some(window), cx);
+        }
+
+        self.busy = true;
+        self.status_text = SharedString::from(format!("Searching Wikipedia/Wikimedia for '{clean}'…"));
+        cx.notify();
+
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    let client = OnlineClient::new()?;
+                    client.fetch_wikimedia_photos(&clean, 3).await
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.busy = false;
+                match res {
+                    Ok(Ok(photos)) => {
+                        let count = photos.len();
+                        let md = format_wikimedia_photos_markdown(&query, &photos);
+                        if let Some(ref uid) = in_place_user_turn_id {
+                            let _ = app.store.replace_assistant_reply_for_user_turn(
+                                &session_id,
+                                uid,
+                                &md,
+                                "",
+                                "Wikimedia",
+                            );
+                            app.turns = app
+                                .store
+                                .list_turns(&session_id)
+                                .unwrap_or_default();
+                        } else if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            "Wikimedia",
+                        ) {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        app.status_text = SharedString::from(format!(
+                            "Found {count} real photo(s) on Wikipedia/Wikimedia"
+                        ));
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Photo lookup error: {err}"));
+                    }
+                    Err(join_err) => {
+                        app.status_text = SharedString::from(format!("Task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        // In Prompt Table Editor or File-Editor mode, Ctrl+Enter commits straight to disk!
+        if self.active_table_editor.is_some() {
+            self.save_table_editor_to_disk(true, Some(window), cx);
+            return;
+        }
+        if self.editing_ws_file.is_some() {
+            // Safety guard: never overwrite an XML/JSON/YAML/MD file with a single-line Jinrai
+            // slash command (e.g. `/yank ...` or `/go ...`) typed while still in snippet/file edit mode!
+            let raw_buf = self.prompt_input.read(cx).value().to_string();
+            let trimmed_buf = raw_buf.trim();
+            if !trimmed_buf.contains('\n') && parse_slash_command(trimmed_buf).is_some() {
+                let cmd_text = trimmed_buf.to_string();
+                let prev_doc = self.editing_ws_file.take();
+                self.editing_ws_snippet = None;
+                self.ws_edit_original_content.clear();
+                self.ws_edit_saved_draft.clear();
+                if let Some(rel) = prev_doc {
+                    self.open_workspace_doc(&rel, Some(window), cx);
+                }
+                self.send_prompt_from_text(cmd_text, true, window, cx);
+                return;
+            }
+            self.save_ws_file_from_prompt(true, false, window, cx);
+            return;
+        }
+        let prompt = self.prompt_input.read(cx).value().trim().to_string();
+        self.send_prompt_from_text(prompt, true, window, cx);
+    }
+
+
+    pub(crate) fn send_prompt_from_text(
+        &mut self,
+        mut prompt: String,
+        clear_main_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        prompt = prompt.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        self.slash_matches.clear();
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.history_popup_open = false;
+        self.history_cursor = None;
+        self.ghost_suggestion = None;
+
+        let Some(SlashPromptPrep {
+            force_ws_write,
+            mut auto_render_after_draw,
+            mut draw_render_overrides,
+            mut extra_system_prompt,
+            mut web_search_query,
+            mut lock_online_off_for_turn,
+        }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
+            return;
+        };
+        let active_prov = self.active_llm_provider();
+        if let Err(err) = enforce_global_online_gate(
+            &active_prov.base_url,
+            self.config.providers.global_online,
+            &active_prov.name,
+        ) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.clone();
+        if model.is_empty() {
+            self.status_text = SharedString::from(format!(
+                "No model selected for {} — check Providers (Alt+A) and click Refresh",
+                active_prov.name
+            ));
+            cx.notify();
+            return;
+        }
+
+        if clear_main_prompt {
+            self.prompt_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
+
+        let session_id = self.active_session_id.clone();
+        self.record_prompt_history_entry(&prompt);
+        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
+        let edit_splice_target = self.editing_turn.take();
+        let in_place_turn_id: Option<String> = if let Some((edit_tid, _edit_seq, _entry_num)) =
+            edit_splice_target
+        {
+            self.edit_saved_draft.clear();
+            let _ = self.store.update_turn_content(&edit_tid, &prompt);
+            self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+            Some(edit_tid)
+        } else {
+            if let Ok(turn) = self.store.append_turn(&session_id, "user", &prompt, "", "") {
+                self.turns.push(turn);
+            }
+            None
+        };
+        self.in_place_streaming_turn_id = in_place_turn_id.clone();
+
+        let active_override = std::mem::take(&mut self.prompt_intent_override);
+        let classified = classify_prompt_intent(
+            &prompt,
+            active_override,
+            self.doc_col_open,
+            self.workspace_active_doc.as_deref(),
+            &self.workspace_files,
+            self.diffusion_enabled,
+            self.online_enabled,
+            &self.cached_comfy_images,
+        );
+        if matches!(classified, PromptIntent::WebSearch)
+            && web_search_query.is_none()
+            && self.online_enabled
+        {
+            web_search_query = Some(prompt.clone());
+        }
+
+        let addr_file = extract_dataspace_addresses(&prompt)
+            .into_iter()
+            .find_map(|a| a.file)
+            .map(|f| self.resolve_workspace_rel_by_name(&f).unwrap_or(f));
+        let target_ws_doc = addr_file
+            .or_else(|| find_mentioned_workspace_file(&prompt, &self.workspace_files))
+            .or_else(|| self.workspace_active_doc.clone());
+        let ws_write_armed = self.workspace_dir.is_some()
+            && !auto_render_after_draw
+            && (force_ws_write || matches!(classified, PromptIntent::WorkspaceEdit { .. }));
+        // Natural-language ComfyUI trigger when Diffusion is ON (respecting Question Guard & Intent Pill override!)
+        if self.diffusion_enabled
+            && !auto_render_after_draw
+            && !ws_write_armed
+            && !lock_online_off_for_turn
+            && web_search_query.is_none()
+            && matches!(classified, PromptIntent::ComfyRender { target_image: None })
+        {
+            auto_render_after_draw = true;
+            draw_render_overrides = parse_render_overrides(&prompt, &self.comfy_workflows);
+            lock_online_off_for_turn = true;
+            extra_system_prompt = Some(build_draw_system_prompt().to_string());
+        }
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
+        if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
+            &self.manual_skills,
+            self.online_enabled && !lock_online_off_for_turn,
+            self.diffusion_enabled,
+            self.workspace_dir.is_some(),
+        ) {
+            messages.push(ChatMessage {
+                role: "system".to_string(),
+                content: skill_msg,
+            });
+        }
+        let mut pre_focus_structured: Option<(Option<String>, Option<usize>)> = None;
+        if let Some(root) = &self.workspace_dir {
+            let is_target_table = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_table_path(std::path::Path::new(rel)));
+            let is_target_structured = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_structured_path(std::path::Path::new(rel)));
+            let is_target_pdf = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_pdf_path(std::path::Path::new(rel)));
+            let is_target_html = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_html_path(std::path::Path::new(rel)));
+            let is_target_deck = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_deck_path(std::path::Path::new(rel)));
+            let active_content = if is_target_table || is_target_pdf || is_target_deck {
+                None
+            } else {
+                target_ws_doc
+                    .as_deref()
+                    .and_then(|rel| read_workspace_file(root, rel).ok())
+                    .map(|(_, c)| c)
+            };
+
+            // Structured novel / long-form / business plan project: inject KV-cache-ordered Context Pack
+            let effective_ctx = self
+                .ctx_override
+                .or(self.running_model_ctx)
+                .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+            let pack_budget = (effective_ctx / 2).clamp(4000, 12_000);
+            if let Some(pack) = build_manuscript_context_pack(
+                root,
+                target_ws_doc.as_deref(),
+                active_content.as_deref().unwrap_or(""),
+                &prompt,
+                pack_budget,
+            ) {
+                if !pack.stable_prefix.is_empty() {
+                    messages.push(ChatMessage {
+                        role: "system".to_string(),
+                        content: pack.stable_prefix,
+                    });
+                }
+                if !pack.scene_context.is_empty() {
+                    messages.push(ChatMessage {
+                        role: "system".to_string(),
+                        content: pack.scene_context,
+                    });
+                }
+            }
+
+            if is_target_table
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(wb) = self
+                    .active_table
+                    .as_ref()
+                    .filter(|w| w.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let cfg = self.table_delim_configs.get(rel).copied();
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_workbook_file(&p, &r, cfg).ok())
+                    })
+            {
+                let sheet_idx = if self.active_table.as_ref().is_some_and(|w| w.rel_path == rel) {
+                    self.active_table_sheet
+                } else {
+                    0
+                };
+                let mut tbl_ctx = build_table_context_for_llm(&wb, sheet_idx, &prompt, 60, ws_write_armed);
+                if let Some(te) = self.active_table_editor.as_ref()
+                    && te.rel_path == rel
+                    && let Some(sh) = wb.sheets.get(te.sheet_idx)
+                {
+                    tbl_ctx.push_str(&format!(
+                        "\nActive Prompt Table Editor cell: `{}` = `{}` (live unsaved grid state included above).\n",
+                        te.coord_label(sh),
+                        sh.raw_cell_text(te.active_row, te.active_col)
+                    ));
+                }
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: tbl_ctx,
+                });
+            }
+
+            let mut structured_surgical_handled = false;
+            if is_target_structured
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(doc) = self
+                    .active_structured
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let fmt = StructuredFormat::from_path(std::path::Path::new(rel))?;
+                        let raw = active_content.as_deref()?;
+                        Some(analyze_structured_doc(rel, raw, fmt))
+                    })
+            {
+                // Highlight the addressed snippet right away in the Document Column so the user sees what is targeted
+                let resolved_targets = resolve_structured_targets(&doc, &prompt);
+                if self.active_structured.as_ref().is_some_and(|d| d.rel_path == rel)
+                    && let Some(first_t) = resolved_targets.first()
+                {
+                    match first_t {
+                        StructuredTargetSlice::Node(n) => {
+                            pre_focus_structured = Some((Some(n.path.clone()), Some(n.line_start)));
+                        }
+                        StructuredTargetSlice::LineRange { start_line, .. } => {
+                            pre_focus_structured = Some((None, Some(*start_line)));
+                        }
+                    }
+                }
+                let sel_node = self
+                    .active_structured
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .and_then(|_| self.active_structured_node);
+                let struct_ctx =
+                    build_structured_context_for_llm(&doc, &prompt, sel_node, ws_write_armed);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: struct_ctx,
+                });
+                structured_surgical_handled = true;
+            }
+
+            if is_target_pdf
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(pdf) = self
+                    .active_pdf
+                    .as_ref()
+                    .filter(|p| p.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
+                    })
+            {
+                let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == rel) {
+                    self.active_pdf_page
+                } else {
+                    0
+                };
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_pdf_context_for_llm(&pdf, &prompt, page_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            if is_target_html
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(html) = self
+                    .active_html
+                    .as_ref()
+                    .filter(|h| h.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        let raw = active_content.as_deref()?;
+                        Some(parse_html_document(rel, raw))
+                    })
+            {
+                let sec_idx = self
+                    .active_html
+                    .as_ref()
+                    .filter(|h| h.rel_path == rel)
+                    .and_then(|_| self.active_html_section);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_html_context_for_llm(&html, &prompt, sec_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            if is_target_deck
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(deck) = self
+                    .active_deck
+                    .as_ref()
+                    .filter(|d| d.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_deck_file(&p, &r).ok())
+                    })
+            {
+                let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == rel) {
+                    self.active_deck_slide
+                } else {
+                    0
+                };
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_deck_context_for_llm(&deck, &prompt, slide_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            // Skip redundant generic `jinrai-file` workspace prompt when structured/PDF/HTML/Deck context
+            // already supplied exact live slices (avoids conflicting formats & token bloat!)
+            if !structured_surgical_handled {
+                let sys_prompt = build_workspace_system_prompt(
+                    target_ws_doc.as_deref(),
+                    if is_manuscript_workspace(root) || is_target_table {
+                        None
+                    } else {
+                        active_content.as_deref()
+                    },
+                    &self.workspace_files,
+                    ws_write_armed,
+                );
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: sys_prompt,
+                });
+            }
+        }
+        if let Some((tgt, line)) = pre_focus_structured {
+            self.focus_structured_post_save(tgt.as_deref(), line, cx);
+        }
+        if let Some(extra_sys) = extra_system_prompt {
+            messages.push(ChatMessage {
+                role: "system".to_string(),
+                content: extra_sys,
+            });
+        }
+        // Build context history excluding any failed prompt/error pairs (0 context tokens wasted);
+        // for in-place edits/retries, feed ONLY context up through the target user turn!
+        messages.extend(build_llm_context_messages(
+            &self.turns,
+            in_place_turn_id.as_deref(),
+        ));
+
+        // Private-by-default Online search: ONLY runs when Online toggle is ON and not locked off by local-only slash commands
+        let run_web_query = if let Some(explicit_q) = web_search_query {
+            Some(explicit_q)
+        } else if self.online_enabled && !lock_online_off_for_turn && !ws_write_armed {
+            Some(prompt.clone())
+        } else {
+            None
+        };
+
+        let think_flag = self.thinking_enabled;
+        let chat_opts = ChatOptions {
+            num_ctx: self.ctx_override,
+            temperature: self.temp_override,
+            repeat_penalty: self.repeat_penalty,
+        };
+        self.busy = true;
+        if let Ok(ts) = self.store.touch_session_accessed(&session_id) {
+            if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                s.last_accessed_at = ts;
+            }
+            sort_sessions_vec(
+                &mut self.sessions,
+                self.session_sort_by,
+                self.session_sort_asc,
+            );
+        }
+        self.streaming_thinking.clear();
+        self.streaming_content.clear();
+        self.thinking_started_at = Some(Instant::now());
+        self.thinking_finished_elapsed = None;
+        self.thinking_tick = 0;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        self.sync_results_views(Some(window), cx);
+        if self.in_place_streaming_turn_id.is_none() {
+            self.results_autoscroll = true;
+            self.results_scroll.scroll_to_bottom();
+        }
+        self.status_text = SharedString::from(if run_web_query.is_some() {
+            format!("Searching web (DuckDuckGo Lite) before streaming {model}…")
+        } else {
+            format!("Streaming from {model}…")
+        });
+        cx.notify();
+
+        // Lightweight 200ms UI pulse while thinking is in progress so the looping indicator and
+        // elapsed timer stay alive smoothly even during pauses between model tokens.
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            if !app.busy || !app.streaming_content.is_empty() {
+                                return false;
+                            }
+                            app.thinking_tick = app.thinking_tick.wrapping_add(1);
+                            app.sync_results_views(None, cx);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        let prov = self.active_llm_provider();
+        let secrets_snap = self.secrets.clone();
+        let secrets_path = self.secrets_path.clone();
+        let global_online = self.config.providers.global_online;
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let model_for_net = model.clone();
+        let rt = self.rt.clone();
+
+        rt.spawn(async move {
+            let api_key = ensure_fresh_oauth_credential(
+                &prov,
+                secrets_path.as_deref(),
+                &secrets_snap,
+                global_online,
+            )
+            .await;
+            let mut final_messages = messages;
+            if let Some(q) = run_web_query
+                && !cancel.load(Ordering::SeqCst)
+                && let Ok(online) = OnlineClient::new()
+            {
+                match online.search_duckduckgo_lite(&q).await {
+                    Ok(results) if !results.is_empty() => {
+                        let mut page_extract: Option<(String, String)> = None;
+                        if let Some(top) = results.first()
+                            && !cancel.load(Ordering::SeqCst)
+                            && let Ok(txt) = online
+                                .fetch_public_webpage_text(&top.url, WEB_FETCH_MAX_CHARS)
+                                .await
+                        {
+                            page_extract = Some((top.url.clone(), txt));
+                        }
+                        let web_ctx = format_web_search_context_for_llm(
+                            &q,
+                            &results,
+                            page_extract
+                                .as_ref()
+                                .map(|(u, t)| (u.as_str(), t.as_str())),
+                        );
+                        final_messages.insert(
+                            0,
+                            ChatMessage {
+                                role: "system".to_string(),
+                                content: web_ctx,
+                            },
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        final_messages.insert(
+                            0,
+                            ChatMessage {
+                                role: "system".to_string(),
+                                content: format!(
+                                    "Live web search was unavailable ({err}). Answer honestly from local knowledge and note that live search could not be reached."
+                                ),
+                            },
+                        );
+                    }
+                }
+            }
+            if cancel.load(Ordering::SeqCst) {
+                let _ = tx.send(StreamDelta::Cancelled);
+                return;
+            }
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model_for_net,
+                final_messages,
+                Some(think_flag),
+                chat_opts,
+                cancel,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(delta) = rx.recv().await {
+                let is_terminal = matches!(
+                    delta,
+                    StreamDelta::Done { .. } | StreamDelta::Cancelled | StreamDelta::Error(_)
+                );
+                let update_res = this.update(cx, |app, cx| {
+                    match delta {
+                        StreamDelta::Thinking(t) => {
+                            if app.thinking_started_at.is_none() {
+                                app.thinking_started_at = Some(Instant::now());
+                            }
+                            app.streaming_thinking.push_str(&t);
+                        }
+                        StreamDelta::Content(c) => {
+                            if app.thinking_finished_elapsed.is_none()
+                                && let Some(started) = app.thinking_started_at
+                            {
+                                app.thinking_finished_elapsed = Some(started.elapsed());
+                            }
+                            app.streaming_content.push_str(&c);
+                        }
+                        StreamDelta::Done {
+                            prompt_eval_count,
+                            eval_count,
+                            tok_per_sec,
+                        } => {
+                            let raw_content = std::mem::take(&mut app.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let norm = normalize_assistant_output(&raw_content, &raw_thinking);
+                            let content = norm.content;
+                            let thinking = norm.thinking;
+                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            let mut saved_turn_id: Option<String> = None;
+                            if !content.is_empty() || !thinking.is_empty() {
+                                if let Some(ref uid) = splice_tid {
+                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                        &session_id,
+                                        uid,
+                                        &content,
+                                        &thinking,
+                                        &model,
+                                    );
+                                    app.turns = app
+                                        .store
+                                        .list_turns(&session_id)
+                                        .unwrap_or_default();
+                                    if let Some(u_idx) =
+                                        app.turns.iter().position(|t| t.id == *uid)
+                                        && let Some(asst) = app.turns.get(u_idx + 1)
+                                        && asst.role == "assistant"
+                                    {
+                                        saved_turn_id = Some(asst.id.clone());
+                                    }
+                                } else if let Ok(turn) = app.store.append_turn(
+                                    &session_id,
+                                    "assistant",
+                                    &content,
+                                    &thinking,
+                                    &model,
+                                ) {
+                                    saved_turn_id = Some(turn.id.clone());
+                                    app.turns.push(turn);
+                                }
+                            }
+                            app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
+                            app.cancel_flag = None;
+                            app.last_tok_per_sec = tok_per_sec;
+                            app.last_prompt_tokens = prompt_eval_count;
+                            app.refresh_gpu_telemetry(cx);
+                            app.status_text = match (eval_count, tok_per_sec) {
+                                (Some(n), Some(tps)) => SharedString::from(format!(
+                                    "Done ({model} • {n} tok • {tps:.1} tok/s)"
+                                )),
+                                (Some(n), None) => SharedString::from(format!("Done ({model} • {n} tok)")),
+                                _ => SharedString::from(format!("Done ({model})")),
+                            };
+                            let mut validator_repair: Option<PendingValidatorRepair> = None;
+                            if app.workspace_dir.is_some() {
+                                let fallback_doc = target_ws_doc
+                                    .as_deref()
+                                    .or(app.workspace_active_doc.as_deref());
+                                let table_patches = extract_table_patches(&content, fallback_doc);
+                                let table_parse_errors =
+                                    extract_table_patch_errors(&content, fallback_doc);
+                                let structured_splices =
+                                    extract_structured_splices(&content, fallback_doc);
+                                let proposals = if ws_write_armed {
+                                    extract_file_proposals_with_fallback(&content, fallback_doc, true)
+                                } else {
+                                    extract_file_proposals(&content, fallback_doc)
+                                };
+                                if !table_patches.is_empty() {
+                                    let fail = app.propose_or_apply_table_patches(table_patches, cx);
+                                    if validator_repair.is_none() {
+                                        validator_repair = fail;
+                                    }
+                                } else if let Some(parse_err) = table_parse_errors.into_iter().next()
+                                {
+                                    validator_repair = Some(PendingValidatorRepair {
+                                        turn_id: String::new(),
+                                        rel_path: parse_err.rel_path,
+                                        target: parse_err.sheet,
+                                        kind: ValidatorRepairKind::TablePatch,
+                                        error_msg: parse_err.error_message,
+                                        failed_block: parse_err.raw_block,
+                                    });
+                                }
+                                if !structured_splices.is_empty() {
+                                    let fail = app
+                                        .propose_or_apply_structured_splices(structured_splices, cx);
+                                    if validator_repair.is_none() {
+                                        validator_repair = fail;
+                                    }
+                                }
+                                if !proposals.is_empty() {
+                                    app.propose_or_apply_ws_writes(proposals, cx);
+                                }
+                            }
+                            if let Some(repair) = validator_repair {
+                                app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
+                            }
+                            if auto_render_after_draw && app.diffusion_enabled {
+                                let render_prompt = extract_prompt_cards(&content)
+                                    .into_iter()
+                                    .last()
+                                    .or_else(|| {
+                                        let trimmed = content.trim();
+                                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                                    })
+                                    .unwrap_or_else(|| prompt.clone());
+                                if !render_prompt.is_empty() {
+                                    app.sync_results_views(None, cx);
+                                    if splice_tid.is_none() && app.results_autoscroll {
+                                        app.results_scroll.scroll_to_bottom();
+                                    }
+                                    // If this was an in-place edit of an LLM-assisted draw turn whose LLM reply
+                                    // is followed by a ComfyUI turn, pass the LLM reply ID so replace_assistant_reply_for_user_turn
+                                    // updates that ComfyUI turn in place right after the LLM reply!
+                                    let comfy_splice_anchor = splice_tid.as_deref().and_then(|uid| {
+                                        let u_idx = app.turns.iter().position(|t| t.id == uid)?;
+                                        let llm_reply = app.turns.get(u_idx + 1)?;
+                                        (llm_reply.role == "assistant").then(|| llm_reply.id.clone())
+                                    });
+                                    app.render_in_comfy(
+                                        render_prompt,
+                                        draw_render_overrides.clone(),
+                                        comfy_splice_anchor,
+                                        cx,
+                                    );
+                                    return;
+                                }
+                            }
+                            if app.config.ollama.auto_compact
+                                && let Some(ctx_limit) = app.ctx_override
+                                && app.turns.len() >= 6
+                            {
+                                let used = prompt_eval_count.unwrap_or_else(|| {
+                                    (app.cached_transcript_raw.len() / 4) as u64
+                                });
+                                let pct = app.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as u64;
+                                if used * 100 >= (ctx_limit as u64) * pct {
+                                    app.compact_session(cx);
+                                }
+                            }
+                        }
+                        StreamDelta::Cancelled => {
+                            let raw_content = std::mem::take(&mut app.streaming_content);
+                            let raw_thinking = std::mem::take(&mut app.streaming_thinking);
+                            let norm = normalize_assistant_output(&raw_content, &raw_thinking);
+                            let content = norm.content;
+                            let thinking = norm.thinking;
+                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            if !content.is_empty() || !thinking.is_empty() {
+                                let stopped_md = if content.is_empty() {
+                                    "*(stopped)*".to_string()
+                                } else {
+                                    format!("{content}\n\n*(stopped)*")
+                                };
+                                if let Some(ref uid) = splice_tid {
+                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                        &session_id,
+                                        uid,
+                                        &stopped_md,
+                                        &thinking,
+                                        &model,
+                                    );
+                                    app.turns = app
+                                        .store
+                                        .list_turns(&session_id)
+                                        .unwrap_or_default();
+                                } else if let Ok(turn) = app.store.append_turn(
+                                    &session_id,
+                                    "assistant",
+                                    &stopped_md,
+                                    &thinking,
+                                    &model,
+                                ) {
+                                    app.turns.push(turn);
+                                }
+                            }
+                            app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
+                            app.cancel_flag = None;
+                            app.status_text = SharedString::from("Generation stopped");
+                        }
+                        StreamDelta::Error(err) => {
+                            app.streaming_thinking.clear();
+                            app.streaming_content.clear();
+                            let splice_tid = app.in_place_streaming_turn_id.take();
+                            app.busy = false;
+                            app.thinking_started_at = None;
+                            app.thinking_finished_elapsed = None;
+                            app.cancel_flag = None;
+                            let failed_model = if model.trim().is_empty() {
+                                app.selected_model.clone()
+                            } else {
+                                model.clone()
+                            };
+                            let mut note_text = err.clone();
+                            if is_unusable_model_error(&err) {
+                                let pid = app.active_provider_id.clone();
+                                let bad_model = app.selected_model.clone();
+                                if !bad_model.is_empty() {
+                                    let prov = app.active_llm_provider();
+                                    let key_opt = app.secrets.resolve_llm_api_key(&prov);
+                                    let key_hash = api_key_fingerprint(key_opt.as_deref());
+                                    let _ = app.store.set_model_availability(
+                                        &pid,
+                                        &key_hash,
+                                        &bad_model,
+                                        false,
+                                        &err,
+                                    );
+                                    app.unavailable_models.insert((pid, bad_model.clone()));
+                                    app.models.retain(|m| m.name != bad_model);
+                                    if let Some(next) = app.models.first().map(|m| m.name.clone()) {
+                                        app.selected_model = next.clone();
+                                        app.persist_active_session_model();
+                                        note_text = format!("{err} — switched to `{next}`");
+                                        app.status_text = SharedString::from(format!(
+                                            "{err} — switched to {next}"
+                                        ));
+                                    } else {
+                                        app.status_text = SharedString::from(format!("Error: {err}"));
+                                    }
+                                } else {
+                                    app.status_text = SharedString::from(format!("Error: {err}"));
+                                }
+                            } else {
+                                app.status_text = SharedString::from(format!("Error: {err}"));
+                            }
+                            // Record a visual-only `role = "error"` note in Results (0 LLM context tokens)
+                            if let Some(ref uid) = splice_tid {
+                                let _ = app.store.replace_error_note_for_user_turn(
+                                    &session_id,
+                                    uid,
+                                    &note_text,
+                                    &failed_model,
+                                );
+                                app.turns = app
+                                    .store
+                                    .list_turns(&session_id)
+                                    .unwrap_or_default();
+                            } else if let Ok(turn) = app.store.append_turn(
+                                &session_id,
+                                "error",
+                                &note_text,
+                                "",
+                                &failed_model,
+                            ) {
+                                app.turns.push(turn);
+                            }
+                        }
+                    }
+                    app.sync_results_views(None, cx);
+                    if app.in_place_streaming_turn_id.is_none() && app.results_autoscroll {
+                        app.results_scroll.scroll_to_bottom();
+                    }
+                    cx.notify();
+                });
+                if is_terminal || update_res.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+}

@@ -1,0 +1,3763 @@
+use crate::*;
+
+impl JinraiApp {
+    pub(crate) fn delete_word_backward_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+            return;
+        }
+        if self.active_picker.is_some()
+            || self.global_search_open
+            || self.help_modal.is_some()
+            || self.comfy_modal_open
+            || self.skills_modal_open
+            || self.font_modal_open
+            || self.ws_panel_open
+        {
+            return;
+        }
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let cur = cursor.min(text.len());
+        if cur == 0 {
+            return;
+        }
+        let before = &text[..cur];
+        let mut chars: Vec<(usize, char)> = before.char_indices().collect();
+        let start = if let Some(&(idx, '\n')) = chars.last() {
+            idx
+        } else {
+            // Skip trailing horizontal whitespace before cursor
+            while let Some(&(_, ch)) = chars.last() {
+                if ch == ' ' || ch == '\t' {
+                    chars.pop();
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, last_ch)) = chars.last() {
+                let is_word = |c: char| c.is_alphanumeric() || c == '_';
+                let target_word = is_word(last_ch);
+                let mut cut = 0usize;
+                while let Some(&(idx, ch)) = chars.last() {
+                    if ch == '\n' || ch == ' ' || ch == '\t' || is_word(ch) != target_word {
+                        break;
+                    }
+                    cut = idx;
+                    chars.pop();
+                }
+                cut
+            } else {
+                chars.last().map(|(i, _)| *i).unwrap_or(0)
+            }
+        };
+        if start >= cur {
+            return;
+        }
+        if self.vim_enabled {
+            self.vim_undo_stack.push((text.clone(), cur));
+            if self.vim_undo_stack.len() > 100 {
+                self.vim_undo_stack.remove(0);
+            }
+            self.vim_redo_stack.clear();
+        }
+        let mut next = String::with_capacity(text.len() - (cur - start));
+        next.push_str(&text[..start]);
+        next.push_str(&text[cur..]);
+        self.history_cursor = None;
+        self.set_prompt_text_at(next, start, true, window, cx);
+    }
+
+
+    pub(crate) fn delete_line_start_in_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.vim_enabled && self.vim.mode != VimMode::Insert {
+            return;
+        }
+        if self.active_picker.is_some()
+            || self.global_search_open
+            || self.help_modal.is_some()
+            || self.comfy_modal_open
+            || self.skills_modal_open
+            || self.font_modal_open
+            || self.ws_panel_open
+        {
+            return;
+        }
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let cur = cursor.min(text.len());
+        if cur == 0 {
+            return;
+        }
+        let line_start = text[..cur].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        if line_start >= cur {
+            return;
+        }
+        if self.vim_enabled {
+            self.vim_undo_stack.push((text.clone(), cur));
+            if self.vim_undo_stack.len() > 100 {
+                self.vim_undo_stack.remove(0);
+            }
+            self.vim_redo_stack.clear();
+        }
+        let mut next = String::with_capacity(text.len() - (cur - line_start));
+        next.push_str(&text[..line_start]);
+        next.push_str(&text[cur..]);
+        self.history_cursor = None;
+        self.set_prompt_text_at(next, line_start, true, window, cx);
+    }
+
+
+    /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
+    pub(crate) fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        if self.lexicon_open {
+            let len = if !self.lexicon_suggestions.is_empty() {
+                self.lexicon_suggestions.len()
+            } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
+                self.lexicon_candidates.len()
+            } else {
+                0
+            };
+            if len > 0 {
+                self.lexicon_selected_idx = if down {
+                    (self.lexicon_selected_idx + 1) % len
+                } else {
+                    (self.lexicon_selected_idx + len - 1) % len
+                };
+                self.lexicon_scroll.scroll_to_item(self.lexicon_selected_idx);
+                cx.notify();
+            }
+            return true;
+        }
+        if self.active_picker.is_some() {
+            if !self.picker_filtered.is_empty() {
+                let len = self.picker_filtered.len();
+                self.picker_selected_idx = if down {
+                    (self.picker_selected_idx + 1) % len
+                } else {
+                    (self.picker_selected_idx + len - 1) % len
+                };
+                self.picker_scroll.scroll_to_item(self.picker_selected_idx);
+                cx.notify();
+            }
+            return true;
+        }
+        if self.global_search_open {
+            if !self.global_search_hits.is_empty() {
+                let len = self.global_search_hits.len();
+                self.global_search_selected_idx = if down {
+                    (self.global_search_selected_idx + 1) % len
+                } else {
+                    (self.global_search_selected_idx + len - 1) % len
+                };
+                self.global_search_scroll
+                    .scroll_to_item(self.global_search_selected_idx);
+                cx.notify();
+            }
+            return true;
+        }
+        if self.history_popup_open {
+            if !self.history_matches.is_empty() {
+                let len = self.history_matches.len();
+                self.history_selected_idx = if down {
+                    (self.history_selected_idx + 1) % len
+                } else {
+                    (self.history_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if self.predictive_popup_open {
+            if !self.predictive_items.is_empty() {
+                let len = self.predictive_items.len();
+                self.predictive_selected_idx = if down {
+                    (self.predictive_selected_idx + 1) % len
+                } else {
+                    (self.predictive_selected_idx + len - 1) % len
+                };
+                cx.notify();
+            }
+            return true;
+        }
+        if !self.slash_matches.is_empty() {
+            let len = self.slash_matches.len();
+            self.slash_selected_idx = if down {
+                (self.slash_selected_idx + 1) % len
+            } else {
+                (self.slash_selected_idx + len - 1) % len
+            };
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+
+    /// Rebuilds the gated predictive sources for all assets in the active session:
+    /// - Workspace docs & active document structural symbols ONLY when Document column is open
+    /// - ComfyUI images (both rendered turns in this session + session output folder, newest-first) ONLY when Diffusion is enabled
+    pub(crate) fn refresh_predictive_sources(&mut self) {
+        if self.doc_col_open {
+            let ws_dir = self.workspace_dir.clone().or_else(|| {
+                self.sessions
+                    .iter()
+                    .find(|s| s.id == self.active_session_id)
+                    .and_then(|s| s.workspace_dir.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            });
+            self.cached_workspace_docs = ws_dir
+                .and_then(|root| list_workspace_files(&root, 200).ok())
+                .map(|entries| entries.into_iter().map(|e| e.rel).collect())
+                .unwrap_or_default();
+            self.cached_doc_structures = self.build_active_doc_structures();
+        } else {
+            self.cached_workspace_docs.clear();
+            self.cached_doc_structures.clear();
+        }
+
+        if self.diffusion_enabled {
+            let sess_name = self.active_session_name();
+            let mut merged = extract_session_turn_images(&self.turns, 100);
+            let mut seen: std::collections::HashSet<String> =
+                merged.iter().map(|s| s.to_lowercase()).collect();
+            for img in list_comfy_session_images(&self.config.comfyui.output_dir, &sess_name, 100) {
+                if seen.insert(img.to_lowercase()) {
+                    merged.push(img);
+                }
+            }
+            self.cached_comfy_images = merged;
+        } else {
+            self.cached_comfy_images.clear();
+        }
+        self.cached_file_structures.clear();
+        if let Some(active_rel) = self.workspace_active_doc.clone()
+            && self.doc_col_open
+            && !self.cached_doc_structures.is_empty()
+        {
+            self.cached_file_structures.insert(
+                active_rel.to_ascii_lowercase(),
+                self.cached_doc_structures.clone(),
+            );
+            if let Some(base) = std::path::Path::new(&active_rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+            {
+                self.cached_file_structures.insert(
+                    base.to_ascii_lowercase(),
+                    self.cached_doc_structures.clone(),
+                );
+            }
+        }
+    }
+
+
+    pub(crate) fn record_prompt_history_entry(&mut self, entry: &str) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let sid = self.active_session_id.clone();
+        let _ = self.store.push_prompt_history(&sid, trimmed);
+        if self.prompt_history.last().map(String::as_str) != Some(trimmed) {
+            self.prompt_history.push(trimmed.to_string());
+        }
+    }
+
+
+    pub(crate) fn reload_session_prompt_intelligence(&mut self) {
+        let db_hist = self
+            .store
+            .list_prompt_history(&self.active_session_id, 200)
+            .unwrap_or_default();
+        self.prompt_history = merge_session_prompt_history(&self.turns, &db_hist);
+        self.history_cursor = None;
+        self.history_saved_draft.clear();
+        self.session_vocab = extract_session_vocab(&self.turns, &self.prompt_history, 300);
+        self.refresh_predictive_sources();
+        self.slash_matches.clear();
+        self.ghost_suggestion = None;
+    }
+
+
+    pub(crate) fn set_prompt_text_at(
+        &mut self,
+        text: String,
+        cursor: usize,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut safe_cur = cursor.min(text.len());
+        while safe_cur > 0 && !text.is_char_boundary(safe_cur) {
+            safe_cur -= 1;
+        }
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(text, window, cx);
+            ed.set_selections(vec![(safe_cur..safe_cur, false)], cx);
+            if focus {
+                ed.focus(window, cx);
+            }
+        });
+    }
+
+
+    pub(crate) fn set_prompt_text_at_end(
+        &mut self,
+        text: String,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let end = text.len();
+        self.set_prompt_text_at(text, end, focus, window, cx);
+    }
+
+
+    pub(crate) fn prompt_at_end_unselected(&self, cx: &App) -> bool {
+        let ed = self.prompt_input.read(cx);
+        let len = ed.value().len();
+        len > 0 && ed.cursor() >= len && ed.selected_range().is_empty()
+    }
+
+
+    pub(crate) fn dict_completions_for_cursor(
+        &self,
+        prompt: &str,
+        cursor: usize,
+        limit: usize,
+    ) -> Vec<String> {
+        let (ws, _, raw_tok) = token_at_cursor(prompt, cursor);
+        if raw_tok.is_empty()
+            || raw_tok.starts_with('/')
+            || raw_tok.starts_with('@')
+            || raw_tok.contains("://")
+            || raw_tok.contains(':')
+            || raw_tok.contains('.')
+            || raw_tok.contains('/')
+            || raw_tok.contains('_')
+            || raw_tok.contains('<')
+            || raw_tok.contains('[')
+            || raw_tok.contains('!')
+        {
+            return Vec::new();
+        }
+        let cur = cursor.min(prompt.len());
+        if cur <= ws {
+            return Vec::new();
+        }
+        let typed = &prompt[ws..cur];
+        let core = typed.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2
+            || core
+                .chars()
+                .any(|c| !(c.is_alphabetic() || c == '\'' || c == '’'))
+        {
+            return Vec::new();
+        }
+        self.spell_checker
+            .lock()
+            .map(|c| c.complete_prefix(core, limit))
+            .unwrap_or_default()
+    }
+
+
+    pub(crate) fn spell_suggestions_for_cursor(
+        &self,
+        prompt: &str,
+        cursor: usize,
+        include_when_disabled: bool,
+    ) -> Vec<String> {
+        if !self.spell_enabled && !include_when_disabled {
+            return Vec::new();
+        }
+        let (_, _, raw_tok) = token_at_cursor(prompt, cursor);
+        if raw_tok.is_empty()
+            || raw_tok.starts_with('/')
+            || raw_tok.starts_with('@')
+            || raw_tok.contains("://")
+            || raw_tok.contains(':')
+            || raw_tok.contains('.')
+            || raw_tok.contains('/')
+            || raw_tok.contains('_')
+            || raw_tok.contains('<')
+            || raw_tok.contains('[')
+            || raw_tok.contains('!')
+        {
+            return Vec::new();
+        }
+        let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2
+            || core.chars().any(|c| !(c.is_alphabetic() || c == '\'' || c == '’'))
+        {
+            return Vec::new();
+        }
+        // Skip ALL_CAPS acronyms & camelCase identifiers (matching check_text rules)
+        if core.chars().all(|c| !c.is_alphabetic() || c.is_uppercase()) {
+            return Vec::new();
+        }
+        let mut chars = core.chars();
+        let _first = chars.next();
+        if chars.any(char::is_uppercase) {
+            return Vec::new();
+        }
+        let Ok(checker) = self.spell_checker.lock() else {
+            return Vec::new();
+        };
+        if !checker.has_dictionary() || checker.is_word_correct(core) {
+            return Vec::new();
+        }
+        checker.suggest(core, 6)
+    }
+
+
+    pub(crate) fn can_arrow_navigate_history(&self, cx: &App) -> bool {
+        if self.editing_ws_file.is_some() || self.prompt_history.is_empty() {
+            return false;
+        }
+        let val = self.prompt_input.read(cx).value();
+        if val.is_empty() {
+            return true;
+        }
+        if let Some(cur) = self.history_cursor {
+            return self
+                .prompt_history
+                .get(cur)
+                .map(|s| s.as_str() == val.as_ref())
+                .unwrap_or(false);
+        }
+        false
+    }
+
+
+    pub(crate) fn on_prompt_changed(&mut self, cx: &mut Context<Self>) {
+        let (prompt, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        if let Some(cur) = self.history_cursor
+            && self
+                .prompt_history
+                .get(cur)
+                .map(String::as_str)
+                != Some(prompt.as_str())
+        {
+            self.history_cursor = None;
+        }
+        if self.editing_ws_file.is_some() {
+            self.slash_matches.clear();
+            self.ghost_suggestion = None;
+            if self.editing_ws_snippet.is_none() {
+                self.doc_content = SharedString::from(prompt);
+                self.sync_doc_views(None, cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.slash_matches = filter_slash_commands(&prompt);
+        self.slash_selected_idx = 0;
+
+        let spell_suggs = if self.predictive_popup_open {
+            self.spell_suggestions_for_cursor(&prompt, cursor, true)
+        } else {
+            Vec::new()
+        };
+        let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
+        let active_doc_structs = self.doc_structures_for_prompt_cursor(&prompt, cursor);
+        let pctx = PredictiveContext {
+            prompt: &prompt,
+            cursor: Some(cursor),
+            history: &self.prompt_history,
+            session_vocab: &self.session_vocab,
+            workspace_docs: if self.doc_col_open {
+                &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            doc_structures: &active_doc_structs,
+            comfy_images: if self.diffusion_enabled {
+                &self.cached_comfy_images
+            } else {
+                &[]
+            },
+            spell_suggestions: &spell_suggs,
+            dict_completions: &dict_suggs,
+        };
+        self.ghost_suggestion = if cursor >= prompt.len() {
+            compute_ghost_suggestion(&pctx)
+        } else {
+            None
+        };
+        if self.predictive_popup_open {
+            self.predictive_items = suggest_completions(&pctx, 10);
+            if self.predictive_items.is_empty() {
+                self.predictive_popup_open = false;
+                self.predictive_selected_idx = 0;
+            } else {
+                self.predictive_selected_idx = self
+                    .predictive_selected_idx
+                    .min(self.predictive_items.len() - 1);
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn open_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Context-aware Ctrl+R: in Vim Normal mode with Prompt focused, perform Vim Redo!
+        if !self.history_popup_open
+            && self.vim_enabled
+            && self.vim.mode == VimMode::Normal
+            && self.prompt_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            self.perform_vim_redo(window, cx);
+            return;
+        }
+        // Pressing Ctrl+R while already open advances to the next older match (bash/fish style)
+        if self.history_popup_open {
+            if !self.history_matches.is_empty() {
+                self.history_selected_idx =
+                    (self.history_selected_idx + 1) % self.history_matches.len();
+                cx.notify();
+            }
+            return;
+        }
+        self.slash_matches.clear();
+        self.reload_session_prompt_intelligence();
+        if self.prompt_history.is_empty() {
+            self.status_text = SharedString::from("No prompt history yet in this session");
+            cx.notify();
+            return;
+        }
+        self.history_popup_open = true;
+        self.history_selected_idx = 0;
+        self.history_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        self.recompute_history_matches(cx);
+    }
+
+
+    pub(crate) fn handle_history_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.history_popup_open {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        if key == "down" || (ctrl && (key == "n" || key == "r")) {
+            if !self.history_matches.is_empty() {
+                self.history_selected_idx =
+                    (self.history_selected_idx + 1) % self.history_matches.len();
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if key == "up" || (ctrl && key == "p") {
+            if !self.history_matches.is_empty() {
+                let len = self.history_matches.len();
+                self.history_selected_idx = (self.history_selected_idx + len - 1) % len;
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if key == "enter" {
+            self.accept_selected_history(window, cx);
+            cx.stop_propagation();
+        } else if key == "escape" {
+            self.history_popup_open = false;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+
+    pub(crate) fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
+        let q = self.history_search_input.read(cx).value().to_string();
+        self.history_matches = search_prompt_history(&self.prompt_history, &q, 10);
+        self.history_selected_idx = 0;
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_history_item(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chosen) = self.history_matches.get(idx).cloned() {
+            self.history_popup_open = false;
+            self.history_cursor = None;
+            self.set_prompt_text_at_end(chosen, true, window, cx);
+            self.on_prompt_changed(cx);
+            self.sync_vim_cursor(cx);
+            self.status_text = SharedString::from("Loaded prompt from history");
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn accept_selected_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_popup_open && !self.history_matches.is_empty() {
+            self.accept_history_item(self.history_selected_idx, window, cx);
+        }
+    }
+
+
+    pub(crate) fn step_history(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompt_history.is_empty() {
+            return;
+        }
+        let len = self.prompt_history.len();
+        if older {
+            let next_idx = match self.history_cursor {
+                None => {
+                    self.history_saved_draft = self.prompt_input.read(cx).value().to_string();
+                    len - 1
+                }
+                Some(0) => 0,
+                Some(i) => i - 1,
+            };
+            self.history_cursor = Some(next_idx);
+            let text = self.prompt_history[next_idx].clone();
+            self.set_prompt_text_at_end(text, false, window, cx);
+            self.on_prompt_changed(cx);
+        } else if let Some(cur) = self.history_cursor {
+            if cur + 1 < len {
+                let next_idx = cur + 1;
+                self.history_cursor = Some(next_idx);
+                let text = self.prompt_history[next_idx].clone();
+                self.set_prompt_text_at_end(text, false, window, cx);
+            } else {
+                self.history_cursor = None;
+                let restored = std::mem::take(&mut self.history_saved_draft);
+                self.set_prompt_text_at_end(restored, false, window, cx);
+            }
+            self.on_prompt_changed(cx);
+        }
+    }
+
+
+    pub(crate) fn open_floating_completions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_popup_open = false;
+        self.slash_matches.clear();
+        self.refresh_predictive_sources();
+        let (prompt, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let spell_suggs = self.spell_suggestions_for_cursor(&prompt, cursor, true);
+        let dict_suggs = self.dict_completions_for_cursor(&prompt, cursor, 10);
+        let active_doc_structs = self.doc_structures_for_prompt_cursor(&prompt, cursor);
+        let pctx = PredictiveContext {
+            prompt: &prompt,
+            cursor: Some(cursor),
+            history: &self.prompt_history,
+            session_vocab: &self.session_vocab,
+            workspace_docs: if self.doc_col_open {
+                &self.cached_workspace_docs
+            } else {
+                &[]
+            },
+            doc_structures: &active_doc_structs,
+            comfy_images: if self.diffusion_enabled {
+                &self.cached_comfy_images
+            } else {
+                &[]
+            },
+            spell_suggestions: &spell_suggs,
+            dict_completions: &dict_suggs,
+        };
+        let items = suggest_completions(&pctx, 10);
+        if items.is_empty() {
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.status_text = SharedString::from("No predictive completions for current input");
+        } else {
+            self.predictive_items = items;
+            self.predictive_selected_idx = 0;
+            self.predictive_popup_open = true;
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_predictive_item(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = self.predictive_items.get(idx).cloned() {
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.predictive_selected_idx = 0;
+            self.set_prompt_text_at(item.full_text, item.cursor_after, true, window, cx);
+            self.on_prompt_changed(cx);
+            self.sync_vim_cursor(cx);
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn handle_predictive_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.predictive_popup_open {
+            return false;
+        }
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control;
+        let len = self.predictive_items.len();
+        if key == "down" || (ctrl && key == "n") {
+            if len > 0 {
+                self.predictive_selected_idx = (self.predictive_selected_idx + 1) % len;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
+        if key == "up" || (ctrl && key == "p") {
+            if len > 0 {
+                self.predictive_selected_idx = (self.predictive_selected_idx + len - 1) % len;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
+        if key == "enter" || key == "tab" {
+            if len > 0 {
+                self.accept_predictive_item(self.predictive_selected_idx, window, cx);
+            } else {
+                self.predictive_popup_open = false;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return true;
+        }
+        if key == "escape" {
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            cx.stop_propagation();
+            return true;
+        }
+        false
+    }
+
+
+    pub(crate) fn toggle_spellcheck(&mut self, cx: &mut Context<Self>) {
+        self.spell_enabled = !self.spell_enabled;
+        let checker = if self.spell_enabled {
+            Some(GpuSpellChecker {
+                inner: self.spell_checker.clone(),
+            })
+        } else {
+            None
+        };
+        self.prompt_input.update(cx, |ed, cx| {
+            if let Some(c) = checker {
+                ed.set_spell_checker(Some(Rc::new(c)), cx);
+            } else {
+                ed.set_spell_checker(None, cx);
+            }
+        });
+        self.persist_config();
+        let has_dict = self
+            .spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false);
+        self.status_text = SharedString::from(if self.spell_enabled {
+            if has_dict {
+                "Spellcheck ON (Hunspell + ~/.config/jinrai/dictionary.txt)"
+            } else {
+                "Spellcheck ON (no system en_US.dic found — personal dictionary active)"
+            }
+        } else {
+            "Spellcheck OFF"
+        });
+        cx.notify();
+    }
+
+
+    /// Keeps Editor selection collapsed in Normal/Insert modes while `render_chat_column`
+    /// paints a real pixel-exact solid accent block cursor at `EditorState::cursor_layout()`
+    /// in Vim Normal mode (so Normal = solid block, Insert = crisp thin I-beam bar!).
+    pub(crate) fn sync_vim_cursor(&mut self, cx: &mut Context<Self>) {
+        if !self.vim_enabled || matches!(self.vim.mode, VimMode::Normal | VimMode::Insert) {
+            self.prompt_input.update(cx, |ed, cx| {
+                let pos = ed.selected_range().start;
+                ed.set_selections(vec![(pos..pos, false)], cx);
+            });
+        }
+    }
+
+
+    pub(crate) fn toggle_vim_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vim_enabled = !self.vim_enabled;
+        self.vim.reset_pending();
+        self.vim.cmdline.clear();
+        self.vim.mode = VimMode::Normal;
+        let show_lines = self.vim_enabled;
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_line_number(show_lines, window, cx);
+        });
+        self.sync_vim_cursor(cx);
+        self.persist_config();
+        self.status_text = SharedString::from(if self.vim_enabled {
+            "Prompt Vim mode ON (Esc=Normal block, i=Insert bar, ?=Help)"
+        } else {
+            "Prompt Vim mode OFF"
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.help_modal = Some(HelpModalKind::Vim);
+        self.ws_panel_open = false;
+        self.comfy_modal_open = false;
+        self.skills_modal_open = false;
+        self.font_modal_open = false;
+        self.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn commit_vim_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cmd = self.vim_cmd_input.read(cx).value().to_string();
+        self.vim.mode = VimMode::Normal;
+        self.vim.cmdline.clear();
+        self.vim.reset_pending();
+        self.vim_cmd_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        let effects = self.vim.execute_ex_command(&cmd, &text, cursor);
+        self.apply_vim_effects(effects, &text, cursor, window, cx);
+        // Return focus straight back to the Prompt editor (unless `:help` opened a modal).
+        if self.help_modal.is_none() {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn apply_vim_effects(
+        &mut self,
+        effects: Vec<VimEffect>,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for eff in effects {
+            match eff {
+                VimEffect::None => {}
+                VimEffect::UpdateBuffer {
+                    text: new_text,
+                    cursor: new_cur,
+                } => {
+                    if new_text != text {
+                        self.vim_undo_stack.push((text.to_string(), cursor));
+                        if self.vim_undo_stack.len() > 64 {
+                            self.vim_undo_stack.remove(0);
+                        }
+                        self.vim_redo_stack.clear();
+                    }
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_value(new_text, window, cx);
+                        ed.set_selections(vec![(new_cur..new_cur, false)], cx);
+                    });
+                    self.on_prompt_changed(cx);
+                }
+                VimEffect::MoveCursor(pos) => {
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_selections(vec![(pos..pos, false)], cx);
+                    });
+                }
+                VimEffect::SelectRange { anchor, head } => {
+                    let (start, end, reversed) = if anchor <= head {
+                        (anchor, head, false)
+                    } else {
+                        (head, anchor, true)
+                    };
+                    self.prompt_input.update(cx, |ed, cx| {
+                        ed.set_selections(vec![(start..end, reversed)], cx);
+                    });
+                }
+                VimEffect::Yank(yanked) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(yanked));
+                }
+                VimEffect::Undo => {
+                    if let Some((prev_text, prev_cur)) = self.vim_undo_stack.pop() {
+                        self.vim_redo_stack.push((text.to_string(), cursor));
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(prev_text, window, cx);
+                            ed.set_selections(vec![(prev_cur..prev_cur, false)], cx);
+                        });
+                        self.on_prompt_changed(cx);
+                    }
+                }
+                VimEffect::Redo => {
+                    self.perform_vim_redo(window, cx);
+                }
+                VimEffect::ShowHelp => {
+                    self.show_vim_help_doc(window, cx);
+                }
+                VimEffect::LookupLexicon => {
+                    self.open_lexicon_at_cursor(window, cx);
+                }
+                VimEffect::ExAction(act) => match act {
+                    VimExAction::SendOrSave { close_after } => {
+                        if self.editing_ws_file.is_some() {
+                            self.save_ws_file_from_prompt(close_after, false, window, cx);
+                        } else {
+                            self.send_prompt(window, cx);
+                        }
+                    }
+                    VimExAction::ClearOrQuit { .. } => {
+                        if self.editing_ws_file.is_some() {
+                            self.cancel_edit_ws_file(window, cx);
+                        } else {
+                            self.clear_prompt_undoable(window, cx);
+                        }
+                    }
+                    VimExAction::SetSpell(on) => {
+                        if self.spell_enabled != on {
+                            self.toggle_spellcheck(cx);
+                        }
+                    }
+                    VimExAction::DisableVim => {
+                        if self.vim_enabled {
+                            self.toggle_vim_mode(window, cx);
+                        }
+                    }
+                    VimExAction::DelegateSlash(cmd, arg) => {
+                        let full = if arg.is_empty() {
+                            cmd
+                        } else {
+                            format!("{cmd} {arg}")
+                        };
+                        self.prompt_input.update(cx, |ed, cx| {
+                            ed.set_value(full, window, cx);
+                        });
+                        self.send_prompt(window, cx);
+                    }
+                },
+            }
+        }
+        if !self.vim.status_msg.is_empty() {
+            self.status_text = SharedString::from(self.vim.status_msg.clone());
+        }
+        self.sync_vim_cursor(cx);
+    }
+
+
+    pub(crate) fn perform_vim_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.selected_range().start)
+        };
+        if let Some((next_text, next_cur)) = self.vim_redo_stack.pop() {
+            self.vim_undo_stack.push((text, cursor));
+            self.prompt_input.update(cx, |ed, cx| {
+                ed.set_value(next_text, window, cx);
+                ed.set_selections(vec![(next_cur..next_cur, false)], cx);
+            });
+            self.on_prompt_changed(cx);
+            self.sync_vim_cursor(cx);
+        }
+    }
+
+
+    pub(crate) fn handle_prompt_vim_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vim_enabled || self.vim.mode == VimMode::Command {
+            return;
+        }
+        // Never intercept Ctrl/Alt/Super chords (Ctrl+Enter, Ctrl+R, Ctrl+L, Ctrl+Space, Alt+E, etc.)
+        if ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+            || ev.keystroke.modifiers.platform
+        {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let key_char = ev.keystroke.key_char.as_deref();
+        // Never let Vim swallow Esc when Lexicon or another transient popover is open!
+        if key == "escape"
+            && (self.lexicon_open
+                || self.history_popup_open
+                || self.predictive_popup_open
+                || !self.slash_matches.is_empty())
+        {
+            return;
+        }
+        if self.vim.mode == VimMode::Insert && key != "escape" {
+            return;
+        }
+
+        let was_mode = self.vim.mode;
+        let text = self.prompt_input.read(cx).value().to_string();
+        let cursor = if self.vim.mode == VimMode::Normal {
+            self.prompt_input.read(cx).selected_range().start
+        } else {
+            self.prompt_input.read(cx).cursor()
+        };
+        let clip = cx.read_from_clipboard().and_then(|c| c.text());
+        let (consumed, effects) =
+            self.vim
+                .handle_key(key, key_char, &text, cursor, clip.as_deref());
+        if !consumed {
+            return;
+        }
+        cx.stop_propagation();
+
+        if was_mode != VimMode::Command && self.vim.mode == VimMode::Command {
+            self.history_popup_open = false;
+            self.predictive_popup_open = false;
+            self.predictive_items.clear();
+            self.slash_matches.clear();
+            self.vim.cmdline.clear();
+            self.vim_cmd_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            cx.notify();
+            return;
+        }
+
+        self.apply_vim_effects(effects, &text, cursor, window, cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_completion_text(
+        &mut self,
+        full_text: String,
+        cursor_after: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.slash_matches.clear();
+        self.ghost_suggestion = None;
+        self.set_prompt_text_at(full_text, cursor_after, true, window, cx);
+        self.on_prompt_changed(cx);
+    }
+
+
+    pub(crate) fn accept_slash_item(
+        &mut self,
+        idx: usize,
+        execute_if_no_arg: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.slash_matches.get(idx).copied() else {
+            return;
+        };
+        self.slash_matches.clear();
+        let text = if spec.needs_arg {
+            format!("{} ", spec.cmd)
+        } else {
+            spec.cmd.to_string()
+        };
+        self.set_prompt_text_at_end(text, true, window, cx);
+        if execute_if_no_arg && !spec.needs_arg {
+            self.send_prompt(window, cx);
+        } else {
+            self.on_prompt_changed(cx);
+        }
+    }
+
+
+    pub(crate) fn accept_active_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.predictive_popup_open && !self.predictive_items.is_empty() {
+            self.accept_predictive_item(self.predictive_selected_idx, window, cx);
+            return true;
+        }
+        if self.history_popup_open && !self.history_matches.is_empty() {
+            self.accept_history_item(self.history_selected_idx, window, cx);
+            return true;
+        }
+        if !self.slash_matches.is_empty() {
+            self.accept_slash_item(self.slash_selected_idx, false, window, cx);
+            return true;
+        }
+        if self.prompt_at_end_unselected(cx)
+            && let Some(ghost) = self.ghost_suggestion.clone()
+        {
+            self.accept_completion_text(ghost.full_text, ghost.cursor_after, window, cx);
+            return true;
+        }
+        false
+    }
+
+
+    pub(crate) fn picker_display_label(&self, kind: PickerKind) -> SharedString {
+        match kind {
+            PickerKind::Session => SharedString::from(self.active_session_name()),
+            PickerKind::Provider => {
+                let p = self.active_llm_provider();
+                if !p.is_local() && !self.config.providers.global_online {
+                    SharedString::from(format!("{} (Locked)", p.name))
+                } else {
+                    SharedString::from(p.name)
+                }
+            }
+            PickerKind::ComfyBar => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                if !p.is_local() && !self.config.providers.global_online {
+                    SharedString::from(format!("{} (Locked)", p.name))
+                } else {
+                    SharedString::from(p.name)
+                }
+            }
+            PickerKind::ProviderEditProfile => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let is_def = p.id == self.config.providers.default_llm_id;
+                let locked = !p.is_local() && !self.config.providers.global_online;
+                let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                if is_def {
+                    lbl.push_str(" ★");
+                }
+                if locked {
+                    lbl.push_str(" 🔒");
+                }
+                SharedString::from(lbl)
+            }
+            PickerKind::ProviderAddPreset => SharedString::from("+ Add Preset…"),
+            PickerKind::ProviderProtocol => {
+                let p = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .cloned()
+                    .unwrap_or_default();
+                SharedString::from(p.protocol.label())
+            }
+            PickerKind::ComfyEditProfile => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                let locked = !p.is_local() && !self.config.providers.global_online;
+                let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                if locked {
+                    lbl.push_str(" 🔒");
+                }
+                SharedString::from(lbl)
+            }
+            PickerKind::ComfyAddPreset => SharedString::from("+ Add Preset…"),
+            PickerKind::ComfyAuthMode => {
+                let p = self.config.providers.active_comfy(&self.comfy_edit_id);
+                SharedString::from(p.auth_mode.label())
+            }
+            PickerKind::Model => SharedString::from(self.selected_model.clone()),
+            PickerKind::WorkspaceDoc => {
+                SharedString::from(self.workspace_active_doc.clone().unwrap_or_default())
+            }
+            PickerKind::ComfyWorkflow => {
+                SharedString::from(self.comfy_active_workflow.clone().unwrap_or_default())
+            }
+            PickerKind::ComfyAspect => self
+                .config
+                .comfyui
+                .aspect_ratio
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| comfy_default_ar_label(self.active_comfy_workflow_summary().as_ref())),
+            PickerKind::ComfySampler => self
+                .config
+                .comfyui
+                .sampler_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| {
+                    comfy_default_str_label(
+                        self.active_comfy_workflow_summary()
+                            .as_ref()
+                            .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+                    )
+                }),
+            PickerKind::ComfyScheduler => self
+                .config
+                .comfyui
+                .scheduler
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| SharedString::from(s.to_string()))
+                .unwrap_or_else(|| {
+                    comfy_default_str_label(
+                        self.active_comfy_workflow_summary()
+                            .as_ref()
+                            .and_then(|w| w.info.defaults.scheduler.as_deref()),
+                    )
+                }),
+            PickerKind::UiFont => {
+                let s = self.config.ui.ui_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("System Default")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
+            PickerKind::MonoFont => {
+                let s = self.config.ui.mono_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("System Mono")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
+            PickerKind::DocFont => {
+                let s = self.config.ui.doc_font.trim();
+                if s.is_empty() {
+                    format_default_with_star("Match UI")
+                } else {
+                    SharedString::from(s.to_string())
+                }
+            }
+            PickerKind::TableDelimiter => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.delimiter_label())
+                    .unwrap_or_else(|| "Comma (,)".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::TableWriteQuotes => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.quote_on_write.label())
+                    .unwrap_or("Minimal");
+                SharedString::from(lbl)
+            }
+            PickerKind::TableSheet => {
+                let lbl = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.active_sheet(self.active_table_sheet))
+                    .map(|s| format!("{} ({})", s.name, s.rows.len()))
+                    .unwrap_or_else(|| "Sheet1".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::StructuredPath => {
+                let lbl = self
+                    .active_structured
+                    .as_ref()
+                    .map(|doc| {
+                        let sel = self
+                            .active_structured_node
+                            .and_then(|i| doc.nodes.get(i))
+                            .or_else(|| doc.nodes.first());
+                        if let Some(n) = sel {
+                            format!("{} ({})", n.path, n.line_span_label())
+                        } else {
+                            format!("{} ({}L)", doc.format.label(), doc.line_index.line_count())
+                        }
+                    })
+                    .unwrap_or_else(|| "Path…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::PdfPage => {
+                let lbl = self
+                    .active_pdf
+                    .as_ref()
+                    .map(|doc| {
+                        let cur = doc
+                            .page(self.active_pdf_page)
+                            .map(|p| p.page_num)
+                            .unwrap_or(1);
+                        format!("Page {} / {}", cur, doc.page_count().max(1))
+                    })
+                    .unwrap_or_else(|| "Page 1".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::HtmlSection => {
+                let lbl = self
+                    .active_html
+                    .as_ref()
+                    .map(|doc| {
+                        if let Some(sec) = self
+                            .active_html_section
+                            .and_then(|i| doc.sections.get(i))
+                        {
+                            sec.breadcrumb_label()
+                        } else {
+                            format!("All sections ({})", doc.sections.len())
+                        }
+                    })
+                    .unwrap_or_else(|| "Sections…".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::DeckSlide => {
+                let lbl = self
+                    .active_deck
+                    .as_ref()
+                    .map(|doc| {
+                        let cur = doc
+                            .slide(self.active_deck_slide)
+                            .map(|s| s.slide_num)
+                            .unwrap_or(1);
+                        format!("Slide {} / {}", cur, doc.slide_count().max(1))
+                    })
+                    .unwrap_or_else(|| "Slide 1".to_string());
+                SharedString::from(lbl)
+            }
+            PickerKind::MarkdownSection => {
+                let lbl = if let Some(sec) = self
+                    .active_md_section
+                    .and_then(|i| self.active_md_sections.get(i))
+                {
+                    sec.picker_label()
+                } else {
+                    format!("All sections ({})", self.active_md_sections.len())
+                };
+                SharedString::from(lbl)
+            }
+            PickerKind::ExportDoc => SharedString::from("Export"),
+        }
+    }
+
+
+    pub(crate) fn picker_items_and_current(&self, kind: PickerKind) -> (Vec<SharedString>, usize) {
+        match kind {
+            PickerKind::Session => {
+                let items: Vec<SharedString> = self
+                    .sessions
+                    .iter()
+                    .map(|s| SharedString::from(s.name.clone()))
+                    .collect();
+                let idx = self
+                    .sessions
+                    .iter()
+                    .position(|s| s.id == self.active_session_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::Provider => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| {
+                        if !p.is_local() && !global_on {
+                            SharedString::from(format!("{} [External — Online OFF]", p.name))
+                        } else {
+                            SharedString::from(format!("{} [{}]", p.name, p.scope_badge()))
+                        }
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .position(|p| p.id == self.active_provider_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ProviderEditProfile => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .map(|p| {
+                        let is_def = p.id == self.config.providers.default_llm_id;
+                        let locked = !p.is_local() && !global_on;
+                        let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                        if is_def {
+                            lbl.push_str(" ★");
+                        }
+                        if locked {
+                            lbl.push_str(" 🔒");
+                        }
+                        SharedString::from(lbl)
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .position(|p| p.id == self.provider_edit_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ProviderAddPreset => {
+                let items: Vec<SharedString> =
+                    LlmProviderConfig::preset_catalog(&self.config.ollama.default_url)
+                        .into_iter()
+                        .map(|(label, _)| SharedString::from(label))
+                        .collect();
+                (items, 0)
+            }
+            PickerKind::ProviderProtocol => {
+                let cur = self
+                    .config
+                    .providers
+                    .find_by_id(&self.provider_edit_id)
+                    .map(|p| p.protocol)
+                    .unwrap_or(LlmProtocol::Ollama);
+                let items: Vec<SharedString> = LlmProtocol::ALL
+                    .iter()
+                    .map(|pr| SharedString::from(pr.label()))
+                    .collect();
+                let idx = LlmProtocol::ALL
+                    .iter()
+                    .position(|pr| *pr == cur)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyBar | PickerKind::ComfyEditProfile => {
+                let global_on = self.config.providers.global_online;
+                let items: Vec<SharedString> = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .map(|p| {
+                        let locked = !p.is_local() && !global_on;
+                        let mut lbl = format!("{} [{}]", p.name, p.scope_badge());
+                        if locked {
+                            lbl.push_str(" 🔒");
+                        }
+                        SharedString::from(lbl)
+                    })
+                    .collect();
+                let idx = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .position(|p| p.id == self.comfy_edit_id)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyAddPreset => {
+                let items: Vec<SharedString> =
+                    ComfyProviderConfig::preset_catalog(&self.config.comfyui.url)
+                        .into_iter()
+                        .map(|(label, _)| SharedString::from(label))
+                        .collect();
+                (items, 0)
+            }
+            PickerKind::ComfyAuthMode => {
+                let cur = self
+                    .config
+                    .providers
+                    .active_comfy(&self.comfy_edit_id)
+                    .auth_mode;
+                let items: Vec<SharedString> = ComfyAuthMode::ALL
+                    .iter()
+                    .map(|m| SharedString::from(m.label()))
+                    .collect();
+                let idx = ComfyAuthMode::ALL
+                    .iter()
+                    .position(|m| *m == cur)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::Model => {
+                let mut items: Vec<SharedString> = self
+                    .models
+                    .iter()
+                    .map(|m| SharedString::from(m.name.clone()))
+                    .collect();
+                if !self.selected_model.is_empty()
+                    && !items.iter().any(|n| n.as_ref() == self.selected_model)
+                {
+                    items.insert(0, SharedString::from(self.selected_model.clone()));
+                }
+                let idx = items
+                    .iter()
+                    .position(|n| n.as_ref() == self.selected_model)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::WorkspaceDoc => {
+                let items: Vec<SharedString> = self
+                    .workspace_files
+                    .iter()
+                    .map(|f| {
+                        if self.draft_stash.contains_key(&f.rel) {
+                            SharedString::from(format!("{} ●", f.rel))
+                        } else {
+                            SharedString::from(f.rel.clone())
+                        }
+                    })
+                    .collect();
+                let cur = self.workspace_active_doc.as_deref().unwrap_or("");
+                let idx = items
+                    .iter()
+                    .position(|n| n.as_ref().trim_end_matches(" ●") == cur)
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyWorkflow => {
+                let items: Vec<SharedString> = self
+                    .comfy_workflows
+                    .iter()
+                    .map(|w| SharedString::from(w.stem.clone()))
+                    .collect();
+                let cur = self.comfy_active_workflow.as_deref().unwrap_or("");
+                let idx = items.iter().position(|n| n.as_ref() == cur).unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyAspect => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_ar_label(wf.as_ref())];
+                if !self.comfy_server_info.aspect_ratios.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .aspect_ratios
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_ASPECT_RATIOS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .aspect_ratio
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfySampler => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_str_label(
+                    wf.as_ref()
+                        .and_then(|w| w.info.defaults.sampler_name.as_deref()),
+                )];
+                if !self.comfy_server_info.samplers.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .samplers
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_SAMPLERS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .sampler_name
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::ComfyScheduler => {
+                let wf = self.active_comfy_workflow_summary();
+                let mut items: Vec<SharedString> = vec![comfy_default_str_label(
+                    wf.as_ref()
+                        .and_then(|w| w.info.defaults.scheduler.as_deref()),
+                )];
+                if !self.comfy_server_info.schedulers.is_empty() {
+                    items.extend(
+                        self.comfy_server_info
+                            .schedulers
+                            .iter()
+                            .cloned()
+                            .map(SharedString::from),
+                    );
+                } else {
+                    items.extend(
+                        COMFY_DEFAULT_SCHEDULERS
+                            .iter()
+                            .map(|s| SharedString::from(*s)),
+                    );
+                }
+                let idx = self
+                    .config
+                    .comfyui
+                    .scheduler
+                    .as_deref()
+                    .and_then(|cur| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .find(|(_, s)| s.as_ref() == cur)
+                            .map(|(i, _)| i)
+                    })
+                    .unwrap_or(0);
+                (items, idx)
+            }
+            PickerKind::UiFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "System Default",
+                    &[
+                        "Adwaita Sans",
+                        "Inter",
+                        "SF Pro",
+                        "Helvetica Neue",
+                        "Avenir Next",
+                        "Noto Sans",
+                        "IBM Plex Sans",
+                        "Liberation Sans",
+                        "Cantarell",
+                        "iA Writer Quattro S",
+                    ],
+                    &self.config.ui.ui_font,
+                );
+                let cur = self.config.ui.ui_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
+            PickerKind::MonoFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "System Mono",
+                    &[
+                        "JetBrainsMono Nerd Font",
+                        "JetBrains Mono",
+                        "SF Mono",
+                        "Menlo",
+                        "Monaco",
+                        "iA Writer Mono S",
+                        "iA Writer Duo S",
+                        "iA Writer Duospace",
+                        "Adwaita Mono",
+                        "Cascadia Mono",
+                        "Fira Code",
+                        "IBM Plex Mono",
+                        "Liberation Mono",
+                        "DejaVu Sans Mono",
+                    ],
+                    &self.config.ui.mono_font,
+                );
+                let cur = self.config.ui.mono_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
+            PickerKind::DocFont => {
+                let items = build_curated_font_choices(
+                    &self.installed_fonts,
+                    "Match UI",
+                    &[
+                        "iA Writer Quattro S",
+                        "iA Writer Duo S",
+                        "Iowan Old Style",
+                        "New York",
+                        "Noto Serif",
+                        "Liberation Serif",
+                        "Literata",
+                        "Georgia",
+                        "Adwaita Sans",
+                        "Noto Sans",
+                    ],
+                    &self.config.ui.doc_font,
+                );
+                let cur = self.config.ui.doc_font.trim();
+                let idx = if cur.is_empty() {
+                    0
+                } else {
+                    items
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .find(|(_, s)| s.eq_ignore_ascii_case(cur))
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                (items, idx)
+            }
+            PickerKind::TableDelimiter => {
+                let cur_byte = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.delimiter)
+                    .unwrap_or(b',');
+                let presets: &[(u8, &'static str)] = &[
+                    (b',', "Comma (,)"),
+                    (b'\t', "Tab (\\t)"),
+                    (b'|', "Pipe (|)"),
+                    (b';', "Semicolon (;)"),
+                    (b' ', "Space ( )"),
+                    (b':', "Colon (:)"),
+                    (b'^', "Caret (^)"),
+                    (b'~', "Tilde (~)"),
+                ];
+                let mut items: Vec<SharedString> = presets
+                    .iter()
+                    .map(|(_, l)| SharedString::from(*l))
+                    .collect();
+                let idx = if let Some(pos) = presets.iter().position(|(b, _)| *b == cur_byte) {
+                    pos
+                } else {
+                    items.push(SharedString::from(format!("Custom ({})", cur_byte as char)));
+                    items.len() - 1
+                };
+                (items, idx)
+            }
+            PickerKind::TableWriteQuotes => {
+                let cur = self
+                    .active_table
+                    .as_ref()
+                    .and_then(|wb| wb.delimited)
+                    .map(|c| c.quote_on_write)
+                    .unwrap_or(QuoteWritePolicy::Minimal);
+                let items = vec![
+                    SharedString::from("All"),
+                    SharedString::from("Minimal"),
+                    SharedString::from("Never"),
+                ];
+                let idx = match cur {
+                    QuoteWritePolicy::Always => 0,
+                    QuoteWritePolicy::Minimal => 1,
+                    QuoteWritePolicy::Never => 2,
+                };
+                (items, idx)
+            }
+            PickerKind::TableSheet => {
+                if let Some(wb) = self.active_table.as_ref() {
+                    let items: Vec<SharedString> = wb
+                        .sheets
+                        .iter()
+                        .map(|s| SharedString::from(format!("{} ({})", s.name, s.rows.len())))
+                        .collect();
+                    let idx = self
+                        .active_table_sheet
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::StructuredPath => {
+                if let Some(doc) = self.active_structured.as_ref() {
+                    let items: Vec<SharedString> = doc
+                        .nodes
+                        .iter()
+                        .map(|n| SharedString::from(n.picker_label()))
+                        .collect();
+                    let idx = self
+                        .active_structured_node
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::PdfPage => {
+                if let Some(doc) = self.active_pdf.as_ref() {
+                    let total = doc.page_count();
+                    let items: Vec<SharedString> = doc
+                        .pages
+                        .iter()
+                        .map(|p| SharedString::from(p.breadcrumb_label(total)))
+                        .collect();
+                    let idx = self.active_pdf_page.min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::HtmlSection => {
+                if let Some(doc) = self.active_html.as_ref() {
+                    let mut items = vec![SharedString::from(format!(
+                        "All sections ({})",
+                        doc.sections.len()
+                    ))];
+                    items.extend(
+                        doc.sections
+                            .iter()
+                            .map(|s| SharedString::from(s.breadcrumb_label())),
+                    );
+                    let idx = self
+                        .active_html_section
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::DeckSlide => {
+                if let Some(doc) = self.active_deck.as_ref() {
+                    let total = doc.slide_count();
+                    let items: Vec<SharedString> = doc
+                        .slides
+                        .iter()
+                        .map(|s| SharedString::from(s.breadcrumb_label(total)))
+                        .collect();
+                    let idx = self.active_deck_slide.min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::MarkdownSection => {
+                if !self.active_md_sections.is_empty() {
+                    let mut items = vec![SharedString::from(format!(
+                        "All sections ({})",
+                        self.active_md_sections.len()
+                    ))];
+                    items.extend(
+                        self.active_md_sections
+                            .iter()
+                            .map(|s| SharedString::from(s.picker_label())),
+                    );
+                    let idx = self
+                        .active_md_section
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
+            PickerKind::ExportDoc => {
+                let items = vec![
+                    SharedString::from("PDF — Active doc (Auto preset)"),
+                    SharedString::from("PDF — Business Plan (Cover + TOC)"),
+                    SharedString::from("PDF — Manuscript (Submission Serif)"),
+                    SharedString::from("PDF — Clean Report"),
+                    SharedString::from("HTML — Active doc (Standalone)"),
+                    SharedString::from("HTML — Business Plan (Cover + TOC)"),
+                    SharedString::from("HTML — Manuscript (Serif)"),
+                    SharedString::from("PDF — Compile entire project (all)"),
+                    SharedString::from("HTML — Compile entire project (all)"),
+                ];
+                (items, 0)
+            }
+        }
+    }
+
+
+    pub(crate) fn open_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        // Close competing transient popups so focus & arrows belong exclusively to this picker.
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+        if !kind.is_modal_picker() {
+            self.global_search_open = false;
+        }
+        if kind.is_font_modal() && self.installed_fonts.is_empty() {
+            self.installed_fonts = cx.text_system().all_font_names();
+        }
+        let (items, cur_idx) = self.picker_items_and_current(kind);
+        self.active_picker = Some(kind);
+        self.picker_all_items = items.clone();
+        self.picker_filtered = items;
+        self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
+        self.picker_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_picker == Some(kind) {
+            self.close_picker(window, cx);
+        } else {
+            self.open_picker(kind, window, cx);
+        }
+    }
+
+
+    pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.active_picker.take();
+        self.picker_all_items.clear();
+        self.picker_filtered.clear();
+        self.picker_selected_idx = 0;
+        if let Some(kind) = prev {
+            if kind.is_modal_picker() {
+                self.root_focus_handle.focus(window, cx);
+            } else {
+                self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn recompute_picker_matches(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.active_picker else {
+            return;
+        };
+        let q = self
+            .picker_search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        if q.is_empty() {
+            let (items, cur_idx) = self.picker_items_and_current(kind);
+            self.picker_all_items = items.clone();
+            self.picker_filtered = items;
+            self.picker_selected_idx = cur_idx.min(self.picker_filtered.len().saturating_sub(1));
+        self.picker_scroll.scroll_to_item(self.picker_selected_idx);
+        } else {
+            let mut prefix_hits = Vec::new();
+            let mut sub_hits = Vec::new();
+            for item in &self.picker_all_items {
+                let low = item.to_lowercase();
+                if low.starts_with(&q) {
+                    prefix_hits.push(item.clone());
+                } else if low.contains(&q) {
+                    sub_hits.push(item.clone());
+                }
+            }
+            prefix_hits.extend(sub_hits);
+            if kind == PickerKind::TableDelimiter {
+                let raw_q = self.picker_search_input.read(cx).value().to_string();
+                if let Some(ch_byte) = DelimitedConfig::parse_delimiter(&raw_q) {
+                    let custom_lbl = SharedString::from(format!("Custom ({})", ch_byte as char));
+                    if !prefix_hits
+                        .iter()
+                        .any(|s| parse_delim_picker_label(s.as_ref()) == Some(ch_byte))
+                    {
+                        prefix_hits.insert(0, custom_lbl);
+                    }
+                }
+            }
+            self.picker_filtered = prefix_hits;
+            self.picker_selected_idx = 0;
+            self.picker_scroll.scroll_to_item(0);
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn confirm_selected_picker_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kind) = self.active_picker else {
+            return;
+        };
+        let Some(chosen) = self.picker_filtered.get(self.picker_selected_idx).cloned() else {
+            self.close_picker(window, cx);
+            return;
+        };
+        self.confirm_picker_item(kind, chosen, window, cx);
+    }
+
+
+    pub(crate) fn confirm_picker_item(
+        &mut self,
+        kind: PickerKind,
+        chosen: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_picker = None;
+        self.picker_all_items.clear();
+        self.picker_filtered.clear();
+        self.picker_selected_idx = 0;
+
+        match kind {
+            PickerKind::Session => {
+                if let Some(sid) = self
+                    .sessions
+                    .iter()
+                    .find(|s| s.name == chosen.as_ref())
+                    .map(|s| s.id.clone())
+                {
+                    self.select_session(sid, window, cx);
+                }
+            }
+            PickerKind::Provider => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(pid) = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.switch_active_session_provider(&pid, cx);
+                }
+            }
+            PickerKind::ProviderEditProfile => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(pid) = self
+                    .config
+                    .providers
+                    .llm
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.save_current_provider_edit(cx);
+                    self.load_provider_into_editor(&pid, window, cx);
+                }
+            }
+            PickerKind::ProviderAddPreset => {
+                if let Some((_, preset)) =
+                    LlmProviderConfig::preset_catalog(&self.config.ollama.default_url)
+                        .into_iter()
+                        .find(|(label, _)| *label == chosen.as_ref())
+                {
+                    self.add_provider_preset(preset, window, cx);
+                }
+            }
+            PickerKind::ProviderProtocol => {
+                if let Some(&proto) = LlmProtocol::ALL
+                    .iter()
+                    .find(|pr| pr.label() == chosen.as_ref())
+                {
+                    let eid = self.provider_edit_id.clone();
+                    if let Some(p) = self.config.providers.find_by_id_mut(&eid) {
+                        p.protocol = proto;
+                        let cur_u = self.provider_url_input.read(cx).value().trim().to_string();
+                        if cur_u.is_empty()
+                            || LlmProtocol::ALL
+                                .iter()
+                                .any(|pr| pr.default_base_url().eq_ignore_ascii_case(&cur_u))
+                        {
+                            let def_u = proto.default_base_url().to_string();
+                            p.base_url = def_u.clone();
+                            self.provider_url_input.update(cx, |inp, cx| {
+                                inp.set_value(def_u, window, cx);
+                            });
+                        }
+                    }
+                    self.persist_config();
+                }
+            }
+            PickerKind::ComfyBar => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(prof) = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .cloned()
+                {
+                    if !prof.is_local() && !self.config.providers.global_online {
+                        self.status_text = SharedString::from(format!(
+                            "Global Online is OFF — toggle Online ON (top-left) to use external ComfyUI server '{}'",
+                            prof.name
+                        ));
+                    } else {
+                        self.load_comfy_profile_into_editor(&prof.id, window, cx);
+                        self.status_text = SharedString::from(format!(
+                            "ComfyUI server: {} ({})",
+                            prof.name,
+                            prof.scope_badge()
+                        ));
+                    }
+                }
+            }
+            PickerKind::ComfyEditProfile => {
+                let chosen_name = chosen
+                    .as_ref()
+                    .split(" [")
+                    .next()
+                    .unwrap_or(chosen.as_ref())
+                    .trim();
+                if let Some(cid) = self
+                    .config
+                    .providers
+                    .comfy
+                    .iter()
+                    .find(|p| p.name == chosen_name)
+                    .map(|p| p.id.clone())
+                {
+                    self.save_current_comfy_profile_edit(cx);
+                    self.load_comfy_profile_into_editor(&cid, window, cx);
+                }
+            }
+            PickerKind::ComfyAddPreset => {
+                if let Some((_, preset)) =
+                    ComfyProviderConfig::preset_catalog(&self.config.comfyui.url)
+                        .into_iter()
+                        .find(|(label, _)| *label == chosen.as_ref())
+                {
+                    self.add_comfy_preset(preset, window, cx);
+                }
+            }
+            PickerKind::ComfyAuthMode => {
+                if let Some(&mode) = ComfyAuthMode::ALL
+                    .iter()
+                    .find(|m| m.label() == chosen.as_ref())
+                {
+                    let eid = self.comfy_edit_id.clone();
+                    if let Some(prof) = self.config.providers.find_comfy_by_id_mut(&eid) {
+                        prof.auth_mode = mode;
+                    }
+                    self.sync_active_comfy_into_legacy();
+                    let prof = self.config.providers.active_comfy(&eid);
+                    let field_val = match mode {
+                        ComfyAuthMode::Header => prof.auth_header_name,
+                        _ => prof.auth_username,
+                    };
+                    self.comfy_auth_user_input.update(cx, |inp, cx| {
+                        inp.set_value(field_val, window, cx);
+                    });
+                    self.persist_config();
+                }
+            }
+            PickerKind::Model => {
+                self.selected_model = chosen.to_string();
+                self.persist_active_session_model();
+                self.refresh_gpu_telemetry(cx);
+                self.status_text = SharedString::from(format!("Model: {}", self.selected_model));
+            }
+            PickerKind::WorkspaceDoc => {
+                let clean = chosen.as_ref().trim_end_matches(" ●").to_string();
+                if self.draft_stash.contains_key(&clean) {
+                    self.restore_stashed_draft(&clean, window, cx);
+                } else {
+                    self.open_workspace_doc(&clean, Some(window), cx);
+                }
+            }
+            PickerKind::ComfyWorkflow => {
+                self.set_session_comfy_workflow(chosen.as_ref(), cx);
+            }
+            PickerKind::ComfyAspect => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.aspect_ratio = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+            PickerKind::ComfySampler => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.sampler_name = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+            PickerKind::ComfyScheduler => {
+                let s = chosen.as_ref().trim();
+                self.config.comfyui.scheduler = if is_auto_dropdown_label(s) {
+                    None
+                } else {
+                    Some(s.to_string())
+                };
+                self.persist_config();
+            }
+            PickerKind::UiFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.ui_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.apply_current_theme(Some(window), cx);
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "UI font: {}",
+                    if self.config.ui.ui_font.is_empty() {
+                        "System Default"
+                    } else {
+                        &self.config.ui.ui_font
+                    }
+                ));
+            }
+            PickerKind::MonoFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.mono_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.apply_current_theme(Some(window), cx);
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "Prompt / Mono font: {}",
+                    if self.config.ui.mono_font.is_empty() {
+                        "System Mono"
+                    } else {
+                        &self.config.ui.mono_font
+                    }
+                ));
+            }
+            PickerKind::DocFont => {
+                let s = chosen.as_ref().trim();
+                self.config.ui.doc_font = if is_auto_dropdown_label(s) {
+                    String::new()
+                } else {
+                    s.to_string()
+                };
+                self.persist_config();
+                self.status_text = SharedString::from(format!(
+                    "Document font: {}",
+                    if self.config.ui.doc_font.is_empty() {
+                        "Match UI"
+                    } else {
+                        &self.config.ui.doc_font
+                    }
+                ));
+            }
+            PickerKind::TableDelimiter => {
+                if let Some(delim) = parse_delim_picker_label(chosen.as_ref()) {
+                    self.update_active_table_delim_config(
+                        |c| c.delimiter = delim,
+                        Some(window),
+                        cx,
+                    );
+                }
+            }
+            PickerKind::TableWriteQuotes => {
+                if let Some(pol) = QuoteWritePolicy::parse(chosen.as_ref()) {
+                    self.update_active_table_delim_config(
+                        |c| c.quote_on_write = pol,
+                        Some(window),
+                        cx,
+                    );
+                }
+            }
+            PickerKind::TableSheet => {
+                if let Some(wb) = self.active_table.as_ref()
+                    && let Some(idx) = wb.sheets.iter().position(|s| {
+                        format!("{} ({})", s.name, s.rows.len()) == chosen.as_ref()
+                            || s.name.eq_ignore_ascii_case(chosen.as_ref())
+                    })
+                {
+                    let name = wb.sheets[idx].name.clone();
+                    self.active_table_sheet = idx;
+                    self.active_table_page = 0;
+                    self.active_table_selected_col = None;
+                    self.active_table_selected_row = None;
+                    self.active_table_selected_cell = None;
+                    self.table_scroll.scroll_to_item(0);
+                    self.table_h_scroll.set_offset(point(px(0.), px(0.)));
+                    self.pending_table_scroll = None;
+                    self.pending_table_h_col = None;
+                    self.refresh_predictive_sources();
+                    self.status_text = SharedString::from(format!("Worksheet: {name}"));
+                }
+            }
+            PickerKind::StructuredPath => {
+                if let Some(doc) = self.active_structured.as_ref() {
+                    let found_idx = doc
+                        .nodes
+                        .iter()
+                        .position(|n| n.picker_label() == chosen.as_ref() || n.path == chosen.as_ref())
+                        .or_else(|| {
+                            doc.find_node_by_target(chosen.as_ref()).and_then(|node| {
+                                doc.nodes.iter().position(|n| {
+                                    n.path == node.path
+                                        && n.line_start == node.line_start
+                                        && n.entry_start == node.entry_start
+                                })
+                            })
+                        });
+                    if let Some(idx) = found_idx
+                        && let Some(node) = doc.nodes.get(idx)
+                    {
+                        let path = node.path.clone();
+                        let span = node.line_span_label();
+                        let line_start = node.line_start;
+                        let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
+                        self.active_structured_node = Some(idx);
+                        self.scroll_structured_line_into_view(line_start, span_lines, true);
+                        self.refresh_predictive_sources();
+                        self.status_text =
+                            SharedString::from(format!("Jumped to {path} ({span})"));
+                    }
+                }
+            }
+            PickerKind::PdfPage => {
+                if let Some(doc) = self.active_pdf.as_ref() {
+                    let total = doc.page_count();
+                    let found_idx = doc
+                        .pages
+                        .iter()
+                        .position(|p| p.breadcrumb_label(total) == chosen.as_ref())
+                        .or_else(|| {
+                            chosen
+                                .as_ref()
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|&n| n >= 1 && n <= total)
+                                .map(|n| n - 1)
+                        });
+                    if let Some(idx) = found_idx {
+                        self.select_pdf_page(idx, Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::HtmlSection => {
+                if let Some(doc) = self.active_html.as_ref() {
+                    if chosen.as_ref().starts_with("All sections") {
+                        self.select_html_section(None, Some(window), cx);
+                    } else if let Some(idx) = doc
+                        .sections
+                        .iter()
+                        .position(|s| s.breadcrumb_label() == chosen.as_ref())
+                        .or_else(|| doc.find_section_by_query(chosen.as_ref()))
+                    {
+                        self.select_html_section(Some(idx), Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::DeckSlide => {
+                if let Some(doc) = self.active_deck.as_ref() {
+                    let total = doc.slide_count();
+                    let found_idx = doc
+                        .slides
+                        .iter()
+                        .position(|s| s.breadcrumb_label(total) == chosen.as_ref())
+                        .or_else(|| {
+                            chosen
+                                .as_ref()
+                                .split_whitespace()
+                                .nth(1)
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|&n| n >= 1 && n <= total)
+                                .map(|n| n - 1)
+                        });
+                    if let Some(idx) = found_idx {
+                        self.select_deck_slide(idx, Some(window), cx);
+                    }
+                }
+            }
+            PickerKind::MarkdownSection => {
+                if chosen.as_ref().starts_with("All sections") {
+                    self.select_md_section(None, Some(window), cx);
+                } else if let Some(idx) = self
+                    .active_md_sections
+                    .iter()
+                    .position(|s| s.picker_label() == chosen.as_ref())
+                    .or_else(|| {
+                        find_markdown_section(&self.active_md_sections, chosen.as_ref())
+                            .map(|s| s.index)
+                    })
+                {
+                    self.select_md_section(Some(idx), Some(window), cx);
+                }
+            }
+            PickerKind::ExportDoc => {
+                let (fmt, arg) = match chosen.as_ref() {
+                    "PDF — Active doc (Auto preset)" => (ExportFormat::Pdf, ""),
+                    "PDF — Business Plan (Cover + TOC)" => (ExportFormat::Pdf, "business"),
+                    "PDF — Manuscript (Submission Serif)" => (ExportFormat::Pdf, "manuscript"),
+                    "PDF — Clean Report" => (ExportFormat::Pdf, "clean"),
+                    "HTML — Active doc (Standalone)" => (ExportFormat::Html, ""),
+                    "HTML — Business Plan (Cover + TOC)" => (ExportFormat::Html, "business"),
+                    "HTML — Manuscript (Serif)" => (ExportFormat::Html, "manuscript"),
+                    "PDF — Compile entire project (all)" => (ExportFormat::Pdf, "all"),
+                    "HTML — Compile entire project (all)" => (ExportFormat::Html, "all"),
+                    _ => (ExportFormat::Pdf, ""),
+                };
+                let _ = self.run_workspace_export(fmt, arg, Some(window), cx);
+            }
+        }
+
+        if kind.is_modal_picker() {
+            self.root_focus_handle.focus(window, cx);
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn ensure_lexicon_loaded(&mut self) -> bool {
+        if self.lexicon_store.is_none()
+            && let Ok(store) = LexiconStore::open_readonly(&self.lexicon_db_path)
+            && store.is_installed()
+        {
+            self.lexicon_store = Some(store);
+        }
+        self.lexicon_store.is_some()
+    }
+
+
+    pub(crate) fn active_lexicon_word(&self) -> Option<String> {
+        self.lexicon_scratch_word
+            .clone()
+            .or_else(|| self.lexicon_span.as_ref().map(|(_, _, w)| w.clone()))
+    }
+
+
+    pub(crate) fn lexicon_search_focused(&self, window: &Window, cx: &App) -> bool {
+        self.lexicon_search_input.focus_handle(cx).is_focused(window)
+    }
+
+
+    /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
+    /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
+    pub(crate) fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.lexicon_replace_span || self.lexicon_span.is_none() {
+            self.lexicon_search_input
+                .update(cx, |inp, cx| inp.focus(window, cx));
+        } else {
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        }
+    }
+
+
+    pub(crate) fn open_lexicon_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Close competing transient prompt popups so keys belong cleanly to Lexicon
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+
+        let (text, cursor) = {
+            let ed = self.prompt_input.read(cx);
+            let pos = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+                ed.selected_range().start
+            } else {
+                ed.cursor()
+            };
+            (ed.value().to_string(), pos)
+        };
+        let span = word_span_at_cursor(&text, cursor);
+        let sentence = extract_sentence_at_cursor(&text, cursor);
+
+        self.lexicon_span = span.clone();
+        self.lexicon_replace_span = span.is_some();
+        self.lexicon_scratch_word = None;
+        self.lexicon_history.clear();
+        self.lexicon_suggestions.clear();
+        self.lexicon_sentence = sentence;
+        self.lexicon_tab_full_def = false;
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.lexicon_ai_busy = false;
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_open = true;
+
+        if let Some((_, _, ref w)) = span {
+            let w_val = w.clone();
+            self.lexicon_search_input.update(cx, |inp, cx| {
+                inp.set_value(w_val, window, cx);
+            });
+            self.refresh_lexicon_lookup(cx);
+            self.prompt_input.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            self.lexicon_search_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+                inp.focus(window, cx);
+            });
+            self.refresh_lexicon_lookup(cx);
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn lookup_lexicon_word_scratch(
+        &mut self,
+        word: String,
+        push_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = word.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        if push_history
+            && let Some(prev) = self.active_lexicon_word()
+            && !prev.eq_ignore_ascii_case(&trimmed)
+        {
+            self.lexicon_history.push(prev);
+            if self.lexicon_history.len() > 32 {
+                self.lexicon_history.remove(0);
+            }
+        }
+        self.lexicon_scratch_word = Some(trimmed.clone());
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.lexicon_suggestions.clear();
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_search_input.update(cx, |inp, cx| {
+            inp.set_value(trimmed, window, cx);
+        });
+        self.refresh_lexicon_lookup(cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_lexicon_suggestion(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picked) = self.lexicon_suggestions.get(idx).cloned() else {
+            return;
+        };
+        // Pick the corrected spelling and immediately load its full definition + synonyms
+        self.lookup_lexicon_word_scratch(picked, true, window, cx);
+    }
+
+
+    pub(crate) fn lexicon_go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prev) = self.lexicon_history.pop() else {
+            return;
+        };
+        let matches_span = self
+            .lexicon_span
+            .as_ref()
+            .is_some_and(|(_, _, w)| w.eq_ignore_ascii_case(&prev) && self.lexicon_history.is_empty());
+        self.lexicon_scratch_word = if matches_span {
+            None
+        } else {
+            Some(prev.clone())
+        };
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.lexicon_suggestions.clear();
+        self.lexicon_selected_idx = 0;
+        self.lexicon_scroll.scroll_to_item(0);
+        self.lexicon_search_input.update(cx, |inp, cx| {
+            inp.set_value(prev, window, cx);
+        });
+        self.refresh_lexicon_lookup(cx);
+        cx.notify();
+    }
+
+
+    pub(crate) fn submit_lexicon_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.lexicon_search_input.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        let active = self.active_lexicon_word().unwrap_or_default();
+        if !typed.eq_ignore_ascii_case(&active) || self.lexicon_entry.is_none() {
+            // Explicit fresh search: scratch mode (does not overwrite an unrelated cursor word)
+            self.lexicon_replace_span = false;
+            self.lookup_lexicon_word_scratch(typed, true, window, cx);
+        } else if !self.lexicon_suggestions.is_empty() {
+            self.accept_lexicon_suggestion(self.lexicon_selected_idx, window, cx);
+        } else if !self.lexicon_candidates.is_empty() && !self.lexicon_tab_full_def {
+            self.accept_lexicon_synonym(self.lexicon_selected_idx, window, cx);
+        }
+    }
+
+
+    pub(crate) fn refresh_lexicon_lookup(&mut self, cx: &mut Context<Self>) {
+        self.lexicon_candidates.clear();
+        self.lexicon_suggestions.clear();
+        self.lexicon_entry = None;
+        if !self.ensure_lexicon_loaded() {
+            cx.notify();
+            return;
+        }
+        let Some(word) = self.active_lexicon_word() else {
+            cx.notify();
+            return;
+        };
+        let ws = self.workspace_dir.clone();
+        let entry = self
+            .lexicon_store
+            .as_ref()
+            .map(|st| st.lookup(&word, self.lexicon_register, ws.as_deref()));
+        if let Some(entry) = entry {
+            if entry.is_empty() {
+                let mut spell_hints: Vec<String> = Vec::new();
+                if let Ok(sc) = self.spell_checker.lock() {
+                    spell_hints.extend(sc.suggest(&word, 16));
+                    spell_hints.extend(sc.complete_prefix(&word, 8));
+                }
+                if let Some(st) = self.lexicon_store.as_ref() {
+                    self.lexicon_suggestions = st.suggest_words(&word, &spell_hints, 10);
+                }
+                self.lexicon_entry = Some(entry);
+                self.lexicon_selected_idx = 0;
+                self.lexicon_scroll.scroll_to_item(0);
+            } else {
+                let mut candidates = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for (ai_word, ai_note) in &self.lexicon_ai_picks {
+                    if seen.insert(ai_word.to_lowercase()) {
+                        candidates.push(LexiconSynonym {
+                            word: ai_word.clone(),
+                            source: "ai".to_string(),
+                            register_tags: Vec::new(),
+                            gloss_hint: None,
+                            ai_note: Some(ai_note.clone()),
+                        });
+                    }
+                }
+                for syn in entry.selectable_synonyms(40) {
+                    if seen.insert(syn.word.to_lowercase()) {
+                        candidates.push(syn);
+                    }
+                }
+                self.lexicon_candidates = candidates;
+                self.lexicon_entry = Some(entry);
+                self.lexicon_selected_idx = 0;
+                self.lexicon_scroll.scroll_to_item(0);
+            }
+        }
+        cx.notify();
+    }
+
+
+    pub(crate) fn cycle_lexicon_register(&mut self, cx: &mut Context<Self>) {
+        self.lexicon_register = self.lexicon_register.next();
+        self.lexicon_ai_picks.clear();
+        self.lexicon_ai_note = None;
+        self.refresh_lexicon_lookup(cx);
+        self.status_text = SharedString::from(format!(
+            "Lexicon register: {} — {}",
+            self.lexicon_register.label(),
+            self.lexicon_register.description()
+        ));
+        cx.notify();
+    }
+
+
+    pub(crate) fn accept_lexicon_synonym(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(syn) = self.lexicon_candidates.get(idx).cloned() else {
+            return;
+        };
+        self.apply_lexicon_word(&syn.word, window, cx);
+    }
+
+
+    pub(crate) fn apply_lexicon_word(&mut self, chosen: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cur) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        if self.lexicon_replace_span
+            && let Some((start, end, orig_word)) = self.lexicon_span.clone()
+            && start <= end
+            && end <= text.len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
+        {
+            let replacement = match_word_case(&orig_word, chosen);
+            if self.vim_enabled {
+                self.vim_undo_stack.push((text.clone(), cur));
+                if self.vim_undo_stack.len() > 100 {
+                    self.vim_undo_stack.remove(0);
+                }
+                self.vim_redo_stack.clear();
+            }
+            let mut next = String::with_capacity(text.len() + replacement.len());
+            next.push_str(&text[..start]);
+            next.push_str(&replacement);
+            let new_cur = if self.vim_enabled && self.vim.mode == VimMode::Normal {
+                start
+            } else {
+                start + replacement.len()
+            };
+            next.push_str(&text[end..]);
+            self.lexicon_open = false;
+            self.set_prompt_text_at(next, new_cur, true, window, cx);
+            self.status_text =
+                SharedString::from(format!("Replaced '{orig_word}' → '{replacement}'"));
+            cx.notify();
+            return;
+        }
+
+        // Scratch / blank-space mode: insert chosen word at the prompt cursor
+        let ins_pos = cur.min(text.len());
+        if text.is_char_boundary(ins_pos) {
+            if self.vim_enabled {
+                self.vim_undo_stack.push((text.clone(), cur));
+                if self.vim_undo_stack.len() > 100 {
+                    self.vim_undo_stack.remove(0);
+                }
+                self.vim_redo_stack.clear();
+            }
+            let mut next = String::with_capacity(text.len() + chosen.len());
+            next.push_str(&text[..ins_pos]);
+            next.push_str(chosen);
+            let new_cur = ins_pos + chosen.len();
+            next.push_str(&text[ins_pos..]);
+            self.lexicon_open = false;
+            self.set_prompt_text_at(next, new_cur, true, window, cx);
+            self.status_text = SharedString::from(format!("Inserted '{chosen}'"));
+            cx.notify();
+        } else {
+            self.lexicon_open = false;
+            cx.notify();
+        }
+    }
+
+
+    pub(crate) fn run_lexicon_ai_fit(&mut self, cx: &mut Context<Self>) {
+        if self.lexicon_ai_busy {
+            return;
+        }
+        let Some(word) = self.active_lexicon_word() else {
+            return;
+        };
+        let Some(entry) = self.lexicon_entry.as_ref() else {
+            return;
+        };
+        let allowed: Vec<String> = entry
+            .selectable_synonyms(35)
+            .into_iter()
+            .map(|s| s.word)
+            .collect();
+        if allowed.is_empty() {
+            self.status_text = SharedString::from("No synonyms available for AI Fit reranking");
+            cx.notify();
+            return;
+        }
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model first for AI Fit");
+            cx.notify();
+            return;
+        }
+
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let msgs = build_ai_fit_prompt(&word, &self.lexicon_sentence, &allowed, self.lexicon_register);
+        let ctx_override = self.ctx_override;
+        let rt = self.rt.clone();
+        self.lexicon_ai_busy = true;
+        self.status_text = SharedString::from(format!("AI Fit ({model}): ranking synonyms for '{word}'…"));
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: Some(0.25),
+                repeat_penalty: Some(1.05),
+            };
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => acc.push_str(&s),
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } | StreamDelta::Cancelled => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_ai_busy = false;
+                if let Some(err) = err_msg {
+                    app.status_text = SharedString::from(format!("AI Fit error: {err}"));
+                } else {
+                    let picks = parse_ai_fit_response(&acc, &allowed);
+                    if picks.is_empty() {
+                        app.status_text =
+                            SharedString::from("AI Fit returned no matching candidates");
+                    } else {
+                        let count = picks.len();
+                        app.lexicon_ai_picks = picks;
+                        app.lexicon_tab_full_def = false;
+                        app.refresh_lexicon_lookup(cx);
+                        app.status_text = SharedString::from(format!(
+                            "AI Fit ranked top {count} synonyms for '{word}'"
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn run_lexicon_ask_ai(&mut self, cx: &mut Context<Self>) {
+        if self.lexicon_ai_busy {
+            return;
+        }
+        let Some(entry) = self.lexicon_entry.as_ref().cloned() else {
+            self.status_text = SharedString::from("Look up a word first to Ask AI");
+            cx.notify();
+            return;
+        };
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.status_text = SharedString::from("Select a model first for Ask AI");
+            cx.notify();
+            return;
+        }
+
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let word = entry.word.clone();
+        let msgs = build_lexicon_nuance_prompt(&entry, self.lexicon_register);
+        let ctx_override = self.ctx_override;
+        let rt = self.rt.clone();
+        self.lexicon_ai_busy = true;
+        self.lexicon_ai_note = Some(format!("Asking {model} about '{word}'…"));
+        self.status_text = SharedString::from(format!("Lexicon Ask AI ({model}): '{word}'…"));
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: Some(0.35),
+                repeat_penalty: Some(1.05),
+            };
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(false),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => {
+                        acc.push_str(&s);
+                        let snap = acc.trim().to_string();
+                        let _ = this.update(cx, |app, cx| {
+                            app.lexicon_ai_note = Some(snap);
+                            cx.notify();
+                        });
+                    }
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Done { .. } | StreamDelta::Cancelled => break,
+                    StreamDelta::Thinking(_) => {}
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_ai_busy = false;
+                if let Some(err) = err_msg {
+                    app.lexicon_ai_note = Some(format!("Ask AI error: {err}"));
+                    app.status_text = SharedString::from(format!("Ask AI error: {err}"));
+                } else {
+                    let final_note = acc.trim().to_string();
+                    app.lexicon_ai_note = if final_note.is_empty() {
+                        Some("Model returned no nuance note.".to_string())
+                    } else {
+                        Some(final_note)
+                    };
+                    app.status_text =
+                        SharedString::from(format!("Lexicon Ask AI ready for '{word}'"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn start_lexicon_install(&mut self, pack: LexiconPack, cx: &mut Context<Self>) {
+        if self.lexicon_install_progress.is_some() {
+            return;
+        }
+        let db_path = self.lexicon_db_path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_flag = Some(cancel.clone());
+        let init = LexiconProgress {
+            stage: "Starting".to_string(),
+            detail: format!("Preparing {} lexicon pack…", pack.as_str()),
+            fraction: Some(0.0),
+        };
+        self.status_text = SharedString::from(init.format_status());
+        self.lexicon_install_progress = Some(init);
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<LexiconProgress>();
+        let rt = self.rt.clone();
+        let handle = rt.spawn(async move {
+            install_lexicon(&db_path, pack, &cancel, |p| {
+                let _ = tx.send(p);
+            })
+            .await
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(prog) = rx.recv().await {
+                if this
+                    .update(cx, |app, cx| {
+                        app.status_text = SharedString::from(prog.format_status());
+                        app.lexicon_install_progress = Some(prog);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let _ = this.update(cx, |app, cx| {
+                app.lexicon_install_progress = None;
+                app.cancel_flag = None;
+                match res {
+                    Ok(Ok(status)) => {
+                        app.lexicon_store = None;
+                        app.ensure_lexicon_loaded();
+                        app.status_text = SharedString::from(format!(
+                            "Lexicon ready ({} senses, {} thesaurus roots)",
+                            status.sense_count, status.moby_count
+                        ));
+                        if app.lexicon_open {
+                            app.refresh_lexicon_lookup(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        app.status_text = SharedString::from(format!("Lexicon install: {err}"));
+                    }
+                    Err(e) => {
+                        app.status_text = SharedString::from(format!("Lexicon task error: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_drawer_open {
+            self.ai_drawer_open = false;
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+            return;
+        }
+        self.history_popup_open = false;
+        self.predictive_popup_open = false;
+        self.predictive_items.clear();
+        self.slash_matches.clear();
+        self.lexicon_open = false;
+        self.active_picker = None;
+        self.ai_drawer_mode = if self.zen_mode {
+            AiDrawerMode::Scratchpad
+        } else {
+            AiDrawerMode::Session
+        };
+        self.ai_drawer_open = true;
+        self.ai_drawer_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+
+    pub(crate) fn stop_ai_drawer(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = self.ai_drawer_cancel.take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        self.ai_drawer_busy = false;
+        self.status_text = SharedString::from("Stopped AI Drawer generation");
+        cx.notify();
+    }
+
+
+    pub(crate) fn set_ai_drawer_reply(&mut self, md: String, cx: &mut Context<Self>) {
+        self.ai_drawer_reply_raw = md.clone();
+        self.ai_drawer_md_state.update(cx, |st, cx| {
+            st.set_text(&md, cx);
+        });
+        cx.notify();
+    }
+
+
+    pub(crate) fn insert_ai_drawer_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.ai_drawer_reply_raw.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.active_table_editor.is_some() {
+            self.table_editor_paste_text(&text, Some(window), cx);
+            self.ai_drawer_open = false;
+            self.ai_drawer_slash_matches.clear();
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+            return;
+        }
+        let (cur_val, pos) = {
+            let ed = self.prompt_input.read(cx);
+            (ed.value().to_string(), ed.cursor().min(ed.value().len()))
+        };
+        let mut next = String::with_capacity(cur_val.len() + text.len() + 4);
+        let prefix = &cur_val[..pos];
+        let suffix = &cur_val[pos..];
+        next.push_str(prefix);
+        if !prefix.is_empty() && !prefix.ends_with('\n') && !prefix.ends_with(' ') {
+            next.push_str("\n\n");
+        }
+        next.push_str(&text);
+        let new_pos = next.len();
+        if !suffix.is_empty() && !suffix.starts_with('\n') {
+            next.push('\n');
+        }
+        next.push_str(suffix);
+
+        self.prompt_input.update(cx, |ed, cx| {
+            ed.set_value(next.clone(), window, cx);
+            ed.set_selections(vec![(new_pos..new_pos, false)], cx);
+            ed.focus(window, cx);
+        });
+        self.on_prompt_changed(cx);
+        self.ai_drawer_open = false;
+        self.status_text = SharedString::from("Inserted AI Drawer reply at cursor");
+        cx.notify();
+    }
+
+
+    pub(crate) fn copy_ai_drawer_reply(&mut self, cx: &mut Context<Self>) {
+        let text = self.ai_drawer_reply_raw.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status_text = SharedString::from("Copied AI Drawer reply");
+        cx.notify();
+    }
+
+
+    pub(crate) fn run_ai_drawer_command(&mut self, raw_cmd: String, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = raw_cmd.trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.ai_drawer_slash_matches.clear();
+        self.ai_drawer_slash_idx = 0;
+
+        // Commit any in-flight active cell edit before sending live table context to Ollama or a command
+        if self.active_table_editor.is_some() {
+            self.table_editor_commit_cell_input(cx);
+        }
+
+        // Session mode: full command & multi-turn chat parity straight into Results without touching
+        // the Prompt Table Editor or Markdown Editor underneath!
+        if self.ai_drawer_mode == AiDrawerMode::Session {
+            self.ai_drawer_input.update(cx, |inp, cx| {
+                inp.set_value("", window, cx);
+            });
+            self.ai_drawer_open = false;
+            self.focus_after_overlay(window, cx);
+            self.send_prompt_from_text(raw, false, window, cx);
+            return;
+        }
+
+        if self.ai_drawer_busy {
+            return;
+        }
+        self.ai_drawer_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+
+        let live_prose = self.prompt_input.read(cx).value().to_string();
+        let active_rel = self
+            .editing_ws_file
+            .clone()
+            .or_else(|| self.workspace_active_doc.clone());
+
+        // Instant zero-token local slash commands inside the AI Drawer
+        if let Some((cmd, arg)) = parse_slash_command(&raw) {
+            self.record_prompt_history_entry(&raw);
+            match cmd.cmd {
+                "/radar" => {
+                    let target_text = if self.editing_ws_file.is_some() || !live_prose.trim().is_empty() {
+                        live_prose
+                    } else {
+                        self.doc_content.to_string()
+                    };
+                    let label = active_rel.unwrap_or_else(|| "Draft".to_string());
+                    let banned = self
+                        .workspace_dir
+                        .as_deref()
+                        .and_then(read_style_guide)
+                        .map(|sg| parse_style_guide_banned_words(&sg))
+                        .unwrap_or_default();
+                    let report = analyze_prose(&target_text, &banned);
+                    self.set_ai_drawer_reply(report.format_markdown(&label), cx);
+                    self.status_text = SharedString::from(format!(
+                        "Prose Radar ({label}): {} words • {} echoes • {} filters",
+                        report.word_count,
+                        report.echoes.len(),
+                        report.filter_words.len()
+                    ));
+                    return;
+                }
+                "/continuity" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) to run `/continuity`.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    if arg.is_empty() {
+                        self.set_ai_drawer_reply(
+                            "*Usage:* `/continuity <character, place, or item>`".to_string(),
+                            cx,
+                        );
+                        return;
+                    }
+                    let hits = search_manuscript_continuity(&root, &arg, 40);
+                    let md = if hits.is_empty() {
+                        format!("### Continuity: `{arg}`\n\n*No mentions found across the workspace.*")
+                    } else {
+                        let mut s = format!(
+                            "### Continuity: `{arg}` ({} mentions)\n\n",
+                            hits.len()
+                        );
+                        for h in &hits {
+                            s.push_str(&format!(
+                                "- **`{}`** *(L{})*: {}\n",
+                                h.rel_path, h.line_no, h.snippet
+                            ));
+                        }
+                        s
+                    };
+                    self.set_ai_drawer_reply(md, cx);
+                    self.status_text = SharedString::from(format!(
+                        "Continuity: {} mention(s) of '{arg}'",
+                        hits.len()
+                    ));
+                    return;
+                }
+                "/manuscript" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let st = analyze_manuscript(&root);
+                    let mut md = format!(
+                        "### Manuscript Dashboard\n\n- **Total words:** {} across {} docs\n- **Chapters:** {} ({} words) • **Bible files:** {} • **Style Guide:** {} • **Summaries:** {}\n",
+                        st.total_words,
+                        st.doc_count,
+                        st.chapter_count,
+                        st.chapter_words,
+                        st.bible_files,
+                        if st.has_style_guide { "yes" } else { "no" },
+                        if st.has_summaries { "yes" } else { "no" }
+                    );
+                    if !st.chapters.is_empty() {
+                        md.push_str("\n| Chapter | Words |\n| --- | ---: |\n");
+                        for ch in &st.chapters {
+                            md.push_str(&format!("| `{}` | {} |\n", ch.rel_path, ch.words));
+                        }
+                    }
+                    self.set_ai_drawer_reply(md, cx);
+                    return;
+                }
+                "/validate" => {
+                    let Some(doc) = self.active_structured.as_ref().cloned() else {
+                        self.set_ai_drawer_reply(
+                            "*Open a `.json`, `.yaml`/`.yml`, `.toml`, or `.xml` file first (`Ctrl+P`).*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let md = match &doc.validation {
+                        StructuredValidation::Valid {
+                            nodes,
+                            max_depth,
+                            lines,
+                        } => format!(
+                            "### Valid {} ✓ (`{}`)\n\n- **Lines:** {lines}\n- **Nodes:** {nodes} • **Max depth:** {max_depth} • **{:.2} ms**",
+                            doc.format.label(),
+                            doc.rel_path,
+                            doc.parse_ms
+                        ),
+                        StructuredValidation::Invalid { line, col, message } => {
+                            self.jump_to_structured_line(*line, cx);
+                            format!(
+                                "### {} Syntax Error at L{line}:{col} (`{}`)\n\n> {message}",
+                                doc.format.label(),
+                                doc.rel_path
+                            )
+                        }
+                    };
+                    self.set_ai_drawer_reply(md, cx);
+                    return;
+                }
+                "/format" => {
+                    self.format_active_structured_doc(cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/go" => {
+                    self.navigate_to_dataspace_address(&arg, false, Some(window), cx);
+                    self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                    return;
+                }
+                "/yank" => {
+                    self.ai_drawer_open = false;
+                    self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                    return;
+                }
+                "/export" => {
+                    let msg = match self.run_unified_export_command(&arg, Some(window), cx) {
+                        Ok(m) | Err(m) => m,
+                    };
+                    self.set_ai_drawer_reply(msg, cx);
+                    return;
+                }
+                "/scaffold" => {
+                    let Some(root) = self.workspace_dir.clone() else {
+                        self.set_ai_drawer_reply(
+                            "*Attach a Workspace folder (`Alt+W`) first.*".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    let Some(kind) = ProjectScaffoldKind::parse(&arg) else {
+                        self.set_ai_drawer_reply(
+                            "Usage: `/scaffold story` • `/scaffold business` • `/scaffold novel`".to_string(),
+                            cx,
+                        );
+                        return;
+                    };
+                    match scaffold_project_workspace(&root, kind) {
+                        Ok(created) => {
+                            self.refresh_workspace_files();
+                            self.open_workspace_doc(kind.default_open_file(), None, cx);
+                            self.refresh_predictive_sources();
+                            let md = if created.is_empty() {
+                                format!("{} scaffold files already exist in workspace.", kind.label())
+                            } else {
+                                let list = created
+                                    .iter()
+                                    .map(|p| format!("- `{p}`"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                format!("### {} Initialized\n\nCreated:\n{list}", kind.label())
+                            };
+                            self.set_ai_drawer_reply(md, cx);
+                            self.status_text = SharedString::from(format!(
+                                "Scaffolded {} ({} file(s))",
+                                kind.label(),
+                                created.len()
+                            ));
+                        }
+                        Err(err) => {
+                            self.set_ai_drawer_reply(format!("Scaffold failed: {err}"), cx);
+                        }
+                    }
+                    return;
+                }
+                "/summarize" => {
+                    self.ai_drawer_open = false;
+                    self.summarize_active_chapter(cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let model = self.selected_model.trim().to_string();
+        if model.is_empty() {
+            self.set_ai_drawer_reply(
+                "*Select a model (`Alt+M`) first to run AI commands.*".to_string(),
+                cx,
+            );
+            return;
+        }
+
+        // Check if this is an explicit or natural edit request targeting the active workspace file
+        let (is_write_cmd, user_instruction) = if let Some((cmd, arg)) = parse_slash_command(&raw)
+            && cmd.cmd == "/write"
+        {
+            (true, arg)
+        } else {
+            let low = raw.to_ascii_lowercase();
+            let wants_edit = active_rel.is_some()
+                && (detect_workspace_write_intent(&raw, true, active_rel.as_deref())
+                    || low.starts_with("edit ")
+                    || low.starts_with("rewrite ")
+                    || low.starts_with("revise ")
+                    || low.starts_with("tighten ")
+                    || low.starts_with("polish ")
+                    || low.starts_with("expand ")
+                    || low.starts_with("fix ")
+                    || low.starts_with("update ")
+                    || low.starts_with("add ")
+                    || low.starts_with("change ")
+                    || low.starts_with("set ")
+                    || low.contains("this chapter")
+                    || low.contains("this scene")
+                    || low.contains("the document"));
+            (wants_edit, raw.clone())
+        };
+
+        let mut msgs = Vec::new();
+        let active_doc_text = if self.editing_ws_file.is_some() && self.editing_ws_snippet.is_none()
+        {
+            Some(live_prose.clone())
+        } else if let (Some(root), Some(rel)) = (&self.workspace_dir, active_rel.as_deref())
+            && !is_table_path(std::path::Path::new(rel))
+            && !is_pdf_path(std::path::Path::new(rel))
+            && let Ok((_, disk_txt)) = read_workspace_file(root, rel)
+        {
+            Some(disk_txt)
+        } else if !self.doc_content.trim().is_empty() {
+            Some(self.doc_content.to_string())
+        } else if !live_prose.trim().is_empty() {
+            Some(live_prose.clone())
+        } else {
+            None
+        };
+
+        // 1. KV-cache-ordered Context Pack when inside a structured manuscript workspace
+        let mut sys_parts = Vec::new();
+        if let Some(ref root) = self.workspace_dir {
+            if is_manuscript_workspace(root) {
+                let effective_ctx = self
+                    .ctx_override
+                    .or(self.running_model_ctx)
+                    .unwrap_or(DEFAULT_OLLAMA_CTX) as usize;
+                if let Some(pack) = build_manuscript_context_pack(
+                    root,
+                    active_rel.as_deref(),
+                    active_doc_text.as_deref().unwrap_or(""),
+                    &user_instruction,
+                    effective_ctx,
+                ) {
+                    if !pack.stable_prefix.is_empty() {
+                        msgs.push(ChatMessage {
+                            role: "system".to_string(),
+                            content: pack.stable_prefix,
+                        });
+                    }
+                    if !pack.scene_context.is_empty() {
+                        msgs.push(ChatMessage {
+                            role: "system".to_string(),
+                            content: pack.scene_context,
+                        });
+                    }
+                }
+            } else if let Some(ref rel) = active_rel {
+                let files = list_workspace_files(root, 40).unwrap_or_default();
+                if is_table_path(std::path::Path::new(rel))
+                    && let Some(wb) = self
+                        .active_table
+                        .as_ref()
+                        .filter(|w| w.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_workbook_file(&p, &r, None).ok())
+                        })
+                {
+                    let mut tbl_ctx = build_table_context_for_llm(
+                        &wb,
+                        self.active_table_sheet,
+                        &raw_cmd,
+                        60,
+                        is_write_cmd,
+                    );
+                    if let Some(te) = self.active_table_editor.as_ref()
+                        && te.rel_path == *rel
+                        && let Some(sh) = wb.sheets.get(te.sheet_idx)
+                    {
+                        tbl_ctx.push_str(&format!(
+                            "\nActive Prompt Table Editor cell: `{}` = `{}` (live unsaved grid state included above).\n",
+                            te.coord_label(sh),
+                            sh.raw_cell_text(te.active_row, te.active_col)
+                        ));
+                    }
+                    sys_parts.push(tbl_ctx);
+                } else if is_structured_path(std::path::Path::new(rel))
+                    && let Some(doc) = self
+                        .active_structured
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            let fmt = StructuredFormat::from_path(std::path::Path::new(rel))?;
+                            let (_, raw) = read_workspace_file(root, rel).ok()?;
+                            Some(analyze_structured_doc(rel, &raw, fmt))
+                        })
+                {
+                    let sel_node = self
+                        .active_structured
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .and_then(|_| self.active_structured_node);
+                    let struct_ctx =
+                        build_structured_context_for_llm(&doc, &raw_cmd, sel_node, is_write_cmd);
+                    sys_parts.push(struct_ctx);
+                } else if is_pdf_path(std::path::Path::new(rel))
+                    && let Some(pdf) = self
+                        .active_pdf
+                        .as_ref()
+                        .filter(|p| p.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_pdf_file(&p, &r).ok())
+                        })
+                {
+                    let page_idx = if self.active_pdf.as_ref().is_some_and(|p| p.rel_path == *rel) {
+                        self.active_pdf_page
+                    } else {
+                        0
+                    };
+                    sys_parts.push(build_pdf_context_for_llm(&pdf, &raw_cmd, page_idx));
+                } else if is_html_path(std::path::Path::new(rel))
+                    && let Some(html) = self
+                        .active_html
+                        .as_ref()
+                        .filter(|h| h.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_html_file(&p, &r).ok())
+                        })
+                {
+                    let sec_idx = self
+                        .active_html
+                        .as_ref()
+                        .filter(|h| h.rel_path == *rel)
+                        .and_then(|_| self.active_html_section);
+                    sys_parts.push(build_html_context_for_llm(&html, &raw_cmd, sec_idx));
+                } else if is_deck_path(std::path::Path::new(rel))
+                    && let Some(deck) = self
+                        .active_deck
+                        .as_ref()
+                        .filter(|d| d.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_deck_file(&p, &r).ok())
+                        })
+                {
+                    let slide_idx = if self.active_deck.as_ref().is_some_and(|d| d.rel_path == *rel)
+                    {
+                        self.active_deck_slide
+                    } else {
+                        0
+                    };
+                    sys_parts.push(build_deck_context_for_llm(&deck, &raw_cmd, slide_idx));
+                } else {
+                    let ws_sys = build_workspace_system_prompt(
+                        Some(rel.as_str()),
+                        active_doc_text.as_deref(),
+                        &files,
+                        is_write_cmd,
+                    );
+                    if !ws_sys.is_empty() {
+                        sys_parts.push(ws_sys);
+                    }
+                }
+            }
+        } else if let Some(ref draft) = active_doc_text {
+            sys_parts.push(format!(
+                "You are an expert writing & editing partner inside Jinrai's Focus Mode. The user's current draft is below:\n\n```markdown\n{draft}\n```"
+            ));
+        }
+
+        let active_is_specialized = active_rel.as_deref().is_some_and(|r| {
+            let p = std::path::Path::new(r);
+            is_structured_path(p) || is_table_path(p) || is_readonly_doc_path(p)
+        });
+        if is_write_cmd && !active_is_specialized && let Some(ref rel) = active_rel {
+            sys_parts.push(format!(
+                "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside a fenced block formatted EXACTLY like:\n```jinrai-file path=\"{rel}\"\n<full updated file content>\n```\nKeep commentary concise."
+            ));
+        } else if !is_write_cmd {
+            sys_parts.push(
+                "Respond concisely and directly in clean Markdown so the user can read or insert your reply at cursor without losing writing flow."
+                    .to_string(),
+            );
+        }
+
+        msgs.push(ChatMessage {
+            role: "system".to_string(),
+            content: sys_parts.join("\n\n"),
+        });
+        msgs.push(ChatMessage {
+            role: "user".to_string(),
+            content: user_instruction,
+        });
+
+        let api_base = self.api_base.clone();
+        let ctx_override = self.ctx_override;
+        let temp_override = self.temp_override;
+        let repeat_penalty = self.repeat_penalty;
+        let prov = self.active_llm_provider();
+        let api_key = self.active_llm_api_key(&prov);
+        let global_online = self.config.providers.global_online;
+        if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
+            self.set_ai_drawer_reply(format!("*Blocked:* {err}"), cx);
+            self.status_text = SharedString::from(err.to_string());
+            cx.notify();
+            return;
+        }
+        let _ = api_base;
+        let thinking = self.thinking_enabled;
+        let rt = self.rt.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai_drawer_cancel = Some(cancel.clone());
+        self.ai_drawer_busy = true;
+        self.set_ai_drawer_reply("*Thinking…*".to_string(), cx);
+        self.status_text = SharedString::from(format!("AI Drawer ({model}) streaming…"));
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<StreamDelta>();
+        let cancel_bg = cancel.clone();
+        rt.spawn(async move {
+            let opts = ChatOptions {
+                num_ctx: ctx_override,
+                temperature: temp_override,
+                repeat_penalty,
+            };
+            stream_provider_chat(
+                &prov,
+                api_key.as_deref(),
+                global_online,
+                model,
+                msgs,
+                Some(thinking),
+                opts,
+                cancel_bg,
+                tx,
+            )
+            .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut acc = String::new();
+            let mut err_msg: Option<String> = None;
+            let mut cancelled = false;
+            let mut last_tick = std::time::Instant::now();
+            while let Some(delta) = rx.recv().await {
+                match delta {
+                    StreamDelta::Content(s) => {
+                        acc.push_str(&s);
+                        if last_tick.elapsed() >= Duration::from_millis(60) {
+                            last_tick = std::time::Instant::now();
+                            let snap = acc.clone();
+                            let _ = this.update(cx, |app, cx| {
+                                app.set_ai_drawer_reply(snap, cx);
+                            });
+                        }
+                    }
+                    StreamDelta::Thinking(_) => {}
+                    StreamDelta::Error(e) => {
+                        err_msg = Some(e);
+                        break;
+                    }
+                    StreamDelta::Cancelled => {
+                        cancelled = true;
+                        break;
+                    }
+                    StreamDelta::Done { .. } => break,
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.ai_drawer_busy = false;
+                app.ai_drawer_cancel = None;
+                if let Some(err) = err_msg {
+                    app.set_ai_drawer_reply(format!("**Error:** {err}"), cx);
+                    app.status_text = SharedString::from(format!("AI Drawer error: {err}"));
+                } else if cancelled {
+                    let norm = normalize_assistant_output(&acc, "");
+                    if norm.content.trim().is_empty() {
+                        app.set_ai_drawer_reply("*Cancelled.*".to_string(), cx);
+                    } else {
+                        app.set_ai_drawer_reply(norm.content, cx);
+                    }
+                    app.status_text = SharedString::from("AI Drawer cancelled");
+                } else {
+                    let norm = normalize_assistant_output(&acc, "");
+                    let final_text = norm.content;
+                    let fallback_doc = active_rel.as_deref();
+                    let table_patches = extract_table_patches(&final_text, fallback_doc);
+                    let structured_splices = extract_structured_splices(&final_text, fallback_doc);
+                    let proposals = if is_write_cmd {
+                        extract_file_proposals_with_fallback(&final_text, fallback_doc, true)
+                    } else {
+                        extract_file_proposals(&final_text, fallback_doc)
+                    };
+                    let total_edits =
+                        table_patches.len() + structured_splices.len() + proposals.len();
+                    if total_edits > 0 {
+                        if !table_patches.is_empty() {
+                            let _ = app.propose_or_apply_table_patches(table_patches, cx);
+                        }
+                        if !structured_splices.is_empty() {
+                            let _ = app.propose_or_apply_structured_splices(structured_splices, cx);
+                        }
+                        if !proposals.is_empty() {
+                            app.propose_or_apply_ws_writes(proposals, cx);
+                        }
+                        let msg = if total_edits == 1 {
+                            "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject.".to_string()
+                        } else {
+                            format!(
+                                "Proposed **{total_edits} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
+                            )
+                        };
+                        app.set_ai_drawer_reply(msg, cx);
+                    } else if final_text.is_empty() {
+                        app.set_ai_drawer_reply("*(empty response)*".to_string(), cx);
+                    } else {
+                        app.set_ai_drawer_reply(final_text, cx);
+                        app.status_text = SharedString::from("AI Drawer ready — Insert or Copy");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+
+    pub(crate) fn submit_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.ai_drawer_input.read(cx).value().to_string();
+        self.run_ai_drawer_command(raw, window, cx);
+    }
+
+}
