@@ -122,6 +122,8 @@ impl JinraiApp {
             PickerKind::DeckSlide,
             PickerKind::MarkdownSection,
             PickerKind::ExportDoc,
+            PickerKind::DeckCompareA,
+            PickerKind::DeckCompareB,
         ] {
             picker_trigger_bounds.insert(kind, Rc::new(Cell::new(Bounds::default())));
         }

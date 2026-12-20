@@ -1343,6 +1343,16 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-compare").is_some());
         assert!(window.try_find("jinrai-deck-compare-diff").is_some());
+        assert!(window.try_find("deck-cmp-pick-a").is_some());
+        assert!(window.try_find("deck-cmp-pick-b").is_some());
+
+        // Switching slot A directly from Compare's searchable dropdown works!
+        app_entity.update(cx, |app, cx| {
+            let (items, _) = app.picker_items_and_current(PickerKind::DeckCompareA);
+            assert_eq!(items.len(), 2);
+            app.confirm_picker_item(PickerKind::DeckCompareA, items[1].clone(), window, cx);
+            assert_eq!(app.deck.compare_a.as_deref(), Some(app.deck.items[1].path.as_path()));
+        });
 
         // 6. Recoverable Trash lifecycle: Trash -> `/deck trash` -> Restore -> Trash -> Empty Trash
         app_entity.update(cx, |app, cx| {

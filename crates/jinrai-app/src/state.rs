@@ -210,6 +210,8 @@ pub(crate) enum PickerKind {
     DeckSlide,
     MarkdownSection,
     ExportDoc,
+    DeckCompareA,
+    DeckCompareB,
 }
 
 
@@ -271,6 +273,8 @@ impl PickerKind {
             Self::DeckSlide => "Jump to slide…",
             Self::MarkdownSection => "Jump to Markdown heading…",
             Self::ExportDoc => "Filter export format or preset…",
+            Self::DeckCompareA => "Pick render for slot A (name, #, or workflow)…",
+            Self::DeckCompareB => "Pick render for slot B (name, #, or workflow)…",
         }
     }
 
@@ -303,6 +307,8 @@ impl PickerKind {
             Self::DeckSlide => "Slides",
             Self::MarkdownSection => "Markdown Sections",
             Self::ExportDoc => "Export Document",
+            Self::DeckCompareA => "Compare Slot A",
+            Self::DeckCompareB => "Compare Slot B",
         }
     }
 
@@ -331,6 +337,7 @@ impl PickerKind {
             Self::DeckSlide => 340.0,
             Self::MarkdownSection => 340.0,
             Self::ExportDoc => 320.0,
+            Self::DeckCompareA | Self::DeckCompareB => 320.0,
         }
     }
 }

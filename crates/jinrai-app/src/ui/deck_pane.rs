@@ -355,6 +355,65 @@ impl JinraiApp {
         }
     }
 
+    /// Ensures the currently selected Compare A/B slots have parsed PNG metadata and cached
+    /// thumbnails (for items picked from below the initially visible Grid slice).
+    pub(crate) fn hydrate_deck_compare_slots(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = [self.deck.compare_a.clone(), self.deck.compare_b.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut need_thumbs: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            if let Some(item) = self.deck.items.iter_mut().find(|it| it.path == p) {
+                if !item.meta_loaded {
+                    let parsed = extract_png_comfy_meta(&item.path);
+                    self.deck.meta_cache.insert(
+                        (item.path.clone(), item.mtime_secs, item.size_bytes),
+                        parsed.clone(),
+                    );
+                    item.meta = parsed;
+                    item.meta_loaded = true;
+                }
+                if item.thumb_path.is_none() {
+                    need_thumbs.push(p);
+                }
+            }
+        }
+        if cfg!(test) || need_thumbs.is_empty() {
+            return;
+        }
+        let Some(thumbs_dir) = self.thumbs_dir.clone() else {
+            return;
+        };
+        let thumb_px = self.config.comfyui.thumb_px.clamp(160, 480);
+        let rt = self.rt.clone();
+        let handle = rt.spawn_blocking(move || {
+            need_thumbs
+                .into_iter()
+                .filter_map(|p| {
+                    ensure_thumbnail(&p, &thumbs_dir, thumb_px)
+                        .ok()
+                        .map(|tp| (p, tp))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(done) = handle.await else { return };
+            if done.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                for (p, tp) in done {
+                    if let Some(item) = app.deck.items.iter_mut().find(|it| it.path == p) {
+                        item.thumb_path = Some(tp);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn set_deck_view(&mut self, view: DeckViewMode, cx: &mut Context<Self>) {
         self.deck.view = view;
         if view != DeckViewMode::Matrix {
@@ -603,7 +662,12 @@ impl JinraiApp {
     /// scope than the current Deck filter).
     pub(crate) fn resolve_deck_item_by_path(&self, path: &std::path::Path) -> Option<DeckItem> {
         if let Some(found) = self.deck.items.iter().find(|it| it.path == path) {
-            return Some(found.clone());
+            let mut cloned = found.clone();
+            if !cloned.meta_loaded {
+                cloned.meta = extract_png_comfy_meta(path);
+                cloned.meta_loaded = true;
+            }
+            return Some(cloned);
         }
         if !path.is_file() {
             return None;
@@ -1541,7 +1605,11 @@ impl JinraiApp {
             _ => Vec::new(),
         };
 
-        let render_slot = |slot_lbl: &'static str, item: Option<&DeckItem>| {
+        let render_slot = |slot_lbl: &'static str,
+                           picker_kind: PickerKind,
+                           trigger_id: &'static str,
+                           placeholder: &'static str,
+                           item: Option<&DeckItem>| {
             let mut box_el = div()
                 .flex_1()
                 .min_w_0()
@@ -1552,6 +1620,10 @@ impl JinraiApp {
                 .bg(secondary.opacity(0.45))
                 .flex()
                 .flex_col();
+
+            let picker_el = div().flex_1().min_w_0().child(
+                self.render_picker_trigger(picker_kind, trigger_id, placeholder, true, cx),
+            );
 
             if let Some(it) = item {
                 let rel_key = it.rel_key.clone();
@@ -1571,16 +1643,7 @@ impl JinraiApp {
                             .items_center()
                             .justify_between()
                             .gap_1()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(fg)
-                                    .truncate()
-                                    .child(format!("{slot_lbl} • {}", it.filename)),
-                            )
+                            .child(picker_el)
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -1648,17 +1711,28 @@ impl JinraiApp {
                             }),
                     );
             } else {
-                box_el = box_el.child(
-                    div()
-                        .h(px(200.))
-                        .p_3()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_base()
-                        .text_color(muted_fg)
-                        .child(format!("Assign {slot_lbl} from Grid")),
-                );
+                box_el = box_el
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(border)
+                            .flex()
+                            .items_center()
+                            .child(picker_el),
+                    )
+                    .child(
+                        div()
+                            .h(px(200.))
+                            .p_3()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(format!("Pick {slot_lbl} from dropdown above or Grid")),
+                    );
             }
             box_el
         };
@@ -1719,8 +1793,20 @@ impl JinraiApp {
                             .flex()
                             .flex_row()
                             .gap_2()
-                            .child(render_slot("A", item_a.as_ref()))
-                            .child(render_slot("B", item_b.as_ref())),
+                            .child(render_slot(
+                                "A",
+                                PickerKind::DeckCompareA,
+                                "deck-cmp-pick-a",
+                                "Pick A…",
+                                item_a.as_ref(),
+                            ))
+                            .child(render_slot(
+                                "B",
+                                PickerKind::DeckCompareB,
+                                "deck-cmp-pick-b",
+                                "Pick B…",
+                                item_b.as_ref(),
+                            )),
                     )
                     .child({
                         let mut diff_box = div()

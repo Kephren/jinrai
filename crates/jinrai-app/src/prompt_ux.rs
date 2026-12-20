@@ -1351,6 +1351,28 @@ impl JinraiApp {
                 SharedString::from(lbl)
             }
             PickerKind::ExportDoc => SharedString::from("Export"),
+            PickerKind::DeckCompareA => {
+                let name = self
+                    .deck
+                    .compare_a
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(|f| format!("A · {f}"))
+                    .unwrap_or_else(|| "Pick A…".to_string());
+                SharedString::from(name)
+            }
+            PickerKind::DeckCompareB => {
+                let name = self
+                    .deck
+                    .compare_b
+                    .as_deref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|s| s.to_str())
+                    .map(|f| format!("B · {f}"))
+                    .unwrap_or_else(|| "Pick B…".to_string());
+                SharedString::from(name)
+            }
         }
     }
 
@@ -1916,6 +1938,33 @@ impl JinraiApp {
                 ];
                 (items, 0)
             }
+            PickerKind::DeckCompareA | PickerKind::DeckCompareB => {
+                let target_path = if kind == PickerKind::DeckCompareA {
+                    self.deck.compare_a.as_deref()
+                } else {
+                    self.deck.compare_b.as_deref()
+                };
+                let mut cur_idx = 0usize;
+                let items: Vec<SharedString> = self
+                    .deck
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, it)| {
+                        if target_path == Some(it.path.as_path()) {
+                            cur_idx = i;
+                        }
+                        let star = if it.starred { "★ " } else { "" };
+                        let wf = if !it.meta.workflow.is_empty() {
+                            format!(" ({})", it.meta.workflow)
+                        } else {
+                            String::new()
+                        };
+                        SharedString::from(format!("{}. {star}{}{wf}", i + 1, it.filename))
+                    })
+                    .collect();
+                (items, cur_idx)
+            }
         }
     }
 
@@ -2461,6 +2510,20 @@ impl JinraiApp {
                     _ => (ExportFormat::Pdf, ""),
                 };
                 let _ = self.run_workspace_export(fmt, arg, Some(window), cx);
+            }
+            PickerKind::DeckCompareA | PickerKind::DeckCompareB => {
+                let is_b = kind == PickerKind::DeckCompareB;
+                let idx_opt = chosen
+                    .as_ref()
+                    .split_once('.')
+                    .and_then(|(num, _)| num.trim().parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
+                    .filter(|&i| i < self.deck.items.len());
+                if let Some(idx) = idx_opt {
+                    let path = self.deck.items[idx].path.clone();
+                    self.set_deck_compare_slot(is_b, path, true, cx);
+                    self.hydrate_deck_compare_slots(cx);
+                }
             }
         }
 
