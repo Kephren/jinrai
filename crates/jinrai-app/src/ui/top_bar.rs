@@ -534,13 +534,23 @@ impl JinraiApp {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                // Left partition: LLM Provider + Model + Model settings (Ctx / Temp / Rep / Refresh)
+                // Left partition: Refresh + Preload + LLM Provider + Model + Model settings (Ctx / Temp / Rep)
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(
+                        Button::new("refresh-models")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip(refresh_tip)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_models(cx);
+                            })),
+                    )
                     .when(caps.supports_preload, |el| {
                         el.child(
                             Button::new("preload-model")
@@ -554,7 +564,7 @@ impl JinraiApp {
                         )
                     })
                     .child(
-                        div().w(px(154.)).flex_shrink_0().child(
+                        div().w(px(128.)).flex_shrink_0().child(
                             self.render_picker_trigger(
                                 PickerKind::Provider,
                                 "provider-select",
@@ -565,7 +575,7 @@ impl JinraiApp {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w(px(130.)).max_w(px(280.)).child(
+                        div().flex_1().min_w(px(120.)).max_w(px(300.)).child(
                             self.render_picker_trigger(
                                 PickerKind::Model,
                                 "model-select",
@@ -582,6 +592,7 @@ impl JinraiApp {
                                 div()
                                     .id("provider-locked-badge")
                                     .test_support()
+                                    .flex_shrink_0()
                                     .px_2()
                                     .py_0p5()
                                     .rounded_sm()
@@ -597,6 +608,7 @@ impl JinraiApp {
                     .when(caps.supports_num_ctx, |el| {
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -604,7 +616,8 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .id("ctx-select-wrap")
-                                        .w(px(86.))
+                                        .w(px(108.))
+                                        .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
                                                 "Context window size in tokens (Alt+C cycle • Alt+Shift+C Auto)",
@@ -616,7 +629,7 @@ impl JinraiApp {
                                                 .id("ctx-select")
                                                 .small().text_base()
                                                 .accessibility_label("Context size")
-                                                .menu_width(px(104.)),
+                                                .menu_width(px(120.)),
                                         ),
                                 ),
                         )
@@ -624,6 +637,7 @@ impl JinraiApp {
                     .when(caps.supports_temperature, |el| {
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -631,7 +645,8 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .id("temp-select-wrap")
-                                        .w(px(66.))
+                                        .w(px(84.))
+                                        .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
                                                 "Sampling temperature (Alt+T cycle • Alt+Shift+T Auto)",
@@ -643,7 +658,7 @@ impl JinraiApp {
                                                 .id("temp-select")
                                                 .small().text_base()
                                                 .accessibility_label("Temperature")
-                                                .menu_width(px(84.)),
+                                                .menu_width(px(96.)),
                                         ),
                                 ),
                         )
@@ -651,6 +666,7 @@ impl JinraiApp {
                     .when(caps.supports_repeat_penalty, |el| {
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -658,7 +674,8 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .id("rep-select-wrap")
-                                        .w(px(68.))
+                                        .w(px(90.))
+                                        .flex_shrink_0()
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
                                                 "Repeat penalty (Alt+R cycle • Alt+Shift+R Auto)",
@@ -670,21 +687,11 @@ impl JinraiApp {
                                                 .id("rep-select")
                                                 .small().text_base()
                                                 .accessibility_label("Repeat penalty")
-                                                .menu_width(px(84.)),
+                                                .menu_width(px(100.)),
                                         ),
                                 ),
                         )
-                    })
-                    .child(
-                        Button::new("refresh-models")
-                            .outline()
-                            .xsmall()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .tooltip(refresh_tip)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_models(cx);
-                            })),
-                    ),
+                    }),
             )
             .child(
                 // Right partition: Vertical divider + ComfyUI Server selector
@@ -705,7 +712,7 @@ impl JinraiApp {
                                     .text_color(theme.muted_foreground),
                             )
                             .child(
-                                div().w(px(180.)).child(
+                                div().w(px(164.)).child(
                                     self.render_picker_trigger(
                                         PickerKind::ComfyBar,
                                         "comfy-bar-select",
