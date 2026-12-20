@@ -1,0 +1,231 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" width="1440" height="860">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6d28d9" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#059669" stop-opacity="0.06"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <style>
+      .title { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 24px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13px; fill: #94a3b8; }
+      .badge { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+      .h2 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 15px; font-weight: 700; fill: #f1f5f9; }
+      .h3 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13.5px; font-weight: 700; fill: #f8fafc; }
+      .body { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 12.5px; fill: #cbd5e1; }
+      .muted { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 11.5px; fill: #94a3b8; }
+      .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #e2e8f0; }
+      .monoCyan { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #22d3ee; font-weight: 600; }
+      .monoAmber { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #fbbf24; font-weight: 600; }
+      .monoEmerald { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #34d399; font-weight: 600; }
+      .monoViolet { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #c4b5fd; font-weight: 600; }
+      .keycap { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 12px; font-weight: 700; fill: #f8fafc; }
+    </style>
+  </defs>
+
+  <!-- Canvas + Grid -->
+  <rect width="1440" height="860" fill="url(#bgGrad)"/>
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <path d="M 0 120 H 1440 M 0 240 H 1440 M 0 360 H 1440 M 0 480 H 1440 M 0 600 H 1440 M 0 720 H 1440"/>
+    <path d="M 180 0 V 860 M 360 0 V 860 M 540 0 V 860 M 720 0 V 860 M 900 0 V 860 M 1080 0 V 860 M 1260 0 V 860"/>
+  </g>
+
+  <!-- Header -->
+  <g transform="translate(36, 26)">
+    <rect x="0" y="2" width="6" height="44" rx="3" fill="#8b5cf6"/>
+    <text x="18" y="24" class="title">Jinr.ai — 2D Multidimensional Dataspace Navigation Cheat Card</text>
+    <text x="18" y="45" class="subtitle">One Consistent Grammar (`file::path.sub[idx]`) &amp; One 2D Keyboard Compass Across Every Document, Table, Tree, Deck &amp; PDF</text>
+  </g>
+
+  <!-- TOP LEFT: 2D Navigation Compass -->
+  <g transform="translate(36, 98)" filter="url(#shadow)">
+    <rect width="636" height="276" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect width="636" height="38" rx="14" fill="url(#cyanGrad)"/>
+    <text x="16" y="24" class="h2">2D Keyboard Compass (Linux: `Alt+Arrows` • macOS: `Cmd+Opt+Arrows`)</text>
+
+    <!-- Visual D-pad -->
+    <g transform="translate(34, 62)">
+      <!-- Up (Ascend) -->
+      <rect x="116" y="0" width="128" height="42" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+      <text x="180" y="18" text-anchor="middle" class="keycap">Alt + ↑</text>
+      <text x="180" y="34" text-anchor="middle" class="monoAmber">Ascend Parent</text>
+
+      <!-- Left (Prev Sibling) -->
+      <rect x="0" y="56" width="118" height="44" rx="8" fill="#1e293b" stroke="#22d3ee" stroke-width="1.4"/>
+      <text x="59" y="75" text-anchor="middle" class="keycap">Alt + ←</text>
+      <text x="59" y="92" text-anchor="middle" class="monoCyan">Prev Sibling</text>
+
+      <!-- Center Focus Node -->
+      <rect x="128" y="56" width="104" height="44" rx="8" fill="#8b5cf6" fill-opacity="0.20" stroke="#8b5cf6" stroke-width="1.4"/>
+      <text x="180" y="75" text-anchor="middle" class="badge" fill="#c4b5fd">ACTIVE</text>
+      <text x="180" y="92" text-anchor="middle" class="badge" fill="#c4b5fd">NODE</text>
+
+      <!-- Right (Next Sibling) -->
+      <rect x="242" y="56" width="118" height="44" rx="8" fill="#1e293b" stroke="#22d3ee" stroke-width="1.4"/>
+      <text x="301" y="75" text-anchor="middle" class="keycap">Alt + →</text>
+      <text x="301" y="92" text-anchor="middle" class="monoCyan">Next Sibling</text>
+
+      <!-- Down (Descend) -->
+      <rect x="116" y="114" width="128" height="42" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.4"/>
+      <text x="180" y="132" text-anchor="middle" class="keycap">Alt + ↓</text>
+      <text x="180" y="148" text-anchor="middle" class="monoAmber">Descend Child</text>
+    </g>
+
+    <!-- Right-side axis explanation -->
+    <g transform="translate(414, 62)">
+      <rect width="204" height="72" rx="8" fill="#06b6d4" fill-opacity="0.10" stroke="#06b6d4"/>
+      <text x="12" y="21" class="badge" fill="#22d3ee">BREADTH AXIS (← / →)</text>
+      <text x="12" y="40" class="body">Step across siblings at your</text>
+      <text x="12" y="57" class="body">depth (files, sheets, slides).</text>
+
+      <rect y="82" width="204" height="72" rx="8" fill="#f59e0b" fill-opacity="0.10" stroke="#f59e0b"/>
+      <text x="12" y="103" class="badge" fill="#fbbf24">DEPTH AXIS (↑ / ↓)</text>
+      <text x="12" y="122" class="body">Zoom out to parent or dive</text>
+      <text x="12" y="139" class="body">into child keys/rows/cells.</text>
+    </g>
+
+    <text x="34" y="256" class="muted">Prefer tree-style arrows? Flip axes anytime in `config.toml`: `dataspace_arrows = "tabs" | "tree"`</text>
+  </g>
+
+  <!-- TOP RIGHT: Instant Actions on Focused Node -->
+  <g transform="translate(692, 98)" filter="url(#shadow)">
+    <rect width="712" height="276" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+    <rect width="712" height="38" rx="14" fill="url(#emeraldGrad)"/>
+    <text x="16" y="24" class="h2">Instant Actions Once You Land on Any Node (Zero Prompt Disruption)</text>
+
+    <!-- 5 Action rows -->
+    <g transform="translate(16, 54)">
+      <rect width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
+      <text x="14" y="23" class="monoEmerald">Alt + Shift + G</text>
+      <text x="172" y="23" class="body">Insert focused node's canonical path at cursor in Prompt without overwriting draft.</text>
+
+      <rect y="44" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
+      <text x="14" y="67" class="monoCyan">/go &lt;address&gt;</text>
+      <text x="172" y="67" class="body">Jump Column 2 straight to any file, sheet, key, tag, page, or slide.</text>
+
+      <rect y="88" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
+      <text x="14" y="111" class="monoAmber">/yank &lt;address&gt;</text>
+      <text x="172" y="111" class="body">Jump AND pluck that node/row/section directly into Prompt Editor (`Ctrl+Enter` commits).</text>
+
+      <rect y="132" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
+      <text x="14" y="155" class="monoViolet">Alt + E</text>
+      <text x="172" y="155" class="body">Open Prompt File Editor (Markdown/Code) or Interactive Table Grid (CSV/Excel + formulas).</text>
+
+      <rect y="176" width="680" height="36" rx="8" fill="#1e293b" stroke="#334155"/>
+      <text x="14" y="199" class="monoEmerald">Ctrl + I</text>
+      <text x="172" y="199" class="body">Ask AI or edit File B while editing File A — unsaved draft stays safe in `DraftStash`!</text>
+    </g>
+  </g>
+
+  <!-- BOTTOM GRID: 6 File Format Mapping Cards (2 rows x 3 cols) -->
+  <!-- Card 1: Markdown -->
+  <g transform="translate(36, 396)" filter="url(#shadow)">
+    <rect width="440" height="176" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#violetGrad)"/>
+    <text x="14" y="21" class="h3">Markdown &amp; Prose (`.md`, `.txt`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#34d399">READ + WRITE</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Prev / Next file or sibling heading</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Document ↔ `#H1` ↔ `##H2` ↔ `###H3`</text>
+    <text x="14" y="102" class="muted">Canonical address + autopredict:</text>
+    <rect x="14" y="112" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="130" class="monoViolet">chapters/01.md::section[opening-scene]</text>
+    <text x="14" y="160" class="muted">Supports `/yank`, Zen Mode (`Ctrl+Shift+Z`), &amp; 4-backtick edits.</text>
+  </g>
+
+  <!-- Card 2: CSV / Excel -->
+  <g transform="translate(500, 396)" filter="url(#shadow)">
+    <rect width="440" height="176" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#emeraldGrad)"/>
+    <text x="14" y="21" class="h3">Tables &amp; Excel (`.csv`, `.tsv`, `.xlsx`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#34d399">READ + WRITE</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Sheets / Columns / Rows at depth</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Workbook ↔ Sheet ↔ Col/Row ↔ Cell</text>
+    <text x="14" y="102" class="muted">Canonical address (preserves live Excel `=` formulas):</text>
+    <rect x="14" y="112" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="130" class="monoEmerald">budget.xlsx::Projections.row[2].revenue</text>
+    <text x="14" y="160" class="muted">Copy-only preview + Prompt Grid (`Alt+E`) + universal paste.</text>
+  </g>
+
+  <!-- Card 3: JSON / YAML / TOML -->
+  <g transform="translate(964, 396)" filter="url(#shadow)">
+    <rect width="440" height="176" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#cyanGrad)"/>
+    <text x="14" y="21" class="h3">Structured Trees (`.json`, `.yaml`, `.toml`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#34d399">READ + WRITE</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Sibling object keys or array items</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Parent container ↔ Child subtree</text>
+    <text x="14" y="102" class="muted">English-first progressive autopredict (`Tab` expands levels):</text>
+    <rect x="14" y="112" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="130" class="monoCyan">pricing.json::pricing.tiers[1].annual</text>
+    <text x="14" y="160" class="muted">Live validation badge + surgical byte-span `jinrai-splice`.</text>
+  </g>
+
+  <!-- Card 4: XML -->
+  <g transform="translate(36, 592)" filter="url(#shadow)">
+    <rect width="440" height="156" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#amberGrad)"/>
+    <text x="14" y="21" class="h3">XML Documents (`.xml`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#34d399">READ + WRITE</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Sibling XML elements</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Parent tag ↔ Child elements / attrs</text>
+    <rect x="14" y="92" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="110" class="monoAmber">order.xml::order.customer[id="CUST-88"].name</text>
+    <text x="14" y="140" class="muted">Attribute-aware paths + well-formed XML validation before save.</text>
+  </g>
+
+  <!-- Card 5: PDF & HTML -->
+  <g transform="translate(500, 592)" filter="url(#shadow)">
+    <rect width="440" height="156" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#violetGrad)"/>
+    <text x="14" y="21" class="h3">PDF &amp; HTML Readers (`.pdf`, `.html`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#94a3b8">READ-ONLY</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Prev / Next page (`p.1..N`) or section</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Document ↔ Page / Heading section</text>
+    <rect x="14" y="92" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="110" class="monoViolet">annual_report.pdf::page[3]</text>
+    <text x="14" y="140" class="muted">Image/Text flip (`Ctrl+Shift+M`) + page-budgeted LLM slicing.</text>
+  </g>
+
+  <!-- Card 6: Slide Decks -->
+  <g transform="translate(964, 592)" filter="url(#shadow)">
+    <rect width="440" height="156" rx="12" fill="#0f172a" stroke="#475569" stroke-width="1.3"/>
+    <rect width="440" height="32" rx="12" fill="url(#cyanGrad)"/>
+    <text x="14" y="21" class="h3">Slide Decks (`.pptx`, `.odp`)</text>
+    <text x="426" y="21" text-anchor="end" class="badge" fill="#94a3b8">READ-ONLY</text>
+    <text x="14" y="54" class="monoCyan">Breadth (←/→):</text><text x="132" y="54" class="body">Prev / Next slide (`s.1..N`)</text>
+    <text x="14" y="76" class="monoAmber">Depth (↑/↓):</text><text x="132" y="76" class="body">Deck ↔ Slide + speaker notes toggle</text>
+    <rect x="14" y="92" width="412" height="28" rx="6" fill="#1e293b"/>
+    <text x="24" y="110" class="monoCyan">investor_deck.pptx::slide[2]</text>
+    <text x="14" y="140" class="muted">Slide-indexed LLM critique + `/export pdf` handout publishing.</text>
+  </g>
+
+  <!-- Footer -->
+  <g transform="translate(36, 768)">
+    <rect width="1368" height="66" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+    <text x="20" y="26" class="h3">Escaping &amp; Zero-Conflict Syntax</text>
+    <text x="20" y="48" class="body">`/` stays reserved for slash commands &amp; folder paths. Names containing spaces, dots, or slashes quote cleanly inside brackets: `budget.xlsx::["Q1 / Q2 Budget"]["Revenue ($)"]`.</text>
+  </g>
+</svg>

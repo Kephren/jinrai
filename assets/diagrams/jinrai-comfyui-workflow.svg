@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" width="1440" height="860">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6d28d9" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#059669" stop-opacity="0.06"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+    <style>
+      .title { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 24px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13px; fill: #94a3b8; }
+      .badge { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+      .h2 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 15px; font-weight: 700; fill: #f1f5f9; }
+      .h3 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13.5px; font-weight: 700; fill: #f8fafc; }
+      .body { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 12.5px; fill: #cbd5e1; }
+      .muted { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 11.5px; fill: #94a3b8; }
+      .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #e2e8f0; }
+      .monoCyan { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #22d3ee; font-weight: 600; }
+      .monoAmber { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #fbbf24; font-weight: 600; }
+      .monoEmerald { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #34d399; font-weight: 600; }
+      .monoViolet { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #c4b5fd; font-weight: 600; }
+    </style>
+  </defs>
+
+  <!-- Canvas + Grid -->
+  <rect width="1440" height="860" fill="url(#bgGrad)"/>
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <path d="M 0 120 H 1440 M 0 240 H 1440 M 0 360 H 1440 M 0 480 H 1440 M 0 600 H 1440 M 0 720 H 1440"/>
+    <path d="M 180 0 V 860 M 360 0 V 860 M 540 0 V 860 M 720 0 V 860 M 900 0 V 860 M 1080 0 V 860 M 1260 0 V 860"/>
+  </g>
+
+  <!-- Header -->
+  <g transform="translate(36, 26)">
+    <rect x="0" y="2" width="6" height="44" rx="3" fill="#f59e0b"/>
+    <text x="18" y="24" class="title">Jinr.ai — Image Creation, Prompt Cards &amp; Local/Remote ComfyUI Diffusion</text>
+    <text x="18" y="45" class="subtitle">Three Creation Paths (`/draft`, `/draw`, `/comfy`) • Prompt Card Cleaner • `ws://`/`wss://` Zero-Chatter Streaming • Friendly Failure Recovery</text>
+  </g>
+
+  <!-- LEFT COLUMN: 3 Entry Paths -->
+  <!-- Path 1: Draft -->
+  <g transform="translate(36, 102)" filter="url(#shadow)">
+    <rect width="380" height="196" rx="14" fill="#0f172a" stroke="#8b5cf6" stroke-width="1.5"/>
+    <rect width="380" height="36" rx="14" fill="url(#violetGrad)"/>
+    <text x="16" y="23" class="h2">Path 1: Iterate First (`/draft`)</text>
+    <text x="16" y="60" class="monoViolet">/draft sunlit brass astrolabe on oak</text>
+    <text x="16" y="84" class="body">• ComfyUI locked OFF — refine composition,</text>
+    <text x="16" y="102" class="body">  mood &amp; lighting with any local/cloud LLM.</text>
+    <text x="16" y="126" class="body">• Turn header exposes inline actions:</text>
+    <rect x="16" y="138" width="348" height="30" rx="6" fill="#1e293b" stroke="#8b5cf6"/>
+    <text x="190" y="157" text-anchor="middle" class="monoCyan">[◈ Render]  ·  [↑ Pull]  ·  [⧉ Copy]</text>
+    <text x="16" y="184" class="muted">Or run `/render 2mp 16:9 x2` / `Alt+Shift+Enter`.</text>
+  </g>
+
+  <!-- Path 2: Draw -->
+  <g transform="translate(36, 318)" filter="url(#shadow)">
+    <rect width="380" height="196" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect width="380" height="36" rx="14" fill="url(#cyanGrad)"/>
+    <text x="16" y="23" class="h2">Path 2: One-Shot (`/draw`)</text>
+    <text x="16" y="60" class="monoCyan">/draw misty cliffside tea house 16:9</text>
+    <text x="16" y="84" class="body">• Active LLM crafts a vivid single-paragraph</text>
+    <text x="16" y="102" class="body">  ````prompt```` card from your rough idea.</text>
+    <text x="16" y="126" class="body">• Automatically dispatches straight into</text>
+    <text x="16" y="144" class="body">  ComfyUI as soon as the LLM finishes.</text>
+    <text x="16" y="172" class="muted">Also triggers on natural "Draw me…" when Diffusion ON.</text>
+  </g>
+
+  <!-- Path 3: Direct Comfy -->
+  <g transform="translate(36, 534)" filter="url(#shadow)">
+    <rect width="380" height="196" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+    <rect width="380" height="36" rx="14" fill="url(#emeraldGrad)"/>
+    <text x="16" y="23" class="h2">Path 3: Direct Literal (`/comfy`)</text>
+    <text x="16" y="60" class="monoEmerald">/comfy &lt;exact prompt&gt;  or  Alt+Enter</text>
+    <text x="16" y="84" class="body">• Skips the LLM completely — zero wait,</text>
+    <text x="16" y="102" class="body">  zero rewriting, 100% verbatim caption.</text>
+    <text x="16" y="126" class="body">• Ideal when you already crafted your exact</text>
+    <text x="16" y="144" class="body">  prompt or pulled one with `Ctrl+Shift+↑`.</text>
+    <text x="16" y="172" class="muted">Override per render: `2mp`, `16:9`, `x4`, `seed=42`.</text>
+  </g>
+
+  <!-- CENTER COLUMN: Cleaner + Patcher + WS Engine -->
+  <!-- Stage A: Prompt Card Cleaner -->
+  <g transform="translate(476, 102)" filter="url(#shadow)">
+    <rect width="460" height="184" rx="14" fill="#0f172a" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="460" height="36" rx="14" fill="url(#amberGrad)"/>
+    <text x="16" y="23" class="h2">A. Tolerant Prompt Card Cleaner</text>
+    <text x="16" y="60" class="monoAmber">clean_extracted_prompt_card()</text>
+    <text x="16" y="84" class="body">• Recognizes ``` / ```` / ~~~ `prompt` &amp; `jinrai-prompt`.</text>
+    <text x="16" y="104" class="body">• Strips `"Here is your prompt:"` &amp; `**Prompt:**` headers.</text>
+    <text x="16" y="124" class="body">• Strips outer straight/curly quotes (`"…"`, `“…”`).</text>
+    <text x="16" y="144" class="body">• Flattens accidental `Subject:/Style:/Lighting:` bullets</text>
+    <text x="16" y="162" class="body">  into a single natural-language ComfyUI caption.</text>
+  </g>
+
+  <!-- Stage B: Workflow Auto-Patcher -->
+  <g transform="translate(476, 306)" filter="url(#shadow)">
+    <rect width="460" height="202" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect width="460" height="36" rx="14" fill="url(#cyanGrad)"/>
+    <text x="16" y="23" class="h2">B. Workflow Auto-Patcher &amp; VRAM Batches</text>
+    <text x="16" y="60" class="monoCyan">~/.config/jinrai/comfy-workflows/*.json</text>
+    <text x="16" y="84" class="body">• Auto-detects `CLIPTextEncode`, `KSampler`, Seed,</text>
+    <text x="16" y="102" class="body">  `ResolutionSelector` / `Empty*LatentImage`, `CacheCleaner`.</text>
+    <text x="16" y="126" class="body">• Sequential VRAM-aware batches (`×1..×4`): keeps</text>
+    <text x="16" y="144" class="body">  models hot on items `1..N-1`, flushes cache on final `N`.</text>
+    <text x="16" y="168" class="body">• Multi-server selector in Model Bar switches between</text>
+    <text x="16" y="186" class="body">  Local, LAN, Tailscale, Modal &amp; Comfy Cloud presets.</text>
+  </g>
+
+  <!-- Stage C: Zero-Chatter ws:// & wss:// -->
+  <g transform="translate(476, 528)" filter="url(#shadow)">
+    <rect width="460" height="202" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+    <rect width="460" height="36" rx="14" fill="url(#emeraldGrad)"/>
+    <text x="16" y="23" class="h2">C. `ws://` &amp; `wss://` TLS Live Progress</text>
+    <text x="16" y="60" class="monoEmerald">tokio-tungstenite + rustls TLS + Auth Headers</text>
+    <text x="16" y="84" class="body">• Streams live node &amp; step bar (`KSampler • 12/20 • 60%`)</text>
+    <text x="16" y="102" class="body">  with ~3 HTTP calls per image (zero 500ms polling spam).</text>
+    <text x="16" y="126" class="body">• Cold-start heartbeat on remote HTTPS GPUs:</text>
+    <text x="28" y="146" class="monoAmber">"Waking remote ComfyUI container… (12s)"</text>
+    <text x="16" y="170" class="body">• Instant `Esc` / `Ctrl+.` sends `POST /interrupt` to GPU.</text>
+    <text x="16" y="190" class="muted">Enforces Global Online gate for remote HTTPS endpoints.</text>
+  </g>
+
+  <!-- RIGHT COLUMN: Success Gallery & Friendly Error Recovery -->
+  <!-- Success -->
+  <g transform="translate(996, 102)" filter="url(#shadow)">
+    <rect width="408" height="304" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+    <rect width="408" height="36" rx="14" fill="url(#emeraldGrad)"/>
+    <text x="16" y="23" class="h2">Rendered Inline Gallery</text>
+
+    <rect x="16" y="54" width="376" height="104" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="30" y="78" class="monoEmerald">~/Pictures/jinrai/&lt;session&gt;/</text>
+    <text x="30" y="100" class="body">• Fast disk-cached PNG thumbnails</text>
+    <text x="30" y="120" class="body">• Workflow, dims, seed &amp; render time</text>
+    <text x="30" y="140" class="body">  displayed cleanly below the image(s)</text>
+
+    <text x="16" y="182" class="h3">Session-Aware Polish</text>
+    <text x="16" y="206" class="body">• Click thumbnail to open full-res PNG.</text>
+    <text x="16" y="226" class="body">• Auto-indexed for `Ctrl+Space` predictive</text>
+    <text x="16" y="244" class="body">  filename completions in the same session.</text>
+    <text x="16" y="268" class="body">• Edit prompt in place (`Ctrl+Shift+E`) to</text>
+    <text x="16" y="286" class="body">  re-render right where the image lives!</text>
+  </g>
+
+  <!-- Failure Recovery -->
+  <g transform="translate(996, 426)" filter="url(#shadow)">
+    <rect width="408" height="304" rx="14" fill="#0f172a" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="408" height="36" rx="14" fill="url(#amberGrad)"/>
+    <text x="16" y="23" class="h2">Zero-Context Failure Recovery</text>
+
+    <text x="16" y="60" class="body">If ComfyUI fails (VRAM OOM, auth 401,</text>
+    <text x="16" y="78" class="body">missing checkpoint, or cold-start timeout),</text>
+    <text x="16" y="96" class="body">Results renders a plain-English error card:</text>
+
+    <rect x="16" y="112" width="376" height="114" rx="8" fill="#1e293b" stroke="#f59e0b"/>
+    <text x="28" y="133" class="monoAmber">`[ComfyUI (flux)]` · unavailable</text>
+    <text x="28" y="155" class="body">ComfyUI ran out of GPU VRAM — try 1mp</text>
+    <text x="28" y="177" class="monoCyan">[↻ Retry Render] · [↻ Retry at 1mp]</text>
+    <text x="28" y="198" class="monoEmerald">[Comfy Settings] · [✕ Dismiss]</text>
+    <text x="28" y="216" class="muted">[+ Technical details]  (0 LLM context tokens)</text>
+
+    <text x="16" y="250" class="body">• Successful retry replaces the error card</text>
+    <text x="16" y="268" class="body">  in place with the finished image(s).</text>
+    <text x="16" y="288" class="muted">• `[✕ Dismiss]` clears prompt + error in 1 click.</text>
+  </g>
+
+  <!-- Connecting Arrows -->
+  <g fill="none" stroke-width="2.2">
+    <!-- Path 1 -> Cleaner -->
+    <path d="M 416 196 H 474" stroke="#a78bfa" marker-end="url(#arrViolet)"/>
+    <!-- Path 2 -> Cleaner -->
+    <path d="M 416 410 C 446 410, 446 232, 474 232" stroke="#22d3ee" marker-end="url(#arrCyan)"/>
+    <!-- Path 3 -> Patcher directly (skips cleaner/LLM) -->
+    <path d="M 416 630 C 446 630, 446 436, 474 436" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <!-- Cleaner -> Patcher -->
+    <path d="M 706 286 V 304" stroke="#fbbf24" marker-end="url(#arrAmber)"/>
+    <!-- Patcher -> WS Engine -->
+    <path d="M 706 508 V 526" stroke="#22d3ee" marker-end="url(#arrCyan)"/>
+    <!-- WS Engine -> Success -->
+    <path d="M 936 592 C 966 592, 966 254, 994 254" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <!-- WS Engine -> Error Recovery -->
+    <path d="M 936 650 C 966 650, 966 578, 994 578" stroke="#fbbf24" marker-end="url(#arrAmber)"/>
+  </g>
+
+  <!-- Footer -->
+  <g transform="translate(36, 756)">
+    <rect width="1368" height="76" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+    <text x="20" y="28" class="h3">Works Seamlessly with Any Local or Cloud LLM + Any Local or Remote ComfyUI Server</text>
+    <text x="20" y="52" class="body">Draft prompts with Gemini, Claude, GPT, or local Gemma/Qwen, then render on your home GPU box over LAN/Tailscale or a remote serverless Modal/Comfy Cloud endpoint.</text>
+  </g>
+</svg>

@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 860" width="1440" height="860">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6d28d9" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#059669" stop-opacity="0.06"/>
+    </linearGradient>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <marker id="arrCyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrEmerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+    <style>
+      .title { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 24px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13px; fill: #94a3b8; }
+      .badge { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.6px; }
+      .h2 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 15px; font-weight: 700; fill: #f1f5f9; }
+      .h3 { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 13.5px; font-weight: 700; fill: #f8fafc; }
+      .body { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 12.5px; fill: #cbd5e1; }
+      .muted { font-family: 'Inter', 'DejaVu Sans', sans-serif; font-size: 11.5px; fill: #94a3b8; }
+      .mono { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #e2e8f0; }
+      .monoCyan { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #22d3ee; font-weight: 600; }
+      .monoAmber { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #fbbf24; font-weight: 600; }
+      .monoEmerald { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #34d399; font-weight: 600; }
+      .monoViolet { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11.5px; fill: #c4b5fd; font-weight: 600; }
+      .edgeLbl { font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace; font-size: 11px; fill: #cbd5e1; font-weight: 600; }
+    </style>
+  </defs>
+
+  <!-- Canvas + Subtle Grid -->
+  <rect width="1440" height="860" fill="url(#bgGrad)"/>
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <path d="M 0 120 H 1440 M 0 240 H 1440 M 0 360 H 1440 M 0 480 H 1440 M 0 600 H 1440 M 0 720 H 1440"/>
+    <path d="M 180 0 V 860 M 360 0 V 860 M 540 0 V 860 M 720 0 V 860 M 900 0 V 860 M 1080 0 V 860 M 1260 0 V 860"/>
+  </g>
+
+  <!-- Header -->
+  <g transform="translate(36, 26)">
+    <rect x="0" y="2" width="6" height="44" rx="3" fill="#10b981"/>
+    <text x="18" y="24" class="title">Jinr.ai — Local-First Privacy Gate &amp; Hybrid Provider Routing</text>
+    <text x="18" y="45" class="subtitle">Inverse of Steam Offline Mode • Local/LAN/Tailscale Always Allowed • Opt-In Cloud Providers • Independent SSRF-Guarded Search</text>
+    <g transform="translate(948, 8)">
+      <rect x="0" y="0" width="124" height="26" rx="13" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-width="1"/>
+      <text x="62" y="17" text-anchor="middle" class="badge" fill="#34d399">LOCAL DEFAULT</text>
+      <rect x="134" y="0" width="140" height="26" rx="13" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-width="1"/>
+      <text x="204" y="17" text-anchor="middle" class="badge" fill="#fbbf24">OPT-IN ONLINE</text>
+      <rect x="284" y="0" width="136" height="26" rx="13" fill="#06b6d4" fill-opacity="0.16" stroke="#06b6d4" stroke-width="1"/>
+      <text x="352" y="17" text-anchor="middle" class="badge" fill="#22d3ee">INDEP. SEARCH</text>
+    </g>
+  </g>
+
+  <!-- LEFT PANEL: Jinr.ai Local Workstation -->
+  <g transform="translate(36, 98)" filter="url(#shadow)">
+    <rect width="340" height="632" rx="14" fill="#0f172a" stroke="#475569" stroke-width="1.5"/>
+    <rect width="340" height="40" rx="14" fill="url(#violetGrad)"/>
+    <text x="16" y="25" class="h2">1. Your Machine (Local Storage &amp; UI)</text>
+
+    <!-- Local SQLite card -->
+    <rect x="16" y="56" width="308" height="128" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="30" y="79" class="h3">SQLite WAL + FTS5 (`jinrai.db`)</text>
+    <text x="30" y="100" class="body">• Sessions, turns, &lt;1ms global search</text>
+    <text x="30" y="120" class="body">• Per-session, per-provider model memory</text>
+    <text x="30" y="140" class="body">• Per-key usable model cache (`model_availability`)</text>
+    <text x="30" y="160" class="body">• Visual-only `role="error"` notes (0 context tokens)</text>
+
+    <!-- Secrets isolation card -->
+    <rect x="16" y="198" width="308" height="114" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="30" y="221" class="h3">Split Config &amp; `0600` Credential Isolation</text>
+    <text x="30" y="242" class="monoViolet">config.toml</text>
+    <text x="120" y="242" class="muted">Non-secret URLs, UI &amp; profiles</text>
+    <text x="30" y="264" class="monoAmber">secrets.toml</text>
+    <text x="120" y="264" class="muted">Mode 0600 API keys &amp; OAuth</text>
+    <text x="30" y="286" class="body">Supports `env:VAR_NAME` &amp; OS env fallbacks;</text>
+    <text x="30" y="302" class="body">only 16-char SHA-256 hash stored in SQLite.</text>
+
+    <!-- Top-Left Global Online switch card -->
+    <rect x="16" y="326" width="308" height="148" rx="10" fill="#1e293b" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="30" y="349" class="h3">Top-Left Global `Online` Switch</text>
+    <rect x="30" y="362" width="132" height="24" rx="12" fill="#10b981" fill-opacity="0.18" stroke="#10b981"/>
+    <text x="96" y="378" text-anchor="middle" class="badge" fill="#34d399">OFF: LOCAL ONLY</text>
+    <rect x="172" y="362" width="136" height="24" rx="12" fill="#f59e0b" fill-opacity="0.22" stroke="#f59e0b"/>
+    <text x="240" y="378" text-anchor="middle" class="badge" fill="#fbbf24">ON: AMBER ONLINE</text>
+    <text x="30" y="408" class="body">• Defaults to OFF (Local/LAN/Tailscale only).</text>
+    <text x="30" y="428" class="body">• Switching ON requires Privacy Modal confirm.</text>
+    <text x="30" y="448" class="body">• Switching OFF locks cloud hosts instantly.</text>
+    <text x="30" y="466" class="muted">Model Bar shows `Locked (Online OFF)` when locked.</text>
+
+    <!-- Independent Session Search card -->
+    <rect x="16" y="488" width="308" height="128" rx="10" fill="#1e293b" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="30" y="511" class="h3">Per-Session `Search` (`Ctrl+Shift+W`)</text>
+    <text x="30" y="532" class="monoCyan">Independent of Global Online!</text>
+    <text x="30" y="553" class="body">• Toggle live web/photo lookups per session.</text>
+    <text x="30" y="573" class="body">• Keep all LLM &amp; ComfyUI traffic 100% local</text>
+    <text x="30" y="591" class="body">  while still letting `/web` &amp; `/pic` run.</text>
+  </g>
+
+  <!-- MIDDLE GATE: HTTP Security Classifier -->
+  <g transform="translate(426, 170)" filter="url(#shadow)">
+    <rect width="234" height="330" rx="14" fill="#0f172a" stroke="#64748b" stroke-width="1.5"/>
+    <rect width="234" height="38" rx="14" fill="url(#amberGrad)"/>
+    <text x="117" y="24" text-anchor="middle" class="h2">2. HTTP Network Gate</text>
+
+    <text x="18" y="64" class="monoEmerald">enforce_global_online_gate()</text>
+    <text x="18" y="86" class="muted">Runs on EVERY LLM &amp; ComfyUI call</text>
+
+    <rect x="16" y="102" width="202" height="96" rx="8" fill="#10b981" fill-opacity="0.10" stroke="#10b981" stroke-width="1"/>
+    <text x="28" y="122" class="badge" fill="#34d399">PRIVATE NETWORK CLASSIFIER</text>
+    <text x="28" y="142" class="mono">• 127.0.0.1 / localhost / ::1</text>
+    <text x="28" y="160" class="mono">• 10.x / 172.16-31.x / 192.168.x</text>
+    <text x="28" y="178" class="mono">• *.local &amp; 100.64/10 (*.ts.net)</text>
+
+    <rect x="16" y="212" width="202" height="102" rx="8" fill="#f59e0b" fill-opacity="0.10" stroke="#f59e0b" stroke-width="1"/>
+    <text x="28" y="232" class="badge" fill="#fbbf24">PUBLIC / CLOUD HOST?</text>
+    <text x="28" y="254" class="body">Global Online = OFF:</text>
+    <text x="28" y="272" class="monoAmber">  HARD BLOCKED (0 packets)</text>
+    <text x="28" y="294" class="body">Global Online = ON:</text>
+    <text x="28" y="310" class="monoEmerald">  Allowed via HTTPS / WSS</text>
+  </g>
+
+  <!-- MIDDLE LOWER: SSRF Guard for Search -->
+  <g transform="translate(426, 566)" filter="url(#shadow)">
+    <rect width="234" height="164" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect width="234" height="36" rx="14" fill="url(#cyanGrad)"/>
+    <text x="117" y="23" text-anchor="middle" class="h2">SSRF Search Guard</text>
+    <text x="18" y="60" class="monoCyan">validate_public_http_url()</text>
+    <text x="18" y="82" class="body">• Blocks loopback, RFC1918,</text>
+    <text x="18" y="100" class="body">  link-local &amp; metadata IPs.</text>
+    <text x="18" y="122" class="body">• Strips scripts/nav cleanly;</text>
+    <text x="18" y="140" class="body">  capped text extraction.</text>
+  </g>
+
+  <!-- RIGHT LANE 1: Local / LAN / Tailscale (Emerald) -->
+  <g transform="translate(724, 98)" filter="url(#shadow)">
+    <rect width="680" height="196" rx="14" fill="#0f172a" stroke="#10b981" stroke-width="1.5"/>
+    <rect width="680" height="38" rx="14" fill="url(#emeraldGrad)"/>
+    <text x="18" y="24" class="h2">Private Local, LAN &amp; Tailscale Lane</text>
+    <text x="662" y="24" text-anchor="end" class="badge" fill="#34d399">ALWAYS ALLOWED (DEFAULT)</text>
+
+    <!-- Local Ollama -->
+    <rect x="16" y="52" width="318" height="128" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="30" y="74" class="h3">Ollama / LM Studio / vLLM (LAN)</text>
+    <text x="30" y="95" class="monoEmerald">/api/chat (NDJSON) • /api/ps VRAM</text>
+    <text x="30" y="116" class="body">• `Alt+P` VRAM preload, `Ctx`, `Temp`, `Rep`</text>
+    <text x="30" y="136" class="body">• Silent 1-shot local validator auto-repair</text>
+    <text x="30" y="156" class="body">• Fallback target for `[⇄ Retry on Local]`</text>
+
+    <!-- Local ComfyUI -->
+    <rect x="346" y="52" width="318" height="128" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="360" y="74" class="h3">Local / LAN / Tailscale ComfyUI</text>
+    <text x="360" y="95" class="monoEmerald">ws://…/ws?clientId=… (Live Steps)</text>
+    <text x="360" y="116" class="body">• Sequential VRAM batches (`×1..×4`)</text>
+    <text x="360" y="136" class="body">• Auto-patches KSampler, Seed &amp; Resolution</text>
+    <text x="360" y="156" class="body">• Instant `Esc` / `Ctrl+.` GPU interrupt</text>
+  </g>
+
+  <!-- RIGHT LANE 2: External Cloud Providers (Amber) -->
+  <g transform="translate(724, 314)" filter="url(#shadow)">
+    <rect width="680" height="236" rx="14" fill="#0f172a" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect width="680" height="38" rx="14" fill="url(#amberGrad)"/>
+    <text x="18" y="24" class="h2">External Cloud Providers &amp; Serverless GPU Lane</text>
+    <text x="662" y="24" text-anchor="end" class="badge" fill="#fbbf24">REQUIRES GLOBAL ONLINE = ON</text>
+
+    <!-- Dedicated LLM Adapters -->
+    <rect x="16" y="52" width="406" height="168" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="30" y="74" class="h3">Dedicated Schema Adapters (`provider_adapters.rs`)</text>
+    <text x="30" y="96" class="monoAmber">OpenAI / Compat</text>
+    <text x="152" y="96" class="body">Reasoning (`o3`/`o4`/`gpt-5`) vs. standard chat</text>
+    <text x="30" y="118" class="monoAmber">Anthropic</text>
+    <text x="152" y="118" class="body">Alternating turns, prompt cache, gated thinking</text>
+    <text x="30" y="140" class="monoAmber">Google Gemini</text>
+    <text x="152" y="140" class="body">SSE, OAuth PKCE, per-key usability probe</text>
+    <text x="30" y="162" class="monoAmber">OpenRouter</text>
+    <text x="152" y="162" class="body">Zero-config Browser OAuth PKCE key exchange</text>
+    <text x="30" y="186" class="muted">Per-key SQLite cache hides retired &amp; `limit: 0` models;</text>
+    <text x="30" y="203" class="muted">manual `[↻ Retry Repair]` prevents surprise token spend.</text>
+
+    <!-- Remote ComfyUI -->
+    <rect x="434" y="52" width="230" height="168" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="448" y="74" class="h3">Remote HTTPS ComfyUI</text>
+    <text x="448" y="95" class="monoAmber">wss:// TLS + Auth Headers</text>
+    <text x="448" y="118" class="body">• Modal, Comfy Cloud,</text>
+    <text x="448" y="136" class="body">  RunPod, custom proxies</text>
+    <text x="448" y="158" class="body">• Bearer / Basic / Header</text>
+    <text x="448" y="178" class="body">• Zero-chatter (~3 HTTP</text>
+    <text x="448" y="196" class="body">  calls) + cold-start status</text>
+  </g>
+
+  <!-- RIGHT LANE 3: Independent Search Lane (Cyan) -->
+  <g transform="translate(724, 570)" filter="url(#shadow)">
+    <rect width="680" height="160" rx="14" fill="#0f172a" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect width="680" height="36" rx="14" fill="url(#cyanGrad)"/>
+    <text x="18" y="23" class="h2">Independent Web &amp; Photo Lookup Lane</text>
+    <text x="662" y="23" text-anchor="end" class="badge" fill="#22d3ee">PER-SESSION SEARCH TOGGLE</text>
+
+    <rect x="16" y="50" width="318" height="94" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="30" y="72" class="h3">DuckDuckGo Lite (`/web` • `Ctrl+Shift+Enter`)</text>
+    <text x="30" y="94" class="body">Fetches top public page text (SSRF-checked)</text>
+    <text x="30" y="114" class="body">and injects grounded sources into your active</text>
+    <text x="30" y="132" class="body">local or cloud model.</text>
+
+    <rect x="346" y="50" width="318" height="94" rx="10" fill="#1e293b" stroke="#334155"/>
+    <text x="360" y="72" class="h3">Wikipedia &amp; Wikimedia Commons (`/pic`)</text>
+    <text x="360" y="94" class="body">Returns free-license reference photos directly</text>
+    <text x="360" y="114" class="body">in Results with inline thumbnails and clean</text>
+    <text x="360" y="132" class="body">attribution links.</text>
+  </g>
+
+  <!-- Connecting Arrows -->
+  <g fill="none" stroke-width="2.2">
+    <!-- Workstation -> HTTP Gate -->
+    <path d="M 376 340 H 424" stroke="#a78bfa" marker-end="url(#arrViolet)"/>
+    <!-- Workstation Search -> SSRF Guard -->
+    <path d="M 376 648 H 424" stroke="#22d3ee" marker-end="url(#arrCyan)"/>
+    <!-- HTTP Gate -> Local Lane -->
+    <path d="M 660 248 C 692 248, 692 196, 722 196" stroke="#34d399" marker-end="url(#arrEmerald)"/>
+    <!-- HTTP Gate -> Cloud Lane -->
+    <path d="M 660 404 C 692 404, 692 432, 722 432" stroke="#fbbf24" marker-end="url(#arrAmber)"/>
+    <!-- SSRF Guard -> Search Lane -->
+    <path d="M 660 648 H 722" stroke="#22d3ee" marker-end="url(#arrCyan)"/>
+  </g>
+
+  <!-- Edge Labels -->
+  <text x="691" y="184" text-anchor="middle" class="edgeLbl" fill="#34d399">LAN</text>
+  <text x="691" y="454" text-anchor="middle" class="edgeLbl" fill="#fbbf24">ONLINE</text>
+
+  <!-- Footer Banner -->
+  <g transform="translate(36, 756)">
+    <rect width="1368" height="76" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.2"/>
+    <text x="20" y="28" class="h3">Zero-Context Failure Resilience &amp; Fast Recovery</text>
+    <text x="20" y="52" class="body">If any local or cloud call fails, Jinrai renders a plain-English error card right beneath your prompt (strictly excluded from LLM context &amp; FTS5) with contextual 1-click actions:</text>
+    <text x="1010" y="28" class="monoEmerald">[↻ Retry]  [⇄ Retry on Local]</text>
+    <text x="1010" y="52" class="monoAmber">[Providers]  [Unlock Online]  [✕ Dismiss]</text>
+  </g>
+</svg>

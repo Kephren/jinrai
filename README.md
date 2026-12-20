@@ -122,6 +122,67 @@ Jinrai is designed for fast, keyboard-first daily work with local models—zero 
 
 ---
 
+## How Jinrai Works — Visual Guides & Real-World Workflows
+
+### 1. Local-First Privacy Gate & Hybrid Provider Routing
+*How Jinrai keeps private work strictly on your machine or LAN/Tailscale by default, unlocks external cloud providers only when you explicitly opt in, and lets per-session web search run independently ([vector SVG source](assets/diagrams/jinrai-privacy-routing.svg)):*
+
+<p align="center">
+  <img src="assets/diagrams/jinrai-privacy-routing.png" alt="Jinrai Local-First Privacy Gate and Hybrid Provider Routing Diagram" width="100%" />
+</p>
+
+- **Why it works this way:** Think of the top-left **`Online`** switch as the **inverse of Steam's offline mode**. By default, Jinrai starts in **`Local Only`** mode: every request to `localhost`, your home/office LAN (`192.168.x.x` / `10.x.x.x` / `*.local`), or your private Tailscale mesh (`100.64.0.0/10` / `*.ts.net`) works out of the box, while external cloud hosts are hard-blocked at the HTTP client layer (`0` packets leave your network).
+- **Real-world scenario — hybrid work without accidental leaks:**
+  1. You open a session for a confidential client proposal attached to your local `Ollama` server (`gemma4:latest` or `qwen3:32b`). Because **Global `Online`** is OFF, even if another session points at OpenAI or Gemini, Jinrai shows `Locked (Online OFF)` and refuses to send data to external hosts.
+  2. You still want current pricing benchmarks from the web, so you toggle per-session **`Search`** ON (`Ctrl+Shift+W`) and ask `/web 2026 cloud GPU pricing`. Jinrai fetches public results through its SSRF guard and feeds them to your **local** LLM—no cloud LLM ever sees your workspace.
+  3. Later, you switch to a brainstorming session and flip **Global `Online`** ON (confirming the Privacy Warning). Now **OpenAI**, **Anthropic**, **Google Gemini** (with per-key model verification so dead/`limit: 0` catalog entries stay hidden), **OpenRouter**, and remote HTTPS **ComfyUI** endpoints unlock. Each session independently remembers the exact model you last picked for every provider—and if a cloud provider rate-limits or errors out, you get a clean zero-context error card with **`[⇄ Retry on Local]`** in one click.
+
+### 2. Safe Document Editing, Cross-LLM Normalization & 1-Shot Validator Repair
+*How Jinrai edits Markdown, Excel/CSV tables, and JSON/YAML/TOML/XML cleanly across any local or cloud model—validating locally before touching disk ([vector SVG source](assets/diagrams/jinrai-safe-editing-pipeline.svg)):*
+
+<p align="center">
+  <img src="assets/diagrams/jinrai-safe-editing-pipeline.png" alt="Jinrai Safe Document Editing, Output Normalizer, and 1-Shot Validator Repair Pipeline" width="100%" />
+</p>
+
+- **Why it works this way:** Different LLMs have different formatting quirks—some wrap entire replies in ```` ```markdown ````, glue GFM tables straight onto prose, misspell fence tags (`jinrai_splice`), or drop a trailing comma in JSON. Rather than trusting raw LLM output to overwrite your files, every reply passes through Jinrai's **Pre-SQLite Output Normalizer** and **pure-Rust local validators** before a single byte touches disk.
+- **Real-world scenario — editing a live pricing config & Excel sheet safely:**
+  1. You type: `Update pricing.json::pricing.tiers[1].annual to 240 and increase budget.xlsx::Q1.row[2].revenue by 10%`. Jinrai's **Budgeted Context Slicer** sends the model only a compact structural outline plus those two targeted slices—never dumping huge spreadsheets or unrelated config sections into VRAM.
+  2. Before saving to SQLite, `normalize_assistant_output` cleans up any formatting quirks (including 4-backtick ```` ````jinrai-file ```` fences when editing Markdown files that themselves contain ` ``` ` code blocks) without ever altering code/data interiors.
+  3. Pure-Rust validators check the patched JSON and Excel workbook locally.
+     - **If valid:** Both diffs enter the **Approval Queue** (`1 of 2`) in Column 2; press `Alt+Y` (or `Alt+Shift+Y` for all) to commit with automatic rolling `.jinrai-backups/` and preserved Excel `=` formulas.
+     - **If a local model made a syntax slip** (e.g. a trailing comma at `L14:9`): Jinrai silently runs a **single bounded auto-repair (`1/1`)** sending back only the exact error and offending block, then queues the fixed diff.
+     - **If an external paid provider made a slip:** Jinrai **never auto-spends cloud tokens**—it surfaces the exact `L14:9` error plus a 1-click **`[↻ Retry Repair]`** link so you stay in control.
+
+### 3. 2D Multidimensional Dataspace Navigation (`Alt+Arrows` Across Every Format)
+*One consistent `file::path` grammar and one 2D keyboard compass across Markdown, CSV/Excel, JSON/YAML/TOML, XML, PDFs, HTML, and PowerPoint/ODP slide decks ([vector SVG source](assets/diagrams/jinrai-dataspace-2d-nav.svg)):*
+
+<p align="center">
+  <img src="assets/diagrams/jinrai-dataspace-2d-nav.png" alt="Jinrai 2D Multidimensional Dataspace Navigation Cheat Card" width="100%" />
+</p>
+
+- **Why it works this way:** Instead of memorizing different hotkeys for Excel sheets, PowerPoint slides, PDF pages, JSON trees, and Markdown headings, Jinrai maps every workspace file onto the same 2D compass: **`Alt+Left` / `Alt+Right`** moves across **Breadth** (siblings at your current level) and **`Alt+Up` / `Alt+Down`** moves across **Depth** (zooming out to parent or diving into child nodes). *(On macOS: `Cmd+Option+Arrows`; flip axes anytime with `dataspace_arrows = "tabs" | "tree"` in `config.toml`.)*
+- **Real-world scenario — hopping across a multi-format project without losing your draft:**
+  1. You are editing `budget.xlsx` inside the Prompt Table Grid (`Alt+E`), updating formulas in `Projections`.
+  2. Halfway through, you want to double-check a customer tier in `order.xml` and a margin number on Slide 2 of `investor_deck.pptx`. You use `Alt+Left/Right` or `/go investor_deck.pptx::slide[2]` to inspect it, or press `Alt+Shift+G` to drop the focused node's canonical path straight into your prompt.
+  3. Need to edit a specific XML element directly? Run `/yank order.xml::order.customer[id="CUST-88"].name`—Jinrai jumps to the node, stashes your unsaved spreadsheet edits safely in `DraftStash` (marked with `●`), and pulls just that element into the editor (`Ctrl+Enter` commits with XML validation and snaps you right back).
+  4. Need to ask the LLM a question or edit a third file while your grid is still open? Press **`Ctrl+I`** to summon the Command & AI Popup without closing your editor.
+
+### 4. Image Creation, Prompt Cards & Local/Remote ComfyUI Diffusion
+*How `/draft`, `/draw`, and `/comfy` flow through the Prompt Card Cleaner, workflow auto-patcher, zero-chatter `ws://`/`wss://` progress stream, and friendly OOM/cold-start recovery ([vector SVG source](assets/diagrams/jinrai-comfyui-workflow.svg)):*
+
+<p align="center">
+  <img src="assets/diagrams/jinrai-comfyui-workflow.png" alt="Jinrai ComfyUI Image Creation, Prompt Cards, and Failure Recovery Workflow" width="100%" />
+</p>
+
+- **Why it works this way:** Great image generation alternates between **iterating on language** (where you don't want to wait for a GPU render on every tweak) and **fast batch rendering** (where you don't want an LLM rewriting a prompt you already perfected). Jinrai separates those into three crisp paths and puts `[◈ Render] · [↑ Pull] · [⧉ Copy]` directly on every extracted prompt card.
+- **Real-world scenario — designing a banner from rough idea to high-res final:**
+  1. Run `/draft moody cyberpunk ramen stall in rain, warm lantern glow` (with any local or cloud LLM). ComfyUI stays locked OFF while you iterate on lighting and framing—even if a model emits `"Here is your prompt:"` or bulleted `Subject:/Lighting:` fields, Jinrai cleans it automatically into a crisp ComfyUI caption.
+  2. Happy with the card? Click **`[◈ Render]`** right on the turn header (or run `/render 2mp 16:9 x2`). Jinrai patches your active ComfyUI workflow's prompt, seed, resolution, and cache nodes automatically and streams live `KSampler` steps over `ws://` (on LAN) or `wss://` TLS (on remote serverless GPUs like Modal or Comfy Cloud—showing *"Waking remote ComfyUI container…"* during cold starts and using ~3 HTTP calls total).
+  3. Want to tweak just one adjective without asking the LLM again? Click **`[↑ Pull]`** (or `Ctrl+Shift+↑`), edit the word in your Prompt box, and press **`Alt+Enter`** (`/comfy`) to send the exact literal text straight to ComfyUI.
+  4. Hit a GPU VRAM limit on a huge `4mp` batch? Jinrai shows a plain-English error card right beneath your prompt (0 LLM context tokens) with a 1-click **`[↻ Retry at 1mp]`** link that re-renders in place and replaces the error card with the finished image.
+
+---
+
 ## Detailed Usage Examples
 
 ### Working with Ollama & Results
