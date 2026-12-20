@@ -573,8 +573,10 @@ impl JinraiApp {
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(230.))
-            .overflow_y_scroll();
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .track_scroll(&self.prompt.slash_scroll)
+            .pr_2p5();
         for (idx, spec) in self.prompt.slash_matches.iter().enumerate() {
             let selected = idx == self.prompt.slash_selected_idx;
             let row_bg = if selected {
@@ -595,6 +597,7 @@ impl JinraiApp {
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("slash-hit-{idx}")))
+                    .flex_shrink_0()
                     .w_full()
                     .px_2()
                     .py_1()
@@ -671,10 +674,8 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt.input.focus_handle(cx).is_focused(window)
-                    {
-                        this.refocus_lexicon_popover(window, cx);
+                    if !this.prompt.input.focus_handle(cx).is_focused(window) {
+                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     }
                     cx.stop_propagation();
                 }),
@@ -691,7 +692,9 @@ impl JinraiApp {
                             .font_semibold()
                             .text_color(theme.primary)
                             .child(format!(
-                                "Slash Commands ({} matching — ↑/↓ • Tab/Enter)",
+                                "Slash Commands ({}/{} — ↑/↓ • Tab/Enter)",
+                                (self.prompt.slash_selected_idx + 1)
+                                    .min(self.prompt.slash_matches.len()),
                                 self.prompt.slash_matches.len()
                             )),
                     )
@@ -701,13 +704,20 @@ impl JinraiApp {
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close slash command menu (Esc)")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt.slash_matches.clear();
+                                this.focus_after_overlay(window, cx);
                                 cx.notify();
                             })),
                     ),
             )
-            .child(rows);
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .child(rows)
+                    .child(Scrollbar::vertical(&self.prompt.slash_scroll)),
+            );
 
         deferred(
             anchored()

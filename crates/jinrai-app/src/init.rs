@@ -1198,6 +1198,7 @@ impl JinraiApp {
                 history_selected_idx: 0,
                 slash_matches: Vec::new(),
                 slash_selected_idx: 0,
+                slash_scroll: ScrollHandle::new(),
                 predictive_popup_open: false,
                 predictive_items: Vec::new(),
                 predictive_selected_idx: 0,

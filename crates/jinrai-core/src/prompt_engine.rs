@@ -259,7 +259,8 @@ pub fn parse_slash_command(raw: &str) -> Option<(&'static SlashCommandSpec, Stri
         .map(|spec| (spec, arg))
 }
 
-/// Returns slash commands matching a live single-token prefix (e.g. `/` or `/co`).
+/// Returns slash commands matching a live single-token query (e.g. `/`, `/gr`, `/gmr`, `/pdf`).
+/// Ranks exact prefix > command substring > fuzzy command subsequence > description match > fuzzy description.
 /// Returns empty when the prompt does not start with `/` or already contains whitespace.
 pub fn filter_slash_commands(raw: &str) -> Vec<&'static SlashCommandSpec> {
     let trimmed = raw.trim_start();
@@ -271,17 +272,47 @@ pub fn filter_slash_commands(raw: &str) -> Vec<&'static SlashCommandSpec> {
         return SLASH_COMMANDS.iter().collect();
     }
     let needle = &low[1..];
-    let mut prefix_hits = Vec::new();
-    let mut sub_hits = Vec::new();
-    for spec in SLASH_COMMANDS {
-        if spec.cmd.starts_with(&low) {
-            prefix_hits.push(spec);
-        } else if spec.cmd[1..].contains(needle) {
-            sub_hits.push(spec);
+    let mut ranked: Vec<(u8, usize, &'static SlashCommandSpec)> = Vec::new();
+    for (orig_idx, spec) in SLASH_COMMANDS.iter().enumerate() {
+        let cmd_body = spec.cmd.trim_start_matches('/');
+        let desc_low = spec.description.to_lowercase();
+        let tier = if spec.cmd.starts_with(&low) {
+            0
+        } else if cmd_body.contains(needle) {
+            1
+        } else if is_fuzzy_subsequence(needle, cmd_body) {
+            2
+        } else if desc_low.contains(needle) {
+            3
+        } else if is_fuzzy_subsequence(needle, &format!("{cmd_body} {desc_low}")) {
+            4
+        } else {
+            continue;
+        };
+        ranked.push((tier, orig_idx, spec));
+    }
+    ranked.sort_by_key(|&(tier, orig_idx, _)| (tier, orig_idx));
+    ranked.into_iter().map(|(_, _, spec)| spec).collect()
+}
+
+fn is_fuzzy_subsequence(needle: &str, haystack: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let mut h_chars = haystack.chars();
+    for nc in needle.chars() {
+        let mut found = false;
+        for hc in h_chars.by_ref() {
+            if hc == nc {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
         }
     }
-    prefix_hits.extend(sub_hits);
-    prefix_hits
+    true
 }
 
 /// Deduplicates `history` newest-first and returns fuzzy/substring ranked matches for `Ctrl+R`.
@@ -1212,6 +1243,14 @@ mod tests {
         assert!(co.iter().any(|s| s.cmd == "/compact"));
         assert!(co.iter().any(|s| s.cmd == "/comfy"));
         assert!(co.iter().any(|s| s.cmd == "/copy"));
+
+        // Fuzzy subsequence on command name & description matching
+        let gmr = filter_slash_commands("/gmr");
+        assert_eq!(gmr.first().map(|s| s.cmd), Some("/grammar"));
+        let prf = filter_slash_commands("/prf");
+        assert_eq!(prf.first().map(|s| s.cmd), Some("/proofread"));
+        let pdf = filter_slash_commands("/pdf");
+        assert!(pdf.iter().any(|s| s.cmd == "/export"));
 
         // Stops matching once whitespace is entered
         assert!(filter_slash_commands("/write add section").is_empty());

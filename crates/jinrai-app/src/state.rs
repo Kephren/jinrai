@@ -494,6 +494,7 @@ pub(crate) struct PromptState {
     pub(crate) history_selected_idx: usize,
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_selected_idx: usize,
+    pub(crate) slash_scroll: ScrollHandle,
     pub(crate) predictive_popup_open: bool,
     pub(crate) predictive_items: Vec<CompletionItem>,
     pub(crate) predictive_selected_idx: usize,
