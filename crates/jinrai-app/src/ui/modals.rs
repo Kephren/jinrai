@@ -605,11 +605,27 @@ impl JinraiApp {
                 }))
         };
 
+        let spark_btn = {
+            let b = Button::new("lexicon-spark-btn")
+                .xsmall()
+                .icon(Icon::new(IconName::Sparkles))
+                .tooltip("Roll offline Creative Spark (press 's' or Alt+S)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.roll_lexicon_spark(SparkCategory::All, cx);
+                    this.refocus_lexicon_popover(window, cx);
+                }));
+            if self.lexicon.spark_card.is_some() {
+                b.primary()
+            } else {
+                b.outline()
+            }
+        };
+
         let web_btn = {
             let b = Button::new("lexicon-web-btn")
                 .large().h(px(28.)).px_2()
                 .label("Web")
-                .tooltip("Toggle offline Associative Word-Web (press 'w' • → walk deeper • ← back • t texture)")
+                .tooltip("Toggle offline Associative Word-Web (press 'w' or Alt+W • → walk deeper • ← back • t texture)")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_lexicon_web_mode(cx);
                     this.refocus_lexicon_popover(window, cx);
@@ -1461,6 +1477,33 @@ impl JinraiApp {
                 {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
+                    return;
+                }
+                // Alt+ hotkeys work even while typing inside the Lexicon search input!
+                if ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform {
+                    match ks.key.as_str() {
+                        "w" => {
+                            this.toggle_lexicon_web_mode(cx);
+                            cx.stop_propagation();
+                        }
+                        "s" => {
+                            this.roll_lexicon_spark(SparkCategory::All, cx);
+                            cx.stop_propagation();
+                        }
+                        "t" if this.lexicon.web_mode => {
+                            this.cycle_lexicon_web_texture(cx);
+                            cx.stop_propagation();
+                        }
+                        "r" => {
+                            if this.lexicon.web_mode {
+                                this.cycle_lexicon_web_texture(cx);
+                            } else {
+                                this.cycle_lexicon_register(cx);
+                            }
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
                 }
             }))
             .on_mouse_down(
@@ -1532,6 +1575,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .child(register_btn)
                             .child(web_btn)
+                            .child(spark_btn)
                             .child(tab_btn)
                             .child(ask_ai_btn)
                             .child(ai_btn)

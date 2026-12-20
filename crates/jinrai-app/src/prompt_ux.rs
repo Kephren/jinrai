@@ -2564,8 +2564,9 @@ impl JinraiApp {
     /// Keeps keyboard focus anchored inside the Lexicon popover/prompt after clicking popover buttons
     /// or background so `Esc`, `↑`/`↓`, `Tab`, and `Enter` always stay live.
     pub(crate) fn refocus_lexicon_popover(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.lexicon.replace_span || self.lexicon.span.is_none() {
-            self.lexicon.search_input
+        if self.active_lexicon_word().is_none() {
+            self.lexicon
+                .search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -2709,8 +2710,10 @@ impl JinraiApp {
         let active = self.active_lexicon_word().unwrap_or_default();
         if !typed.eq_ignore_ascii_case(&active) || self.lexicon.entry.is_none() {
             // Explicit fresh search: scratch mode (does not overwrite an unrelated cursor word)
+            // and move focus out of the text box so Lexicon hotkeys (w, s, t, r, ←/→, Enter) work immediately!
             self.lexicon.replace_span = false;
             self.lookup_lexicon_word_scratch(typed, true, window, cx);
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         } else if !self.lexicon.suggestions.is_empty() {
             self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
         } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
