@@ -2949,27 +2949,45 @@ impl JinraiApp {
                             .text_color(fg.opacity(0.80))
                             .child(stats),
                     )
-                    .when(has_ws, |el| {
-                        let ctx_pack = self
-                            .workspace.manuscript_stats
-                            .as_ref()
-                            .map(|m| m.is_structured)
-                            .unwrap_or(false);
-                        let mode_str = match self.workspace.mode {
-                            WorkspaceMode::Approval => "Approval / Diff",
-                            WorkspaceMode::Yolo => "YOLO",
-                        };
-                        el.child(
-                            div()
-                                .text_base()
-                                .text_color(fg.opacity(0.80))
-                                .child(if ctx_pack {
-                                    format!("Context Pack • {mode_str}")
-                                } else {
-                                    mode_str.to_string()
-                                }),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(has_ws, |el| {
+                                let ctx_pack = self
+                                    .workspace
+                                    .manuscript_stats
+                                    .as_ref()
+                                    .map(|m| m.is_structured)
+                                    .unwrap_or(false);
+                                let mode_str = match self.workspace.mode {
+                                    WorkspaceMode::Approval => "Approval / Diff",
+                                    WorkspaceMode::Yolo => "YOLO",
+                                };
+                                el.child(
+                                    div()
+                                        .text_base()
+                                        .text_color(fg.opacity(0.80))
+                                        .child(if ctx_pack {
+                                            format!("Context Pack • {mode_str}")
+                                        } else {
+                                            mode_str.to_string()
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new("app-help-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::CircleQuestionMark))
+                                    .tooltip("Keyboard Shortcuts & Help (Ctrl+/)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_shortcuts_doc(window, cx);
+                                    })),
+                            ),
+                    ),
             )
     }
 }

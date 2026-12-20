@@ -1063,89 +1063,8 @@ impl JinraiApp {
                             .h(px(editor_h))
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 let ks = &ev.keystroke;
-                                if this.lexicon.open
-                                    && !ks.modifiers.control
-                                    && !ks.modifiers.alt
-                                    && !ks.modifiers.platform
-                                {
-                                    match ks.key.as_str() {
-                                        "escape" => {
-                                            this.close_overlays(window, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "/" => {
-                                            this.lexicon.search_input.update(cx, |inp, cx| {
-                                                inp.focus(window, cx);
-                                            });
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "r" => {
-                                            if this.lexicon.web_mode {
-                                                this.cycle_lexicon_web_texture(cx);
-                                            } else {
-                                                this.cycle_lexicon_register(cx);
-                                            }
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "w" => {
-                                            this.toggle_lexicon_web_mode(cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "t" if this.lexicon.web_mode => {
-                                            this.cycle_lexicon_web_texture(cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "s" => {
-                                            this.roll_lexicon_spark(SparkCategory::All, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "right" if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() => {
-                                            this.step_into_lexicon_web_node(
-                                                this.lexicon.selected_idx,
-                                                window,
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "left" if !this.lexicon.history.is_empty() => {
-                                            this.lexicon_go_back(window, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "a" => {
-                                            this.run_lexicon_ai_fit(cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "n" => {
-                                            this.run_lexicon_ask_ai(cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "b" if !this.lexicon.history.is_empty() => {
-                                            this.lexicon_go_back(window, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "j" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
-                                            this.navigate_active_popup(true, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        "k" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
-                                            this.navigate_active_popup(false, cx);
-                                            cx.stop_propagation();
-                                            return;
-                                        }
-                                        _ => {}
-                                    }
+                                if this.handle_lexicon_prompt_keydown(ev, window, cx) {
+                                    return;
                                 }
                                 if ks.modifiers.control
                                     && !ks.modifiers.alt
@@ -1460,10 +1379,10 @@ impl JinraiApp {
                                 .into_any_element()
                         } else {
                             Button::new("vim-help-btn")
-                                .ghost()
-                                .large().h(px(28.)).px_2()
-                                .label("? Vim Help")
-                                .tooltip("Open Prompt Vim Reference (? in Normal mode or :help)")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::CircleQuestionMark))
+                                .tooltip("Prompt Vim Reference (? in Normal mode or :help)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_vim_help_doc(window, cx);
                                 }))
@@ -1693,7 +1612,19 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.send_prompt(window, cx);
                                     })),
-                            ),
+                            )
+                            .when(!self.layout.doc_col_open && !self.layout.collage_mode, |el| {
+                                el.child(
+                                    Button::new("app-help-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::CircleQuestionMark))
+                                        .tooltip("Keyboard Shortcuts & Help (Ctrl+/)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.show_shortcuts_doc(window, cx);
+                                        })),
+                                )
+                            }),
                     ),
             );
 
@@ -2411,56 +2342,8 @@ impl JinraiApp {
             .size_full()
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                if this.lexicon.open
-                    && !ks.modifiers.control
-                    && !ks.modifiers.alt
-                    && !ks.modifiers.platform
-                {
-                    match ks.key.as_str() {
-                        "escape" => {
-                            this.close_overlays(window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "/" => {
-                            this.lexicon.search_input.update(cx, |inp, cx| {
-                                inp.focus(window, cx);
-                            });
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "r" => {
-                            this.cycle_lexicon_register(cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "a" => {
-                            this.run_lexicon_ai_fit(cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "n" => {
-                            this.run_lexicon_ask_ai(cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "b" if !this.lexicon.history.is_empty() => {
-                            this.lexicon_go_back(window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "j" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
-                            this.navigate_active_popup(true, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        "k" if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Normal => {
-                            this.navigate_active_popup(false, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                        _ => {}
-                    }
+                if this.handle_lexicon_prompt_keydown(ev, window, cx) {
+                    return;
                 }
                 if ks.modifiers.control
                     && !ks.modifiers.alt
@@ -2888,9 +2771,25 @@ impl JinraiApp {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_base()
-                            .text_color(muted_fg)
-                            .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
+                            )
+                            .child(
+                                Button::new("app-help-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::CircleQuestionMark))
+                                    .tooltip("Keyboard Shortcuts & Help (Ctrl+/)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_shortcuts_doc(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .when(self.prompt.history_popup_open, |el| {

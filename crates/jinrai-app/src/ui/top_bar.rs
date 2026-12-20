@@ -266,13 +266,21 @@ impl JinraiApp {
                             .gap_1p5()
                             .tooltip(|window, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new(format!(
-                                    "Shortcuts (Ctrl+/) • {}",
+                                    "About jinr.ai • {}",
                                     env!("JINRAI_BUILD_VERSION")
                                 ))
                                 .build(window, cx)
                             })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_shortcuts_doc(window, cx);
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.overlays.about_modal_open = !this.overlays.about_modal_open;
+                                if this.overlays.about_modal_open {
+                                    this.overlays.help_modal = None;
+                                    this.overlays.skills_modal_open = false;
+                                    this.overlays.font_modal_open = false;
+                                    this.comfy.modal_open = false;
+                                    this.workspace.panel_open = false;
+                                }
+                                cx.notify();
                             }))
                             .child(img(self.brand_logo.clone()).w(px(20.)).h(px(20.)))
                             .child(

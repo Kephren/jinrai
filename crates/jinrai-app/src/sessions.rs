@@ -1261,8 +1261,16 @@ impl JinraiApp {
             changed = true;
         } else if self.overlays.pending_delete_turn.take().is_some() {
             changed = true;
+        } else if self.lexicon.open && self.lexicon.help_open {
+            self.lexicon.help_open = false;
+            self.refocus_lexicon_popover(window, cx);
+            changed = true;
         } else if self.lexicon.open {
             self.lexicon.open = false;
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            changed = true;
+        } else if self.overlays.about_modal_open {
+            self.overlays.about_modal_open = false;
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             changed = true;
         } else if self.overlays.help_modal.is_some() {
@@ -1376,6 +1384,7 @@ impl JinraiApp {
             return;
         }
         self.overlays.help_modal = Some(HelpModalKind::Shortcuts);
+        self.overlays.about_modal_open = false;
         self.workspace.panel_open = false;
         self.comfy.modal_open = false;
         self.overlays.skills_modal_open = false;

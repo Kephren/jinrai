@@ -1560,7 +1560,7 @@ impl JinraiApp {
             OverlayState::GlobalSearch
         } else if self.results.find_bar_open {
             OverlayState::FindBar
-        } else if self.overlays.help_modal.is_some() {
+        } else if self.overlays.help_modal.is_some() || self.overlays.about_modal_open {
             OverlayState::HelpModal
         } else if self.comfy.modal_open
             || self.overlays.skills_modal_open

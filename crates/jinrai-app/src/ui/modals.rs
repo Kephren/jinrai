@@ -3918,4 +3918,204 @@ impl JinraiApp {
                     }),
             )
     }
+
+    pub(crate) fn render_about_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let panel = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+        let mono_font = theme.mono_font_family.clone();
+
+        div()
+            .id("jinrai-about-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgb(0x000000).opacity(0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.overlays.about_modal_open = false;
+                    this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-about-modal")
+                    .test_support()
+                    .w(px(460.))
+                    .max_w(px(520.))
+                    .p_5()
+                    .rounded_lg()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(img(self.brand_logo.clone()).w(px(36.)).h(px(36.)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_bold()
+                                                    .text_color(fg)
+                                                    .child("jinr.ai"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_family(mono_font.clone())
+                                                    .text_color(muted_fg)
+                                                    .child(env!("JINRAI_BUILD_VERSION")),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                Button::new("about-modal-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.overlays.about_modal_open = false;
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(fg.opacity(0.92))
+                            .child(
+                                "Local-first desktop workstation for AI conversation, structured document editing, creative ideation, and ComfyUI image rendering.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .bg(panel.opacity(0.6))
+                            .border_1()
+                            .border_color(border.opacity(0.7))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child("License"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(
+                                                "MIT License — free and open-source software. Copyright © Kephren. Permission is granted to use, copy, modify, merge, publish, and distribute under the MIT License.",
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .pt_1p5()
+                                    .border_t_1()
+                                    .border_color(border.opacity(0.6))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child("Built With"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(
+                                                "Rust • GPUI • SQLite FTS5 • markdown-rs • Local-first by default",
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(
+                                div()
+                                    .id("about-open-shortcuts")
+                                    .test_support()
+                                    .cursor_pointer()
+                                    .text_base()
+                                    .text_color(primary)
+                                    .hover(|s| s.underline())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.overlays.about_modal_open = false;
+                                            this.show_shortcuts_doc(window, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child("Keyboard Shortcuts (Ctrl+/)"),
+                            )
+                            .child(
+                                Button::new("about-footer-close")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label("Close")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.overlays.about_modal_open = false;
+                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+    }
 }

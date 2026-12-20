@@ -135,6 +135,14 @@ impl JinraiApp {
                 } else {
                     (self.lexicon.selected_idx + len - 1) % len
                 };
+                if self.lexicon.mode == LexiconMode::Synonyms
+                    && self.lexicon.selected_idx + 4 >= self.lexicon.syn_visible_limit
+                    && self.lexicon.syn_visible_limit < self.lexicon.candidates.len()
+                {
+                    self.lexicon.syn_visible_limit = (self.lexicon.selected_idx + 16)
+                        .min(self.lexicon.candidates.len());
+                    self.hydrate_visible_lexicon_synonyms();
+                }
                 self.lexicon.scroll.scroll_to_item(self.lexicon.selected_idx);
                 cx.notify();
             }
@@ -830,6 +838,7 @@ impl JinraiApp {
 
     pub(crate) fn show_vim_help_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlays.help_modal = Some(HelpModalKind::Vim);
+        self.overlays.about_modal_open = false;
         self.workspace.panel_open = false;
         self.comfy.modal_open = false;
         self.overlays.skills_modal_open = false;
@@ -2603,6 +2612,10 @@ impl JinraiApp {
         self.lexicon.mode = LexiconMode::Synonyms;
         self.lexicon.web_mode = false;
         self.lexicon.web_nodes.clear();
+        self.lexicon.web_constellation = WordWebConstellation::default();
+        self.lexicon.web_hover_word = None;
+        self.lexicon.syn_visible_limit = 16;
+        self.lexicon.help_open = false;
         self.lexicon.spark_card = None;
         self.lexicon.selects_dirty = true;
         self.lexicon.ai_picks.clear();
@@ -2770,15 +2783,17 @@ impl JinraiApp {
                         });
                     }
                 }
-                for syn in entry.selectable_synonyms(40) {
+                for syn in entry.selectable_synonyms(160) {
                     if seen.insert(syn.word.to_lowercase()) {
                         candidates.push(syn);
                     }
                 }
                 self.lexicon.candidates = candidates;
+                self.lexicon.syn_visible_limit = 16.min(self.lexicon.candidates.len()).max(16);
                 self.lexicon.entry = Some(entry);
                 self.lexicon.selected_idx = 0;
                 self.lexicon.scroll.scroll_to_item(0);
+                self.hydrate_visible_lexicon_synonyms();
             }
         }
         if self.lexicon.web_mode {
@@ -2787,16 +2802,257 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn lookup_lexicon_gloss_cached(&mut self, word: &str) -> Option<String> {
+        let key = word.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.lexicon.gloss_cache.get(&key) {
+            return cached.clone();
+        }
+        let found = self
+            .lexicon
+            .store
+            .as_ref()
+            .and_then(|st| st.lookup_primary_gloss(&key));
+        self.lexicon.gloss_cache.insert(key, found.clone());
+        found
+    }
+
+    /// Hydrates primary definition glosses for every currently visible synonym row (lazy batch).
+    pub(crate) fn hydrate_visible_lexicon_synonyms(&mut self) {
+        if self.lexicon.store.is_none() || self.lexicon.candidates.is_empty() {
+            return;
+        }
+        let end = self.lexicon.syn_visible_limit.min(self.lexicon.candidates.len());
+        let missing: Vec<(usize, String)> = self.lexicon.candidates[..end]
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.ai_note.is_none() && c.gloss_hint.is_none())
+            .map(|(i, c)| (i, c.word.clone()))
+            .collect();
+        for (i, w) in missing {
+            if let Some(g) = self.lookup_lexicon_gloss_cached(&w)
+                && let Some(cand) = self.lexicon.candidates.get_mut(i)
+            {
+                cand.gloss_hint = Some(g);
+            }
+        }
+    }
+
+    /// Infinite-scroll trigger for Synonyms (matches Deck Gallery's lazy scroll hydration):
+    /// as the user approaches the bottom of loaded synonyms, loads the next 16 and hydrates glosses.
+    pub(crate) fn sync_lexicon_scroll_state(&mut self) {
+        if !self.lexicon.open
+            || self.lexicon.help_open
+            || self.lexicon.mode != LexiconMode::Synonyms
+        {
+            return;
+        }
+        let total = self.lexicon.candidates.len();
+        if self.lexicon.syn_visible_limit >= total {
+            return;
+        }
+        let viewport_h = self.lexicon.list_viewport_h.get();
+        if viewport_h <= 10.0 {
+            return;
+        }
+        let max_y: f32 = self.lexicon.scroll.max_offset().y.into();
+        let off_y: f32 = self.lexicon.scroll.offset().y.into();
+        let scrolled_down = (-off_y).max(0.0);
+        let dist_from_bottom = (max_y - scrolled_down).max(0.0);
+        if max_y <= 1.0 || dist_from_bottom <= 180.0 {
+            self.lexicon.syn_visible_limit = self
+                .lexicon
+                .syn_visible_limit
+                .saturating_add(16)
+                .min(total);
+            self.hydrate_visible_lexicon_synonyms();
+        }
+    }
+
     pub(crate) fn refresh_lexicon_word_web(&mut self) {
         self.lexicon.web_nodes.clear();
+        self.lexicon.web_constellation = WordWebConstellation::default();
+        self.lexicon.web_hover_word = None;
         let Some(word) = self.active_lexicon_word() else {
             return;
         };
         if let Some(st) = self.lexicon.store.as_ref() {
-            self.lexicon.web_nodes = st.word_web(&word, self.lexicon.web_texture, 32);
+            let constellation = st.word_web_constellation(
+                &word,
+                self.lexicon.web_texture,
+                self.lexicon.web_shuffle_seed,
+            );
+            // Flatten constellation spokes + leaves into web_nodes for keyboard ↑/↓/Enter/→ parity
+            let mut flat = Vec::new();
+            for spoke in &constellation.spokes {
+                flat.push(WordWebNode {
+                    word: spoke.word.clone(),
+                    hop: 1,
+                    via: None,
+                    gloss_hint: spoke.gloss_hint.clone(),
+                    texture_match: spoke.texture_match,
+                });
+                for leaf in &spoke.leaves {
+                    flat.push(WordWebNode {
+                        word: leaf.word.clone(),
+                        hop: 2,
+                        via: Some(spoke.word.clone()),
+                        gloss_hint: leaf.gloss_hint.clone(),
+                        texture_match: leaf.texture_match,
+                    });
+                }
+            }
+            self.lexicon.web_nodes = flat;
+            self.lexicon.web_constellation = constellation;
         }
         self.lexicon.selected_idx = 0;
         self.lexicon.scroll.scroll_to_item(0);
+    }
+
+    pub(crate) fn reshuffle_lexicon_word_web(&mut self, cx: &mut Context<Self>) {
+        self.lexicon.web_shuffle_seed = self.lexicon.web_shuffle_seed.wrapping_add(1);
+        self.refresh_lexicon_word_web();
+        self.status_text = SharedString::from("Word-Web: rolled fresh associative leaps");
+        cx.notify();
+    }
+
+    pub(crate) fn jump_lexicon_history(
+        &mut self,
+        hist_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hist_idx >= self.lexicon.history.len() {
+            return;
+        }
+        let target = self.lexicon.history[hist_idx].clone();
+        self.lexicon.history.truncate(hist_idx);
+        let matches_span = self.lexicon.span.as_ref().is_some_and(|(_, _, w)| {
+            w.eq_ignore_ascii_case(&target) && self.lexicon.history.is_empty()
+        });
+        self.lexicon.scratch_word = if matches_span {
+            None
+        } else {
+            Some(target.clone())
+        };
+        self.lexicon.ai_picks.clear();
+        self.lexicon.ai_note = None;
+        self.lexicon.suggestions.clear();
+        self.lexicon.selected_idx = 0;
+        self.lexicon.scroll.scroll_to_item(0);
+        self.lexicon.search_input.update(cx, |inp, cx| {
+            inp.set_value(target, window, cx);
+        });
+        self.refresh_lexicon_lookup(cx);
+        cx.notify();
+    }
+
+    /// Unified keyboard handler when Lexicon is open and Prompt holds focus (normal & Zen modes).
+    pub(crate) fn handle_lexicon_prompt_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ks = &ev.keystroke;
+        if !self.lexicon.open
+            || ks.modifiers.control
+            || ks.modifiers.alt
+            || ks.modifiers.platform
+        {
+            return false;
+        }
+        if ks.key == "?" || ks.key_char.as_deref() == Some("?") {
+            self.lexicon.help_open = !self.lexicon.help_open;
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_overlays(window, cx);
+                cx.stop_propagation();
+                true
+            }
+            "/" => {
+                self.lexicon.help_open = false;
+                self.lexicon.search_input.update(cx, |inp, cx| {
+                    inp.focus(window, cx);
+                });
+                cx.stop_propagation();
+                cx.notify();
+                true
+            }
+            "r" => {
+                if self.lexicon.web_mode {
+                    self.cycle_lexicon_web_texture(cx);
+                } else {
+                    self.cycle_lexicon_register(cx);
+                }
+                cx.stop_propagation();
+                true
+            }
+            "w" => {
+                self.lexicon.help_open = false;
+                self.toggle_lexicon_web_mode(cx);
+                cx.stop_propagation();
+                true
+            }
+            "t" if self.lexicon.web_mode => {
+                self.cycle_lexicon_web_texture(cx);
+                cx.stop_propagation();
+                true
+            }
+            "f" if self.lexicon.web_mode => {
+                self.reshuffle_lexicon_word_web(cx);
+                cx.stop_propagation();
+                true
+            }
+            "s" => {
+                self.lexicon.help_open = false;
+                self.roll_lexicon_spark(self.lexicon.spark_category, cx);
+                cx.stop_propagation();
+                true
+            }
+            "right" if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() => {
+                self.step_into_lexicon_web_node(self.lexicon.selected_idx, window, cx);
+                cx.stop_propagation();
+                true
+            }
+            "left" if !self.lexicon.history.is_empty() => {
+                self.lexicon_go_back(window, cx);
+                cx.stop_propagation();
+                true
+            }
+            "a" => {
+                self.run_lexicon_ai_fit(cx);
+                cx.stop_propagation();
+                true
+            }
+            "n" => {
+                self.run_lexicon_ask_ai(cx);
+                cx.stop_propagation();
+                true
+            }
+            "b" if !self.lexicon.history.is_empty() => {
+                self.lexicon_go_back(window, cx);
+                cx.stop_propagation();
+                true
+            }
+            "j" if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal => {
+                self.navigate_active_popup(true, cx);
+                cx.stop_propagation();
+                true
+            }
+            "k" if self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal => {
+                self.navigate_active_popup(false, cx);
+                cx.stop_propagation();
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn sync_lexicon_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {

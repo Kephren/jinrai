@@ -146,6 +146,28 @@ pub struct WordWebNode {
     pub texture_match: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordWebLeaf {
+    pub word: String,
+    pub gloss_hint: Option<String>,
+    pub texture_match: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordWebSpoke {
+    pub word: String,
+    pub gloss_hint: Option<String>,
+    pub texture_match: bool,
+    pub leaves: Vec<WordWebLeaf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WordWebConstellation {
+    pub seed: String,
+    pub seed_gloss: Option<String>,
+    pub spokes: Vec<WordWebSpoke>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LexiconStatus {
     pub installed: bool,
@@ -685,102 +707,90 @@ impl LexiconStore {
         }
     }
 
-    /// Offline Associative Word-Web (Phase 21): walks 1-hop & lateral 2-hop concept leaps
-    /// across `moby` + `relations` + `senses` in `<2 ms`, optionally filtered/boosted by
-    /// [`SensoryTexture`] (`Visual`, `Tactile`, `Atmospheric`, `Archaic`).
-    pub fn word_web(
-        &self,
-        seed_word: &str,
-        texture: SensoryTexture,
-        limit: usize,
-    ) -> Vec<WordWebNode> {
-        let trimmed = seed_word.trim();
-        if trimmed.is_empty() || limit == 0 {
-            return Vec::new();
+    /// Looks up the concise primary gloss for a word from `senses` (indexed `<0.02 ms`),
+    /// used for lazy scroll-hydration of Wiktionary/Moby synonym definitions.
+    pub fn lookup_primary_gloss(&self, word: &str) -> Option<String> {
+        let wl = word.trim().to_lowercase();
+        if wl.is_empty() {
+            return None;
         }
-        let seed_lower = trimmed.to_lowercase();
-        let canonical = lemmatize_candidates(&seed_lower)
-            .into_iter()
-            .find(|c| self.has_word(c))
-            .unwrap_or_else(|| seed_lower.clone());
-
-        // Helper: fetch direct associative neighbors (Moby + non-antonym relations) for a word.
-        let fetch_neighbors = |w: &str, max_n: usize| -> Vec<String> {
-            let mut out = Vec::new();
-            let mut seen = HashSet::new();
-            if let Ok(mut stmt) = self.conn.prepare_cached(
-                "SELECT target FROM relations WHERE word_lower = ?1 AND rel != 'ant' LIMIT 48",
-            ) && let Ok(rows) = stmt.query_map(params![w], |r| r.get::<_, String>(0))
-            {
-                for t in rows.flatten() {
-                    let tl = t.trim().to_lowercase();
-                    if !tl.is_empty() && tl != w && seen.insert(tl) {
-                        out.push(t.trim().to_string());
-                        if out.len() >= max_n {
-                            return out;
-                        }
-                    }
-                }
-            }
-            if let Ok(csv) = self.conn.query_row(
-                "SELECT synonyms FROM moby WHERE word_lower = ?1",
-                params![w],
+        let raw = self
+            .conn
+            .query_row(
+                "SELECT gloss FROM senses WHERE word_lower = ?1 LIMIT 1",
+                params![&wl],
                 |r| r.get::<_, String>(0),
-            ) {
-                for tok in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    let tl = tok.to_lowercase();
-                    if tl != w && seen.insert(tl) {
-                        out.push(tok.to_string());
-                        if out.len() >= max_n {
-                            break;
-                        }
-                    }
-                }
-            }
-            out
-        };
-
-        let mut candidates: Vec<(String, u8, Option<String>)> = Vec::new();
-        let mut seen_all: HashSet<String> = HashSet::new();
-        seen_all.insert(seed_lower);
-        seen_all.insert(canonical.clone());
-
-        let hop1 = fetch_neighbors(&canonical, 42);
-        for w in &hop1 {
-            let wl = w.to_lowercase();
-            if seen_all.insert(wl) {
-                candidates.push((w.clone(), 1, None));
-            }
+            )
+            .ok()?;
+        let clean = raw.trim();
+        if clean.is_empty() {
+            return None;
         }
+        if clean.chars().count() > 96 {
+            Some(format!("{}…", clean.chars().take(96).collect::<String>()))
+        } else {
+            Some(clean.to_string())
+        }
+    }
 
-        // Hop 2: sample up to 8 diverse single-word hop-1 pivots for lateral associative leaps
-        let mut pivots_used = 0usize;
-        for pivot in &hop1 {
-            if pivots_used >= 8 {
-                break;
-            }
-            if pivot.contains(' ') {
-                continue;
-            }
-            let pl = pivot.to_lowercase();
-            let hop2 = fetch_neighbors(&pl, 14);
-            if hop2.is_empty() {
-                continue;
-            }
-            pivots_used += 1;
-            let mut added_from_pivot = 0usize;
-            for w2 in hop2 {
-                let w2l = w2.to_lowercase();
-                if seen_all.insert(w2l) {
-                    candidates.push((w2, 2, Some(pivot.clone())));
-                    added_from_pivot += 1;
-                    if added_from_pivot >= 6 {
-                        break;
-                    }
+    fn fetch_all_assoc_neighbors(&self, w: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT target FROM relations WHERE word_lower = ?1 AND rel != 'ant' LIMIT 160",
+        ) && let Ok(rows) = stmt.query_map(params![w], |r| r.get::<_, String>(0))
+        {
+            for t in rows.flatten() {
+                let tl = t.trim().to_lowercase();
+                if !tl.is_empty() && tl != w && seen.insert(tl) {
+                    out.push(t.trim().to_string());
                 }
             }
         }
+        // Read the ENTIRE Moby cluster (not truncated to A-D!) so scoring has zero A-Z bias.
+        if let Ok(csv) = self.conn.query_row(
+            "SELECT synonyms FROM moby WHERE word_lower = ?1",
+            params![w],
+            |r| r.get::<_, String>(0),
+        ) {
+            for tok in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let tl = tok.to_lowercase();
+                if tl != w && seen.insert(tl) {
+                    out.push(tok.to_string());
+                }
+            }
+        }
+        out
+    }
 
+    fn has_reciprocal_link(&self, word_lower: &str, target_lower: &str) -> bool {
+        if let Ok(csv) = self.conn.query_row(
+            "SELECT synonyms FROM moby WHERE word_lower = ?1",
+            params![word_lower],
+            |r| r.get::<_, String>(0),
+        ) && csv
+            .split(',')
+            .any(|tok| tok.trim().eq_ignore_ascii_case(target_lower))
+        {
+            return true;
+        }
+        self.conn
+            .query_row(
+                "SELECT 1 FROM relations WHERE word_lower = ?1 AND lower(target) = ?2 AND rel != 'ant' LIMIT 1",
+                params![word_lower, target_lower],
+                |r| r.get::<_, i32>(0),
+            )
+            .is_ok()
+    }
+
+    fn score_web_candidate(
+        &self,
+        word: &str,
+        parent_lower: &str,
+        hop: u8,
+        texture: SensoryTexture,
+        shuffle_seed: u64,
+    ) -> (i32, u64, Option<String>, bool) {
         let texture_keywords: &[&str] = match texture {
             SensoryTexture::All => &[],
             SensoryTexture::Visual => &[
@@ -810,81 +820,213 @@ impl LexiconStore {
             ],
         };
 
-        let mut scored: Vec<(i32, WordWebNode)> = Vec::with_capacity(candidates.len());
-        for (word, hop, via) in candidates {
-            let wl = word.to_lowercase();
-            let (gloss_hint, reg_tags) = self
-                .conn
-                .query_row(
-                    "SELECT gloss, register_tags FROM senses WHERE word_lower = ?1 LIMIT 1",
-                    params![&wl],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .map(|(g, t)| (Some(g), t))
-                .unwrap_or((None, String::new()));
+        let wl = word.to_lowercase();
+        let (gloss_hint, reg_tags) = self
+            .conn
+            .query_row(
+                "SELECT gloss, register_tags FROM senses WHERE word_lower = ?1 LIMIT 1",
+                params![&wl],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map(|(g, t)| (Some(g), t))
+            .unwrap_or((None, String::new()));
 
-            let haystack = format!(
-                "{} {} {}",
-                wl,
-                gloss_hint.as_deref().unwrap_or("").to_lowercase(),
-                reg_tags.to_lowercase()
-            );
-            let mut hits = 0i32;
-            for kw in texture_keywords {
-                if haystack.contains(kw) {
-                    hits += 1;
-                }
+        let haystack = format!(
+            "{} {} {}",
+            wl,
+            gloss_hint.as_deref().unwrap_or("").to_lowercase(),
+            reg_tags.to_lowercase()
+        );
+        let mut hits = 0i32;
+        for kw in texture_keywords {
+            if haystack.contains(kw) {
+                hits += 1;
             }
-            if texture == SensoryTexture::Archaic
-                && LITERARY_TAGS.iter().any(|t| reg_tags.to_lowercase().contains(t))
-            {
-                hits += 2;
-            }
-            let texture_match = texture != SensoryTexture::All && hits > 0;
-            // Base score: favor texture matches heavily when a texture lens is active,
-            // keep a healthy mix of 1-hop & 2-hop leaps, and favor concise evocative words.
-            let mut score = if texture == SensoryTexture::All {
-                if hop == 1 { 12 } else { 9 }
-            } else if texture_match {
-                40 + hits * 10 + if hop == 1 { 4 } else { 2 }
+        }
+        if texture == SensoryTexture::Archaic
+            && LITERARY_TAGS.iter().any(|t| reg_tags.to_lowercase().contains(t))
+        {
+            hits += 2;
+        }
+        let texture_match = texture != SensoryTexture::All && hits > 0;
+        let reciprocal = self.has_reciprocal_link(&wl, parent_lower);
+
+        let mut score = if texture == SensoryTexture::All {
+            if hop == 1 { 14 } else { 10 }
+        } else if texture_match {
+            45 + hits * 10 + if hop == 1 { 4 } else { 2 }
+        } else if hop == 1 {
+            6
+        } else {
+            3
+        };
+        if reciprocal {
+            score += 18;
+        }
+        if gloss_hint.is_some() {
+            score += 5;
+        }
+        if word.contains(' ') {
+            score -= 6;
+        }
+        let short_gloss = gloss_hint.map(|g| {
+            let clean = g.trim();
+            if clean.chars().count() > 80 {
+                format!("{}…", clean.chars().take(80).collect::<String>())
             } else {
-                if hop == 1 { 6 } else { 3 }
-            };
-            if gloss_hint.is_some() {
-                score += 3;
+                clean.to_string()
             }
-            if word.contains(' ') {
-                score -= 4;
-            }
-            let short_gloss = gloss_hint.map(|g| {
-                let clean = g.trim();
-                if clean.chars().count() > 64 {
-                    format!("{}…", clean.chars().take(64).collect::<String>())
-                } else {
-                    clean.to_string()
-                }
-            });
-            scored.push((
-                score,
-                WordWebNode {
-                    word,
-                    hop,
-                    via,
-                    gloss_hint: short_gloss,
-                    texture_match,
-                },
-            ));
+        });
+        let tie = word_tie_hash(&wl, shuffle_seed);
+        (score, tie, short_gloss, texture_match)
+    }
+
+    /// Builds a 2D Radial Constellation (`W1`) around `seed_word`:
+    /// - Scans the full associative neighborhood (zero A-Z bias!)
+    /// - Picks 6 strong, diverse 1-hop spokes around the center
+    /// - Attaches 2–3 distinct 2-hop lateral leaves radiating off each spoke
+    /// - Uses `shuffle_seed` so pressing `Fresh leaps` samples new branches cleanly
+    pub fn word_web_constellation(
+        &self,
+        seed_word: &str,
+        texture: SensoryTexture,
+        shuffle_seed: u64,
+    ) -> WordWebConstellation {
+        let trimmed = seed_word.trim();
+        if trimmed.is_empty() {
+            return WordWebConstellation::default();
+        }
+        let seed_lower = trimmed.to_lowercase();
+        let canonical = lemmatize_candidates(&seed_lower)
+            .into_iter()
+            .find(|c| self.has_word(c))
+            .unwrap_or_else(|| seed_lower.clone());
+        let seed_gloss = self.lookup_primary_gloss(&canonical);
+
+        let mut used: HashSet<String> = HashSet::new();
+        used.insert(seed_lower);
+        used.insert(canonical.clone());
+
+        let mut hop1_raw = self.fetch_all_assoc_neighbors(&canonical);
+        // Hash-sample down to at most 96 candidates across the full alphabet before scoring
+        // so even 300-word Moby clusters stay <2ms with zero A-Z bias.
+        if hop1_raw.len() > 96 {
+            hop1_raw.sort_by_key(|w| word_tie_hash(&w.to_lowercase(), shuffle_seed));
+            hop1_raw.truncate(96);
         }
 
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.word.cmp(&b.1.word)));
-
-        // When a specific sensory texture has matches, surface texture matches first
-        // (and fill remaining slots with best neighbors so the web is never barren).
-        scored
+        let mut hop1_scored: Vec<(i32, u64, String, Option<String>, bool)> = hop1_raw
             .into_iter()
-            .take(limit)
-            .map(|(_, node)| node)
-            .collect()
+            .filter(|w| !w.contains(' ') && w.chars().count() <= 18)
+            .map(|w| {
+                let (sc, tie, gl, tm) =
+                    self.score_web_candidate(&w, &canonical, 1, texture, shuffle_seed);
+                (sc, tie, w, gl, tm)
+            })
+            .collect();
+        hop1_scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut spokes: Vec<WordWebSpoke> = Vec::new();
+        for (_, _, spoke_word, spoke_gloss, spoke_tm) in hop1_scored {
+            if spokes.len() >= 6 {
+                break;
+            }
+            let swl = spoke_word.to_lowercase();
+            if !used.insert(swl.clone()) {
+                continue;
+            }
+            let mut hop2_raw = self.fetch_all_assoc_neighbors(&swl);
+            if hop2_raw.len() > 48 {
+                hop2_raw.sort_by_key(|w| {
+                    word_tie_hash(&w.to_lowercase(), shuffle_seed.wrapping_add(31))
+                });
+                hop2_raw.truncate(48);
+            }
+            let mut hop2_scored: Vec<(i32, u64, String, Option<String>, bool)> = hop2_raw
+                .into_iter()
+                .filter(|w| {
+                    let wl = w.to_lowercase();
+                    !used.contains(&wl) && !w.contains(' ') && w.chars().count() <= 18
+                })
+                .map(|w| {
+                    let (sc, tie, gl, tm) = self.score_web_candidate(
+                        &w,
+                        &swl,
+                        2,
+                        texture,
+                        shuffle_seed.wrapping_add(17),
+                    );
+                    (sc, tie, w, gl, tm)
+                })
+                .collect();
+            hop2_scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+            let mut leaves: Vec<WordWebLeaf> = Vec::new();
+            for (_, _, lw, lg, ltm) in hop2_scored {
+                if leaves.len() >= 3 {
+                    break;
+                }
+                let lwl = lw.to_lowercase();
+                if used.insert(lwl) {
+                    leaves.push(WordWebLeaf {
+                        word: lw,
+                        gloss_hint: lg,
+                        texture_match: ltm,
+                    });
+                }
+            }
+            spokes.push(WordWebSpoke {
+                word: spoke_word,
+                gloss_hint: spoke_gloss,
+                texture_match: spoke_tm,
+                leaves,
+            });
+        }
+
+        WordWebConstellation {
+            seed: canonical,
+            seed_gloss,
+            spokes,
+        }
+    }
+
+    /// Offline Associative Word-Web (Phase 21): walks 1-hop & lateral 2-hop concept leaps
+    /// across `moby` + `relations` + `senses` in `<2 ms`, optionally filtered/boosted by
+    /// [`SensoryTexture`] (`Visual`, `Tactile`, `Atmospheric`, `Archaic`), with zero A-Z bias.
+    pub fn word_web(
+        &self,
+        seed_word: &str,
+        texture: SensoryTexture,
+        limit: usize,
+    ) -> Vec<WordWebNode> {
+        let c = self.word_web_constellation(seed_word, texture, 0);
+        let mut flat: Vec<WordWebNode> = Vec::new();
+        for sp in c.spokes {
+            let parent = sp.word.clone();
+            flat.push(WordWebNode {
+                word: sp.word,
+                hop: 1,
+                via: None,
+                gloss_hint: sp.gloss_hint,
+                texture_match: sp.texture_match,
+            });
+            for lf in sp.leaves {
+                flat.push(WordWebNode {
+                    word: lf.word,
+                    hop: 2,
+                    via: Some(parent.clone()),
+                    gloss_hint: lf.gloss_hint,
+                    texture_match: lf.texture_match,
+                });
+            }
+        }
+        flat.sort_by(|a, b| {
+            b.texture_match
+                .cmp(&a.texture_match)
+                .then_with(|| a.hop.cmp(&b.hop))
+        });
+        flat.truncate(limit);
+        flat
     }
 
     /// Fast `<2 ms` fuzzy / misspelling & prefix word suggestions verified to exist in `lexicon.db`.
@@ -2269,6 +2411,19 @@ where
     Ok(status)
 }
 
+/// Fast deterministic hash tie-breaker (FNV-1a + SplitMix64) so Word-Web never defaults
+/// to arbitrary A–Z alphabetical ordering.
+fn word_tie_hash(word: &str, seed: u64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for b in word.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^ (h >> 31)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2466,5 +2621,73 @@ mod tests {
         assert!(!clean.contains("```"));
         assert!(clean.contains("**Connotation**\n\n- **Tone:** Warm and evocative."));
         assert!(clean.contains("- **Swap:** Choose *luminous* for soft glow."));
+    }
+
+    #[test]
+    fn constellation_breaks_alphabetical_bias_and_hydrates_primary_gloss() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("lexicon.db");
+        let mut store = LexiconStore::create_fresh(&db).unwrap();
+
+        let oewn = r#"<?xml version="1.0" encoding="UTF-8"?>
+<LexicalResource>
+  <Lexicon id="oewn" language="en">
+    <LexicalEntry id="e1">
+      <Lemma writtenForm="storm" partOfSpeech="n"/>
+      <Sense id="s1" synset="ss-storm"/>
+    </LexicalEntry>
+    <LexicalEntry id="e2">
+      <Lemma writtenForm="zephyr" partOfSpeech="n"/>
+      <Sense id="s2" synset="ss-zephyr"/>
+    </LexicalEntry>
+    <LexicalEntry id="e3">
+      <Lemma writtenForm="velvet" partOfSpeech="n"/>
+      <Sense id="s3" synset="ss-velvet"/>
+    </LexicalEntry>
+    <Synset id="ss-storm" partOfSpeech="n">
+      <Definition>A violent wind and rain tempest across dark sea</Definition>
+    </Synset>
+    <Synset id="ss-zephyr" partOfSpeech="n">
+      <Definition>A soft gentle west breeze across warm twilight water</Definition>
+    </Synset>
+    <Synset id="ss-velvet" partOfSpeech="n">
+      <Definition>A smooth plush woven silk texture</Definition>
+    </Synset>
+  </Lexicon>
+</LexicalResource>"#;
+        // Put 12 A-Z candidates in Moby where late-alphabet "zephyr" has a reciprocal edge back to "storm"
+        // and reaches "velvet" at hop 2.
+        let moby = "storm,alpha,amber,anchor,anvil,arrow,ashen,tempest,squall,thunder,vortex,whisper,zephyr\n\
+                    zephyr,storm,velvet,breeze,mist\n\
+                    vortex,maelstrom,eddy,whirlpool\n\
+                    thunder,crack,rumble,echo\n";
+        store.import_oewn_reader(oewn.as_bytes()).unwrap();
+        store.import_moby_reader(moby.as_bytes()).unwrap();
+        store.create_indexes().unwrap();
+
+        // Primary gloss hydration works for any single word
+        assert_eq!(
+            store.lookup_primary_gloss("zephyr").as_deref(),
+            Some("A soft gentle west breeze across warm twilight water")
+        );
+        assert!(store.lookup_primary_gloss("nonexistentwordxyz").is_none());
+
+        // Constellation picks reciprocal + high-scoring spokes (including late-alphabet "zephyr")
+        let c0 = store.word_web_constellation("storm", SensoryTexture::All, 0);
+        assert_eq!(c0.seed, "storm");
+        assert!(c0.spokes.len() == 6);
+        assert!(
+            c0.spokes.iter().any(|s| s.word == "zephyr"),
+            "reciprocal late-alphabet neighbor 'zephyr' must not be truncated by A-Z bias: {:?}",
+            c0.spokes.iter().map(|s| &s.word).collect::<Vec<_>>()
+        );
+        let z_spoke = c0.spokes.iter().find(|s| s.word == "zephyr").unwrap();
+        assert!(z_spoke.leaves.iter().any(|l| l.word == "velvet"));
+
+        // Different shuffle seed produces a fresh ordering/sample among peer candidates
+        let c1 = store.word_web_constellation("storm", SensoryTexture::All, 7);
+        let words0: Vec<&str> = c0.spokes.iter().map(|s| s.word.as_str()).collect();
+        let words1: Vec<&str> = c1.spokes.iter().map(|s| s.word.as_str()).collect();
+        assert_ne!(words0, words1, "shuffle seed should re-sample constellation spokes");
     }
 }

@@ -1515,29 +1515,61 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             app.handle_markdown_link_click(&format!("jinrai://spark-pull/{spark_tid}"), window, cx);
             assert!(!app.prompt.input.read(cx).value().trim().is_empty());
 
-            // 2. Lexicon Associative Word-Web + Sensory Texture + inline Spark card
+            // 2. Lexicon Synonyms + scroll-hydrated glosses + Help guide + 2D Radial Constellation Word-Web
             app.prompt.input.update(cx, |ed, cx| ed.set_value("storm", window, cx));
             app.open_lexicon_at_cursor(window, cx);
-            app.toggle_lexicon_web_mode(cx);
-            assert!(app.lexicon.web_mode);
-            assert!(app.lexicon.web_nodes.iter().any(|n| n.word == "lantern"));
-
-            // Cycle to Visual texture -> "lantern" floats to top!
-            app.cycle_lexicon_web_texture(cx);
-            assert_eq!(app.lexicon.web_texture, SensoryTexture::Visual);
-            assert_eq!(app.lexicon.web_nodes[0].word, "lantern");
-
-            // Step deeper into "lantern", verify history trail, then step back
-            app.step_into_lexicon_web_node(0, window, cx);
-            assert_eq!(app.lexicon.history, vec!["storm".to_string()]);
-            app.lexicon_go_back(window, cx);
-            assert!(app.lexicon.history.is_empty());
         });
         window.render_frame(cx);
         assert!(window.try_find("lexicon-hero-header").is_some());
         assert!(window.try_find("lexicon-definitions").is_some());
-        assert!(window.try_find("lexicon-web-trail").is_some());
         assert!(window.try_find("lexicon-ai-fit-link").is_some());
+        assert!(window.try_find("lexicon-help-btn").is_some());
+        assert!(window.try_find("lexicon-resize-corner-br").is_some());
+
+        // Toggle in-popover Lexicon Guide via bordered bottom-right `?` icon
+        window.click("lexicon-help-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.help_open);
+        assert!(window.try_find("lexicon-help-sheet").is_some());
+        window.click("lexicon-help-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).lexicon.help_open);
+
+        // Switch to 2D Radial Constellation Word-Web (`W1`) + Sensory Texture + Fresh Leaps
+        app_entity.update(cx, |app, cx| {
+            app.toggle_lexicon_web_mode(cx);
+            assert!(app.lexicon.web_mode);
+            assert!(!app.lexicon.web_constellation.spokes.is_empty());
+            assert!(app.lexicon.web_nodes.iter().any(|n| n.word == "lantern"));
+
+            // Cycle to Visual texture -> "lantern" matches Visual texture cleanly!
+            app.cycle_lexicon_web_texture(cx);
+            assert_eq!(app.lexicon.web_texture, SensoryTexture::Visual);
+            assert!(
+                app.lexicon
+                    .web_nodes
+                    .iter()
+                    .any(|n| n.word == "lantern" && n.texture_match)
+            );
+
+            // Step deeper into first constellation node, verify history trail, then step back
+            app.step_into_lexicon_web_node(0, window, cx);
+            assert_eq!(app.lexicon.history, vec!["storm".to_string()]);
+            app.lexicon_go_back(window, cx);
+            assert!(app.lexicon.history.is_empty());
+
+            // Fresh leaps increments shuffle seed without panicking
+            app.reshuffle_lexicon_word_web(cx);
+            assert_eq!(app.lexicon.web_shuffle_seed, 1);
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("lexicon-constellation-canvas").is_some());
+        assert!(window.try_find("lexicon-web-trail").is_some());
+        assert!(window.try_find("lexicon-web-reshuffle").is_some());
+        assert!(window.try_find("lexicon-web-inspector").is_some());
+        assert!(window.try_find("lexicon-web-seed-node").is_some());
+        assert!(window.try_find("lexicon-ai-fit-link").is_some());
+        assert!(window.try_find("lexicon-help-btn").is_some());
         assert!(window.try_find("lexicon-resize-corner-br").is_some());
 
         // Switch to dedicated Spark mode (`S1`) inside Lexicon -> renders Spark card cleanly

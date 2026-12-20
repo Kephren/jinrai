@@ -544,8 +544,18 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. Floating Shortcuts modal (Ctrl+/) does not clobber Document column + live filter/search across Shortcuts & Vim!
+        // 1. Clicking top-right jinr.ai brand opens clean About modal (with MIT License & Shortcuts link)
         window.click("brand-shortcuts", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.about_modal_open);
+        assert!(window.find("jinrai-about-modal").visible());
+
+        // Clicking Escape closes About modal; bottom-right bordered `?` button opens Shortcuts modal (Ctrl+/)
+        app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).overlays.about_modal_open);
+
+        window.click("app-help-btn", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.help_modal,

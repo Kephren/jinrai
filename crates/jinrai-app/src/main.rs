@@ -56,7 +56,7 @@ use jinrai_core::{
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
     TableSnippetTarget, TurnRecord, VimEffect, VimEngine, VimExAction, VimMode,
-    WEB_FETCH_MAX_CHARS, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
+    WEB_FETCH_MAX_CHARS, WordWebConstellation, WordWebNode, WorkspaceDiskDiff, WorkspaceFileEntry, WorkspaceMode,
     WorkspacePin, WorkspaceSearchHit, analyze_manuscript, analyze_prose, analyze_structured_doc,
     api_key_fingerprint, append_moodboard_note, append_moodboard_palette, append_moodboard_snippet,
     append_moodboard_visual, apply_structured_splice, apply_table_patch, apply_table_snippet,
@@ -219,6 +219,7 @@ impl Render for JinraiApp {
         self.sync_model_bar_selects(window, cx);
         self.sync_deck_selects(window, cx);
         self.sync_lexicon_selects(window, cx);
+        self.sync_lexicon_scroll_state();
         self.sync_results_scroll_state();
         self.sync_deck_scroll_state(cx);
         self.flush_pending_doc_scrolls(window, cx);
@@ -355,7 +356,9 @@ impl Render for JinraiApp {
             .track_focus(&self.root_focus_handle)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let ks = &ev.keystroke;
-                if (this.lexicon.open || this.overlays.help_modal.is_some())
+                if (this.lexicon.open
+                    || this.overlays.help_modal.is_some()
+                    || this.overlays.about_modal_open)
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
@@ -566,6 +569,7 @@ impl Render for JinraiApp {
                     || this.overlays.pending_delete_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.help_modal.is_some()
+                    || this.overlays.about_modal_open
                     || this.ai_drawer.busy
                     || this.ai_drawer.open
                     || this.comfy.modal_open
@@ -919,6 +923,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.help_modal, |el, kind| {
                 el.child(self.render_help_modal(kind, cx))
+            })
+            .when(self.overlays.about_modal_open, |el| {
+                el.child(self.render_about_modal(cx))
             })
             .when_some(self.overlays.pending_delete_turn.as_ref(), |el, (_, num, preview)| {
                 el.child(self.render_delete_turn_modal(*num, preview, cx))
