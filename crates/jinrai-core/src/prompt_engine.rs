@@ -119,7 +119,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/deck",
-        description: "Open Deck view or run matrix (/deck [grid | inspect | compare | matrix ... | trash])",
+        description: "Open Deck view or run matrix (/deck [gallery | inspect | compare | matrix ... | trash])",
         needs_arg: false,
     },
     SlashCommandSpec {

@@ -824,7 +824,7 @@ impl JinraiApp {
         if trimmed.is_empty() {
             self.set_deck_view(DeckViewMode::Grid, cx);
             self.status_text = SharedString::from(format!(
-                "Deck: Grid ({} renders)",
+                "Deck: Gallery ({} renders)",
                 self.deck.items.len()
             ));
             cx.notify();
@@ -835,9 +835,9 @@ impl JinraiApp {
         let rest = parts.next().unwrap_or("").trim();
 
         match sub.as_str() {
-            "grid" => {
+            "gallery" | "grid" => {
                 self.set_deck_view(DeckViewMode::Grid, cx);
-                self.status_text = SharedString::from("Deck: Grid");
+                self.status_text = SharedString::from("Deck: Gallery");
             }
             "inspect" => {
                 self.set_deck_view(DeckViewMode::Inspect, cx);
@@ -897,7 +897,7 @@ impl JinraiApp {
             }
             _ => {
                 self.status_text = SharedString::from(
-                    "Usage: /deck [grid | inspect | compare | matrix ... | trash | starred | all | session]",
+                    "Usage: /deck [gallery | inspect | compare | matrix ... | trash | starred | all | session]",
                 );
             }
         }
@@ -1352,7 +1352,7 @@ impl JinraiApp {
                 .justify_center()
                 .text_base()
                 .text_color(muted_fg)
-                .child("Select any render in Grid to inspect it.");
+                .child("Select any render in Gallery to inspect it.");
         };
 
         let rel_key = item.rel_key.clone();
@@ -1404,7 +1404,7 @@ impl JinraiApp {
                                     .large()
                                     .h(px(28.))
                                     .px_2()
-                                    .label("← Grid")
+                                    .label("← Gallery")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_deck_view(DeckViewMode::Grid, cx);
                                     })),
@@ -1780,7 +1780,7 @@ impl JinraiApp {
                             .justify_center()
                             .text_base()
                             .text_color(muted_fg)
-                            .child(format!("Pick {slot_lbl} from dropdown above or Grid")),
+                            .child(format!("Pick {slot_lbl} from dropdown above or Gallery")),
                     );
             }
             box_el
@@ -1876,7 +1876,7 @@ impl JinraiApp {
                                 div()
                                     .text_base()
                                     .text_color(muted_fg)
-                                    .child("Pick both A and B from Grid (or run a Matrix sweep) to diff parameters."),
+                                    .child("Pick both A and B from Gallery (or run a Matrix sweep) to diff parameters."),
                             );
                         } else if diffs.is_empty() {
                             diff_box = diff_box.child(
