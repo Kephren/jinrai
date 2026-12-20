@@ -1588,11 +1588,9 @@ impl JinraiApp {
                                 .child(
                                     Button::new("deck-inspect-pull")
                                         .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("Yank Prompt")
-                                        .tooltip("Yank this render's ComfyUI prompt into the Prompt editor")
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .tooltip("Yank this render's ComfyUI prompt into Prompt")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
@@ -1835,11 +1833,9 @@ impl JinraiApp {
                                             "deck-cmp-pull-{slot_lbl}"
                                         )))
                                         .outline()
-                                        .large()
-                                        .h(px(26.))
-                                        .px_2()
-                                        .label(format!("Yank {slot_lbl}"))
-                                        .tooltip(format!("Yank slot {slot_lbl} prompt into the Prompt editor"))
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .tooltip(format!("Yank slot {slot_lbl} prompt into Prompt"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&it_pull, window, cx);
                                         })),
@@ -1924,12 +1920,9 @@ impl JinraiApp {
                     .child(
                         Button::new("deck-compare-swap")
                             .outline()
-                            .large()
-                            .h(px(28.))
-                            .px_2()
+                            .xsmall()
                             .icon(Icon::new(IconName::ArrowLeftRight))
-                            .label("Swap A ↔ B")
-                            .tooltip("Swap Compare slots A and B")
+                            .tooltip("Swap Compare slots A ↔ B")
                             .disabled(item_a.is_none() && item_b.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.swap_deck_compare(cx);
@@ -3346,10 +3339,10 @@ impl JinraiApp {
 
         let spark_cat = self.lexicon.spark_category;
         let pinned_count = self.lexicon.spark_pinned.iter().filter(|&&p| p).count();
-        let pull_all_lbl = if pinned_count > 0 {
-            format!("→ Yank Pinned ({pinned_count})")
+        let pull_all_tip = if pinned_count > 0 {
+            format!("Yank pinned Spark cards ({pinned_count}) into Prompt")
         } else {
-            "→ Yank All".to_string()
+            "Yank all 4 Spark cards into Prompt".to_string()
         };
 
         let header = div()
@@ -3395,54 +3388,27 @@ impl JinraiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
+                    .gap_1p5()
                     .child(
-                        div()
-                            .id("deck-spark-reroll")
-                            .test_support()
-                            .cursor_pointer()
-                            .text_base()
-                            .text_color(primary)
-                            .hover(|s| s.underline())
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(
-                                    "Roll fresh ideas for all unpinned Spark cards",
-                                )
-                                .build(window, cx)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.roll_lexicon_spark_board(spark_cat, true, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("↻ Roll All"),
+                        Button::new("deck-spark-reroll")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip("Roll fresh ideas for all unpinned Spark cards")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.roll_lexicon_spark_board(spark_cat, true, cx);
+                            })),
                     )
                     .when(!self.lexicon.spark_board.is_empty(), |row| {
                         row.child(
-                            div()
-                                .id("deck-spark-pull")
-                                .test_support()
-                                .cursor_pointer()
-                                .text_base()
-                                .font_semibold()
-                                .text_color(primary)
-                                .hover(|s| s.underline())
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "Insert pinned Spark cards (or all 4 cards) into the Prompt",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.pull_lexicon_spark_selection(window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(pull_all_lbl),
+                            Button::new("deck-spark-pull")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::SquareArrowLeft))
+                                .tooltip(pull_all_tip)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pull_lexicon_spark_selection(window, cx);
+                                })),
                         )
                     }),
             );
@@ -3526,56 +3492,33 @@ impl JinraiApp {
                                     if pinned { pin_btn.primary() } else { pin_btn }
                                 })
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("deck-spark-roll-{idx}")))
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .text_color(muted_fg)
-                                        .hover(|s| s.text_color(primary))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Re-roll this card",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.reroll_lexicon_spark_slot(idx, cx);
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child("↻"),
+                                    Button::new(SharedString::from(format!(
+                                        "deck-spark-roll-{idx}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Re-roll this card")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reroll_lexicon_spark_slot(idx, cx);
+                                    })),
                                 )
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("deck-spark-pull-{idx}")))
-                                        .test_support()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(primary)
-                                        .hover(|s| s.underline())
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Yank just this card into Prompt",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.pull_text_into_prompt(
-                                                    pull_txt.clone(),
-                                                    "Inserted Spark into Prompt",
-                                                    window,
-                                                    cx,
-                                                );
-                                                cx.stop_propagation();
-                                            }),
-                                        )
-                                        .child("→"),
+                                    Button::new(SharedString::from(format!(
+                                        "deck-spark-pull-{idx}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                    .tooltip("Yank just this card into Prompt")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.pull_text_into_prompt(
+                                            pull_txt.clone(),
+                                            "Yanked Spark into Prompt",
+                                            window,
+                                            cx,
+                                        );
+                                    })),
                                 ),
                         ),
                 )
