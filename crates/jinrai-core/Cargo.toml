@@ -13,6 +13,7 @@ csv.workspace = true
 directories.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+harper-core = { version = "3.2", default-features = false, features = ["concurrent"] }
 image.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true

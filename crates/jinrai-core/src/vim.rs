@@ -54,6 +54,7 @@ pub enum VimExAction {
     SendOrSave { close_after: bool },
     ClearOrQuit { force: bool },
     SetSpell(bool),
+    SetGrammar(bool),
     DisableVim,
     DelegateSlash(String, String),
 }
@@ -215,6 +216,8 @@ pub const VIM_HELP_MARKDOWN: &str = r#"# Prompt Vim Reference
 | `:<N>` | Jump to line `N` |
 | `:set spell` | Enable live Hunspell spellcheck |
 | `:set nospell` | Disable live Hunspell spellcheck |
+| `:set grammar` | Enable quiet live Grammar check |
+| `:set nogrammar` | Disable live Grammar check |
 | `:set novim` | Disable Prompt Vim mode |
 | `:help` | Open this Prompt Vim Reference |
 | `:copy` | Delegate to `/copy` slash command |
@@ -372,6 +375,8 @@ impl VimEngine {
             match rest.trim() {
                 "spell" => return vec![VimEffect::ExAction(VimExAction::SetSpell(true))],
                 "nospell" => return vec![VimEffect::ExAction(VimExAction::SetSpell(false))],
+                "grammar" => return vec![VimEffect::ExAction(VimExAction::SetGrammar(true))],
+                "nogrammar" => return vec![VimEffect::ExAction(VimExAction::SetGrammar(false))],
                 "novim" => return vec![VimEffect::ExAction(VimExAction::DisableVim)],
                 other => {
                     self.status_msg = format!("Unknown option: :set {other}");

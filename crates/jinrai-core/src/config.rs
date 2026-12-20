@@ -151,6 +151,14 @@ pub struct EditorConfig {
     pub vim_mode: bool,
     pub spellcheck: bool,
     pub cursor_blink: bool,
+    /// Opt-in live grammar checking (quiet by default so creative drafting stays calm).
+    pub grammar: bool,
+    /// Active grammar profile: `"light"`, `"standard"`, or `"strict"`.
+    pub grammar_mode: String,
+    /// English dialect: `"american"`, `"british"`, `"canadian"`, or `"australian"`.
+    pub grammar_dialect: String,
+    /// Harper rule names explicitly silenced by the user (e.g. `["SentenceCapitalization"]`).
+    pub grammar_ignored_rules: Vec<String>,
 }
 
 impl Default for EditorConfig {
@@ -159,6 +167,10 @@ impl Default for EditorConfig {
             vim_mode: false,
             spellcheck: true,
             cursor_blink: false,
+            grammar: false,
+            grammar_mode: "standard".to_string(),
+            grammar_dialect: "american".to_string(),
+            grammar_ignored_rules: Vec::new(),
         }
     }
 }

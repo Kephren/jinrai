@@ -6,6 +6,7 @@ pub mod diagrams;
 pub mod error_ux;
 pub mod export;
 pub mod gallery;
+pub mod grammar;
 pub mod guide;
 pub mod lexicon;
 pub mod manuscript;
@@ -74,6 +75,11 @@ pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
     PngComfyMeta, count_deck_trash, diff_deck_items, empty_deck_trash, extract_png_comfy_meta,
     parse_deck_matrix_args, restore_trashed_deck_image, scan_deck_items, trash_deck_image,
+};
+pub use grammar::{
+    GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode, GrammarSeverity, GrammarSuggestion,
+    JinraiGrammarChecker, build_proofread_system_prompt, format_grammar_report_markdown,
+    parse_grammar_args,
 };
 pub use guide::{
     CONTROL_REGISTRY, ControlMeta, GuideEntryKind, GuideIndexEntry, GuideSearchHit,

@@ -257,6 +257,16 @@ pub const CONTROL_REGISTRY: &[ControlMeta] = &[
         aliases: "drawer scratchpad assistant command popup inline edit",
         open_action: "ai_drawer",
     },
+    ControlMeta {
+        id: "rail-grammar-btn",
+        display_name: "Quiet Local Grammar Check",
+        ui_location: "Prompt Rail (below SpellCheck) & Zen Mode",
+        shortcut: "",
+        command: "/grammar",
+        tooltip: "Toggle quiet offline Grammar check (/grammar light|standard|strict|off • /proofread for AI review)",
+        aliases: "grammar proofread harper punctuation agreement clarity writing style check",
+        open_action: "",
+    },
 ];
 
 /// Looks up the single-source-of-truth tooltip string for a registered control ID.
@@ -541,6 +551,24 @@ pub const PLAYBOOKS: &[Playbook] = &[
         actions: &[
             PlaybookAction { label: "Yank /vim", target: "yank:/vim" },
             PlaybookAction { label: "Yank /spell", target: "yank:/spell" },
+        ],
+    },
+    Playbook {
+        id: "playbook-grammar-proofread",
+        title: "Quiet Offline Grammar Check & Voice-Preserving AI Proofread",
+        category: "Writing & Lexicon",
+        goal: "Catch mechanical grammar slips calmly offline without chirping while you draft, then invite a voice-preserving AI edit when you're ready.",
+        steps: &[
+            "Toggle quiet live Grammar ON/OFF anytime from the Prompt rail icon (below SpellCheck), Zen Mode, `/grammar on|off`, or Vim `:set grammar` / `:set nogrammar`.",
+            "Choose a strictness profile (`/grammar light` for creative prompts, `standard` for docs, `strict` for publishing) — hover underlines to inspect, right-click or press `Ctrl+Space` for 1-click fixes or to mute a rule.",
+            "Run `/grammar` for an instant 0-tk offline report with clickable jump/fix links, or `/proofread` (`/grammar --ai`) for a gentle, voice-preserving collaborative LLM review.",
+        ],
+        commands: &["/grammar", "/proofread", "/spell"],
+        shortcuts: &["Ctrl+Space", "Ctrl+Shift+Z"],
+        aliases: "grammar proofread harper punctuation agreement clarity writing zen editor quiet style",
+        actions: &[
+            PlaybookAction { label: "Yank /grammar", target: "yank:/grammar" },
+            PlaybookAction { label: "Yank /proofread", target: "yank:/proofread " },
         ],
     },
 ];

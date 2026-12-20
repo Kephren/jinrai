@@ -36,6 +36,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
+use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity, Position};
 use jinrai_core::{
     BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
@@ -44,8 +45,9 @@ use jinrai_core::{
     ComfyWorkflowSummary, CompletionItem, CreativeSpark, DEFAULT_LOCAL_PROVIDER_ID,
     DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiagramPalette, DiffSummary, DivergeCard, ErrorCategory, ErrorDomain, ExportFormat,
-    FileBackupEntry, FileStatStamp, GuardStatus, GuardTripReason, GuideEntryKind, GuideSearchHit,
-    HarvestedShortcut, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
+    FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
+    GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideSearchHit,
+    HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
     IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
@@ -71,7 +73,7 @@ use jinrai_core::{
     build_prompt_draft_system_prompt, build_structured_context_for_llm,
     build_table_context_for_llm, build_validator_repair_prompt, build_workspace_system_prompt,
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
-    chat_once_provider, classify_prompt_intent, compute_column_stats_for_rows,
+    build_proofread_system_prompt, chat_once_provider, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip, count_deck_trash,
     create_empty_workspace_files, decode_guide_uri_component, default_chart_columns,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
@@ -89,7 +91,7 @@ use jinrai_core::{
     extract_structured_splices, extract_table_patch_errors, extract_table_patches,
     extract_table_snippet, filter_slash_commands, find_markdown_section,
     find_mentioned_workspace_file, format_compact_tokens, format_dataspace_ident,
-    format_guide_grounded_footer, format_instant_guide_markdown,
+    format_grammar_report_markdown, format_guide_grounded_footer, format_instant_guide_markdown,
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_sections, install_lexicon, is_deck_path, is_html_path, is_local_or_lan_url,
@@ -100,7 +102,7 @@ use jinrai_core::{
     lookup_cached_thumbnail, match_word_case, materialize_markdown_diagrams, model_family_hint,
     normalize_assistant_output, normalize_lexicon_ai_markdown, ollama::DEFAULT_OLLAMA_URL,
     parse_ai_fit_response, parse_board_args, parse_chart_command, parse_deck_matrix_args,
-    parse_diverge_args, parse_export_args, parse_hex_rgb,
+    parse_diverge_args, parse_export_args, parse_grammar_args, parse_hex_rgb,
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,
@@ -224,6 +226,11 @@ gpui_kit::actions!(
         ToggleZenMode,
         ToggleAiDrawer,
         SaveWorkspaceDoc,
+        ApplyGrammarFix0,
+        ApplyGrammarFix1,
+        ApplyGrammarFix2,
+        IgnoreGrammarRuleAtCursor,
+        CycleGrammarMode,
         Quit,
     ]
 );
@@ -954,6 +961,21 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &SaveWorkspaceDoc, window, cx| {
                 this.save_active_doc_shortcut(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ApplyGrammarFix0, window, cx| {
+                this.apply_grammar_fix_at_cursor(0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ApplyGrammarFix1, window, cx| {
+                this.apply_grammar_fix_at_cursor(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ApplyGrammarFix2, window, cx| {
+                this.apply_grammar_fix_at_cursor(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &IgnoreGrammarRuleAtCursor, _, cx| {
+                this.ignore_grammar_rule_at_cursor(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleGrammarMode, _, cx| {
+                this.cycle_grammar_mode(cx);
             }))
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();

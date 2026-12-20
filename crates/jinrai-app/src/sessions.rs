@@ -138,6 +138,10 @@ impl JinraiApp {
         self.config.ui.show_images = self.results.images_enabled;
         self.config.editor.spellcheck = self.prompt.spell_enabled;
         self.config.editor.vim_mode = self.prompt.vim_enabled;
+        self.config.editor.grammar = self.prompt.grammar_enabled;
+        self.config.editor.grammar_mode = self.prompt.grammar_mode.as_str().to_string();
+        self.config.editor.grammar_dialect = self.prompt.grammar_dialect.as_str().to_string();
+        self.config.editor.grammar_ignored_rules = self.prompt.grammar_ignored_rules.clone();
         if let Some(path) = &self.config_path {
             let _ = self.config.save(path);
         }
@@ -798,6 +802,30 @@ impl JinraiApp {
         }
         if let Some(action) = url.strip_prefix("jinrai://guide-open/") {
             self.execute_guide_open_action(action, window, cx);
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://grammar-jump/") {
+            if let Some((s_str, e_str)) = rest.split_once('/')
+                && let (Ok(start), Ok(end)) = (s_str.parse::<usize>(), e_str.parse::<usize>())
+            {
+                self.jump_to_prompt_byte_range(start, end, window, cx);
+            }
+            return;
+        }
+        if let Some(rest) = url.strip_prefix("jinrai://grammar-fix/") {
+            let mut parts = rest.splitn(3, '/');
+            if let (Some(s_str), Some(e_str), Some(enc_rep)) =
+                (parts.next(), parts.next(), parts.next())
+                && let (Ok(start), Ok(end)) = (s_str.parse::<usize>(), e_str.parse::<usize>())
+            {
+                let rep = decode_guide_uri_component(enc_rep);
+                self.apply_grammar_replacement_range(start, end, &rep, window, cx);
+            }
+            return;
+        }
+        if let Some(enc_rule) = url.strip_prefix("jinrai://grammar-ignore/") {
+            let rule = decode_guide_uri_component(enc_rule);
+            self.ignore_grammar_rule(&rule, cx);
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://pull-card/") {

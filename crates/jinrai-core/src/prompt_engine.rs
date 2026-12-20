@@ -232,6 +232,16 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         description: "Toggle live spellcheck in Prompt",
         needs_arg: false,
     },
+    SlashCommandSpec {
+        cmd: "/grammar",
+        description: "Offline grammar check & modes (/grammar [doc|light|standard|strict|off|--ai])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/proofread",
+        description: "Voice-preserving collaborative AI flow & clarity review (/proofread [focus])",
+        needs_arg: false,
+    },
 ];
 
 /// Parses a leading known slash command (e.g. `/compact`, `/write add summary`).
@@ -312,6 +322,7 @@ pub fn search_prompt_history(history: &[String], query: &str, limit: usize) -> V
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuggestionSource {
     Spelling,
+    Grammar,
     History,
     WorkspaceDoc,
     DocStructure,
@@ -325,6 +336,7 @@ impl SuggestionSource {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Spelling => "spell",
+            Self::Grammar => "grammar",
             Self::History => "hist",
             Self::WorkspaceDoc => "doc",
             Self::DocStructure => "node",
