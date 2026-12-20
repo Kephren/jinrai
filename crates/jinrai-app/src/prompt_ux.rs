@@ -827,12 +827,12 @@ impl JinraiApp {
             .unwrap_or(false);
         self.status_text = SharedString::from(if self.prompt.spell_enabled {
             if has_dict {
-                "Spellcheck ON (Hunspell + ~/.config/jinrai/dictionary.txt)"
+                "Spellcheck ON (Alt+Shift+S • Hunspell + ~/.config/jinrai/dictionary.txt)"
             } else {
-                "Spellcheck ON (no system en_US.dic found — personal dictionary active)"
+                "Spellcheck ON (Alt+Shift+S • no system en_US.dic found — personal dictionary active)"
             }
         } else {
-            "Spellcheck OFF"
+            "Spellcheck OFF (Alt+Shift+S to re-enable)"
         });
         cx.notify();
     }
@@ -1009,6 +1009,14 @@ impl JinraiApp {
                 }
             }
         }
+        let personal_cnt = self
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| c.personal_word_count())
+            .unwrap_or(self.prompt.last_personal_word_count);
+        self.prompt.last_underline_text = text.clone();
+        self.prompt.last_personal_word_count = personal_cnt;
         self.prompt.last_underline_count = spell_decos.len() + grammar_decos.len();
         self.prompt.spell_decorations.set(spell_decos, cx);
         self.prompt.grammar_decorations.set(grammar_decos, cx);
@@ -1083,7 +1091,7 @@ impl JinraiApp {
         self.prompt.grammar_debounce_seq = self.prompt.grammar_debounce_seq.wrapping_add(1);
         let seq = self.prompt.grammar_debounce_seq;
         if cfg!(test) {
-            self.run_grammar_check_now(true, cx);
+            self.run_grammar_check_now(false, cx);
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -1092,7 +1100,7 @@ impl JinraiApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.prompt.grammar_enabled && app.prompt.grammar_debounce_seq == seq {
-                    app.run_grammar_check_now(true, cx);
+                    app.run_grammar_check_now(false, cx);
                 }
             });
         })
@@ -1100,21 +1108,22 @@ impl JinraiApp {
     }
 
     pub(crate) fn check_text_grammar_snapshot(&self, text: &str) -> Vec<GrammarIssue> {
-        let personal = self
+        let (personal, spell_hints) = self
             .prompt
             .spell_checker
             .lock()
-            .map(|c| c.personal_words())
+            .map(|c| (c.personal_words(), c.spell_hints(text, 32)))
             .unwrap_or_default();
         if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
             checker.set_dialect(self.prompt.grammar_dialect);
             checker.sync_personal_words(personal);
-            checker.check_text(
+            checker.check_text_with_spell_hints(
                 text,
                 self.prompt.grammar_mode,
                 &self.prompt.grammar_ignored_rules,
                 true,
                 None,
+                &spell_hints,
             )
         } else {
             Vec::new()
@@ -1130,22 +1139,23 @@ impl JinraiApp {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
-        let personal = self
+        let (personal, spell_hints) = self
             .prompt
             .spell_checker
             .lock()
-            .map(|c| c.personal_words())
+            .map(|c| (c.personal_words(), c.spell_hints(&text, 32)))
             .unwrap_or_default();
         let active_cur = if quiet_cursor { Some(cursor) } else { None };
         let issues = if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
             checker.set_dialect(self.prompt.grammar_dialect);
             checker.sync_personal_words(personal);
-            checker.check_text(
+            checker.check_text_with_spell_hints(
                 &text,
                 self.prompt.grammar_mode,
                 &self.prompt.grammar_ignored_rules,
                 true,
                 active_cur,
+                &spell_hints,
             )
         } else {
             Vec::new()
@@ -1326,8 +1336,11 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cursor = self.prompt.input.read(cx).cursor();
-        let Some(issue) = self.grammar_issue_at_offset(cursor) else {
+        let target_offset = {
+            let ed = self.prompt.input.read(cx);
+            ed.context_menu_offset().unwrap_or_else(|| ed.cursor())
+        };
+        let Some(issue) = self.grammar_issue_at_offset(target_offset) else {
             return;
         };
         let Some(sg) = issue.suggestions.get(suggestion_idx) else {
@@ -1343,8 +1356,11 @@ impl JinraiApp {
     }
 
     pub(crate) fn ignore_grammar_rule_at_cursor(&mut self, cx: &mut Context<Self>) {
-        let cursor = self.prompt.input.read(cx).cursor();
-        if let Some(issue) = self.grammar_issue_at_offset(cursor) {
+        let target_offset = {
+            let ed = self.prompt.input.read(cx);
+            ed.context_menu_offset().unwrap_or_else(|| ed.cursor())
+        };
+        if let Some(issue) = self.grammar_issue_at_offset(target_offset) {
             self.ignore_grammar_rule(&issue.rule_name, cx);
         }
     }
@@ -1375,9 +1391,9 @@ impl JinraiApp {
         self.sync_vim_cursor(cx);
         self.persist_config();
         self.status_text = SharedString::from(if self.prompt.vim_enabled {
-            "Prompt Vim mode ON (Esc=Normal block, i=Insert bar, ?=Help)"
+            "Prompt Vim mode ON (Alt+Shift+V • Esc=Normal block, i=Insert bar, ?=Help)"
         } else {
-            "Prompt Vim mode OFF"
+            "Prompt Vim mode OFF (Alt+Shift+V to re-enable)"
         });
         cx.notify();
     }

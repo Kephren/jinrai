@@ -233,6 +233,8 @@ gpui_kit::actions!(
         ApplyGrammarFix1,
         ApplyGrammarFix2,
         IgnoreGrammarRuleAtCursor,
+        ToggleVimMode,
+        ToggleSpellcheck,
         ToggleGrammar,
         CycleGrammarMode,
         Quit,
@@ -1027,6 +1029,12 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &IgnoreGrammarRuleAtCursor, _, cx| {
                 this.ignore_grammar_rule_at_cursor(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVimMode, window, cx| {
+                this.toggle_vim_mode(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSpellcheck, _, cx| {
+                this.toggle_spellcheck(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleGrammar, _, cx| {
                 this.toggle_grammar(cx);

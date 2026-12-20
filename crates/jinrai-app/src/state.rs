@@ -514,6 +514,8 @@ pub(crate) struct PromptState {
     pub(crate) spell_decorations: TextDecorationCollection,
     pub(crate) grammar_decorations: TextDecorationCollection,
     pub(crate) last_underline_count: usize,
+    pub(crate) last_underline_text: String,
+    pub(crate) last_personal_word_count: usize,
     pub(crate) grammar_enabled: bool,
     pub(crate) grammar_mode: GrammarMode,
     pub(crate) grammar_dialect: GrammarDialect,

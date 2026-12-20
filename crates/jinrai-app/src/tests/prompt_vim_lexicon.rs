@@ -1674,6 +1674,91 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             deco_count >= 2,
             "expected painted wavy TextDecorations for grammar/spell, got {deco_count}"
         );
+        // Verify GPUI ACTUALLY paints both red spelling AND amber grammar wavy underlines together!
+        let has_dict = app_entity
+            .read(cx)
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false);
+        let painted = window.painted_underlines();
+        let warn_painted = painted
+            .iter()
+            .filter(|u| u.color == cx.theme().warning)
+            .count();
+        assert!(
+            warn_painted >= 2,
+            "expected >=2 painted amber grammar underlines alongside misspelling, got {warn_painted}"
+        );
+        if has_dict {
+            let red_painted = painted
+                .iter()
+                .filter(|u| u.color == cx.theme().danger)
+                .count();
+            assert!(
+                red_painted >= 1,
+                "expected >=1 painted red spelling underline alongside grammar, got {red_painted}"
+            );
+
+            // Misspelled word inside a grammar clause (`He didnt went to school.`) must paint BOTH
+            // red spelling (`didnt`) AND amber grammar (`went` -> `go`) simultaneously!
+            let clause = "He didnt went to school.";
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at(clause.to_string(), clause.len(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            let clause_painted = window.painted_underlines();
+            assert!(
+                clause_painted.iter().any(|u| u.color == cx.theme().danger),
+                "expected red spelling underline for 'didnt'"
+            );
+            assert!(
+                clause_painted.iter().any(|u| u.color == cx.theme().warning),
+                "expected amber grammar underline for 'went' even when 'didnt' is misspelled"
+            );
+
+            // Alt+Shift+S toggles Spellcheck OFF (removes red underlines while keeping amber grammar!)
+            window.press("alt-shift-s", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).prompt.spell_enabled);
+            let spell_off_painted = window.painted_underlines();
+            assert!(
+                spell_off_painted
+                    .iter()
+                    .all(|u| u.color != cx.theme().danger),
+                "expected Alt+Shift+S OFF to clear red spelling underlines"
+            );
+            // Alt+Shift+S toggles Spellcheck back ON (restores red underlines!)
+            window.press("alt-shift-s", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).prompt.spell_enabled);
+            let spell_on_painted = window.painted_underlines();
+            assert!(
+                spell_on_painted
+                    .iter()
+                    .any(|u| u.color == cx.theme().danger),
+                "expected Alt+Shift+S ON to restore red spelling underlines"
+            );
+        }
+
+        // Alt+Shift+V toggles Vim mode ON / OFF directly
+        let vim_before = app_entity.read(cx).prompt.vim_enabled;
+        window.press("alt-shift-v", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim_enabled, !vim_before);
+        window.press("alt-shift-v", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim_enabled, vim_before);
+
+        // Restore sample for remaining test assertions
+        app_entity.update(cx, |app, cx| {
+            app.prompt.grammar_mode = GrammarMode::Standard;
+            app.set_prompt_text_at(sample.to_string(), sample.len(), true, window, cx);
+            app.run_grammar_check_now(false, cx);
+        });
+        window.render_frame(cx);
         let diag_count = app_entity
             .read(cx)
             .prompt
