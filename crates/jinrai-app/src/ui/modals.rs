@@ -396,7 +396,9 @@ impl JinraiApp {
                 theme.primary_foreground.opacity(0.85)
             } else if item.source == SuggestionSource::Spelling {
                 theme.warning
-            } else if item.source == SuggestionSource::DocStructure {
+            } else if item.source == SuggestionSource::Grammar
+                || item.source == SuggestionSource::DocStructure
+            {
                 theme.primary
             } else {
                 theme.muted_foreground

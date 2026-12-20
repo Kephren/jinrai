@@ -1572,3 +1572,167 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase24-grammar-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Quiet by default (grammar OFF, zero diagnostics)
+        assert!(!app_entity.read(cx).prompt.grammar_enabled);
+        assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Standard);
+        assert_eq!(app_entity.read(cx).prompt.grammar_dialect, GrammarDialect::American);
+
+        // 2. Toggle ON via rail button -> catches "an test" & "the the" as native EditorState diagnostics
+        let sample = "This is an test of the the quiet grammar engine.";
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(sample.to_string(), sample.len(), true, window, cx);
+        });
+        window.click("rail-grammar-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.grammar_enabled);
+        assert!(
+            app_entity.read(cx).prompt.grammar_issues.len() >= 2,
+            "expected >=2 grammar issues, got {:?}",
+            app_entity.read(cx).prompt.grammar_issues
+        );
+        let diag_count = app_entity
+            .read(cx)
+            .prompt
+            .input
+            .read(cx)
+            .diagnostics()
+            .map(|d| d.len())
+            .unwrap_or(0);
+        assert!(diag_count >= 2, "expected native EditorState diagnostics, got {diag_count}");
+        assert!(window.find("prompt-grammar-pill").visible());
+
+        // 3. Ctrl+Space on an underlined grammar span surfaces [grammar] fix at the top and applies it!
+        let an_pos = sample.find("an test").unwrap() + 1;
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_selections(vec![(an_pos..an_pos, false)], cx);
+            });
+            app.open_floating_completions(window, cx);
+        });
+        window.render_frame(cx);
+        let first_item = app_entity
+            .read(cx)
+            .prompt
+            .predictive_items
+            .first()
+            .cloned()
+            .expect("expected Ctrl+Space grammar suggestion");
+        assert_eq!(first_item.source, SuggestionSource::Grammar);
+        app_entity.update(cx, |app, cx| {
+            app.accept_predictive_item(0, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .contains("a test"),
+            "expected Ctrl+Space grammar fix to turn 'an test' into 'a test'"
+        );
+
+        // 4. Zen Mode mirrors the quiet Grammar toggle & pill cleanly
+        app_entity.update(cx, |app, cx| app.toggle_zen_mode(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("zen-grammar-btn").visible());
+        assert!(window.find("zen-grammar-pill").visible());
+        app_entity.update(cx, |app, cx| app.toggle_zen_mode(window, cx));
+        window.render_frame(cx);
+
+        // 5. /grammar light switches mode & persists; /grammar generates instant 0-tk report with deep links
+        app_entity.update(cx, |app, cx| {
+            app.doc.content = SharedString::from("This is an test for the the document report.");
+            app.set_prompt_text_at("/grammar light".to_string(), 14, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        assert_eq!(app_entity.read(cx).prompt.grammar_mode, GrammarMode::Light);
+
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("/grammar".to_string(), 8, true, window, cx);
+            app.send_prompt(window, cx);
+        });
+        let report_md = app_entity
+            .read(cx)
+            .turns
+            .last()
+            .map(|t| t.content.clone())
+            .unwrap_or_default();
+        assert!(
+            report_md.contains("Grammar Check") && report_md.contains("jinrai://grammar-ignore/"),
+            "expected instant offline grammar report, got:\n{report_md}"
+        );
+
+        // 6. Toggle OFF clears diagnostics cleanly
+        window.click("rail-grammar-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.grammar_enabled);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .diagnostics()
+                .map(|d| d.len())
+                .unwrap_or(0),
+            0
+        );
+    })
+    .unwrap();
+
+    // Reload config.toml to verify persistence of grammar_mode
+    let reloaded = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    assert!(!reloaded.editor.grammar);
+    assert_eq!(reloaded.editor.grammar_mode, "light");
+    assert_eq!(reloaded.editor.grammar_dialect, "american");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

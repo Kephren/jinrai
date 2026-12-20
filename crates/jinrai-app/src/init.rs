@@ -385,7 +385,20 @@ impl JinraiApp {
         let session_vocab = extract_session_vocab(&turns, &prompt_history, 300);
         let spell_enabled = config.editor.spellcheck;
         let vim_enabled = config.editor.vim_mode;
+        let grammar_enabled = config.editor.grammar;
+        let grammar_mode = GrammarMode::from_config_str(&config.editor.grammar_mode);
+        let grammar_dialect = GrammarDialect::from_config_str(&config.editor.grammar_dialect);
+        let grammar_ignored_rules = config.editor.grammar_ignored_rules.clone();
         let spell_checker = Arc::new(Mutex::new(JinraiSpellChecker::load_default()));
+        let initial_personal_words = spell_checker
+            .lock()
+            .map(|c| c.personal_words())
+            .unwrap_or_default();
+        let grammar_checker = Arc::new(Mutex::new(JinraiGrammarChecker::new(
+            grammar_dialect,
+            initial_personal_words,
+        )));
+        let grammar_issues_shared = Arc::new(Mutex::new(Vec::new()));
         let spell_for_ed = spell_checker.clone();
         let prompt_input = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
@@ -1196,6 +1209,15 @@ impl JinraiApp {
                 cached_comfy_images: Vec::new(),
                 spell_enabled,
                 spell_checker,
+                grammar_enabled,
+                grammar_mode,
+                grammar_dialect,
+                grammar_ignored_rules,
+                grammar_issues: Vec::new(),
+                grammar_issues_shared,
+                grammar_checker,
+                grammar_debounce_seq: 0,
+                grammar_nav_idx: 0,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,

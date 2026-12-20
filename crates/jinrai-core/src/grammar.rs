@@ -1,0 +1,794 @@
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::ops::Range;
+use std::sync::Arc;
+
+use harper_core::linting::{LintGroup, LintKind, Suggestion};
+use harper_core::parsers::{Markdown, MarkdownOptions};
+use harper_core::spell::{FstDictionary, MergedDictionary, MutableDictionary};
+use harper_core::{Dialect, DictWordMetadata, Document};
+
+use crate::guide::encode_guide_uri_component;
+use crate::spell::TECH_WHITELIST;
+
+/// Active strictness profile for Jinrai's quiet local grammar engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GrammarMode {
+    /// Creative / Prompt-friendly: high-signal mechanical catches only (a/an, repeated words,
+    /// agreement, homophones, unclosed quotes). Never nags on fragments or stylistic prose.
+    Light,
+    /// Everyday writing & docs: mechanical + punctuation + capitalization + core usage.
+    #[default]
+    Standard,
+    /// Publishing proofread: adds clarity, wordiness, redundancy, and stylistic polish.
+    Strict,
+}
+
+impl GrammarMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Standard => "Standard",
+            Self::Strict => "Strict",
+        }
+    }
+
+    pub fn from_config_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light" | "creative" | "quiet" => Self::Light,
+            "strict" | "proofread" | "publish" => Self::Strict,
+            _ => Self::Standard,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Light => Self::Standard,
+            Self::Standard => Self::Strict,
+            Self::Strict => Self::Light,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Light => "Mechanical catches only (quiet for creative drafting & prompts)",
+            Self::Standard => "Core grammar, agreement, punctuation & capitalization",
+            Self::Strict => "Full proofread including clarity, redundancy & style polish",
+        }
+    }
+}
+
+/// English dialect for Harper's grammar rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GrammarDialect {
+    #[default]
+    American,
+    British,
+    Canadian,
+    Australian,
+}
+
+impl GrammarDialect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::American => "american",
+            Self::British => "british",
+            Self::Canadian => "canadian",
+            Self::Australian => "australian",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::American => "American",
+            Self::British => "British",
+            Self::Canadian => "Canadian",
+            Self::Australian => "Australian",
+        }
+    }
+
+    pub fn from_config_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "british" | "uk" | "en-gb" => Self::British,
+            "canadian" | "ca" | "en-ca" => Self::Canadian,
+            "australian" | "au" | "en-au" => Self::Australian,
+            _ => Self::American,
+        }
+    }
+
+    fn to_harper(self) -> Dialect {
+        match self {
+            Self::American => Dialect::American,
+            Self::British => Dialect::British,
+            Self::Canadian => Dialect::Canadian,
+            Self::Australian => Dialect::Australian,
+        }
+    }
+}
+
+/// Visual severity for editor underlines & diagnostic popovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrammarSeverity {
+    /// High-confidence mechanical error (amber underline).
+    Grammar,
+    /// Gentle clarity / redundancy / style suggestion (blue/cyan underline).
+    Style,
+}
+
+/// Concrete 1-click replacement suggestion for a grammar span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrammarSuggestion {
+    /// Human-readable label shown in context menu & Ctrl+Space (e.g. `Replace with "an apple"`).
+    pub label: String,
+    /// Exact text to substitute into `issue.byte_range` (`""` means remove span).
+    pub replacement: String,
+}
+
+/// Single grammar or style finding mapped cleanly to UTF-8 byte offsets and 1-based line/col.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrammarIssue {
+    pub byte_range: Range<usize>,
+    pub line: usize,
+    pub col: usize,
+    pub rule_name: String,
+    pub kind_label: String,
+    pub severity: GrammarSeverity,
+    pub message: String,
+    pub snippet: String,
+    pub suggestions: Vec<GrammarSuggestion>,
+}
+
+/// Parsed `/grammar` slash command action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrammarCommand {
+    /// Instant 0-token offline report on the active draft (or open doc if prompt is empty).
+    CheckDefault,
+    /// Instant 0-token offline report on the active Workspace document or named file.
+    CheckFile(Option<String>),
+    /// Toggle or set grammar mode/state directly (`/grammar on|off|light|standard|strict`).
+    SetEnabled(bool),
+    SetMode(GrammarMode),
+    SetDialect(GrammarDialect),
+    /// Silence or restore a specific Harper rule name.
+    IgnoreRule(String),
+    ResetIgnored,
+    /// Hybrid collaborative LLM deep proofread (`/grammar --ai [focus]` or `/proofread [focus]`).
+    AiProofread(String),
+}
+
+pub fn parse_grammar_args(raw: &str) -> GrammarCommand {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return GrammarCommand::CheckDefault;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = trimmed
+        .strip_prefix("--ai")
+        .or_else(|| trimmed.strip_prefix("-a"))
+        .or_else(|| trimmed.strip_prefix("ai "))
+        .or_else(|| (lower == "ai").then_some(""))
+    {
+        return GrammarCommand::AiProofread(rest.trim().to_string());
+    }
+    match lower.as_str() {
+        "on" | "enable" => return GrammarCommand::SetEnabled(true),
+        "off" | "disable" => return GrammarCommand::SetEnabled(false),
+        "light" | "creative" | "quiet" => return GrammarCommand::SetMode(GrammarMode::Light),
+        "standard" | "default" => return GrammarCommand::SetMode(GrammarMode::Standard),
+        "strict" | "publish" => return GrammarCommand::SetMode(GrammarMode::Strict),
+        "doc" | "document" | "file" => return GrammarCommand::CheckFile(None),
+        "reset-ignored" | "unignore-all" => return GrammarCommand::ResetIgnored,
+        _ => {}
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("dialect ")
+        .or_else(|| trimmed.strip_prefix("DIALECT "))
+    {
+        return GrammarCommand::SetDialect(GrammarDialect::from_config_str(rest));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("ignore ")
+        .or_else(|| trimmed.strip_prefix("IGNORE "))
+    {
+        let rule = rest.trim();
+        if !rule.is_empty() {
+            return GrammarCommand::IgnoreRule(rule.to_string());
+        }
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("doc ")
+        .or_else(|| trimmed.strip_prefix("file "))
+    {
+        let path = rest.trim();
+        return GrammarCommand::CheckFile((!path.is_empty()).then(|| path.to_string()));
+    }
+    // Otherwise treat argument as a workspace file path if it looks like a file, or AI focus?
+    // File paths usually contain `.` or `/`; anything else checks file or falls back cleanly.
+    GrammarCommand::CheckFile(Some(trimmed.to_string()))
+}
+
+/// Offline pure-Rust grammar engine backed by `harper-core`, sharing Jinrai's `TECH_WHITELIST`
+/// and personal dictionary, with zero network/server dependencies.
+pub struct JinraiGrammarChecker {
+    dialect: GrammarDialect,
+    dictionary: Arc<MergedDictionary>,
+    personal_words: Vec<String>,
+}
+
+impl JinraiGrammarChecker {
+    pub fn new(dialect: GrammarDialect, personal_words: Vec<String>) -> Self {
+        let dictionary = build_merged_dictionary(&personal_words);
+        Self {
+            dialect,
+            dictionary,
+            personal_words,
+        }
+    }
+
+    pub fn set_dialect(&mut self, dialect: GrammarDialect) {
+        self.dialect = dialect;
+    }
+
+    pub fn dialect(&self) -> GrammarDialect {
+        self.dialect
+    }
+
+    /// Rebuilds the lightweight overlay dictionary when a user learns a new word.
+    pub fn sync_personal_words(&mut self, personal_words: Vec<String>) {
+        if self.personal_words != personal_words {
+            self.personal_words = personal_words;
+            self.dictionary = build_merged_dictionary(&self.personal_words);
+        }
+    }
+
+    /// Runs Harper against `text` with Jinrai's quiet creative rules:
+    /// - Always skips slash commands (`/go ...`), `@file::path` references, inline code & fences.
+    /// - When `active_cursor` is provided (live typing), suppresses any issue touching the
+    ///   currently edited word/token so the editor never "chirps" mid-thought.
+    /// - Always disables Harper's `SpellCheck` lint when `skip_spelling` is true (so Hunspell
+    ///   owns red spelling underlines without duplicates).
+    pub fn check_text(
+        &self,
+        text: &str,
+        mode: GrammarMode,
+        ignored_rules: &[String],
+        skip_spelling: bool,
+        active_cursor: Option<usize>,
+    ) -> Vec<GrammarIssue> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        // Never nag on slash commands or Vim Ex commands in Prompt!
+        if trimmed.starts_with('/') || trimmed.starts_with(':') {
+            return Vec::new();
+        }
+        // In Light mode, skip very short fragments (< 3 words) like quick chat replies or tags.
+        if mode == GrammarMode::Light && trimmed.split_whitespace().count() < 3 {
+            return Vec::new();
+        }
+
+        let parser = Markdown::new(MarkdownOptions::default());
+        let document = Document::new(text, &parser, self.dictionary.as_ref());
+
+        let mut group = LintGroup::new_curated(self.dictionary.clone(), self.dialect.to_harper());
+        if skip_spelling {
+            group.config.set_rule_enabled("SpellCheck", false);
+        }
+        if mode == GrammarMode::Light {
+            // Keep creative prompts & fragments quiet
+            group.config.set_rule_enabled("SentenceCapitalization", false);
+            group.config.set_rule_enabled("LongSentences", false);
+        }
+        for rule in ignored_rules {
+            let r = rule.trim();
+            if !r.is_empty() {
+                group.config.set_rule_enabled(r, false);
+            }
+        }
+
+        let char_to_byte = build_char_to_byte_offsets(text);
+        let source_chars: Vec<char> = text.chars().collect();
+        let line_starts = build_line_starts(text);
+        let ignored_set: HashSet<String> = ignored_rules
+            .iter()
+            .map(|r| r.trim().to_ascii_lowercase())
+            .collect();
+
+        // Compute the active word/token window around the cursor so we stay quiet mid-word.
+        let cursor_quiet_span = active_cursor.map(|cur| active_token_byte_window(text, cur));
+
+        let organized = group.organized_lints(&document);
+        let mut out = Vec::new();
+
+        for (rule_name, lints) in organized {
+            if ignored_set.contains(&rule_name.to_ascii_lowercase()) {
+                continue;
+            }
+            if skip_spelling && rule_name.eq_ignore_ascii_case("SpellCheck") {
+                continue;
+            }
+            for lint in lints {
+                if !lint_allowed_in_mode(lint.lint_kind, &rule_name, mode) {
+                    continue;
+                }
+                let start_b = char_to_byte
+                    .get(lint.span.start)
+                    .copied()
+                    .unwrap_or(text.len());
+                let end_b = char_to_byte
+                    .get(lint.span.end)
+                    .copied()
+                    .unwrap_or(text.len());
+                if start_b >= end_b || end_b > text.len() {
+                    continue;
+                }
+                let byte_range = start_b..end_b;
+
+                // Skip spans inside `@file::node` references, URLs, or slash command lines
+                if is_jinrai_syntax_span(text, &byte_range) {
+                    continue;
+                }
+
+                // Quiet typing guard: never chirp while the cursor is actively typing that word!
+                if let Some(ref quiet) = cursor_quiet_span
+                    && byte_range.start <= quiet.end
+                    && quiet.start <= byte_range.end
+                {
+                    continue;
+                }
+
+                let orig_str = &text[byte_range.clone()];
+                let suggestions = lint
+                    .suggestions
+                    .iter()
+                    .take(4)
+                    .map(|s| format_harper_suggestion(s, orig_str))
+                    .collect::<Vec<_>>();
+
+                let (line, col) = byte_offset_to_line_col(&line_starts, start_b);
+                let severity = classify_severity(lint.lint_kind);
+                let snippet = extract_context_snippet(&source_chars, lint.span.start, lint.span.end);
+
+                out.push(GrammarIssue {
+                    byte_range,
+                    line,
+                    col,
+                    rule_name: rule_name.clone(),
+                    kind_label: lint.lint_kind.to_string_key(),
+                    severity,
+                    message: lint.message.clone(),
+                    snippet,
+                    suggestions,
+                });
+            }
+        }
+
+        // Deterministic reading order + deduplicate overlapping identical byte spans
+        out.sort_by(|a, b| {
+            a.byte_range
+                .start
+                .cmp(&b.byte_range.start)
+                .then_with(|| a.byte_range.end.cmp(&b.byte_range.end))
+                .then_with(|| a.rule_name.cmp(&b.rule_name))
+        });
+        out.dedup_by(|a, b| a.byte_range == b.byte_range && a.message == b.message);
+        out
+    }
+}
+
+fn build_merged_dictionary(personal_words: &[String]) -> Arc<MergedDictionary> {
+    let mut merged = MergedDictionary::new();
+    merged.add_dictionary(FstDictionary::curated());
+
+    let mut custom = MutableDictionary::new();
+    let noun_meta = DictWordMetadata {
+        common: true,
+        ..Default::default()
+    };
+    for &w in TECH_WHITELIST {
+        custom.append_word_str(w, noun_meta.clone());
+    }
+    for w in personal_words {
+        let trimmed = w.trim();
+        if !trimmed.is_empty() {
+            custom.append_word_str(trimmed, noun_meta.clone());
+        }
+    }
+    merged.add_dictionary(Arc::new(custom));
+    Arc::new(merged)
+}
+
+fn lint_allowed_in_mode(kind: LintKind, rule_name: &str, mode: GrammarMode) -> bool {
+    if kind == LintKind::Spelling {
+        return false;
+    }
+    match mode {
+        GrammarMode::Light => {
+            if matches!(
+                rule_name,
+                "SentenceCapitalization" | "LongSentences" | "Spaces" | "OxfordComma"
+            ) {
+                return false;
+            }
+            matches!(
+                kind,
+                LintKind::Agreement
+                    | LintKind::BoundaryError
+                    | LintKind::Eggcorn
+                    | LintKind::Grammar
+                    | LintKind::Malapropism
+                    | LintKind::Repetition
+                    | LintKind::Typo
+                    | LintKind::WordOrder
+            ) || matches!(
+                rule_name,
+                "AnA" | "UnclosedQuotes" | "Matcher" | "WrongQuotes" | "CorrectNumberSuffix"
+            )
+        }
+        GrammarMode::Standard => !matches!(
+            kind,
+            LintKind::Style
+                | LintKind::Enhancement
+                | LintKind::Readability
+                | LintKind::Redundancy
+                | LintKind::WordChoice
+                | LintKind::Regionalism
+        ),
+        GrammarMode::Strict => true,
+    }
+}
+
+fn classify_severity(kind: LintKind) -> GrammarSeverity {
+    match kind {
+        LintKind::Enhancement
+        | LintKind::Readability
+        | LintKind::Redundancy
+        | LintKind::Regionalism
+        | LintKind::Style
+        | LintKind::WordChoice
+        | LintKind::Formatting => GrammarSeverity::Style,
+        _ => GrammarSeverity::Grammar,
+    }
+}
+
+fn format_harper_suggestion(s: &Suggestion, orig: &str) -> GrammarSuggestion {
+    match s {
+        Suggestion::ReplaceWith(chars) => {
+            let rep: String = chars.iter().collect();
+            GrammarSuggestion {
+                label: format!("Replace with “{rep}”"),
+                replacement: rep,
+            }
+        }
+        Suggestion::InsertAfter(chars) => {
+            let ins: String = chars.iter().collect();
+            GrammarSuggestion {
+                label: format!("Insert “{ins}”"),
+                replacement: format!("{orig}{ins}"),
+            }
+        }
+        Suggestion::Remove => GrammarSuggestion {
+            label: format!("Remove “{orig}”"),
+            replacement: String::new(),
+        },
+    }
+}
+
+fn build_char_to_byte_offsets(text: &str) -> Vec<usize> {
+    let mut map: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
+    map.push(text.len());
+    map
+}
+
+fn build_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0usize];
+    for (idx, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(idx + 1);
+        }
+    }
+    starts
+}
+
+fn byte_offset_to_line_col(line_starts: &[usize], offset: usize) -> (usize, usize) {
+    let idx = match line_starts.binary_search(&offset) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    let line_start = line_starts.get(idx).copied().unwrap_or(0);
+    (idx + 1, offset.saturating_sub(line_start) + 1)
+}
+
+fn active_token_byte_window(text: &str, cursor: usize) -> Range<usize> {
+    let cur = cursor.min(text.len());
+    let mut start = cur;
+    for (idx, ch) in text[..cur].char_indices().rev() {
+        if ch.is_whitespace() {
+            break;
+        }
+        start = idx;
+    }
+    let mut end = cur;
+    for (rel, ch) in text[cur..].char_indices() {
+        if ch.is_whitespace() {
+            break;
+        }
+        end = cur + rel + ch.len_utf8();
+    }
+    start..end
+}
+
+fn is_jinrai_syntax_span(text: &str, range: &Range<usize>) -> bool {
+    let line_start = text[..range.start]
+        .rfind('\n')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let line_end = text[range.end..]
+        .find('\n')
+        .map(|i| range.end + i)
+        .unwrap_or(text.len());
+    let line = text[line_start..line_end].trim_start();
+    if line.starts_with('/') || line.starts_with(':') {
+        return true;
+    }
+    // Check the whitespace-delimited token enclosing this span for `@file::addr`, paths, or URLs
+    let tok_start = text[line_start..range.start]
+        .rfind(char::is_whitespace)
+        .map(|i| line_start + i + 1)
+        .unwrap_or(line_start);
+    let tok_end = text[range.end..line_end]
+        .find(char::is_whitespace)
+        .map(|i| range.end + i)
+        .unwrap_or(line_end);
+    let tok = &text[tok_start..tok_end];
+    tok.starts_with('@')
+        || tok.contains("::")
+        || tok.contains("://")
+        || tok.starts_with('/')
+        || tok.starts_with("~/")
+}
+
+fn extract_context_snippet(chars: &[char], start: usize, end: usize) -> String {
+    let ctx_start = start.saturating_sub(18);
+    let ctx_end = (end + 18).min(chars.len());
+    let mut s = String::new();
+    if ctx_start > 0 {
+        s.push('…');
+    }
+    let before: String = chars[ctx_start..start].iter().collect();
+    let mid: String = chars[start..end].iter().collect();
+    let after: String = chars[end..ctx_end].iter().collect();
+    let _ = write!(s, "{before}**{mid}**{after}");
+    if ctx_end < chars.len() {
+        s.push('…');
+    }
+    s.replace('\n', " ")
+}
+
+/// Formats an instant 0-token offline Grammar Report card with clickable jump/fix deep links
+/// (when `is_prompt_target` is true, each issue offers 1-click `jinrai://grammar-jump/` &
+/// `jinrai://grammar-fix/` links right into the live editor).
+pub fn format_grammar_report_markdown(
+    target_label: &str,
+    mode: GrammarMode,
+    dialect: GrammarDialect,
+    issues: &[GrammarIssue],
+    is_prompt_target: bool,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "### Grammar Check — `{target_label}` *({} • {} • 0 tk offline)*\n",
+        mode.label(),
+        dialect.label()
+    );
+
+    if issues.is_empty() {
+        out.push_str(
+            "Clean — no grammar issues detected in this mode. *(For voice-preserving flow & clarity feedback, try `/proofread` or `/grammar --ai`.)*",
+        );
+        return out;
+    }
+
+    let grammar_cnt = issues
+        .iter()
+        .filter(|i| i.severity == GrammarSeverity::Grammar)
+        .count();
+    let style_cnt = issues.len() - grammar_cnt;
+    let _ = writeln!(
+        out,
+        "Found **{}** note{} ({} grammar, {} style):\n",
+        issues.len(),
+        if issues.len() == 1 { "" } else { "s" },
+        grammar_cnt,
+        style_cnt
+    );
+
+    for (idx, issue) in issues.iter().take(25).enumerate() {
+        let badge = match issue.severity {
+            GrammarSeverity::Grammar => "Grammar",
+            GrammarSeverity::Style => "Style",
+        };
+        let _ = write!(
+            out,
+            "{}. **L{}:{}** *[{badge} • `{}`]* — {}  \n   {}",
+            idx + 1,
+            issue.line,
+            issue.col,
+            issue.rule_name,
+            issue.message,
+            issue.snippet
+        );
+        let mut links = Vec::new();
+        if is_prompt_target {
+            links.push(format!(
+                "[↦ Jump](jinrai://grammar-jump/{}/{})",
+                issue.byte_range.start, issue.byte_range.end
+            ));
+            if let Some(first_fix) = issue.suggestions.first() {
+                let enc = encode_guide_uri_component(&first_fix.replacement);
+                links.push(format!(
+                    "[✓ {}](jinrai://grammar-fix/{}/{}/{})",
+                    first_fix.label, issue.byte_range.start, issue.byte_range.end, enc
+                ));
+            }
+        } else if let Some(first_fix) = issue.suggestions.first() {
+            links.push(format!("*Suggestion:* {}", first_fix.label));
+        }
+        links.push(format!(
+            "[Mute `{}`](jinrai://grammar-ignore/{})",
+            issue.rule_name,
+            encode_guide_uri_component(&issue.rule_name)
+        ));
+        if !links.is_empty() {
+            let _ = write!(out, "  \n   {}", links.join(" · "));
+        }
+        out.push('\n');
+    }
+    if issues.len() > 25 {
+        let _ = writeln!(out, "\n*…and {} more issue(s).*", issues.len() - 25);
+    }
+    out.push_str(
+        "\n*Modes:* `/grammar light` · `/grammar standard` · `/grammar strict` · `/grammar off` · `/proofread` *(collaborative AI flow review)*",
+    );
+    out
+}
+
+/// Builds a quiet, voice-preserving collaborative editor system prompt for `/proofread` & `/grammar --ai`.
+/// Explicitly instructs the LLM to protect the writer's voice and creativity—never pedantic or robotic.
+pub fn build_proofread_system_prompt(
+    focus: &str,
+    dialect: GrammarDialect,
+    mechanical_issues: &[GrammarIssue],
+) -> String {
+    let mut s = format!(
+        "You are a quiet, thoughtful editorial partner helping a writer refine their work in {} English.\n\
+         Core principles:\n\
+         1. PRESERVE THE WRITER'S VOICE, rhythm, imagery, and creative style. Never flatten poetic fragments, intentional dialogue, or expressive cadence into stiff corporate prose.\n\
+         2. Focus on high-leverage clarity, flow, subtle awkwardness, and word choice—do NOT lecture or dump long lists of pedantic textbook rules.\n\
+         3. Keep your response calm, concise, and immediately usable:\n\
+            - First, give 2–5 brief, concrete observations (only what genuinely improves the piece).\n\
+            - Then provide a clean, voice-preserving polished version in a single clear block.\n\
+            - End with at most one optional gentle creative suggestion if it would elevate the piece.\n",
+        dialect.label()
+    );
+    if !focus.trim().is_empty() {
+        let _ = writeln!(s, "\nWriter's requested focus: {}", focus.trim());
+    }
+    if !mechanical_issues.is_empty() {
+        s.push_str("\nAlready-detected local mechanical catches (fold these cleanly into the polish without lecturing about them):\n");
+        for issue in mechanical_issues.iter().take(12) {
+            let fix_hint = issue
+                .suggestions
+                .first()
+                .map(|sg| format!(" → {}", sg.label))
+                .unwrap_or_default();
+            let _ = writeln!(
+                s,
+                "- L{}: {} ({}){}",
+                issue.line, issue.message, issue.rule_name, fix_hint
+            );
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn harper_catches_mechanical_grammar_skips_commands_and_respects_quiet_cursor() {
+        let checker = JinraiGrammarChecker::new(GrammarDialect::American, vec!["Kaelen".into()]);
+
+        // 1. Mechanical grammar catch: "an test" (AnA) + repeated word "the the" (RepeatedWords)
+        let text = "This is an test of the the local grammar engine for Kaelen in Jinrai.";
+        let issues = checker.check_text(text, GrammarMode::Light, &[], true, None);
+        assert!(
+            issues.iter().any(|i| i.rule_name.eq_ignore_ascii_case("AnA")),
+            "expected AnA catch, got: {issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.rule_name.eq_ignore_ascii_case("RepeatedWords")
+                    || i.message.to_lowercase().contains("repeat")),
+            "expected repeated word catch, got: {issues:?}"
+        );
+
+        // 2. Quiet-while-typing cursor guard: cursor inside "an" suppresses that issue until you move on
+        let an_pos = text.find("an test").unwrap() + 1;
+        let quiet_issues = checker.check_text(text, GrammarMode::Light, &[], true, Some(an_pos));
+        assert!(
+            quiet_issues
+                .iter()
+                .all(|i| !(i.byte_range.start <= an_pos && an_pos <= i.byte_range.end)),
+            "expected active word under cursor to remain quiet: {quiet_issues:?}"
+        );
+
+        // 3. Slash commands and short fragments stay completely quiet
+        assert!(checker
+            .check_text("/go chapter1.md::intro", GrammarMode::Standard, &[], true, None)
+            .is_empty());
+        assert!(checker
+            .check_text("an test", GrammarMode::Light, &[], true, None)
+            .is_empty());
+
+        // 4. Ignored rule silences that specific rule cleanly
+        let ignored = vec!["RepeatedWords".to_string()];
+        let filtered = checker.check_text(text, GrammarMode::Light, &ignored, true, None);
+        assert!(filtered
+            .iter()
+            .all(|i| !i.rule_name.eq_ignore_ascii_case("RepeatedWords")));
+    }
+
+    #[test]
+    fn parses_grammar_commands_and_formats_report_links() {
+        assert_eq!(parse_grammar_args(""), GrammarCommand::CheckDefault);
+        assert_eq!(
+            parse_grammar_args("light"),
+            GrammarCommand::SetMode(GrammarMode::Light)
+        );
+        assert_eq!(parse_grammar_args("off"), GrammarCommand::SetEnabled(false));
+        assert_eq!(
+            parse_grammar_args("--ai tighten pacing"),
+            GrammarCommand::AiProofread("tighten pacing".to_string())
+        );
+        assert_eq!(
+            parse_grammar_args("dialect british"),
+            GrammarCommand::SetDialect(GrammarDialect::British)
+        );
+        assert_eq!(
+            parse_grammar_args("ignore LongSentences"),
+            GrammarCommand::IgnoreRule("LongSentences".to_string())
+        );
+
+        let checker = JinraiGrammarChecker::new(GrammarDialect::American, vec![]);
+        let issues = checker.check_text(
+            "This is an test for the the report.",
+            GrammarMode::Standard,
+            &[],
+            true,
+            None,
+        );
+        let md = format_grammar_report_markdown(
+            "Prompt",
+            GrammarMode::Standard,
+            GrammarDialect::American,
+            &issues,
+            true,
+        );
+        assert!(md.contains("jinrai://grammar-jump/"));
+        assert!(md.contains("jinrai://grammar-fix/"));
+        assert!(md.contains("jinrai://grammar-ignore/"));
+    }
+}

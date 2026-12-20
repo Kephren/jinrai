@@ -457,6 +457,7 @@ impl JinraiApp {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
+        self.schedule_grammar_check(cx);
         if let Some(cur) = self.prompt.history_cursor
             && self
                 .prompt.history
@@ -690,7 +691,16 @@ impl JinraiApp {
             spell_suggestions: &spell_suggs,
             dict_completions: &dict_suggs,
         };
-        let items = suggest_completions(&pctx, 10);
+        let mut items = suggest_completions(&pctx, 10);
+        if self.prompt.grammar_enabled {
+            let grammar_items = self.grammar_completions_for_cursor(&prompt, cursor);
+            if !grammar_items.is_empty() {
+                let mut merged = grammar_items;
+                merged.extend(items);
+                merged.truncate(12);
+                items = merged;
+            }
+        }
         if items.is_empty() {
             self.prompt.predictive_popup_open = false;
             self.prompt.predictive_items.clear();
@@ -800,6 +810,388 @@ impl JinraiApp {
             "Spellcheck OFF"
         });
         cx.notify();
+    }
+
+    pub(crate) fn toggle_grammar(&mut self, cx: &mut Context<Self>) {
+        self.prompt.grammar_enabled = !self.prompt.grammar_enabled;
+        self.persist_config();
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+            self.status_text = SharedString::from(format!(
+                "Grammar ON ({} • {} • /grammar light|standard|strict|off)",
+                self.prompt.grammar_mode.label(),
+                self.prompt.grammar_dialect.label()
+            ));
+        } else {
+            self.clear_grammar_diagnostics(cx);
+            self.status_text = SharedString::from("Grammar OFF (quiet canvas)");
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_grammar_mode(
+        &mut self,
+        mode: GrammarMode,
+        enable_if_off: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt.grammar_mode = mode;
+        if enable_if_off {
+            self.prompt.grammar_enabled = true;
+        }
+        self.persist_config();
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Grammar mode: {} — {}",
+            mode.label(),
+            mode.description()
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_grammar_mode(&mut self, cx: &mut Context<Self>) {
+        let next = self.prompt.grammar_mode.next();
+        self.set_grammar_mode(next, true, cx);
+    }
+
+    pub(crate) fn set_grammar_dialect(&mut self, dialect: GrammarDialect, cx: &mut Context<Self>) {
+        self.prompt.grammar_dialect = dialect;
+        if let Ok(mut g) = self.prompt.grammar_checker.lock() {
+            g.set_dialect(dialect);
+        }
+        self.persist_config();
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(format!("Grammar dialect: {}", dialect.label()));
+        cx.notify();
+    }
+
+    pub(crate) fn ignore_grammar_rule(&mut self, rule_name: &str, cx: &mut Context<Self>) {
+        let trimmed = rule_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self
+            .prompt
+            .grammar_ignored_rules
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(trimmed))
+        {
+            self.prompt.grammar_ignored_rules.push(trimmed.to_string());
+            self.persist_config();
+        }
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Muted grammar rule `{trimmed}` (restore with `/grammar reset-ignored`)"
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_ignored_grammar_rules(&mut self, cx: &mut Context<Self>) {
+        self.prompt.grammar_ignored_rules.clear();
+        self.persist_config();
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from("Restored all muted grammar rules");
+        cx.notify();
+    }
+
+    pub(crate) fn clear_grammar_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.prompt.grammar_debounce_seq = self.prompt.grammar_debounce_seq.wrapping_add(1);
+        self.prompt.grammar_issues.clear();
+        self.prompt.grammar_nav_idx = 0;
+        if let Ok(mut shared) = self.prompt.grammar_issues_shared.lock() {
+            shared.clear();
+        }
+        self.prompt.input.update(cx, |ed, cx| {
+            let rope = ed.text().clone();
+            if let Some(ds) = ed.diagnostics_mut() {
+                ds.reset(&rope);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Quiet, debounced background trigger so typing stays completely calm (never chirps mid-word).
+    pub(crate) fn schedule_grammar_check(&mut self, cx: &mut Context<Self>) {
+        if !self.prompt.grammar_enabled {
+            if !self.prompt.grammar_issues.is_empty() {
+                self.clear_grammar_diagnostics(cx);
+            }
+            return;
+        }
+        self.prompt.grammar_debounce_seq = self.prompt.grammar_debounce_seq.wrapping_add(1);
+        let seq = self.prompt.grammar_debounce_seq;
+        if cfg!(test) {
+            self.run_grammar_check_now(true, cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.prompt.grammar_enabled && app.prompt.grammar_debounce_seq == seq {
+                    app.run_grammar_check_now(true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn check_text_grammar_snapshot(&self, text: &str) -> Vec<GrammarIssue> {
+        let personal = self
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| c.personal_words())
+            .unwrap_or_default();
+        if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
+            checker.set_dialect(self.prompt.grammar_dialect);
+            checker.sync_personal_words(personal);
+            checker.check_text(
+                text,
+                self.prompt.grammar_mode,
+                &self.prompt.grammar_ignored_rules,
+                true,
+                None,
+            )
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn run_grammar_check_now(&mut self, quiet_cursor: bool, cx: &mut Context<Self>) {
+        if !self.prompt.grammar_enabled {
+            self.clear_grammar_diagnostics(cx);
+            return;
+        }
+        let (text, cursor) = {
+            let ed = self.prompt.input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let personal = self
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| c.personal_words())
+            .unwrap_or_default();
+        let active_cur = if quiet_cursor { Some(cursor) } else { None };
+        let issues = if let Ok(mut checker) = self.prompt.grammar_checker.lock() {
+            checker.set_dialect(self.prompt.grammar_dialect);
+            checker.sync_personal_words(personal);
+            checker.check_text(
+                &text,
+                self.prompt.grammar_mode,
+                &self.prompt.grammar_ignored_rules,
+                true,
+                active_cur,
+            )
+        } else {
+            Vec::new()
+        };
+
+        self.prompt.grammar_issues = issues.clone();
+        if self.prompt.grammar_nav_idx >= self.prompt.grammar_issues.len() {
+            self.prompt.grammar_nav_idx = 0;
+        }
+        if let Ok(mut shared) = self.prompt.grammar_issues_shared.lock() {
+            *shared = issues.clone();
+        }
+
+        self.prompt.input.update(cx, |ed, cx| {
+            let rope = ed.text().clone();
+            if let Some(ds) = ed.diagnostics_mut() {
+                ds.reset(&rope);
+                for issue in &issues {
+                    let start_pos = byte_offset_to_lsp_position(&text, issue.byte_range.start);
+                    let end_pos = byte_offset_to_lsp_position(&text, issue.byte_range.end);
+                    let sev = match issue.severity {
+                        GrammarSeverity::Grammar => DiagnosticSeverity::Warning,
+                        GrammarSeverity::Style => DiagnosticSeverity::Info,
+                    };
+                    let mut msg = issue.message.clone();
+                    if let Some(first) = issue.suggestions.first() {
+                        msg.push_str(&format!("\nSuggestion: {}", first.label));
+                    }
+                    let diag = Diagnostic::new(start_pos..end_pos, msg)
+                        .with_severity(sev)
+                        .with_code(issue.rule_name.clone())
+                        .with_source(format!("Grammar ({})", self.prompt.grammar_mode.label()));
+                    ds.push(diag);
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn grammar_issue_at_offset(&self, offset: usize) -> Option<GrammarIssue> {
+        self.prompt
+            .grammar_issues
+            .iter()
+            .find(|i| offset >= i.byte_range.start && offset <= i.byte_range.end)
+            .cloned()
+    }
+
+    pub(crate) fn grammar_completions_for_cursor(
+        &self,
+        prompt: &str,
+        cursor: usize,
+    ) -> Vec<CompletionItem> {
+        let Some(issue) = self.grammar_issue_at_offset(cursor) else {
+            return Vec::new();
+        };
+        if issue.byte_range.end > prompt.len()
+            || !prompt.is_char_boundary(issue.byte_range.start)
+            || !prompt.is_char_boundary(issue.byte_range.end)
+        {
+            return Vec::new();
+        }
+        issue
+            .suggestions
+            .iter()
+            .take(3)
+            .map(|sg| {
+                let mut full_text = String::with_capacity(prompt.len() + sg.replacement.len());
+                full_text.push_str(&prompt[..issue.byte_range.start]);
+                full_text.push_str(&sg.replacement);
+                full_text.push_str(&prompt[issue.byte_range.end..]);
+                let cursor_after = issue.byte_range.start + sg.replacement.len();
+                CompletionItem {
+                    label: sg.label.clone(),
+                    full_text,
+                    cursor_after,
+                    ghost_suffix: String::new(),
+                    source: SuggestionSource::Grammar,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn jump_to_prompt_byte_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt.input.update(cx, |ed, cx| {
+            let text = ed.value().to_string();
+            let s = clamp_char_boundary(&text, start);
+            let e = clamp_char_boundary(&text, end).max(s);
+            ed.set_selections(vec![(s..e, false)], cx);
+            ed.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn jump_to_next_grammar_issue(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.grammar_issues.is_empty() {
+            self.run_grammar_check_now(false, cx);
+        }
+        if self.prompt.grammar_issues.is_empty() {
+            self.status_text = SharedString::from(format!(
+                "Grammar ({}) — clean",
+                self.prompt.grammar_mode.label()
+            ));
+            cx.notify();
+            return;
+        }
+        let idx = self.prompt.grammar_nav_idx % self.prompt.grammar_issues.len();
+        self.prompt.grammar_nav_idx = (idx + 1) % self.prompt.grammar_issues.len();
+        let issue = self.prompt.grammar_issues[idx].clone();
+        self.jump_to_prompt_byte_range(issue.byte_range.start, issue.byte_range.end, window, cx);
+        let hint = issue
+            .suggestions
+            .first()
+            .map(|s| format!(" • {} (right-click / Ctrl+Space)", s.label))
+            .unwrap_or_default();
+        self.status_text = SharedString::from(format!(
+            "[{}/{}] {}{hint}",
+            idx + 1,
+            self.prompt.grammar_issues.len(),
+            issue.message
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn apply_grammar_replacement_range(
+        &mut self,
+        start: usize,
+        end: usize,
+        replacement: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cur_text = self.prompt.input.read(cx).value().to_string();
+        if start > cur_text.len()
+            || end > cur_text.len()
+            || start > end
+            || !cur_text.is_char_boundary(start)
+            || !cur_text.is_char_boundary(end)
+        {
+            self.status_text = SharedString::from(
+                "Text changed since report was generated — run `/grammar` to refresh",
+            );
+            cx.notify();
+            return;
+        }
+        let mut next = String::with_capacity(cur_text.len() + replacement.len());
+        next.push_str(&cur_text[..start]);
+        next.push_str(replacement);
+        next.push_str(&cur_text[end..]);
+        let cursor_after = start + replacement.len();
+        self.set_prompt_text_at(next, cursor_after, true, window, cx);
+        self.on_prompt_changed(cx);
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(if replacement.is_empty() {
+            "Applied grammar removal".to_string()
+        } else {
+            format!("Applied grammar fix → “{replacement}”")
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn apply_grammar_fix_at_cursor(
+        &mut self,
+        suggestion_idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = self.prompt.input.read(cx).cursor();
+        let Some(issue) = self.grammar_issue_at_offset(cursor) else {
+            return;
+        };
+        let Some(sg) = issue.suggestions.get(suggestion_idx) else {
+            return;
+        };
+        self.apply_grammar_replacement_range(
+            issue.byte_range.start,
+            issue.byte_range.end,
+            &sg.replacement,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn ignore_grammar_rule_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.prompt.input.read(cx).cursor();
+        if let Some(issue) = self.grammar_issue_at_offset(cursor) {
+            self.ignore_grammar_rule(&issue.rule_name, cx);
+        }
     }
 
 
@@ -956,6 +1348,11 @@ impl JinraiApp {
                     VimExAction::SetSpell(on) => {
                         if self.prompt.spell_enabled != on {
                             self.toggle_spellcheck(cx);
+                        }
+                    }
+                    VimExAction::SetGrammar(on) => {
+                        if self.prompt.grammar_enabled != on {
+                            self.toggle_grammar(cx);
                         }
                     }
                     VimExAction::DisableVim => {
@@ -4190,6 +4587,77 @@ impl JinraiApp {
                     });
                     return;
                 }
+                "/grammar" => {
+                    match parse_grammar_args(&arg) {
+                        GrammarCommand::SetEnabled(on) => {
+                            if self.prompt.grammar_enabled != on {
+                                self.toggle_grammar(cx);
+                            }
+                            self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                        }
+                        GrammarCommand::SetMode(mode) => {
+                            self.set_grammar_mode(mode, true, cx);
+                            self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                        }
+                        GrammarCommand::SetDialect(dialect) => {
+                            self.set_grammar_dialect(dialect, cx);
+                            self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                        }
+                        GrammarCommand::IgnoreRule(rule) => {
+                            self.ignore_grammar_rule(&rule, cx);
+                            self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                        }
+                        GrammarCommand::ResetIgnored => {
+                            self.reset_ignored_grammar_rules(cx);
+                            self.set_ai_drawer_reply(self.status_text.to_string(), cx);
+                        }
+                        GrammarCommand::AiProofread(focus) => {
+                            let target_text = if self.workspace.editing_file.is_some()
+                                || !live_prose.trim().is_empty()
+                            {
+                                live_prose
+                            } else {
+                                self.doc.content.to_string()
+                            };
+                            let issues = self.check_text_grammar_snapshot(&target_text);
+                            let sys = build_proofread_system_prompt(
+                                &focus,
+                                self.prompt.grammar_dialect,
+                                &issues,
+                            );
+                            let full_prompt = format!(
+                                "{sys}\n\n---\nText to review:\n\n{target_text}"
+                            );
+                            self.ai_drawer.open = false;
+                            self.focus_after_overlay(window, cx);
+                            self.send_prompt_from_text(full_prompt, false, window, cx);
+                        }
+                        GrammarCommand::CheckDefault | GrammarCommand::CheckFile(_) => {
+                            let is_prompt = self.workspace.editing_file.is_some()
+                                || !live_prose.trim().is_empty();
+                            let target_text = if is_prompt {
+                                live_prose
+                            } else {
+                                self.doc.content.to_string()
+                            };
+                            let label = active_rel.unwrap_or_else(|| "Draft".to_string());
+                            let issues = self.check_text_grammar_snapshot(&target_text);
+                            let md = format_grammar_report_markdown(
+                                &label,
+                                self.prompt.grammar_mode,
+                                self.prompt.grammar_dialect,
+                                &issues,
+                                is_prompt,
+                            );
+                            self.set_ai_drawer_reply(md, cx);
+                            self.status_text = SharedString::from(format!(
+                                "Grammar ({label}): {} note(s)",
+                                issues.len()
+                            ));
+                        }
+                    }
+                    return;
+                }
                 "/history" => {
                     self.open_doc_history(Some(window), cx);
                     self.set_ai_drawer_reply(self.status_text.to_string(), cx);
@@ -4612,4 +5080,27 @@ impl JinraiApp {
         self.run_ai_drawer_command(raw, window, cx);
     }
 
+}
+
+fn clamp_char_boundary(text: &str, mut byte_offset: usize) -> usize {
+    byte_offset = byte_offset.min(text.len());
+    while byte_offset > 0 && !text.is_char_boundary(byte_offset) {
+        byte_offset -= 1;
+    }
+    byte_offset
+}
+
+fn byte_offset_to_lsp_position(text: &str, byte_offset: usize) -> Position {
+    let clamped = clamp_char_boundary(text, byte_offset);
+    let mut line: u32 = 0;
+    let mut character: u32 = 0;
+    for ch in text[..clamped].chars() {
+        if ch == '\n' {
+            line += 1;
+            character = 0;
+        } else {
+            character += ch.len_utf16() as u32;
+        }
+    }
+    Position { line, character }
 }

@@ -1259,6 +1259,9 @@ impl JinraiApp {
                             )
                             .child({
                                 let prompt_for_menu = self.prompt.input.clone();
+                                let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
+                                let grammar_on = self.prompt.grammar_enabled;
+                                let grammar_mode_lbl = self.prompt.grammar_mode.label();
                                 Editor::new(&self.prompt.input)
                                     .aria_label("Prompt input")
                                     .gutter_style(
@@ -1269,8 +1272,42 @@ impl JinraiApp {
                                     )
                                     .context_menu(move |menu, _, cx| {
                                         let ed = prompt_for_menu.read(cx);
+                                        let cursor = ed.cursor();
                                         let mis = ed.context_menu_misspelling(cx);
-                                        let menu = spelling_context_menu(menu, mis.as_ref());
+                                        let mut menu = spelling_context_menu(menu, mis.as_ref());
+                                        if grammar_on
+                                            && let Ok(issues) = grammar_for_menu.lock()
+                                            && let Some(issue) = issues.iter().find(|i| {
+                                                cursor >= i.byte_range.start
+                                                    && cursor <= i.byte_range.end
+                                            })
+                                        {
+                                            for (si, sg) in
+                                                issue.suggestions.iter().take(3).enumerate()
+                                            {
+                                                let act: Box<dyn gpui_kit::Action> = match si {
+                                                    0 => Box::new(ApplyGrammarFix0),
+                                                    1 => Box::new(ApplyGrammarFix1),
+                                                    _ => Box::new(ApplyGrammarFix2),
+                                                };
+                                                menu = menu.menu(
+                                                    format!("Grammar: {}", sg.label),
+                                                    act,
+                                                );
+                                            }
+                                            menu = menu
+                                                .menu(
+                                                    format!("Mute rule `{}`", issue.rule_name),
+                                                    Box::new(IgnoreGrammarRuleAtCursor),
+                                                )
+                                                .menu(
+                                                    format!(
+                                                        "Grammar mode: {grammar_mode_lbl} (cycle)"
+                                                    ),
+                                                    Box::new(CycleGrammarMode),
+                                                )
+                                                .separator();
+                                        }
                                         menu.menu(
                                             "Define & Synonyms (Alt+L)",
                                             Box::new(OpenLexicon),
@@ -1466,6 +1503,33 @@ impl JinraiApp {
                                 }
                             })
                             .child({
+                                let g_tip = if self.prompt.grammar_enabled {
+                                    format!(
+                                        "Grammar ON ({} • {}) — click to silence, or /grammar light|standard|strict",
+                                        self.prompt.grammar_mode.label(),
+                                        self.prompt.grammar_dialect.label()
+                                    )
+                                } else {
+                                    format!(
+                                        "Toggle quiet local Grammar check (currently OFF • mode: {} • /grammar • /proofread)",
+                                        self.prompt.grammar_mode.label()
+                                    )
+                                };
+                                let btn = Button::new("rail-grammar-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Feather))
+                                    .tooltip(g_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_grammar(cx);
+                                    }));
+                                if self.prompt.grammar_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child({
                                 let btn = Button::new("rail-history-btn")
                                     .outline()
                                     .xsmall()
@@ -1640,7 +1704,61 @@ impl JinraiApp {
                                     .test_support()
                                     .aria_label(self.status_text.clone())
                                     .child(self.status_text.clone()),
-                            ),
+                            )
+                            .when(self.prompt.grammar_enabled, |row| {
+                                let cnt = self.prompt.grammar_issues.len();
+                                let mode_lbl = self.prompt.grammar_mode.label();
+                                let pill_txt = if cnt == 0 {
+                                    mode_lbl.to_string()
+                                } else {
+                                    format!("{mode_lbl} · {cnt}")
+                                };
+                                let pill_color = if cnt > 0 {
+                                    cx.theme().warning
+                                } else {
+                                    cx.theme().muted_foreground
+                                };
+                                row.child(
+                                    div()
+                                        .id("prompt-grammar-pill")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(if cnt > 0 {
+                                            cx.theme().warning.opacity(0.45)
+                                        } else {
+                                            border
+                                        })
+                                        .text_base()
+                                        .text_color(pill_color)
+                                        .hover(|s| s.border_color(cx.theme().primary))
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Quiet Grammar active — click to jump to next note • right-click to cycle Light / Standard / Strict",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.jump_to_next_grammar_issue(window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cycle_grammar_mode(cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(pill_txt),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2438,6 +2556,9 @@ impl JinraiApp {
         let prompt_for_menu = self.prompt.input.clone();
 
         let editor_widget = {
+            let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
+            let grammar_on = self.prompt.grammar_enabled;
+            let grammar_mode_lbl = self.prompt.grammar_mode.label();
             let mut ed = Editor::new(&self.prompt.input)
                 .aria_label("Zen writing canvas")
                 .text_size(px(doc_px))
@@ -2449,8 +2570,34 @@ impl JinraiApp {
                 )
                 .context_menu(move |menu, _, cx| {
                     let ed = prompt_for_menu.read(cx);
+                    let cursor = ed.cursor();
                     let mis = ed.context_menu_misspelling(cx);
-                    let menu = spelling_context_menu(menu, mis.as_ref());
+                    let mut menu = spelling_context_menu(menu, mis.as_ref());
+                    if grammar_on
+                        && let Ok(issues) = grammar_for_menu.lock()
+                        && let Some(issue) = issues
+                            .iter()
+                            .find(|i| cursor >= i.byte_range.start && cursor <= i.byte_range.end)
+                    {
+                        for (si, sg) in issue.suggestions.iter().take(3).enumerate() {
+                            let act: Box<dyn gpui_kit::Action> = match si {
+                                0 => Box::new(ApplyGrammarFix0),
+                                1 => Box::new(ApplyGrammarFix1),
+                                _ => Box::new(ApplyGrammarFix2),
+                            };
+                            menu = menu.menu(format!("Grammar: {}", sg.label), act);
+                        }
+                        menu = menu
+                            .menu(
+                                format!("Mute rule `{}`", issue.rule_name),
+                                Box::new(IgnoreGrammarRuleAtCursor),
+                            )
+                            .menu(
+                                format!("Grammar mode: {grammar_mode_lbl} (cycle)"),
+                                Box::new(CycleGrammarMode),
+                            )
+                            .separator();
+                    }
                     menu.menu("Define & Synonyms (Alt+L)", Box::new(OpenLexicon))
                         .separator()
                         .menu("Cut", Box::new(InputCut))
@@ -2908,6 +3055,85 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when(self.prompt.grammar_enabled, |row| {
+                                let cnt = self.prompt.grammar_issues.len();
+                                let mode_lbl = self.prompt.grammar_mode.label();
+                                let pill_txt = if cnt == 0 {
+                                    mode_lbl.to_string()
+                                } else {
+                                    format!("{mode_lbl} · {cnt}")
+                                };
+                                row.child(
+                                    div()
+                                        .id("zen-grammar-pill")
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(if cnt > 0 {
+                                            theme.warning.opacity(0.45)
+                                        } else {
+                                            border
+                                        })
+                                        .text_base()
+                                        .text_color(if cnt > 0 {
+                                            theme.warning
+                                        } else {
+                                            muted_fg
+                                        })
+                                        .hover(|s| s.border_color(primary))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Click to jump to next grammar note • right-click to cycle Light / Standard / Strict",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.jump_to_next_grammar_issue(window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cycle_grammar_mode(cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(pill_txt),
+                                )
+                            })
+                            .child({
+                                let g_tip = if self.prompt.grammar_enabled {
+                                    format!(
+                                        "Grammar ON ({} • {}) — click to silence",
+                                        self.prompt.grammar_mode.label(),
+                                        self.prompt.grammar_dialect.label()
+                                    )
+                                } else {
+                                    format!(
+                                        "Toggle quiet local Grammar check (OFF • mode: {})",
+                                        self.prompt.grammar_mode.label()
+                                    )
+                                };
+                                let btn = Button::new("zen-grammar-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Feather))
+                                    .tooltip(g_tip)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_grammar(cx);
+                                    }));
+                                if self.prompt.grammar_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
                             .child(
                                 div()
                                     .text_base()

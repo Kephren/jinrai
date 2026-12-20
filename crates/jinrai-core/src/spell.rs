@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 
-/// Built-in tech / AI / Jinrai terms that should never be flagged as misspellings.
-const TECH_WHITELIST: &[&str] = &[
+/// Built-in tech / AI / Jinrai terms that should never be flagged as misspellings or grammar errors.
+pub const TECH_WHITELIST: &[&str] = &[
     "jinrai",
     "ollama",
     "comfyui",
@@ -553,6 +553,13 @@ impl JinraiSpellChecker {
 
     pub fn vocab_len(&self) -> usize {
         self.vocab_sorted.len()
+    }
+
+    /// Returns a snapshot of learned personal dictionary words (for sharing with the grammar engine).
+    pub fn personal_words(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.personal.iter().cloned().collect();
+        out.sort();
+        out
     }
 
     /// O(log N) prefix autocomplete over the full expanded Hunspell + personal + tech dictionary.

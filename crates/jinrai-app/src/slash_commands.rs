@@ -947,6 +947,212 @@ impl JinraiApp {
                             self.toggle_spellcheck(cx);
                             return None;
                         }
+                        "/grammar" => {
+                            match parse_grammar_args(&arg) {
+                                GrammarCommand::SetEnabled(on) => {
+                                    if self.prompt.grammar_enabled != on {
+                                        self.toggle_grammar(cx);
+                                    } else {
+                                        self.status_text = SharedString::from(if on {
+                                            format!(
+                                                "Grammar already ON ({})",
+                                                self.prompt.grammar_mode.label()
+                                            )
+                                        } else {
+                                            "Grammar already OFF".to_string()
+                                        });
+                                        cx.notify();
+                                    }
+                                    return None;
+                                }
+                                GrammarCommand::SetMode(mode) => {
+                                    self.set_grammar_mode(mode, true, cx);
+                                    return None;
+                                }
+                                GrammarCommand::SetDialect(dialect) => {
+                                    self.set_grammar_dialect(dialect, cx);
+                                    return None;
+                                }
+                                GrammarCommand::IgnoreRule(rule) => {
+                                    self.ignore_grammar_rule(&rule, cx);
+                                    return None;
+                                }
+                                GrammarCommand::ResetIgnored => {
+                                    self.reset_ignored_grammar_rules(cx);
+                                    return None;
+                                }
+                                GrammarCommand::AiProofread(focus) => {
+                                    let (label, target_text) = if let (Some(root), Some(rel)) = (
+                                        self.workspace.dir.as_ref(),
+                                        self.workspace.active_doc.as_deref(),
+                                    ) {
+                                        let content = read_workspace_file(root, rel)
+                                            .map(|(_, c)| c)
+                                            .unwrap_or_else(|_| self.doc.content.to_string());
+                                        (rel.to_string(), content)
+                                    } else if !self.doc.content.trim().is_empty() {
+                                        ("Active Document".to_string(), self.doc.content.to_string())
+                                    } else {
+                                        self.status_text = SharedString::from(
+                                            "Open a document or pass text to `/proofread` — e.g. `/proofread <paste text>`",
+                                        );
+                                        cx.notify();
+                                        return None;
+                                    };
+                                    let issues = self.check_text_grammar_snapshot(&target_text);
+                                    let sys = build_proofread_system_prompt(
+                                        &focus,
+                                        self.prompt.grammar_dialect,
+                                        &issues,
+                                    );
+                                    *prompt = format!(
+                                        "Please proofread `{label}` gently while preserving my voice:\n\n{target_text}"
+                                    );
+                                    return Some(SlashPromptPrep {
+                                        force_ws_write: false,
+                                        auto_render_after_draw: false,
+                                        auto_render_mood_strip: false,
+                                        draw_render_overrides: RenderOverrides::default(),
+                                        extra_system_prompt: Some(sys),
+                                        web_search_query: None,
+                                        lock_online_off_for_turn: true,
+                                        guide_footer: None,
+                                    });
+                                }
+                                GrammarCommand::CheckDefault => {
+                                    let (label, target_text) = if let (Some(root), Some(rel)) = (
+                                        self.workspace.dir.as_ref(),
+                                        self.workspace.active_doc.as_deref(),
+                                    ) {
+                                        let content = read_workspace_file(root, rel)
+                                            .map(|(_, c)| c)
+                                            .unwrap_or_else(|_| self.doc.content.to_string());
+                                        (rel.to_string(), content)
+                                    } else {
+                                        ("Document Preview".to_string(), self.doc.content.to_string())
+                                    };
+                                    let issues = self.check_text_grammar_snapshot(&target_text);
+                                    let sid = self.active_session_id.clone();
+                                    if let Ok(u) = self.store.append_turn(&sid, "user", "/grammar", "", "") {
+                                        self.turns.push(u);
+                                    }
+                                    let md = format_grammar_report_markdown(
+                                        &label,
+                                        self.prompt.grammar_mode,
+                                        self.prompt.grammar_dialect,
+                                        &issues,
+                                        false,
+                                    );
+                                    if let Ok(a) =
+                                        self.store.append_turn(&sid, "assistant", &md, "", "Grammar")
+                                    {
+                                        self.turns.push(a);
+                                    }
+                                    self.sync_results_views(Some(window), cx);
+                                    if self.results.autoscroll {
+                                        self.results.scroll.scroll_to_bottom();
+                                    }
+                                    self.status_text = SharedString::from(format!(
+                                        "Grammar ({label}): {} note(s)",
+                                        issues.len()
+                                    ));
+                                    cx.notify();
+                                    return None;
+                                }
+                                GrammarCommand::CheckFile(file_opt) => {
+                                    let (label, target_text) = if let Some(ref f) = file_opt
+                                        && let Some(root) = self.workspace.dir.as_ref()
+                                        && let Ok((rel, c)) = read_workspace_file(root, f)
+                                    {
+                                        (rel, c)
+                                    } else if let (Some(root), Some(rel)) = (
+                                        self.workspace.dir.as_ref(),
+                                        self.workspace.active_doc.as_deref(),
+                                    ) {
+                                        let content = read_workspace_file(root, rel)
+                                            .map(|(_, c)| c)
+                                            .unwrap_or_else(|_| self.doc.content.to_string());
+                                        (rel.to_string(), content)
+                                    } else if let Some(inline_text) = file_opt {
+                                        ("Inline Draft".to_string(), inline_text)
+                                    } else {
+                                        ("Document Preview".to_string(), self.doc.content.to_string())
+                                    };
+                                    let issues = self.check_text_grammar_snapshot(&target_text);
+                                    let sid = self.active_session_id.clone();
+                                    let cmd_echo = if arg.is_empty() {
+                                        "/grammar".to_string()
+                                    } else {
+                                        format!("/grammar {arg}")
+                                    };
+                                    if let Ok(u) = self.store.append_turn(&sid, "user", &cmd_echo, "", "") {
+                                        self.turns.push(u);
+                                    }
+                                    let md = format_grammar_report_markdown(
+                                        &label,
+                                        self.prompt.grammar_mode,
+                                        self.prompt.grammar_dialect,
+                                        &issues,
+                                        false,
+                                    );
+                                    if let Ok(a) =
+                                        self.store.append_turn(&sid, "assistant", &md, "", "Grammar")
+                                    {
+                                        self.turns.push(a);
+                                    }
+                                    self.sync_results_views(Some(window), cx);
+                                    if self.results.autoscroll {
+                                        self.results.scroll.scroll_to_bottom();
+                                    }
+                                    self.status_text = SharedString::from(format!(
+                                        "Grammar ({label}): {} note(s)",
+                                        issues.len()
+                                    ));
+                                    cx.notify();
+                                    return None;
+                                }
+                            }
+                        }
+                        "/proofread" => {
+                            let (label, target_text, focus) = if let (Some(root), Some(rel)) = (
+                                self.workspace.dir.as_ref(),
+                                self.workspace.active_doc.as_deref(),
+                            ) {
+                                let content = read_workspace_file(root, rel)
+                                    .map(|(_, c)| c)
+                                    .unwrap_or_else(|_| self.doc.content.to_string());
+                                (rel.to_string(), content, arg.clone())
+                            } else if !arg.trim().is_empty() {
+                                ("Draft".to_string(), arg.clone(), String::new())
+                            } else if !self.doc.content.trim().is_empty() {
+                                ("Active Document".to_string(), self.doc.content.to_string(), String::new())
+                            } else {
+                                self.status_text = SharedString::from(
+                                    "Usage: `/proofread [focus]` (with an open doc) or `/proofread <your text>`",
+                                );
+                                cx.notify();
+                                return None;
+                            };
+                            let issues = self.check_text_grammar_snapshot(&target_text);
+                            let sys = build_proofread_system_prompt(
+                                &focus,
+                                self.prompt.grammar_dialect,
+                                &issues,
+                            );
+                            *prompt = format!(
+                                "Please proofread `{label}` gently while preserving my voice:\n\n{target_text}"
+                            );
+                            return Some(SlashPromptPrep {
+                                force_ws_write: false,
+                                auto_render_after_draw: false,
+                                auto_render_mood_strip: false,
+                                draw_render_overrides: RenderOverrides::default(),
+                                extra_system_prompt: Some(sys),
+                                web_search_query: None,
+                                lock_online_off_for_turn: true,
+                                guide_footer: None,
+                            });
+                        }
                         "/font" => {
                             self.toggle_font_modal(cx);
                             return None;
