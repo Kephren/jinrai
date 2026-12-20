@@ -1246,7 +1246,7 @@ impl JinraiApp {
                 .when(writable, |r| {
                     let btn = Button::new("table-pluck-btn")
                         .xsmall()
-                        .icon(Icon::new(IconName::ArrowDownToLine))
+                        .icon(Icon::new(IconName::ArrowLeftFromLine))
                         .tooltip(yank_tip)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1261,7 +1261,7 @@ impl JinraiApp {
             .when(show_structured_yank, |row| {
                 let btn = Button::new("structured-pluck-btn")
                     .xsmall()
-                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .icon(Icon::new(IconName::ArrowLeftFromLine))
                     .tooltip("Yank highlighted key/value/node into Prompt — Ctrl+Enter validates & splices back (Alt+Shift+E • /yank)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1275,7 +1275,7 @@ impl JinraiApp {
             .when(show_md_yank, |row| {
                 let btn = Button::new("md-pluck-btn")
                     .xsmall()
-                    .icon(Icon::new(IconName::ArrowDownToLine))
+                    .icon(Icon::new(IconName::ArrowLeftFromLine))
                     .tooltip("Yank focused Markdown section into Prompt (Alt+Shift+E • /yank)")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1294,7 +1294,7 @@ impl JinraiApp {
                 };
                 let edit_btn = Button::new("ws-doc-edit-btn")
                     .xsmall()
-                    .icon(Icon::new(IconName::Pencil))
+                    .icon(Icon::new(IconName::SquareArrowLeft))
                     .tooltip(tip)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_file_in_prompt(None, window, cx);

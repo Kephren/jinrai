@@ -819,8 +819,8 @@ impl JinraiApp {
                             Button::new(SharedString::from(format!("ws-file-edit-{idx}")))
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(IconName::Pencil))
-                                .tooltip("Edit in Prompt (Alt+E)")
+                                .icon(Icon::new(IconName::SquareArrowLeft))
+                                .tooltip("Yank document into Prompt (Alt+E)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.workspace.panel_open = false;
                                     this.start_edit_ws_file_in_prompt(
