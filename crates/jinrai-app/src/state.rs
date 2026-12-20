@@ -376,13 +376,6 @@ pub(crate) struct LayoutState {
     pub(crate) zen_auto_opened_doc: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GlobalSearchScope {
-    Sessions,
-    Workspace,
-    All,
-}
-
 pub(crate) struct ResultsState {
     pub(crate) markdown_formatted: bool,
     pub(crate) brief_mode: bool,
@@ -403,8 +396,6 @@ pub(crate) struct ResultsState {
     pub(crate) find_error: Option<SharedString>,
     pub(crate) find_input: Entity<InputState>,
     pub(crate) global_search_open: bool,
-    pub(crate) global_search_scope: GlobalSearchScope,
-    pub(crate) global_search_all: bool,
     pub(crate) global_search_hits: Vec<SearchHit>,
     pub(crate) global_search_ws_hits: Vec<WorkspaceSearchHit>,
     pub(crate) global_search_selected_idx: usize,

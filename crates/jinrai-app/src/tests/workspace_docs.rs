@@ -1633,16 +1633,17 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
         // 1. Pin Tray is hidden when empty
         assert!(window.try_find("jinrai-pin-tray").is_none());
 
-        // 2. Ctrl+Shift+F -> Workspace tab searches indexed files and pins/jumps to exact file::node
+        // 2. Ctrl+Shift+F searches Workspace + Sessions + Metadata together (zero scope buttons!)
         app_entity.update(cx, |app, cx| {
             app.open_global_search(window, cx);
-            app.set_global_search_scope(GlobalSearchScope::Workspace, cx);
             app.results.global_search_input.update(cx, |inp, cx| {
                 inp.set_value("cryptography", window, cx);
             });
             app.recompute_global_search(cx);
         });
         window.render_frame(cx);
+        assert!(window.try_find("global-search-all").is_none());
+        assert!(window.try_find("gsearch-scope-workspace").is_none());
         assert_eq!(app_entity.read(cx).results.global_search_ws_hits.len(), 1);
         assert_eq!(
             app_entity.read(cx).results.global_search_ws_hits[0].canonical_address(),
@@ -1650,6 +1651,27 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
         );
         assert!(window.find("gsearch-ws-hit-0").visible());
         assert!(window.find("gsearch-ws-pin-0").visible());
+
+        // Optional inline prefix `ws:` / `chat:` / `meta:` narrows on demand
+        app_entity.update(cx, |app, cx| {
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("meta: gemma4", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.global_search_ws_hits.is_empty());
+        assert_eq!(app_entity.read(cx).results.global_search_hits.len(), 1);
+        assert_eq!(app_entity.read(cx).results.global_search_hits[0].role, "settings");
+
+        // Restore unified workspace query and pin directly from search hit
+        app_entity.update(cx, |app, cx| {
+            app.results.global_search_input.update(cx, |inp, cx| {
+                inp.set_value("cryptography", window, cx);
+            });
+            app.recompute_global_search(cx);
+        });
+        window.render_frame(cx);
 
         // Pin directly from search hit, then accept the hit to jump to spec.md::Security
         window.click("gsearch-ws-pin-0", cx);

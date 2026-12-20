@@ -55,7 +55,8 @@ impl JinraiApp {
         let find_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in Results…"));
         let global_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search across all sessions (FTS5)…")
+            InputState::new(window, cx)
+                .placeholder("Search workspace files, sessions & metadata… (optional ws: / chat: / meta:)")
         });
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Reverse search prompt history (Ctrl+R)…")
@@ -882,8 +883,6 @@ impl JinraiApp {
                 find_error: None,
                 find_input,
                 global_search_open: false,
-                global_search_scope: GlobalSearchScope::Sessions,
-                global_search_all: false,
                 global_search_hits: Vec::new(),
                 global_search_ws_hits: Vec::new(),
                 global_search_selected_idx: 0,

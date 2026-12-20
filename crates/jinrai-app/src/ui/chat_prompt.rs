@@ -121,52 +121,17 @@ impl JinraiApp {
 
     pub(crate) fn render_global_search_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let query_str = self.results.global_search_input.read(cx).value().trim().to_string();
-        let scope = self.results.global_search_scope;
-        let has_ws = self.workspace.dir.is_some();
-
-        let mk_scope_btn = |id: &'static str, label: &'static str, target: GlobalSearchScope, tip: &'static str| {
-            let b = Button::new(id)
-                .xsmall()
-                .label(label)
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_global_search_scope(target, cx);
-                }));
-            if scope == target { b.primary() } else { b.ghost() }
-        };
-        let scope_sessions_btn = mk_scope_btn(
-            "gsearch-scope-sessions",
-            "Sessions",
-            GlobalSearchScope::Sessions,
-            "Search chat history across all sessions (SQLite FTS5)",
-        );
-        let scope_ws_btn = mk_scope_btn(
-            "gsearch-scope-workspace",
-            "Workspace",
-            GlobalSearchScope::Workspace,
-            "Search all files in the attached Workspace (jump straight to file::node)",
-        );
-        let scope_all_btn = mk_scope_btn(
-            "gsearch-scope-all",
-            "All",
-            GlobalSearchScope::All,
-            "Search both Workspace files and Session chat history together",
-        );
-
-        let all_btn = Button::new("global-search-all")
-            .xsmall()
-            .label("Meta")
-            .tooltip("Include session metadata (model, API URL, workspace)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.results.global_search_all = !this.results.global_search_all;
-                this.recompute_global_search(cx);
-            }));
-        let all_btn = if self.results.global_search_all {
-            all_btn.primary()
-        } else {
-            all_btn.ghost()
-        };
+        let raw_query = self.results.global_search_input.read(cx).value().trim().to_string();
+        let query_str = raw_query
+            .strip_prefix("ws:")
+            .or_else(|| raw_query.strip_prefix("WS:"))
+            .or_else(|| raw_query.strip_prefix("chat:"))
+            .or_else(|| raw_query.strip_prefix("CHAT:"))
+            .or_else(|| raw_query.strip_prefix("meta:"))
+            .or_else(|| raw_query.strip_prefix("META:"))
+            .unwrap_or(&raw_query)
+            .trim()
+            .to_string();
 
         let mut results_col = div()
             .id("global-search-results")
@@ -182,28 +147,12 @@ impl JinraiApp {
 
         let total_hits = self.global_search_total_len();
         if total_hits == 0 {
-            let msg = if scope == GlobalSearchScope::Workspace && !has_ws {
-                "Attach a Workspace folder (Alt+W) to search across documents, spreadsheets, PDFs, and slides."
-            } else if self.workspace.index_busy && scope != GlobalSearchScope::Sessions {
+            let msg = if self.workspace.index_busy && !query_str.is_empty() {
                 "Indexing Workspace files with SQLite FTS5…"
             } else if query_str.is_empty() {
-                match scope {
-                    GlobalSearchScope::Sessions => {
-                        "Type to search across every session with SQLite FTS5…"
-                    }
-                    GlobalSearchScope::Workspace => {
-                        "Type to search every Workspace file (.md, .xlsx, .csv, .json, .xml, .pdf, .pptx)…"
-                    }
-                    GlobalSearchScope::All => {
-                        "Type to search across Workspace files and all chat sessions…"
-                    }
-                }
+                "Type to search Workspace files, all chat sessions, and metadata (optional prefix: ws:, chat:, meta:)…"
             } else {
-                match scope {
-                    GlobalSearchScope::Sessions => "No matches across sessions",
-                    GlobalSearchScope::Workspace => "No matches in Workspace files",
-                    GlobalSearchScope::All => "No matches in Workspace or sessions",
-                }
+                "No matches in Workspace or sessions"
             };
             results_col = results_col.child(
                 div()
@@ -221,17 +170,43 @@ impl JinraiApp {
                 background_color: Some(theme.warning.opacity(0.28)),
                 ..Default::default()
             };
-            let ws_len = if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All) {
-                self.results.global_search_ws_hits.len()
-            } else {
-                0
+            let ws_len = self.results.global_search_ws_hits.len();
+            let has_ws_hits = ws_len > 0;
+            let has_chat_hits = self
+                .results
+                .global_search_hits
+                .iter()
+                .any(|h| h.role != "settings");
+            let has_meta_hits = self
+                .results
+                .global_search_hits
+                .iter()
+                .any(|h| h.role == "settings");
+            let show_group_headers =
+                (usize::from(has_ws_hits) + usize::from(has_chat_hits) + usize::from(has_meta_hits))
+                    > 1
+                    || has_ws_hits;
+
+            let section_hdr = |label: &'static str, count: usize| {
+                div()
+                    .flex_shrink_0()
+                    .px_1()
+                    .pt_1()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{label} ({count})"))
             };
+
+            if has_ws_hits && show_group_headers {
+                results_col = results_col.child(section_hdr("Workspace", ws_len));
+            }
 
             // Workspace FTS5 hits
             for (ws_idx, hit) in self.results.global_search_ws_hits.iter().enumerate() {
-                if scope == GlobalSearchScope::Sessions {
-                    break;
-                }
                 let selected = ws_idx == self.results.global_search_selected_idx;
                 let row_bg = if selected {
                     theme.primary.opacity(0.14)
@@ -263,18 +238,11 @@ impl JinraiApp {
                     .iter()
                     .any(|p| p.same_target(&pin_target));
                 let pin_btn_target = pin_target.clone();
-                let pin_btn = Button::new(SharedString::from(format!("gsearch-ws-pin-{ws_idx}")))
-                    .xsmall()
-                    .label(if is_pinned { "Pinned" } else { "Pin" })
-                    .tooltip(if is_pinned {
-                        "Remove from Context Pin Tray"
-                    } else {
-                        "Pin this slice into the Context Pin Tray"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_workspace_pin(pin_btn_target.clone(), cx);
-                    }));
-                let pin_btn = if is_pinned { pin_btn.primary() } else { pin_btn.outline() };
+                let pin_tip = if is_pinned {
+                    "Pinned in Context Tray — click to unpin"
+                } else {
+                    "Pin this slice into the Context Pin Tray"
+                };
 
                 results_col = results_col.child(
                     div()
@@ -361,12 +329,52 @@ impl JinraiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap_2()
                                         .flex_shrink_0()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .child(pin_btn)
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "gsearch-ws-pin-{ws_idx}"
+                                                )))
+                                                .test_support()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .font_medium()
+                                                .bg(if is_pinned {
+                                                    theme.primary.opacity(0.18)
+                                                } else {
+                                                    theme.transparent
+                                                })
+                                                .text_color(if is_pinned {
+                                                    theme.primary
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .hover(|s| {
+                                                    s.bg(theme.primary.opacity(0.14))
+                                                        .text_color(theme.primary)
+                                                })
+                                                .tooltip(move |window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        pin_tip,
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.toggle_workspace_pin(
+                                                            pin_btn_target.clone(),
+                                                            cx,
+                                                        );
+                                                        cx.stop_propagation();
+                                                    }),
+                                                )
+                                                .child(if is_pinned { "Pinned" } else { "+ Pin" }),
+                                        )
                                         .when(selected, |el| {
                                             el.child(
                                                 div()
@@ -390,10 +398,26 @@ impl JinraiApp {
                 );
             }
 
-            // Session chat history FTS5 hits
+            // Session chat history & Metadata FTS5 hits
+            let chat_count = self
+                .results
+                .global_search_hits
+                .iter()
+                .filter(|h| h.role != "settings")
+                .count();
+            let meta_count = self.results.global_search_hits.len() - chat_count;
+            let mut emitted_chat_hdr = false;
+            let mut emitted_meta_hdr = false;
+
             for (idx, hit) in self.results.global_search_hits.iter().enumerate() {
-                if scope == GlobalSearchScope::Workspace {
-                    break;
+                if show_group_headers {
+                    if hit.role != "settings" && !emitted_chat_hdr {
+                        results_col = results_col.child(section_hdr("Sessions", chat_count));
+                        emitted_chat_hdr = true;
+                    } else if hit.role == "settings" && !emitted_meta_hdr {
+                        results_col = results_col.child(section_hdr("Metadata", meta_count));
+                        emitted_meta_hdr = true;
+                    }
                 }
                 let combined_idx = ws_len + idx;
                 let selected = combined_idx == self.results.global_search_selected_idx;
@@ -545,7 +569,7 @@ impl JinraiApp {
             }
         }
 
-        let count_label = if self.workspace.index_busy && scope != GlobalSearchScope::Sessions {
+        let count_label = if self.workspace.index_busy {
             "Indexing…".to_string()
         } else if total_hits == 1 {
             "1 match • ↑↓ Enter/Tab Esc".to_string()
@@ -575,26 +599,10 @@ impl JinraiApp {
                         div().flex_1().child(
                             Input::new(&self.results.global_search_input)
                                 .id("global-search-input")
-                                .aria_label("Global search across sessions and workspace")
+                                .aria_label("Global search across workspace files, sessions, and metadata")
                                 .xsmall(),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0p5()
-                            .px_1()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(theme.secondary)
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(scope_sessions_btn)
-                            .child(scope_ws_btn)
-                            .child(scope_all_btn),
-                    )
-                    .when(scope != GlobalSearchScope::Workspace, |el| el.child(all_btn))
                     .child(
                         div()
                             .flex_shrink_0()

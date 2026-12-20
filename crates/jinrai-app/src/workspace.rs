@@ -2921,9 +2921,7 @@ impl JinraiApp {
                     app.workspace.file_stamps = stamps;
                     if report.reindexed > 0 || report.removed > 0 {
                         app.refresh_pinned_context_cache();
-                        if app.results.global_search_open
-                            && app.results.global_search_scope != GlobalSearchScope::Sessions
-                        {
+                        if app.results.global_search_open {
                             app.recompute_global_search(cx);
                             return;
                         }

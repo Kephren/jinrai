@@ -907,25 +907,7 @@ impl JinraiApp {
 
 
     pub(crate) fn global_search_total_len(&self) -> usize {
-        match self.results.global_search_scope {
-            GlobalSearchScope::Sessions => self.results.global_search_hits.len(),
-            GlobalSearchScope::Workspace => self.results.global_search_ws_hits.len(),
-            GlobalSearchScope::All => {
-                self.results.global_search_ws_hits.len() + self.results.global_search_hits.len()
-            }
-        }
-    }
-
-    pub(crate) fn set_global_search_scope(
-        &mut self,
-        scope: GlobalSearchScope,
-        cx: &mut Context<Self>,
-    ) {
-        self.results.global_search_scope = scope;
-        if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All) {
-            self.trigger_workspace_index_sync(cx);
-        }
-        self.recompute_global_search(cx);
+        self.results.global_search_ws_hits.len() + self.results.global_search_hits.len()
     }
 
     pub(crate) fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -952,7 +934,32 @@ impl JinraiApp {
 
 
     pub(crate) fn recompute_global_search(&mut self, cx: &mut Context<Self>) {
-        let q = self.results.global_search_input.read(cx).value().trim().to_string();
+        let raw_q = self.results.global_search_input.read(cx).value().trim().to_string();
+        if raw_q.is_empty() {
+            self.results.global_search_hits.clear();
+            self.results.global_search_ws_hits.clear();
+            self.results.global_search_selected_idx = 0;
+            self.results.global_search_scroll.scroll_to_item(0);
+            cx.notify();
+            return;
+        }
+
+        // Always search Workspace + Sessions + Metadata together (zero buttons/toggles!),
+        // with optional inline power-user prefixes `ws:`, `chat:`, or `meta:` to narrow on demand.
+        let low = raw_q.to_ascii_lowercase();
+        let (want_ws, want_chat, want_meta, q) = if let Some(rest) = low.strip_prefix("ws:") {
+            let offset = raw_q.len() - rest.len();
+            (true, false, false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("chat:") {
+            let offset = raw_q.len() - rest.len();
+            (false, true, false, raw_q[offset..].trim().to_string())
+        } else if let Some(rest) = low.strip_prefix("meta:") {
+            let offset = raw_q.len() - rest.len();
+            (false, false, true, raw_q[offset..].trim().to_string())
+        } else {
+            (true, true, true, raw_q)
+        };
+
         if q.is_empty() {
             self.results.global_search_hits.clear();
             self.results.global_search_ws_hits.clear();
@@ -961,57 +968,65 @@ impl JinraiApp {
             cx.notify();
             return;
         }
-        let scope = self.results.global_search_scope;
-        if matches!(scope, GlobalSearchScope::Sessions | GlobalSearchScope::All) {
-            let mut hits = self.store.search_global(&q, 40).unwrap_or_default();
-            if self.results.global_search_all {
-                let ql = q.to_lowercase();
-                for s in &self.sessions {
-                    let meta = format!(
-                        "{} {} {} {}",
-                        s.name,
-                        s.model,
-                        s.api_base,
-                        s.workspace_dir.as_deref().unwrap_or("")
-                    );
-                    if meta.to_lowercase().contains(&ql)
-                        && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
-                    {
-                        let mut parts = vec![
-                            format!("Model: {}", s.model),
-                            format!("API: {}", s.api_base),
-                        ];
-                        if let Some(ws) = s.workspace_dir.as_deref()
-                            && !ws.is_empty()
-                        {
-                            parts.push(format!("Workspace: {ws}"));
-                        }
-                        hits.push(SearchHit {
-                            session_id: s.id.clone(),
-                            session_name: s.name.clone(),
-                            turn_id: format!("meta-{}", s.id),
-                            role: "settings".to_string(),
-                            model: s.model.clone(),
-                            snippet: parts.join("  •  "),
-                        });
-                    }
-                }
-            }
-            self.results.global_search_hits = hits;
-        } else {
-            self.results.global_search_hits.clear();
-        }
 
-        if matches!(scope, GlobalSearchScope::Workspace | GlobalSearchScope::All)
-            && let Some(root) = self.workspace.dir.as_deref()
-        {
+        let ws_limit = if want_chat || want_meta { 15 } else { 40 };
+        let chat_limit = if want_ws { 25 } else { 40 };
+        let meta_limit = if want_chat || want_ws { 5 } else { 20 };
+
+        if want_ws && let Some(root) = self.workspace.dir.as_deref() {
             self.results.global_search_ws_hits = self
                 .store
-                .search_workspace(root, &q, 40)
+                .search_workspace(root, &q, ws_limit)
                 .unwrap_or_default();
         } else {
             self.results.global_search_ws_hits.clear();
         }
+
+        let mut hits = if want_chat {
+            self.store.search_global(&q, chat_limit).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        if want_meta {
+            let ql = q.to_lowercase();
+            let mut meta_added = 0usize;
+            for s in &self.sessions {
+                if meta_added >= meta_limit {
+                    break;
+                }
+                let meta = format!(
+                    "{} {} {} {}",
+                    s.name,
+                    s.model,
+                    s.api_base,
+                    s.workspace_dir.as_deref().unwrap_or("")
+                );
+                if meta.to_lowercase().contains(&ql)
+                    && !hits.iter().any(|h| h.session_id == s.id && h.role == "settings")
+                {
+                    let mut parts = vec![
+                        format!("Model: {}", s.model),
+                        format!("API: {}", s.api_base),
+                    ];
+                    if let Some(ws) = s.workspace_dir.as_deref()
+                        && !ws.is_empty()
+                    {
+                        parts.push(format!("Workspace: {ws}"));
+                    }
+                    hits.push(SearchHit {
+                        session_id: s.id.clone(),
+                        session_name: s.name.clone(),
+                        turn_id: format!("meta-{}", s.id),
+                        role: "settings".to_string(),
+                        model: s.model.clone(),
+                        snippet: parts.join("  •  "),
+                    });
+                    meta_added += 1;
+                }
+            }
+        }
+        self.results.global_search_hits = hits;
 
         self.results.global_search_selected_idx = 0;
         self.results.global_search_scroll.scroll_to_item(0);
@@ -1058,17 +1073,11 @@ impl JinraiApp {
             return;
         }
         let idx = self.results.global_search_selected_idx.min(total - 1);
-        match self.results.global_search_scope {
-            GlobalSearchScope::Sessions => self.accept_global_search_hit(idx, window, cx),
-            GlobalSearchScope::Workspace => self.accept_workspace_search_hit(idx, window, cx),
-            GlobalSearchScope::All => {
-                let ws_len = self.results.global_search_ws_hits.len();
-                if idx < ws_len {
-                    self.accept_workspace_search_hit(idx, window, cx);
-                } else {
-                    self.accept_global_search_hit(idx - ws_len, window, cx);
-                }
-            }
+        let ws_len = self.results.global_search_ws_hits.len();
+        if idx < ws_len {
+            self.accept_workspace_search_hit(idx, window, cx);
+        } else {
+            self.accept_global_search_hit(idx - ws_len, window, cx);
         }
     }
 
