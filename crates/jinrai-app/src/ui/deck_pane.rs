@@ -699,13 +699,23 @@ impl JinraiApp {
                 self.set_deck_view(DeckViewMode::Matrix, cx);
                 if rest.is_empty() {
                     self.status_text = SharedString::from(
-                        "Deck: Matrix — pick axis & run, or use /deck matrix seeds 3 | workflows a,b | ar 1:1,3:2",
+                        "Deck: Matrix — pick axis & run, or use /deck matrix seeds 3 | workflows 1,2 | ar 1:1,3:2",
                     );
                 } else if let Some(spec) = parse_deck_matrix_args(rest) {
                     self.deck.matrix_axis = spec.axis;
                     match spec.axis {
                         MatrixAxis::Seeds => self.deck.matrix_seed_count = spec.seed_count,
-                        MatrixAxis::Workflows => self.deck.matrix_workflows = spec.values.clone(),
+                        MatrixAxis::Workflows => {
+                            self.deck.matrix_workflows = spec
+                                .values
+                                .iter()
+                                .map(|tok| {
+                                    self.resolve_matrix_workflow_token(tok)
+                                        .map(|w| w.stem)
+                                        .unwrap_or_else(|| tok.clone())
+                                })
+                                .collect();
+                        }
                         MatrixAxis::AspectRatios => self.deck.matrix_ars = spec.values.clone(),
                     }
                     self.deck.selects_dirty = true;
@@ -713,7 +723,7 @@ impl JinraiApp {
                     return;
                 } else {
                     self.status_text = SharedString::from(
-                        "Usage: /deck matrix seeds <2-4> | workflows <a,b> | ar <1:1,3:2>",
+                        "Usage: /deck matrix seeds <2-4> | workflows <1,2> | ar <1:1,3:2>",
                     );
                 }
             }
@@ -1968,7 +1978,7 @@ impl JinraiApp {
                 div()
                     .text_base()
                     .text_color(muted_fg)
-                    .child("CLI syntax: /deck matrix seeds 3  •  /deck matrix workflows wf1,wf2  •  /deck matrix ar 1:1,3:2,16:9"),
+                    .child("CLI syntax: /deck matrix seeds 3  •  /deck matrix workflows 1,2  •  /deck matrix ar 1:1,3:2,16:9"),
             )
             .when_some(self.comfy.progress.as_ref(), |col, prog| {
                 col.child(
@@ -2106,7 +2116,7 @@ impl JinraiApp {
                                     } else {
                                         theme.foreground
                                     })
-                                    .child(wf.stem.clone()),
+                                    .child(format!("{}. {}", i + 1, wf.stem)),
                             ),
                     );
                 }

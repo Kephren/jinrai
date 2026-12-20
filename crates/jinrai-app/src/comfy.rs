@@ -874,6 +874,19 @@ impl JinraiApp {
         self.render_in_comfy(clean_prompt, RenderOverrides::default(), in_place_uid, cx);
     }
 
+    /// Resolves a Matrix workflow token: accepts 1-based workflow index (`1`, `2`, `3`, `4`)
+    /// matching the Workflows list order, or a workflow stem/substring name.
+    pub(crate) fn resolve_matrix_workflow_token(&self, token: &str) -> Option<ComfyWorkflowSummary> {
+        let t = token.trim();
+        if let Ok(idx) = t.parse::<usize>()
+            && idx >= 1
+            && idx <= self.comfy.workflows.len()
+        {
+            return Some(self.comfy.workflows[idx - 1].clone());
+        }
+        resolve_comfy_workflow(&self.comfy.workflows, t)
+    }
+
     /// Runs a sequential 1-axis ComfyUI Matrix sweep (`Seeds`, `Workflows`, or `Aspect Ratios`)
     /// from Deck → Matrix or `/deck matrix ...`, refreshing the Deck live after each image and
     /// auto-loading the first two renders into Deck → Compare when finished.
@@ -935,8 +948,8 @@ impl JinraiApp {
                 }
             }
             MatrixAxis::Workflows => {
-                for wf_name in &spec.values {
-                    if let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_name) {
+                for wf_tok in &spec.values {
+                    if let Some(wf) = self.resolve_matrix_workflow_token(wf_tok) {
                         // Evict VRAM between different workflows so local GPUs never OOM.
                         jobs.push((wf, base_opts(None, Some(true))));
                     }

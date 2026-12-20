@@ -933,6 +933,10 @@ mod tests {
         assert_eq!(w.axis, MatrixAxis::Workflows);
         assert_eq!(w.values, vec!["moss", "qwen-turbo"]);
 
+        let wn = parse_deck_matrix_args("workflows 1,2,3,4").unwrap();
+        assert_eq!(wn.axis, MatrixAxis::Workflows);
+        assert_eq!(wn.values, vec!["1", "2", "3", "4"]);
+
         let ar = parse_deck_matrix_args("ar 1:1,16:9").unwrap();
         assert_eq!(ar.axis, MatrixAxis::AspectRatios);
         assert_eq!(ar.values, vec!["1:1 (Square)", "16:9 (Widescreen)"]);
