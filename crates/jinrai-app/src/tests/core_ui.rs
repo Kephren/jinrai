@@ -251,7 +251,8 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
         assert_eq!(saved_sess.temp_override, Some(0.0));
         assert_eq!(saved_sess.repeat_penalty, Some(1.0));
 
-        // Clicking the symbol buttons resets each dropdown to its starred default (`65536 ✦`, `0.8 ✦`, `1.1 ✦`)
+        // Clicking the symbol buttons resets each dropdown to its starred default
+        // (for `gemma4:latest`, Auto ✦ reflects Gemma 4's recommended Temp 1.0 and Rep 1.0)
         window.click("ctx-auto-btn", cx);
         window.click("temp-auto-btn", cx);
         window.click("rep-auto-btn", cx);
@@ -275,7 +276,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
-            Some("0.8 ✦")
+            Some("1.0 ✦")
         );
         assert_eq!(
             app_entity
@@ -284,7 +285,7 @@ fn model_params_edit_last_clear_undo_copy_and_delete(cx: &mut TestAppContext) {
                 .read(cx)
                 .selected_value()
                 .map(|s| s.as_ref()),
-            Some("1.1 ✦")
+            Some("1.0 ✦")
         );
 
         // 2. Ctrl+L undoable prompt clear

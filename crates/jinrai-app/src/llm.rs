@@ -69,8 +69,45 @@ impl JinraiApp {
     }
 
 
+    /// Computes the effective `ChatOptions` sent to the active LLM provider.
+    /// For Ollama, `Auto (✦)` (`None`) applies known model-family recommended defaults
+    /// (e.g., Gemma 4 -> `temp = 1.0`, `repeat_penalty = 1.0`) so Ollama's generic `1.1`
+    /// fallback does not silently trap thinking-exit tokens.
+    pub(crate) fn effective_chat_options(&self, prov: &LlmProviderConfig) -> ChatOptions {
+        if prov.protocol == LlmProtocol::Ollama {
+            let hint = model_family_hint(&self.llm.selected_model);
+            ChatOptions {
+                num_ctx: self.llm.ctx_override,
+                temperature: self
+                    .llm
+                    .temp_override
+                    .or_else(|| hint.as_ref().map(|h| h.recommended_temp)),
+                repeat_penalty: self
+                    .llm
+                    .repeat_penalty
+                    .or_else(|| hint.as_ref().map(|h| h.recommended_rep)),
+            }
+        } else {
+            ChatOptions {
+                num_ctx: None,
+                temperature: self.llm.temp_override,
+                repeat_penalty: None,
+            }
+        }
+    }
+
+    pub(crate) fn model_param_target_suffix(&self) -> String {
+        let m = self.llm.selected_model.trim();
+        if m.is_empty() {
+            "saved".to_string()
+        } else {
+            format!("saved for {m}")
+        }
+    }
+
     pub(crate) fn sync_model_bar_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.llm.param_selects_dirty {
+            let model_name = self.llm.selected_model.clone();
             let ctx_items: Vec<SharedString> = CTX_PRESETS
                 .iter()
                 .map(|&v| ctx_to_label(v, self.llm.running_model_ctx))
@@ -79,16 +116,42 @@ impl JinraiApp {
                 .iter()
                 .position(|&p| p == self.llm.ctx_override)
                 .unwrap_or(0);
-            let temp_lbl = temp_to_label(self.llm.temp_override);
-            let rep_lbl = rep_to_label(self.llm.repeat_penalty);
+            let temp_items: Vec<SharedString> = TEMP_PRESETS
+                .iter()
+                .map(|&v| temp_to_label_for_model(v, &model_name))
+                .collect();
+            let temp_idx = TEMP_PRESETS
+                .iter()
+                .position(|&p| match (p, self.llm.temp_override) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                    _ => false,
+                })
+                .unwrap_or(0);
+            let rep_items: Vec<SharedString> = REP_PRESETS
+                .iter()
+                .map(|&v| rep_to_label_for_model(v, &model_name))
+                .collect();
+            let rep_idx = REP_PRESETS
+                .iter()
+                .position(|&p| match (p, self.llm.repeat_penalty) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => (a - b).abs() < 0.01,
+                    _ => false,
+                })
+                .unwrap_or(0);
             self.llm.ctx_select.update(cx, |sel, cx| {
                 sel.set_items(SearchableVec::new(ctx_items), window, cx);
                 sel.set_selected_index(Some(IndexPath::new(ctx_idx)), window, cx);
             });
-            self.llm.temp_select
-                .update(cx, |sel, cx| sel.set_selected_value(&temp_lbl, window, cx));
-            self.llm.rep_select
-                .update(cx, |sel, cx| sel.set_selected_value(&rep_lbl, window, cx));
+            self.llm.temp_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(temp_items), window, cx);
+                sel.set_selected_index(Some(IndexPath::new(temp_idx)), window, cx);
+            });
+            self.llm.rep_select.update(cx, |sel, cx| {
+                sel.set_items(SearchableVec::new(rep_items), window, cx);
+                sel.set_selected_index(Some(IndexPath::new(rep_idx)), window, cx);
+            });
             self.llm.param_selects_dirty = false;
         }
         if self.comfy.params_dirty {
@@ -106,9 +169,10 @@ impl JinraiApp {
         self.llm.ctx_override = CTX_PRESETS[(cur + 1) % CTX_PRESETS.len()];
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
+        let suffix = self.model_param_target_suffix();
         self.status_text = SharedString::from(match self.llm.ctx_override {
-            Some(c) => format!("Context size: {c} — saved"),
-            None => "Context size: Auto (✦) — saved".to_string(),
+            Some(c) => format!("Context size: {c} — {suffix}"),
+            None => format!("Context size: Auto (✦) — {suffix}"),
         });
         cx.notify();
     }
@@ -118,7 +182,8 @@ impl JinraiApp {
         self.llm.ctx_override = None;
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from("Context size reset to Auto (✦)");
+        let suffix = self.model_param_target_suffix();
+        self.status_text = SharedString::from(format!("Context size: Auto (✦) — {suffix}"));
         cx.notify();
     }
 
@@ -135,9 +200,13 @@ impl JinraiApp {
         self.llm.temp_override = TEMP_PRESETS[(cur + 1) % TEMP_PRESETS.len()];
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
+        let suffix = self.model_param_target_suffix();
         self.status_text = SharedString::from(match self.llm.temp_override {
-            Some(t) => format!("Temperature: {t:.1} — saved"),
-            None => "Temperature: Auto (✦) — saved".to_string(),
+            Some(t) => format!("Temperature: {t:.1} — {suffix}"),
+            None => format!(
+                "Temperature: {} — {suffix}",
+                temp_to_label_for_model(None, &self.llm.selected_model)
+            ),
         });
         cx.notify();
     }
@@ -147,7 +216,11 @@ impl JinraiApp {
         self.llm.temp_override = None;
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from("Temperature reset to Auto (✦)");
+        let suffix = self.model_param_target_suffix();
+        self.status_text = SharedString::from(format!(
+            "Temperature: {} — {suffix}",
+            temp_to_label_for_model(None, &self.llm.selected_model)
+        ));
         cx.notify();
     }
 
@@ -164,9 +237,13 @@ impl JinraiApp {
         self.llm.repeat_penalty = REP_PRESETS[(cur + 1) % REP_PRESETS.len()];
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
+        let suffix = self.model_param_target_suffix();
         let mut msg = match self.llm.repeat_penalty {
-            Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
-            None => "Repeat penalty: Auto (✦) — saved".to_string(),
+            Some(r) => format!("Repeat penalty: {} — {suffix}", rep_to_label(Some(r))),
+            None => format!(
+                "Repeat penalty: {} — {suffix}",
+                rep_to_label_for_model(None, &self.llm.selected_model)
+            ),
         };
         if let Some(warn) =
             repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty)
@@ -182,7 +259,11 @@ impl JinraiApp {
         self.llm.repeat_penalty = None;
         self.llm.param_selects_dirty = true;
         self.persist_model_params();
-        self.status_text = SharedString::from("Repeat penalty reset to Auto (✦)");
+        let suffix = self.model_param_target_suffix();
+        self.status_text = SharedString::from(format!(
+            "Repeat penalty: {} — {suffix}",
+            rep_to_label_for_model(None, &self.llm.selected_model)
+        ));
         cx.notify();
     }
 
@@ -699,6 +780,7 @@ impl JinraiApp {
                             {
                                 app.llm.selected_model = first.name.clone();
                                 app.persist_active_session_model();
+                                app.apply_model_profile_for_active_model();
                             }
                         }
                         app.llm.provider_test_status = SharedString::from(if hidden_count > 0 {
@@ -1317,11 +1399,7 @@ impl JinraiApp {
         });
         cx.notify();
 
-        let chat_opts = ChatOptions {
-            num_ctx: self.llm.ctx_override,
-            temperature: self.llm.temp_override,
-            repeat_penalty: self.llm.repeat_penalty,
-        };
+        let chat_opts = self.effective_chat_options(&prov);
         let secrets_snap = self.llm.secrets.clone();
         let secrets_path = self.llm.secrets_path.clone();
         let global_online = self.config.providers.global_online;
@@ -1595,12 +1673,16 @@ impl JinraiApp {
                                 .filter(|d| models.is_empty() || models.iter().any(|m| m.name == *d))
                                 .or_else(|| models.first().map(|m| m.name.clone()));
                             if let Some(chosen) = resolved {
-                                let changed = app.llm.selected_model != chosen
+                                let model_changed = app.llm.selected_model != chosen;
+                                let changed = model_changed
                                     || app.llm.session_provider_models.get(&prov_id_for_filter)
                                         != Some(&chosen);
                                 app.llm.selected_model = chosen;
                                 if changed {
                                     app.persist_active_session_model();
+                                }
+                                if model_changed {
+                                    app.apply_model_profile_for_active_model();
                                 }
                             }
                             app.llm.models = models;
@@ -1701,6 +1783,7 @@ impl JinraiApp {
                     {
                         app.llm.selected_model = first.name.clone();
                         app.persist_active_session_model();
+                        app.apply_model_profile_for_active_model();
                     }
                     let count = app.llm.models.len();
                     app.status_text = SharedString::from(if hidden_total > 0 {
@@ -2239,11 +2322,8 @@ impl JinraiApp {
         };
 
         let think_flag = self.llm.thinking_enabled;
-        let chat_opts = ChatOptions {
-            num_ctx: self.llm.ctx_override,
-            temperature: self.llm.temp_override,
-            repeat_penalty: self.llm.repeat_penalty,
-        };
+        let active_prov_for_opts = self.active_llm_provider();
+        let chat_opts = self.effective_chat_options(&active_prov_for_opts);
         self.llm.busy = true;
         if let Ok(ts) = self.store.touch_session_accessed(&session_id) {
             if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -2680,6 +2760,7 @@ impl JinraiApp {
                                     if let Some(next) = app.llm.models.first().map(|m| m.name.clone()) {
                                         app.llm.selected_model = next.clone();
                                         app.persist_active_session_model();
+                                        app.apply_model_profile_for_active_model();
                                         note_text = format!("{err} — switched to `{next}`");
                                         app.status_text = SharedString::from(format!(
                                             "{err} — switched to {next}"

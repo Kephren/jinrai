@@ -1390,9 +1390,7 @@ impl JinraiApp {
             self.comfy.modal_open = false;
             self.overlays.skills_modal_open = false;
             self.overlays.manual_skills = sess.manual_skills.clone();
-            self.llm.ctx_override = sess.ctx_override;
-            self.llm.temp_override = sess.temp_override;
-            self.llm.repeat_penalty = sess.repeat_penalty;
+            self.apply_model_profile_for_active_model();
             self.apply_session_layout(&sess);
             self.workspace.dir = sess
                 .workspace_dir
@@ -1488,10 +1486,7 @@ impl JinraiApp {
             self.llm.online_enabled = rec.online;
             self.results.images_enabled = rec.images;
             self.comfy.diffusion_enabled = rec.comfy_enabled;
-            self.llm.ctx_override = rec.ctx_override;
-            self.llm.temp_override = rec.temp_override;
-            self.llm.repeat_penalty = rec.repeat_penalty;
-            self.llm.param_selects_dirty = true;
+            self.apply_model_profile_for_active_model();
             self.apply_session_layout(&rec);
             self.workspace.dir = None;
             self.workspace.files.clear();
@@ -1539,10 +1534,7 @@ impl JinraiApp {
                 self.reload_sessions_sorted();
                 self.active_session_id = dup.id.clone();
                 self.turns = self.store.list_turns(&dup.id).unwrap_or_default();
-                self.llm.ctx_override = dup.ctx_override;
-                self.llm.temp_override = dup.temp_override;
-                self.llm.repeat_penalty = dup.repeat_penalty;
-                self.llm.param_selects_dirty = true;
+                self.apply_model_profile_for_active_model();
                 self.apply_session_layout(&dup);
                 self.prompt.editing_turn = None;
                 self.llm.last_tok_per_sec = None;
@@ -1642,10 +1634,10 @@ impl JinraiApp {
         self.llm.online_enabled = next.online;
         self.results.images_enabled = next.images;
         self.comfy.diffusion_enabled = next.comfy_enabled;
-        self.llm.ctx_override = next.ctx_override;
-        self.llm.temp_override = next.temp_override;
-        self.llm.repeat_penalty = next.repeat_penalty;
-        self.llm.param_selects_dirty = true;
+        if !next.model.is_empty() {
+            self.llm.selected_model = next.model.clone();
+        }
+        self.apply_model_profile_for_active_model();
         self.apply_session_layout(&next);
         self.prompt.editing_turn = None;
         self.llm.last_tok_per_sec = None;

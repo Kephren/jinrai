@@ -391,7 +391,7 @@ impl JinraiApp {
         let ctx_auto_btn = Button::new("ctx-auto-btn")
             .xsmall()
             .icon(Icon::new(IconName::Database))
-            .tooltip("Context size / num_ctx (Alt+C) — click or Alt+Shift+C to reset to Auto (✦)")
+            .tooltip("Context size / num_ctx (Alt+C, saved per model) — click or Alt+Shift+C to reset to Auto (✦)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_ctx(cx);
             }));
@@ -404,11 +404,11 @@ impl JinraiApp {
         let fam_hint = model_family_hint(&self.llm.selected_model);
         let temp_tip = if let Some(ref h) = fam_hint {
             format!(
-                "Temperature (Alt+T) — click or Alt+Shift+T for Auto (✦) • {} recommended: {:.1}",
+                "Temperature (Alt+T, saved per model) — Auto (✦) uses {} default {:.1} (click or Alt+Shift+T to reset)",
                 h.family, h.recommended_temp
             )
         } else {
-            "Temperature (Alt+T) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
+            "Temperature (Alt+T, saved per model) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
         };
         let temp_auto_btn = Button::new("temp-auto-btn")
             .xsmall()
@@ -428,11 +428,13 @@ impl JinraiApp {
             format!("⚠ {w}")
         } else if let Some(ref h) = fam_hint {
             format!(
-                "Repeat penalty (Alt+R) — click or Alt+Shift+R for Auto (✦) • {}",
+                "Repeat penalty (Alt+R, saved per model) — Auto (✦) uses {} default {} • {}",
+                h.family,
+                format_float_clean(f64::from(h.recommended_rep)),
                 h.note
             )
         } else {
-            "Repeat penalty (Alt+R) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
+            "Repeat penalty (Alt+R, saved per model) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
         };
         let rep_auto_btn = Button::new("rep-auto-btn")
             .xsmall()

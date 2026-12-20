@@ -384,13 +384,52 @@ impl JinraiApp {
             }
             ed
         });
+        let initial_model = if !active.model.trim().is_empty() {
+            active.model.clone()
+        } else {
+            initial_provider_models
+                .get(&initial_provider_id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let initial_profile = if !initial_provider_id.trim().is_empty()
+            && !initial_model.trim().is_empty()
+        {
+            match store.get_model_profile(&initial_provider_id, &initial_model) {
+                Ok(Some(prof)) => prof,
+                _ => {
+                    let fallback = ModelSamplingProfile {
+                        ctx_override: active.ctx_override,
+                        temp_override: active.temp_override,
+                        repeat_penalty: active.repeat_penalty,
+                    };
+                    if fallback.ctx_override.is_some()
+                        || fallback.temp_override.is_some()
+                        || fallback.repeat_penalty.is_some()
+                    {
+                        let _ = store.upsert_model_profile(
+                            &initial_provider_id,
+                            &initial_model,
+                            &fallback,
+                        );
+                    }
+                    fallback
+                }
+            }
+        } else {
+            ModelSamplingProfile {
+                ctx_override: active.ctx_override,
+                temp_override: active.temp_override,
+                repeat_penalty: active.repeat_penalty,
+            }
+        };
         let ctx_items: Vec<SharedString> = CTX_PRESETS
             .iter()
             .map(|&v| ctx_to_label(v, None))
             .collect();
         let ctx_idx = CTX_PRESETS
             .iter()
-            .position(|&p| p == active.ctx_override)
+            .position(|&p| p == initial_profile.ctx_override)
             .unwrap_or(0);
         let ctx_select = cx.new(|cx| {
             SelectState::new(
@@ -400,10 +439,13 @@ impl JinraiApp {
                 cx,
             )
         });
-        let temp_items: Vec<SharedString> = TEMP_PRESETS.iter().map(|&v| temp_to_label(v)).collect();
+        let temp_items: Vec<SharedString> = TEMP_PRESETS
+            .iter()
+            .map(|&v| temp_to_label_for_model(v, &initial_model))
+            .collect();
         let temp_idx = TEMP_PRESETS
             .iter()
-            .position(|&p| match (p, active.temp_override) {
+            .position(|&p| match (p, initial_profile.temp_override) {
                 (None, None) => true,
                 (Some(a), Some(b)) => (a - b).abs() < 0.01,
                 _ => false,
@@ -417,10 +459,13 @@ impl JinraiApp {
                 cx,
             )
         });
-        let rep_items: Vec<SharedString> = REP_PRESETS.iter().map(|&v| rep_to_label(v)).collect();
+        let rep_items: Vec<SharedString> = REP_PRESETS
+            .iter()
+            .map(|&v| rep_to_label_for_model(v, &initial_model))
+            .collect();
         let rep_idx = REP_PRESETS
             .iter()
-            .position(|&p| match (p, active.repeat_penalty) {
+            .position(|&p| match (p, initial_profile.repeat_penalty) {
                 (None, None) => true,
                 (Some(a), Some(b)) => (a - b).abs() < 0.01,
                 _ => false,
@@ -708,9 +753,10 @@ impl JinraiApp {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.llm.ctx_override = parse_ctx_label(chosen.as_ref());
                     this.persist_model_params();
+                    let suffix = this.model_param_target_suffix();
                     this.status_text = SharedString::from(match this.llm.ctx_override {
-                        Some(c) => format!("Context size: {c} — saved"),
-                        None => "Context size: Auto (✦) — saved".to_string(),
+                        Some(c) => format!("Context size: {c} — {suffix}"),
+                        None => format!("Context size: Auto (✦) — {suffix}"),
                     });
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
@@ -724,9 +770,13 @@ impl JinraiApp {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.llm.temp_override = parse_temp_label(chosen.as_ref());
                     this.persist_model_params();
+                    let suffix = this.model_param_target_suffix();
                     this.status_text = SharedString::from(match this.llm.temp_override {
-                        Some(t) => format!("Temperature: {t:.1} — saved"),
-                        None => "Temperature: Auto (✦) — saved".to_string(),
+                        Some(t) => format!("Temperature: {t:.1} — {suffix}"),
+                        None => format!(
+                            "Temperature: {} — {suffix}",
+                            temp_to_label_for_model(None, &this.llm.selected_model)
+                        ),
                     });
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
@@ -740,10 +790,20 @@ impl JinraiApp {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.llm.repeat_penalty = parse_rep_label(chosen.as_ref());
                     this.persist_model_params();
-                    this.status_text = SharedString::from(match this.llm.repeat_penalty {
-                        Some(r) => format!("Repeat penalty: {} — saved", rep_to_label(Some(r))),
-                        None => "Repeat penalty: Auto (✦) — saved".to_string(),
-                    });
+                    let suffix = this.model_param_target_suffix();
+                    let mut msg = match this.llm.repeat_penalty {
+                        Some(r) => format!("Repeat penalty: {} — {suffix}", rep_to_label(Some(r))),
+                        None => format!(
+                            "Repeat penalty: {} — {suffix}",
+                            rep_to_label_for_model(None, &this.llm.selected_model)
+                        ),
+                    };
+                    if let Some(warn) =
+                        repeat_penalty_warning(&this.llm.selected_model, this.llm.repeat_penalty)
+                    {
+                        msg = format!("{msg} • ⚠ {warn}");
+                    }
+                    this.status_text = SharedString::from(msg);
                     this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     cx.notify();
                 }
@@ -903,14 +963,14 @@ impl JinraiApp {
             },
             llm: LlmState {
                 models: Vec::new(),
-                selected_model: active.model.clone(),
+                selected_model: initial_model,
                 api_base,
                 api_input,
                 thinking_enabled: active.thinking,
                 online_enabled: active.online,
-                ctx_override: active.ctx_override,
-                temp_override: active.temp_override,
-                repeat_penalty: active.repeat_penalty,
+                ctx_override: initial_profile.ctx_override,
+                temp_override: initial_profile.temp_override,
+                repeat_penalty: initial_profile.repeat_penalty,
                 gpu_pct: None,
                 gpu_badge: SharedString::from("GPU --"),
                 gpu_tooltip: SharedString::from("No model loaded in Ollama — click to refresh (/api/ps)"),

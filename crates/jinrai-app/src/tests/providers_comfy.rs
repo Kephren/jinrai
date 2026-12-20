@@ -1080,8 +1080,15 @@ fn phase18_model_profiles_stream_guard_fork_and_compacting_note(cx: &mut TestApp
             assert_eq!(app.llm.ctx_override, None);
             assert_eq!(app.llm.temp_override, None);
             assert_eq!(app.llm.repeat_penalty, None);
+            // Auto (✦) on Gemma 4 MUST send Temp 1.0 & Rep 1.0 (never Ollama's 1.1 default!)
+            let ollama_prov = app.active_llm_provider();
+            let auto_opts = app.effective_chat_options(&ollama_prov);
+            assert_eq!(auto_opts.temperature, Some(1.0));
+            assert_eq!(auto_opts.repeat_penalty, Some(1.0));
 
-            // Save Gemma 4's healthy profile (Temp 1.0, Rep 1.0), then round-trip back to Qwen 3 -> Gemma 4!
+            // Save Gemma 4's explicit profile (Ctx 16384, Temp 1.0, Rep 1.0), then round-trip
+            // across models AND across a brand-new session to confirm per-model (not per-session) memory!
+            app.llm.ctx_override = Some(16384);
             app.llm.temp_override = Some(1.0);
             app.llm.repeat_penalty = Some(1.0);
             app.persist_model_params();
@@ -1102,7 +1109,24 @@ fn phase18_model_profiles_stream_guard_fork_and_compacting_note(cx: &mut TestApp
                 window,
                 cx,
             );
-            assert_eq!(app.llm.ctx_override, None);
+            assert_eq!(app.llm.ctx_override, Some(16384));
+            assert_eq!(app.llm.temp_override, Some(1.0));
+            assert_eq!(app.llm.repeat_penalty, Some(1.0));
+
+            // Switching to another session that also uses Gemma 4 must keep Gemma 4's saved profile!
+            let orig_sid = app.active_session_id.clone();
+            let other_sess = app
+                .store
+                .create_session("Other Gemma Session", DEFAULT_OLLAMA_URL, "gemma4-26b-a4b:IQ4_XS")
+                .unwrap();
+            app.reload_sessions_sorted();
+            app.select_session(other_sess.id.clone(), window, cx);
+            assert_eq!(app.llm.ctx_override, Some(16384));
+            assert_eq!(app.llm.temp_override, Some(1.0));
+            assert_eq!(app.llm.repeat_penalty, Some(1.0));
+            // Switch back to original session
+            app.select_session(orig_sid, window, cx);
+            assert_eq!(app.llm.ctx_override, Some(16384));
             assert_eq!(app.llm.temp_override, Some(1.0));
             assert_eq!(app.llm.repeat_penalty, Some(1.0));
 

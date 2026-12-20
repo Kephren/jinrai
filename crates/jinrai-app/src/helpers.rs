@@ -134,9 +134,15 @@ pub(crate) fn parse_ctx_label(s: &str) -> Option<u32> {
 }
 
 
-pub(crate) fn temp_to_label(val: Option<f32>) -> SharedString {
+pub(crate) fn temp_to_label_for_model(val: Option<f32>, model: &str) -> SharedString {
     match val {
-        None => format_default_with_star(DEFAULT_OLLAMA_TEMP),
+        None => {
+            if let Some(hint) = model_family_hint(model) {
+                format_default_with_star(&format!("{:.1}", hint.recommended_temp))
+            } else {
+                format_default_with_star(DEFAULT_OLLAMA_TEMP)
+            }
+        }
         Some(t) => SharedString::from(format!("{t:.1}")),
     }
 }
@@ -152,11 +158,22 @@ pub(crate) fn parse_temp_label(s: &str) -> Option<f32> {
 }
 
 
-pub(crate) fn rep_to_label(val: Option<f32>) -> SharedString {
+pub(crate) fn rep_to_label_for_model(val: Option<f32>, model: &str) -> SharedString {
     match val {
-        None => format_default_with_star(DEFAULT_OLLAMA_REP),
+        None => {
+            if let Some(hint) = model_family_hint(model) {
+                format_default_with_star(&format_float_clean(f64::from(hint.recommended_rep)))
+            } else {
+                format_default_with_star(DEFAULT_OLLAMA_REP)
+            }
+        }
         Some(r) => SharedString::from(format_float_clean(f64::from(r))),
     }
+}
+
+
+pub(crate) fn rep_to_label(val: Option<f32>) -> SharedString {
+    rep_to_label_for_model(val, "")
 }
 
 
