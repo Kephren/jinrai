@@ -1031,7 +1031,15 @@ impl JinraiApp {
             self.layout.zen_mode = false;
         }
         let next = !self.layout.collage_mode;
+        if !next && self.layout.doc_col_open {
+            self.layout.doc_col_open = false;
+            self.persist_session_layout();
+        }
         self.set_collage_mode(next, cx);
+        if !next {
+            self.status_text = SharedString::from("Collage closed");
+            cx.notify();
+        }
     }
 
 

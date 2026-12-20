@@ -1408,9 +1408,11 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
             app.duplicate_active_session(window, cx);
             assert!(app.layout.collage_mode);
 
-            // Toggling back exits Collage cleanly
+            // Toggling back via Alt+Shift+D closes Collage AND the whole right panel cleanly!
+            app.layout.doc_col_open = true;
             app.toggle_collage_layout(cx);
             assert!(!app.layout.collage_mode);
+            assert!(!app.layout.doc_col_open);
         });
         window.render_frame(cx);
         assert!(window.try_find("jinrai-deck-pane").is_none());
