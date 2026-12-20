@@ -2147,8 +2147,12 @@ impl JinraiApp {
                                 format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
                             };
                             let btn = Button::new("collage-doc-breadcrumb-pin-btn")
-                                .large().h(px(28.)).px_2()
-                                .label(if is_pinned { "Pinned" } else { "Pin" })
+                                .xsmall()
+                                .icon(Icon::new(if is_pinned {
+                                    IconName::PinOff
+                                } else {
+                                    IconName::Pin
+                                }))
                                 .tooltip(tip)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_workspace_pin(pin.clone(), cx);

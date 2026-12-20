@@ -338,12 +338,12 @@ impl JinraiApp {
                                                     "gsearch-ws-pin-{ws_idx}"
                                                 )))
                                                 .test_support()
-                                                .px_1p5()
-                                                .py_0p5()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .p_1()
                                                 .rounded_sm()
                                                 .cursor_pointer()
-                                                .text_base()
-                                                .font_medium()
                                                 .bg(if is_pinned {
                                                     theme.primary.opacity(0.18)
                                                 } else {
@@ -374,7 +374,14 @@ impl JinraiApp {
                                                         cx.stop_propagation();
                                                     }),
                                                 )
-                                                .child(if is_pinned { "Pinned" } else { "+ Pin" }),
+                                                .child(
+                                                    Icon::new(if is_pinned {
+                                                        IconName::PinOff
+                                                    } else {
+                                                        IconName::Pin
+                                                    })
+                                                    .xsmall(),
+                                                ),
                                         )
                                         .when(selected, |el| {
                                             el.child(
@@ -1970,50 +1977,6 @@ impl JinraiApp {
                     .flex_col()
                     .child(
                         div()
-                            .id("jinrai-collage-doc-breadcrumb")
-                            .test_support()
-                            .w_full()
-                            .h(px(34.))
-                            .px_2()
-                            .bg(cx.theme().secondary)
-                            .border_b_1()
-                            .border_color(border)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1p5()
-                            .child(self.render_doc_breadcrumb_indicator(cx))
-                            .when_some(self.current_focus_workspace_pin(), |el, pin| {
-                                let is_pinned = self
-                                    .workspace
-                                    .pinned_context
-                                    .iter()
-                                    .any(|p| p.same_target(&pin));
-                                let tip = if is_pinned {
-                                    format!(
-                                        "Pinned in Context Tray: {} — click to unpin",
-                                        pin.canonical_address()
-                                    )
-                                } else {
-                                    format!(
-                                        "Pin `{}` into Context Pin Tray (/pin)",
-                                        pin.canonical_address()
-                                    )
-                                };
-                                let btn = Button::new("doc-breadcrumb-pin-btn")
-                                    .large()
-                                    .h(px(26.))
-                                    .px_2()
-                                    .label(if is_pinned { "Pinned" } else { "Pin" })
-                                    .tooltip(tip)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_workspace_pin(pin.clone(), cx);
-                                    }));
-                                el.child(if is_pinned { btn.primary() } else { btn.ghost() })
-                            }),
-                    )
-                    .child(
-                        div()
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -2207,15 +2170,18 @@ impl JinraiApp {
             .gap_2()
             .child(
                 div()
+                    .id("jinrai-pin-tray-icon")
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .text_base()
-                    .font_semibold()
                     .text_color(primary)
-                    .child(Icon::new(IconName::Waypoints).xsmall().text_color(primary))
-                    .child("Pinned"),
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(
+                            "Context Pin Tray — pinned items included in LLM prompt (/pin)",
+                        )
+                        .build(window, cx)
+                    })
+                    .child(Icon::new(IconName::Pin).xsmall().text_color(primary)),
             )
             .child(chips_row)
             .child(
