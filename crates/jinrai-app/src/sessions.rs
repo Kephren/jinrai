@@ -1708,6 +1708,7 @@ impl JinraiApp {
     pub(crate) fn toggle_theme_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.dark_mode = !self.layout.dark_mode;
         self.apply_current_theme(Some(window), cx);
+        self.sync_editor_underlines(cx);
         self.persist_config();
         self.status_text = SharedString::from(if self.layout.dark_mode {
             "Theme: Dark"

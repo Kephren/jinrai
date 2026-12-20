@@ -416,6 +416,12 @@ impl JinraiApp {
             }
             ed
         });
+        let (spell_decorations, grammar_decorations) = prompt_input.update(cx, |ed, cx| {
+            (
+                ed.create_decorations_collection(Vec::new(), cx),
+                ed.create_decorations_collection(Vec::new(), cx),
+            )
+        });
         let initial_model = if !active.model.trim().is_empty() {
             active.model.clone()
         } else {
@@ -635,9 +641,8 @@ impl JinraiApp {
                 InputEvent::Change => {
                     let val = this.ai_drawer.input.read(cx).value().to_string();
                     this.ai_drawer.slash_matches = filter_slash_commands(&val);
-                    if this.ai_drawer.slash_idx >= this.ai_drawer.slash_matches.len() {
-                        this.ai_drawer.slash_idx = 0;
-                    }
+                    this.ai_drawer.slash_idx = 0;
+                    this.ai_drawer.slash_scroll.scroll_to_item(0);
                     cx.notify();
                 }
                 _ => {}
@@ -1196,12 +1201,17 @@ impl JinraiApp {
                 history_search_input,
                 history_matches: Vec::new(),
                 history_selected_idx: 0,
+                history_scroll: ScrollHandle::new(),
+                history_size: (560.0, 320.0),
                 slash_matches: Vec::new(),
                 slash_selected_idx: 0,
                 slash_scroll: ScrollHandle::new(),
+                slash_size: (560.0, 340.0),
                 predictive_popup_open: false,
                 predictive_items: Vec::new(),
                 predictive_selected_idx: 0,
+                predictive_scroll: ScrollHandle::new(),
+                predictive_size: (440.0, 320.0),
                 ghost_suggestion: None,
                 session_vocab,
                 cached_workspace_docs: Vec::new(),
@@ -1210,6 +1220,9 @@ impl JinraiApp {
                 cached_comfy_images: Vec::new(),
                 spell_enabled,
                 spell_checker,
+                spell_decorations,
+                grammar_decorations,
+                last_underline_count: 0,
                 grammar_enabled,
                 grammar_mode,
                 grammar_dialect,
@@ -1284,9 +1297,12 @@ impl JinraiApp {
                 input: ai_drawer_input,
                 slash_matches: Vec::new(),
                 slash_idx: 0,
+                slash_scroll: ScrollHandle::new(),
                 reply_raw: String::new(),
                 md_state: ai_drawer_md_state,
                 scroll: ScrollHandle::new(),
+                width: 720.0,
+                height: 460.0,
                 busy: false,
                 cancel: None,
             },
@@ -1490,6 +1506,7 @@ impl JinraiApp {
                 picker_selected_idx: 0,
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
+                popover_resize_drag: None,
                 global_online_confirm_open: false,
                 skills_modal_open: false,
                 font_modal_open: false,

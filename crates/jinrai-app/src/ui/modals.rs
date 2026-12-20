@@ -211,16 +211,22 @@ impl JinraiApp {
     pub(crate) fn render_history_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let sess_name = self.active_session_name();
+        let (pop_w, pop_h) = self.prompt.history_size;
         let mut list = div()
             .id("jinrai-history-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(230.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.prompt.history_scroll)
+            .pr_2p5();
         if self.prompt.history_matches.is_empty() {
             list = list.child(
                 div()
+                    .flex_shrink_0()
                     .px_2()
                     .py_1p5()
                     .text_base()
@@ -246,14 +252,15 @@ impl JinraiApp {
                     .filter(|l| !l.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ↵ ");
-                let preview = if single_line.chars().count() > 110 {
-                    format!("{}…", single_line.chars().take(109).collect::<String>())
+                let preview = if single_line.chars().count() > 160 {
+                    format!("{}…", single_line.chars().take(159).collect::<String>())
                 } else {
                     single_line
                 };
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("hist-hit-{idx}")))
+                        .flex_shrink_0()
                         .w_full()
                         .px_2()
                         .py_1()
@@ -291,15 +298,30 @@ impl JinraiApp {
 
         let ib = self.prompt.input.read(cx).input_bounds();
         let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
-        let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
+        let start_hist_drag = |edge: LexiconResizeEdge| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count >= 2 {
+                    this.prompt.history_size = (560.0, 320.0);
+                    this.overlays.popover_resize_drag = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let (w, h) = this.prompt.history_size;
+                this.overlays.popover_resize_drag =
+                    Some((PopoverResizeKind::History, edge, ev.position, w, h));
+                cx.stop_propagation();
+            })
+        };
 
         let popup_card = div()
             .id("jinrai-history-popup")
             .test_support()
+            .relative()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(popup_w))
-            .max_w(px(640.0))
+            .w(px(pop_w))
+            .h(px(pop_h))
             .p_2()
             .gap_1p5()
             .flex()
@@ -317,6 +339,7 @@ impl JinraiApp {
             })
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -340,10 +363,16 @@ impl JinraiApp {
                         div()
                             .text_base()
                             .text_color(theme.muted_foreground)
-                            .child(format!(
-                                "{} matches • ↑/↓ • Enter",
-                                self.prompt.history_matches.len()
-                            )),
+                            .child(if self.prompt.history_matches.is_empty() {
+                                "0 matches • Esc".to_string()
+                            } else {
+                                format!(
+                                    "{}/{} • ↑/↓ • Enter",
+                                    (self.prompt.history_selected_idx + 1)
+                                        .min(self.prompt.history_matches.len()),
+                                    self.prompt.history_matches.len()
+                                )
+                            }),
                     )
                     .child(
                         Button::new("history-close")
@@ -353,12 +382,61 @@ impl JinraiApp {
                             .tooltip("Close (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt.history_popup_open = false;
-                                this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                this.focus_after_overlay(window, cx);
                                 cx.notify();
                             })),
                     ),
             )
-            .child(list);
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.prompt.history_scroll)),
+            )
+            .child(
+                div()
+                    .id("history-resize-top")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_hist_drag(LexiconResizeEdge::Top)),
+            )
+            .child(
+                div()
+                    .id("history-resize-right")
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_hist_drag(LexiconResizeEdge::Right)),
+            )
+            .child(
+                div()
+                    .id("history-resize-tr")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nesw_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        start_hist_drag(LexiconResizeEdge::TopRight),
+                    ),
+            );
 
         deferred(
             anchored()
@@ -373,13 +451,18 @@ impl JinraiApp {
 
     pub(crate) fn render_predictive_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let (pop_w, pop_h) = self.prompt.predictive_size;
         let mut rows = div()
             .id("jinrai-predictive-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(300.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.prompt.predictive_scroll)
+            .pr_2p5();
         for (idx, item) in self.prompt.predictive_items.iter().enumerate() {
             let selected = idx == self.prompt.predictive_selected_idx;
             let row_bg = if selected {
@@ -415,6 +498,7 @@ impl JinraiApp {
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("pred-hit-{idx}")))
+                    .flex_shrink_0()
                     .w_full()
                     .px_2()
                     .py_1()
@@ -471,13 +555,30 @@ impl JinraiApp {
             }
         };
 
+        let start_pred_drag = |edge: LexiconResizeEdge| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count >= 2 {
+                    this.prompt.predictive_size = (440.0, 320.0);
+                    this.overlays.popover_resize_drag = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let (w, h) = this.prompt.predictive_size;
+                this.overlays.popover_resize_drag =
+                    Some((PopoverResizeKind::Predictive, edge, ev.position, w, h));
+                cx.stop_propagation();
+            })
+        };
+
         let popup_card = div()
             .id("jinrai-predictive-popup")
             .test_support()
+            .relative()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(380.0))
-            .max_w(px(520.0))
+            .w(px(pop_w))
+            .h(px(pop_h))
             .p_2()
             .gap_1p5()
             .flex()
@@ -499,16 +600,15 @@ impl JinraiApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.lexicon_search_focused(window, cx)
-                        && !this.prompt.input.focus_handle(cx).is_focused(window)
-                    {
-                        this.refocus_lexicon_popover(window, cx);
+                    if !this.prompt.input.focus_handle(cx).is_focused(window) {
+                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
                     }
                     cx.stop_propagation();
                 }),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -524,7 +624,12 @@ impl JinraiApp {
                                     .text_base()
                                     .font_semibold()
                                     .text_color(theme.primary)
-                                    .child(format!("Suggestions ({})", self.prompt.predictive_items.len())),
+                                    .child(format!(
+                                        "Suggestions ({}/{})",
+                                        (self.prompt.predictive_selected_idx + 1)
+                                            .min(self.prompt.predictive_items.len()),
+                                        self.prompt.predictive_items.len()
+                                    )),
                             ),
                     )
                     .child(
@@ -547,13 +652,62 @@ impl JinraiApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prompt.predictive_popup_open = false;
                                         this.prompt.predictive_items.clear();
-                                        this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                        this.focus_after_overlay(window, cx);
                                         cx.notify();
                                     })),
                             ),
                     ),
             )
-            .child(rows);
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(rows)
+                    .child(Scrollbar::vertical(&self.prompt.predictive_scroll)),
+            )
+            .child(
+                div()
+                    .id("pred-resize-top")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_pred_drag(LexiconResizeEdge::Top)),
+            )
+            .child(
+                div()
+                    .id("pred-resize-right")
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_pred_drag(LexiconResizeEdge::Right)),
+            )
+            .child(
+                div()
+                    .id("pred-resize-tr")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nesw_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        start_pred_drag(LexiconResizeEdge::TopRight),
+                    ),
+            );
 
         deferred(
             anchored()
@@ -568,12 +722,15 @@ impl JinraiApp {
 
     pub(crate) fn render_slash_popup(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let (pop_w, pop_h) = self.prompt.slash_size;
         let mut rows = div()
             .id("jinrai-slash-list")
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_h(px(300.))
             .overflow_y_scroll()
             .track_scroll(&self.prompt.slash_scroll)
             .pr_2p5();
@@ -644,15 +801,30 @@ impl JinraiApp {
 
         let ib = self.prompt.input.read(cx).input_bounds();
         let anchor_pos = point(ib.origin.x, (ib.origin.y - px(4.0)).max(px(8.0)));
-        let popup_w = f32::from(ib.size.width).clamp(360.0, 620.0);
+        let start_slash_drag = |edge: LexiconResizeEdge| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count >= 2 {
+                    this.prompt.slash_size = (560.0, 340.0);
+                    this.overlays.popover_resize_drag = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                let (w, h) = this.prompt.slash_size;
+                this.overlays.popover_resize_drag =
+                    Some((PopoverResizeKind::Slash, edge, ev.position, w, h));
+                cx.stop_propagation();
+            })
+        };
 
         let popup_card = div()
             .id("jinrai-slash-popup")
             .test_support()
+            .relative()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .w(px(popup_w))
-            .max_w(px(640.0))
+            .w(px(pop_w))
+            .h(px(pop_h))
             .p_2()
             .gap_1p5()
             .flex()
@@ -682,6 +854,7 @@ impl JinraiApp {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -714,9 +887,52 @@ impl JinraiApp {
             .child(
                 div()
                     .relative()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .child(rows)
                     .child(Scrollbar::vertical(&self.prompt.slash_scroll)),
+            )
+            .child(
+                div()
+                    .id("slash-resize-top")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right(px(12.))
+                    .h(px(6.))
+                    .cursor_row_resize()
+                    .on_mouse_down(MouseButton::Left, start_slash_drag(LexiconResizeEdge::Top)),
+            )
+            .child(
+                div()
+                    .id("slash-resize-right")
+                    .test_support()
+                    .absolute()
+                    .top(px(12.))
+                    .bottom_0()
+                    .right_0()
+                    .w(px(6.))
+                    .cursor_col_resize()
+                    .on_mouse_down(MouseButton::Left, start_slash_drag(LexiconResizeEdge::Right)),
+            )
+            .child(
+                div()
+                    .id("slash-resize-tr")
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .cursor_nesw_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        start_slash_drag(LexiconResizeEdge::TopRight),
+                    ),
             );
 
         deferred(
@@ -4097,12 +4313,46 @@ impl JinraiApp {
             (self.layout.prompt_height + 28.0).clamp(160.0, 340.0)
         };
 
+        let drawer_w = self.ai_drawer.width;
+        let drawer_h = self.ai_drawer.height;
+        let start_drawer_drag = |edge: LexiconResizeEdge| {
+            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if ev.click_count >= 2 {
+                    this.ai_drawer.width = 720.0;
+                    this.ai_drawer.height = 460.0;
+                    this.overlays.popover_resize_drag = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                this.overlays.popover_resize_drag = Some((
+                    PopoverResizeKind::AiDrawer,
+                    edge,
+                    ev.position,
+                    this.ai_drawer.width,
+                    this.ai_drawer.height,
+                ));
+                cx.stop_propagation();
+            })
+        };
+
         div()
             .id("jinrai-ai-drawer-backdrop")
             .absolute()
             .inset_0()
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.handle_popover_resize_move(ev, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_popover_resize(cx);
+                }),
+            )
             .bg(gpui_kit::black().opacity(0.28))
             .flex()
             .items_end()
@@ -4123,8 +4373,9 @@ impl JinraiApp {
                 div()
                     .id("jinrai-ai-drawer-panel")
                     .test_support()
-                    .w(px(720.))
-                    .max_w(px(800.))
+                    .relative()
+                    .w(px(drawer_w))
+                    .max_h(px(drawer_h))
                     .p_3()
                     .gap_2()
                     .flex()
@@ -4147,10 +4398,16 @@ impl JinraiApp {
                         let n = matches.len();
                         if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
                             this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % n;
+                            this.ai_drawer
+                                .slash_scroll
+                                .scroll_to_item(this.ai_drawer.slash_idx);
                             cx.notify();
                             cx.stop_propagation();
                         } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
                             this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + n - 1) % n;
+                            this.ai_drawer
+                                .slash_scroll
+                                .scroll_to_item(this.ai_drawer.slash_idx);
                             cx.notify();
                             cx.stop_propagation();
                         } else if ks.key == "tab" {
@@ -4311,17 +4568,15 @@ impl JinraiApp {
                             .id("ai-drawer-slash-menu")
                             .test_support()
                             .w_full()
-                            .max_h(px(180.))
+                            .max_h(px((drawer_h - 140.0).clamp(160.0, 420.0)))
                             .overflow_y_scroll()
-                            .rounded_md()
-                            .bg(theme.secondary)
-                            .border_1()
-                            .border_color(theme.border)
+                            .track_scroll(&self.ai_drawer.slash_scroll)
                             .p_1()
+                            .pr_3()
                             .flex()
                             .flex_col()
                             .gap(px(2.));
-                        for (i, spec) in slash_matches.iter().take(8).enumerate() {
+                        for (i, spec) in slash_matches.iter().enumerate() {
                             let is_sel = i == slash_idx;
                             let cmd_fill = if spec.needs_arg {
                                 format!("{} ", spec.cmd)
@@ -4331,6 +4586,7 @@ impl JinraiApp {
                             list = list.child(
                                 div()
                                     .id(SharedString::from(format!("ai-slash-item-{i}")))
+                                    .flex_shrink_0()
                                     .px_2()
                                     .py_1()
                                     .rounded_sm()
@@ -4374,7 +4630,17 @@ impl JinraiApp {
                                     ),
                             );
                         }
-                        el.child(list)
+                        el.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(list)
+                                .child(Scrollbar::vertical(&self.ai_drawer.slash_scroll)),
+                        )
                     })
                     .when_some(self.current_pending_ws_approval().cloned(), |el, pending| {
                         let total = self.workspace.pending_approvals.len();
@@ -4476,7 +4742,7 @@ impl JinraiApp {
                                     div()
                                         .id("ai-drawer-reply-scroll")
                                         .w_full()
-                                        .max_h(px(360.))
+                                        .max_h(px((drawer_h - 160.0).clamp(180.0, 560.0)))
                                         .overflow_y_scroll()
                                         .track_scroll(&self.ai_drawer.scroll)
                                         .p_3()
@@ -4579,7 +4845,52 @@ impl JinraiApp {
                                         })),
                                 ),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .id("ai-drawer-resize-top")
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right(px(12.))
+                            .h(px(6.))
+                            .cursor_row_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                start_drawer_drag(LexiconResizeEdge::Top),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ai-drawer-resize-right")
+                            .test_support()
+                            .absolute()
+                            .top(px(12.))
+                            .bottom_0()
+                            .right_0()
+                            .w(px(6.))
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                start_drawer_drag(LexiconResizeEdge::Right),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("ai-drawer-resize-tr")
+                            .test_support()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .w(px(12.))
+                            .h(px(12.))
+                            .cursor_nesw_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                start_drawer_drag(LexiconResizeEdge::TopRight),
+                            ),
+                    ),
             )
     }
 

@@ -183,6 +183,9 @@ impl JinraiApp {
                 } else {
                     (self.prompt.history_selected_idx + len - 1) % len
                 };
+                self.prompt
+                    .history_scroll
+                    .scroll_to_item(self.prompt.history_selected_idx);
                 cx.notify();
             }
             return true;
@@ -195,6 +198,9 @@ impl JinraiApp {
                 } else {
                     (self.prompt.predictive_selected_idx + len - 1) % len
                 };
+                self.prompt
+                    .predictive_scroll
+                    .scroll_to_item(self.prompt.predictive_selected_idx);
                 cx.notify();
             }
             return true;
@@ -460,6 +466,7 @@ impl JinraiApp {
             let ed = self.prompt.input.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
+        self.sync_editor_underlines(cx);
         self.schedule_grammar_check(cx);
         if let Some(cur) = self.prompt.history_cursor
             && self
@@ -581,6 +588,9 @@ impl JinraiApp {
             if !self.prompt.history_matches.is_empty() {
                 self.prompt.history_selected_idx =
                     (self.prompt.history_selected_idx + 1) % self.prompt.history_matches.len();
+                self.prompt
+                    .history_scroll
+                    .scroll_to_item(self.prompt.history_selected_idx);
                 cx.notify();
             }
             cx.stop_propagation();
@@ -588,6 +598,9 @@ impl JinraiApp {
             if !self.prompt.history_matches.is_empty() {
                 let len = self.prompt.history_matches.len();
                 self.prompt.history_selected_idx = (self.prompt.history_selected_idx + len - 1) % len;
+                self.prompt
+                    .history_scroll
+                    .scroll_to_item(self.prompt.history_selected_idx);
                 cx.notify();
             }
             cx.stop_propagation();
@@ -605,8 +618,9 @@ impl JinraiApp {
 
     pub(crate) fn recompute_history_matches(&mut self, cx: &mut Context<Self>) {
         let q = self.prompt.history_search_input.read(cx).value().to_string();
-        self.prompt.history_matches = search_prompt_history(&self.prompt.history, &q, 10);
+        self.prompt.history_matches = search_prompt_history(&self.prompt.history, &q, 60);
         self.prompt.history_selected_idx = 0;
+        self.prompt.history_scroll.scroll_to_item(0);
         cx.notify();
     }
 
@@ -747,6 +761,9 @@ impl JinraiApp {
         if key == "down" || (ctrl && key == "n") {
             if len > 0 {
                 self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + 1) % len;
+                self.prompt
+                    .predictive_scroll
+                    .scroll_to_item(self.prompt.predictive_selected_idx);
                 cx.notify();
             }
             cx.stop_propagation();
@@ -755,6 +772,9 @@ impl JinraiApp {
         if key == "up" || (ctrl && key == "p") {
             if len > 0 {
                 self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + len - 1) % len;
+                self.prompt
+                    .predictive_scroll
+                    .scroll_to_item(self.prompt.predictive_selected_idx);
                 cx.notify();
             }
             cx.stop_propagation();
@@ -798,6 +818,7 @@ impl JinraiApp {
                 ed.set_spell_checker(None, cx);
             }
         });
+        self.sync_editor_underlines(cx);
         self.persist_config();
         let has_dict = self
             .prompt.spell_checker
@@ -920,6 +941,135 @@ impl JinraiApp {
             }
             cx.notify();
         });
+        self.sync_editor_underlines(cx);
+    }
+
+    /// Unified underline renderer using `EditorState::set_decorations` (`TextDecoration`), which
+    /// `gpui-base` ALWAYS paints even when no tree-sitter syntax highlighter is attached to the
+    /// prose editor:
+    /// - Red wavy underlines for Hunspell misspellings (`spell_enabled`)
+    /// - Amber wavy underlines for mechanical grammar catches (`grammar_enabled`)
+    /// - Primary/accent wavy underlines for gentle style suggestions (`grammar_enabled`)
+    pub(crate) fn sync_editor_underlines(&mut self, cx: &mut Context<Self>) {
+        let theme = cx.theme();
+        let danger = theme.danger;
+        let warning = theme.warning;
+        let info_col = theme.primary;
+        let text = self.prompt.input.read(cx).value().to_string();
+        let trimmed = text.trim_start();
+        let skip_all = trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':');
+
+        let mut spell_decos: Vec<TextDecoration> = Vec::new();
+        let mut grammar_decos: Vec<TextDecoration> = Vec::new();
+        if !skip_all {
+            if self.prompt.spell_enabled
+                && let Ok(checker) = self.prompt.spell_checker.lock()
+            {
+                let spell_style = HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        color: Some(danger),
+                        thickness: px(1.5),
+                        wavy: true,
+                    }),
+                    ..Default::default()
+                };
+                for range in checker.check_text(&text) {
+                    if range.start < range.end && range.end <= text.len() {
+                        spell_decos.push(TextDecoration::new(range, spell_style));
+                    }
+                }
+            }
+            if self.prompt.grammar_enabled {
+                let grammar_style = HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        color: Some(warning),
+                        thickness: px(1.5),
+                        wavy: true,
+                    }),
+                    ..Default::default()
+                };
+                let style_hint_style = HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        color: Some(info_col),
+                        thickness: px(1.5),
+                        wavy: true,
+                    }),
+                    ..Default::default()
+                };
+                for issue in &self.prompt.grammar_issues {
+                    if issue.byte_range.start < issue.byte_range.end
+                        && issue.byte_range.end <= text.len()
+                    {
+                        let st = match issue.severity {
+                            GrammarSeverity::Grammar => grammar_style,
+                            GrammarSeverity::Style => style_hint_style,
+                        };
+                        grammar_decos.push(TextDecoration::new(issue.byte_range.clone(), st));
+                    }
+                }
+            }
+        }
+        self.prompt.last_underline_count = spell_decos.len() + grammar_decos.len();
+        self.prompt.spell_decorations.set(spell_decos, cx);
+        self.prompt.grammar_decorations.set(grammar_decos, cx);
+    }
+
+    pub(crate) fn handle_popover_resize_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((kind, edge, start_pos, start_w, start_h)) = self.overlays.popover_resize_drag
+        else {
+            return false;
+        };
+        if !ev.dragging() {
+            self.finish_popover_resize(cx);
+            return true;
+        }
+        let dx: f32 = (ev.position.x - start_pos.x).into();
+        let dy: f32 = (ev.position.y - start_pos.y).into();
+        let (min_w, max_w, min_h, max_h) = match kind {
+            PopoverResizeKind::History => (380.0, 1080.0, 200.0, 680.0),
+            PopoverResizeKind::Slash => (380.0, 1080.0, 200.0, 680.0),
+            PopoverResizeKind::Predictive => (320.0, 920.0, 180.0, 640.0),
+            PopoverResizeKind::AiDrawer => (480.0, 1180.0, 260.0, 760.0),
+        };
+        // AI Drawer is horizontally centered, so dragging its right edge expands symmetrically (2*dx).
+        let width_delta = if kind == PopoverResizeKind::AiDrawer {
+            dx * 2.0
+        } else {
+            dx
+        };
+        let new_w = match edge {
+            LexiconResizeEdge::Right | LexiconResizeEdge::TopRight => {
+                (start_w + width_delta).clamp(min_w, max_w)
+            }
+            LexiconResizeEdge::Top => start_w,
+        };
+        let new_h = match edge {
+            LexiconResizeEdge::Top | LexiconResizeEdge::TopRight => {
+                (start_h - dy).clamp(min_h, max_h)
+            }
+            LexiconResizeEdge::Right => start_h,
+        };
+        match kind {
+            PopoverResizeKind::History => self.prompt.history_size = (new_w, new_h),
+            PopoverResizeKind::Slash => self.prompt.slash_size = (new_w, new_h),
+            PopoverResizeKind::Predictive => self.prompt.predictive_size = (new_w, new_h),
+            PopoverResizeKind::AiDrawer => {
+                self.ai_drawer.width = new_w;
+                self.ai_drawer.height = new_h;
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn finish_popover_resize(&mut self, cx: &mut Context<Self>) {
+        if self.overlays.popover_resize_drag.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Quiet, debounced background trigger so typing stays completely calm (never chirps mid-word).
@@ -1033,6 +1183,7 @@ impl JinraiApp {
             }
             cx.notify();
         });
+        self.sync_editor_underlines(cx);
         cx.notify();
     }
 

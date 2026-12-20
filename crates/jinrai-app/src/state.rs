@@ -492,12 +492,17 @@ pub(crate) struct PromptState {
     pub(crate) history_search_input: Entity<InputState>,
     pub(crate) history_matches: Vec<String>,
     pub(crate) history_selected_idx: usize,
+    pub(crate) history_scroll: ScrollHandle,
+    pub(crate) history_size: (f32, f32),
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_selected_idx: usize,
     pub(crate) slash_scroll: ScrollHandle,
+    pub(crate) slash_size: (f32, f32),
     pub(crate) predictive_popup_open: bool,
     pub(crate) predictive_items: Vec<CompletionItem>,
     pub(crate) predictive_selected_idx: usize,
+    pub(crate) predictive_scroll: ScrollHandle,
+    pub(crate) predictive_size: (f32, f32),
     pub(crate) ghost_suggestion: Option<CompletionItem>,
     pub(crate) session_vocab: Vec<String>,
     pub(crate) cached_workspace_docs: Vec<String>,
@@ -506,6 +511,9 @@ pub(crate) struct PromptState {
     pub(crate) cached_comfy_images: Vec<String>,
     pub(crate) spell_enabled: bool,
     pub(crate) spell_checker: Arc<Mutex<JinraiSpellChecker>>,
+    pub(crate) spell_decorations: TextDecorationCollection,
+    pub(crate) grammar_decorations: TextDecorationCollection,
+    pub(crate) last_underline_count: usize,
     pub(crate) grammar_enabled: bool,
     pub(crate) grammar_mode: GrammarMode,
     pub(crate) grammar_dialect: GrammarDialect,
@@ -605,9 +613,12 @@ pub(crate) struct AiDrawerState {
     pub(crate) input: Entity<InputState>,
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_idx: usize,
+    pub(crate) slash_scroll: ScrollHandle,
     pub(crate) reply_raw: String,
     pub(crate) md_state: Entity<TextViewState>,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
     pub(crate) busy: bool,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
@@ -861,6 +872,14 @@ pub(crate) struct DeckState {
     pub(crate) collage_scroll: ScrollHandle,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopoverResizeKind {
+    History,
+    Slash,
+    Predictive,
+    AiDrawer,
+}
+
 pub(crate) struct OverlaysState {
     pub(crate) active_picker: Option<PickerKind>,
     pub(crate) picker_search_input: Entity<InputState>,
@@ -869,6 +888,8 @@ pub(crate) struct OverlaysState {
     pub(crate) picker_selected_idx: usize,
     pub(crate) picker_scroll: ScrollHandle,
     pub(crate) picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
+    pub(crate) popover_resize_drag:
+        Option<(PopoverResizeKind, LexiconResizeEdge, Point<Pixels>, f32, f32)>,
     pub(crate) global_online_confirm_open: bool,
     pub(crate) skills_modal_open: bool,
     pub(crate) font_modal_open: bool,
