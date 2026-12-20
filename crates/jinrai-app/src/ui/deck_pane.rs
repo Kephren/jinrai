@@ -275,10 +275,71 @@ impl JinraiApp {
         .detach();
     }
 
-    pub(crate) fn load_more_deck_items(&mut self, cx: &mut Context<Self>) {
-        self.deck.visible_limit = self.deck.visible_limit.saturating_add(DECK_PAGE_SIZE);
-        self.hydrate_visible_deck_items(cx);
-        cx.notify();
+    pub(crate) fn deck_grid_cols(&self) -> usize {
+        if self.layout.doc_width >= 600.0 { 3 } else { 2 }
+    }
+
+    /// Computes the right-justified `<last_visible>/<total>` indicator shown in the Deck header.
+    /// In Grid mode this tracks the index of the last visible card in the viewport so scrolling
+    /// all the way to the bottom displays `<total>/<total>`.
+    pub(crate) fn deck_visible_counter_label(&self) -> Option<String> {
+        let total = self.deck.items.len();
+        if total == 0 {
+            return None;
+        }
+        if self.deck.view == DeckViewMode::Inspect {
+            let cur = (self.deck.selected_idx.unwrap_or(0) + 1).min(total);
+            return Some(format!("{cur}/{total}"));
+        }
+        let cols = self.deck_grid_cols();
+        let loaded = total.min(self.deck.visible_limit);
+        let max_y: f32 = self.deck.scroll.max_offset().y.into();
+        let off_y: f32 = self.deck.scroll.offset().y.into();
+        let scrolled_down = (-off_y).max(0.0);
+        let dist_from_bottom = (max_y - scrolled_down).max(0.0);
+        let viewport_h = self.deck.grid_viewport_h.get();
+
+        let last_visible = if max_y <= 1.0 || dist_from_bottom <= 4.0 {
+            loaded
+        } else if viewport_h > 10.0 {
+            let loaded_rows = loaded.div_ceil(cols).max(1);
+            let row_h = ((max_y + viewport_h - 16.0).max(1.0)) / (loaded_rows as f32);
+            let bottom_y = (scrolled_down + viewport_h - 8.0).max(0.0);
+            let last_row = ((bottom_y / row_h).ceil() as usize).clamp(1, loaded_rows);
+            (last_row * cols).min(loaded)
+        } else {
+            (cols * 2).min(loaded)
+        };
+        Some(format!("{last_visible}/{total}"))
+    }
+
+    /// Infinite-scroll trigger: automatically loads the next batch of renders & hydrates their
+    /// background thumbnails as the user scrolls near the bottom of what is currently loaded.
+    pub(crate) fn sync_deck_scroll_state(&mut self, cx: &mut Context<Self>) {
+        if !self.layout.collage_mode || self.deck.view != DeckViewMode::Grid {
+            return;
+        }
+        let total = self.deck.items.len();
+        if self.deck.visible_limit >= total {
+            return;
+        }
+        let viewport_h = self.deck.grid_viewport_h.get();
+        if viewport_h <= 10.0 {
+            return;
+        }
+        let max_y: f32 = self.deck.scroll.max_offset().y.into();
+        let off_y: f32 = self.deck.scroll.offset().y.into();
+        let scrolled_down = (-off_y).max(0.0);
+        let dist_from_bottom = (max_y - scrolled_down).max(0.0);
+
+        if max_y <= 1.0 || dist_from_bottom <= 240.0 {
+            self.deck.visible_limit = self
+                .deck
+                .visible_limit
+                .saturating_add(DECK_PAGE_SIZE)
+                .min(total);
+            self.hydrate_visible_deck_items(cx);
+        }
     }
 
     pub(crate) fn set_deck_view(&mut self, view: DeckViewMode, cx: &mut Context<Self>) {
@@ -899,18 +960,25 @@ impl JinraiApp {
             );
         }
 
-        let cols = if self.layout.doc_width >= 600.0 { 3 } else { 2 };
+        let cols = self.deck_grid_cols();
         let total_items = self.deck.items.len();
         let visible_count = total_items.min(self.deck.visible_limit);
         let visible_items = &self.deck.items[..visible_count];
+        let vp_cell = self.deck.grid_viewport_h.clone();
         let mut grid_rows = div()
             .id("jinrai-deck-grid-scroll")
-            .flex_1()
-            .min_h_0()
-            .w_full()
+            .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.deck.scroll)
+            .on_prepaint(move |bounds, _window, _cx| {
+                vp_cell.set(f32::from(bounds.size.height));
+            })
+            .on_scroll(cx.listener(|this, _ev: &ScrollEvent, _, cx| {
+                this.sync_deck_scroll_state(cx);
+                cx.notify();
+            }))
             .p_2()
+            .pr_3()
             .flex()
             .flex_col()
             .gap_2();
@@ -1141,40 +1209,15 @@ impl JinraiApp {
             grid_rows = grid_rows.child(row);
         }
 
-        if visible_count < total_items {
-            let remaining = total_items - visible_count;
-            let next_batch = remaining.min(DECK_PAGE_SIZE);
-            grid_rows = grid_rows.child(
-                div()
-                    .id("jinrai-deck-load-more-bar")
-                    .test_support()
-                    .w_full()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(muted_fg)
-                            .child(format!("Showing {visible_count} of {total_items}")),
-                    )
-                    .child(
-                        Button::new("deck-load-more-btn")
-                            .outline()
-                            .large()
-                            .h(px(28.))
-                            .px_2()
-                            .label(format!("Load {next_batch} more"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_more_deck_items(cx);
-                            })),
-                    ),
-            );
-        }
-
-        root.child(grid_rows)
+        root.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(grid_rows)
+                .child(Scrollbar::vertical(&self.deck.scroll)),
+        )
     }
 
     fn render_deck_inspect(&self, cx: &mut Context<Self>) -> impl IntoElement {

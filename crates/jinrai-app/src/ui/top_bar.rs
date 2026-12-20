@@ -969,7 +969,21 @@ impl JinraiApp {
                                                 .menu_width(px(136.)),
                                         ),
                                     )
-                                    .child(deck_refresh_btn),
+                                    .child(deck_refresh_btn)
+                                    .when_some(self.deck_visible_counter_label(), |row, count_lbl| {
+                                        row.child(
+                                            div()
+                                                .id("jinrai-deck-count")
+                                                .test_support()
+                                                .aria_label(count_lbl.clone())
+                                                .ml_auto()
+                                                .pr_1()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .text_color(muted_fg)
+                                                .child(count_lbl),
+                                        )
+                                    }),
                             )
                             .child(doc_controls),
                     )

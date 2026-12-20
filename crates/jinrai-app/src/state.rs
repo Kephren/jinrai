@@ -673,6 +673,7 @@ pub(crate) struct DeckState {
     pub(crate) visible_limit: usize,
     pub(crate) loading: bool,
     pub(crate) scan_seq: u64,
+    pub(crate) grid_viewport_h: Rc<Cell<f32>>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) matrix_axis: MatrixAxis,
     pub(crate) matrix_seed_count: usize,

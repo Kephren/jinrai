@@ -1227,6 +1227,7 @@ impl JinraiApp {
                 visible_limit: 24,
                 loading: false,
                 scan_seq: 0,
+                grid_viewport_h: Rc::new(Cell::new(0.0)),
                 scroll: ScrollHandle::new(),
                 matrix_axis: MatrixAxis::Seeds,
                 matrix_seed_count: 3,

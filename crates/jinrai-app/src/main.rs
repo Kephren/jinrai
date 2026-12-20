@@ -216,6 +216,7 @@ impl Render for JinraiApp {
         self.sync_model_bar_selects(window, cx);
         self.sync_deck_selects(window, cx);
         self.sync_results_scroll_state();
+        self.sync_deck_scroll_state(cx);
         self.flush_pending_doc_scrolls(window, cx);
         if !self.results.markdown_formatted && self.doc.raw_dirty {
             let raw_content = self.active_doc_raw_text();
