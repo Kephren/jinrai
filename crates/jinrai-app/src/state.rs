@@ -706,6 +706,9 @@ pub(crate) enum DeckViewMode {
     Inspect,
     Compare,
     Matrix,
+    WordWeb,
+    Spark,
+    Collage,
 }
 
 impl DeckViewMode {
@@ -715,6 +718,9 @@ impl DeckViewMode {
             Self::Inspect => "Inspect",
             Self::Compare => "Compare",
             Self::Matrix => "Matrix",
+            Self::WordWeb => "Word-Web",
+            Self::Spark => "Spark",
+            Self::Collage => "Collage",
         }
     }
 
@@ -723,8 +729,15 @@ impl DeckViewMode {
             "inspect" => Self::Inspect,
             "compare" | "ab" | "a/b" => Self::Compare,
             "matrix" | "batch" => Self::Matrix,
+            "word-web" | "web" | "constellation" => Self::WordWeb,
+            "spark" | "sparks" => Self::Spark,
+            "collage" | "board" | "pinboard" => Self::Collage,
             _ => Self::Grid,
         }
+    }
+
+    pub(crate) fn is_image_view(self) -> bool {
+        matches!(self, Self::Grid | Self::Inspect | Self::Compare | Self::Matrix)
     }
 }
 
@@ -754,6 +767,12 @@ pub(crate) struct DeckState {
     pub(crate) scope_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) matrix_axis_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) selects_dirty: bool,
+    pub(crate) web_search_input: Entity<InputState>,
+    pub(crate) web_viewport_size: Rc<Cell<(f32, f32)>>,
+    pub(crate) collage_cards: Vec<CollageCard>,
+    pub(crate) collage_selected: std::collections::HashSet<String>,
+    pub(crate) collage_note_input: Entity<InputState>,
+    pub(crate) collage_scroll: ScrollHandle,
 }
 
 pub(crate) struct OverlaysState {

@@ -958,26 +958,28 @@ impl JinraiApp {
                                             ),
                                     )
                                     .child(
-                                        div().w(px(100.)).flex_shrink_0().child(
+                                        div().w(px(116.)).flex_shrink_0().child(
                                             Select::new(&self.deck.view_select)
                                                 .id("deck-view-select")
                                                 .small()
                                                 .text_base()
                                                 .accessibility_label("Deck view")
-                                                .menu_width(px(120.)),
-                                        ),
-                                    )
-                                    .child(
-                                        div().w(px(114.)).flex_shrink_0().child(
-                                            Select::new(&self.deck.scope_select)
-                                                .id("deck-scope-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("Deck scope")
                                                 .menu_width(px(136.)),
                                         ),
                                     )
-                                    .child(deck_refresh_btn)
+                                    .when(self.deck.view.is_image_view(), |row| {
+                                        row.child(
+                                            div().w(px(114.)).flex_shrink_0().child(
+                                                Select::new(&self.deck.scope_select)
+                                                    .id("deck-scope-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Deck scope")
+                                                    .menu_width(px(136.)),
+                                            ),
+                                        )
+                                        .child(deck_refresh_btn)
+                                    })
                                     .when_some(self.deck_visible_counter_label(), |row, count_lbl| {
                                         row.child(
                                             div()

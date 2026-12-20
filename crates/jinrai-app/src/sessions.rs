@@ -1908,6 +1908,7 @@ impl JinraiApp {
                 if self.layout.collage_mode {
                     self.refresh_deck_items_async(cx);
                 }
+                self.reload_deck_collage_cards();
                 self.prompt.editing_turn = None;
                 self.llm.last_tok_per_sec = None;
                 self.llm.last_prompt_tokens = None;
@@ -2717,10 +2718,13 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        // Always pin onto the session's live Deck Collage pinboard (works even without a Workspace!)
+        self.pin_note_to_collage(title, text, cx);
         let Some(root) = self.workspace.dir.clone() else {
-            self.status_text = SharedString::from(
-                "Attach a Workspace folder first (Alt+W) to save items to moodboard.md",
-            );
+            self.status_text = SharedString::from(format!(
+                "Pinned '{}' to Deck Collage (attach Workspace to also mirror into moodboard.md)",
+                title.trim()
+            ));
             cx.notify();
             return;
         };

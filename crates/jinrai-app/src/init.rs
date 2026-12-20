@@ -816,11 +816,42 @@ impl JinraiApp {
         ));
 
         let deck_stars = store.list_deck_stars().unwrap_or_default();
+        let initial_collage_cards = store
+            .list_collage_cards(&active.id)
+            .unwrap_or_default();
+        let deck_web_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Seed word for constellation… (Enter)")
+        });
+        let deck_collage_note_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("+ Add note, phrase, or #hex palette… (Enter)")
+        });
+        subs.push(cx.subscribe_in(
+            &deck_web_search_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_deck_web_search(window, cx);
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &deck_collage_note_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_collage_note_input(window, cx);
+                }
+            },
+        ));
         let deck_view_items: Vec<SharedString> = [
             DeckViewMode::Grid.label(),
             DeckViewMode::Inspect.label(),
             DeckViewMode::Compare.label(),
             DeckViewMode::Matrix.label(),
+            DeckViewMode::WordWeb.label(),
+            DeckViewMode::Spark.label(),
+            DeckViewMode::Collage.label(),
         ]
         .into_iter()
         .map(SharedString::from)
@@ -1001,7 +1032,9 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.set_lexicon_web_texture(SensoryTexture::from_label(chosen.as_ref()), cx);
-                    this.refocus_lexicon_popover(window, cx);
+                    if this.lexicon.open {
+                        this.refocus_lexicon_popover(window, cx);
+                    }
                 }
             },
         ));
@@ -1011,7 +1044,9 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     this.set_lexicon_spark_category(SparkCategory::parse(chosen.as_ref()), cx);
-                    this.refocus_lexicon_popover(window, cx);
+                    if this.lexicon.open {
+                        this.refocus_lexicon_popover(window, cx);
+                    }
                 }
             },
         ));
@@ -1369,6 +1404,12 @@ impl JinraiApp {
                 scope_select: deck_scope_select,
                 matrix_axis_select: deck_matrix_axis_select,
                 selects_dirty: true,
+                web_search_input: deck_web_search_input,
+                web_viewport_size: Rc::new(Cell::new((0.0, 0.0))),
+                collage_cards: initial_collage_cards,
+                collage_selected: std::collections::HashSet::new(),
+                collage_note_input: deck_collage_note_input,
+                collage_scroll: ScrollHandle::new(),
             },
             overlays: OverlaysState {
                 active_picker: None,

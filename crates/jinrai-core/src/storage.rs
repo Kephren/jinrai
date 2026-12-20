@@ -45,6 +45,103 @@ pub struct SessionRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CollageCardKind {
+    Word,
+    Note,
+    Spark,
+    Palette,
+    Image,
+}
+
+impl CollageCardKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Word => "word",
+            Self::Note => "note",
+            Self::Spark => "spark",
+            Self::Palette => "palette",
+            Self::Image => "image",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "word" => Self::Word,
+            "spark" => Self::Spark,
+            "palette" => Self::Palette,
+            "image" => Self::Image,
+            _ => Self::Note,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Word => "Word",
+            Self::Note => "Note",
+            Self::Spark => "Spark",
+            Self::Palette => "Palette",
+            Self::Image => "Visual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollageCard {
+    pub id: String,
+    pub session_id: String,
+    pub kind: CollageCardKind,
+    pub title: String,
+    pub body: String,
+    pub media_path: Option<String>,
+    pub hex_colors: Vec<String>,
+    pub created_at: String,
+}
+
+impl CollageCard {
+    /// Formats a card concisely for composing into the Prompt or exporting to `moodboard.md`.
+    pub fn prompt_fragment(&self) -> String {
+        match self.kind {
+            CollageCardKind::Word => {
+                if self.body.trim().is_empty() {
+                    self.title.clone()
+                } else {
+                    format!("{} ({})", self.title.trim(), self.body.trim())
+                }
+            }
+            CollageCardKind::Palette => {
+                let swatches = self.hex_colors.join(", ");
+                if self.body.trim().is_empty() {
+                    format!("Palette — {}: {}", self.title.trim(), swatches)
+                } else {
+                    format!(
+                        "Palette — {} ({}): {}",
+                        self.title.trim(),
+                        swatches,
+                        self.body.trim()
+                    )
+                }
+            }
+            CollageCardKind::Image => {
+                if self.body.trim().is_empty() {
+                    format!("Visual ref: {}", self.title.trim())
+                } else {
+                    format!("Visual ref ({}): {}", self.title.trim(), self.body.trim())
+                }
+            }
+            CollageCardKind::Spark | CollageCardKind::Note => {
+                if self.title.trim().is_empty() {
+                    self.body.trim().to_string()
+                } else if self.body.trim().is_empty() {
+                    self.title.trim().to_string()
+                } else {
+                    format!("{}: {}", self.title.trim(), self.body.trim())
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRecord {
     pub id: String,
@@ -325,6 +422,19 @@ impl JinraiStore {
                 starred INTEGER NOT NULL DEFAULT 1,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS collage_cards (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                media_path TEXT,
+                hex_colors_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_collage_cards_session ON collage_cards(session_id, created_at);
             "#,
         )?;
         // Idempotent column migrations for existing DBs (zero data loss)
@@ -823,6 +933,18 @@ impl JinraiStore {
         if src.collage_mode {
             let _ = self.update_session_collage_mode(&dup.id, true);
         }
+        if let Ok(cards) = self.list_collage_cards(&src.id) {
+            for card in cards {
+                let _ = self.add_collage_card(
+                    &dup.id,
+                    card.kind,
+                    &card.title,
+                    &card.body,
+                    card.media_path.as_deref(),
+                    &card.hex_colors,
+                );
+            }
+        }
         if src.sidebar_open.is_some()
             || src.sidebar_width.is_some()
             || src.doc_width.is_some()
@@ -1099,6 +1221,85 @@ impl JinraiStore {
         } else {
             self.conn.execute("DELETE FROM deck_stars WHERE rel_key = ?1", params![k])?;
         }
+        Ok(())
+    }
+
+    pub fn list_collage_cards(&self, session_id: &str) -> Result<Vec<CollageCard>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, session_id, kind, title, body, media_path, hex_colors_json, created_at
+             FROM collage_cards
+             WHERE session_id = ?1
+             ORDER BY rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            let kind_s: String = row.get(2)?;
+            let hex_json: String = row.get(6)?;
+            let hex_colors: Vec<String> = serde_json::from_str(&hex_json).unwrap_or_default();
+            Ok(CollageCard {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                kind: CollageCardKind::parse(&kind_s),
+                title: row.get(3)?,
+                body: row.get(4)?,
+                media_path: row.get(5)?,
+                hex_colors,
+                created_at: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_collage_card(
+        &self,
+        session_id: &str,
+        kind: CollageCardKind,
+        title: &str,
+        body: &str,
+        media_path: Option<&str>,
+        hex_colors: &[String],
+    ) -> Result<CollageCard> {
+        let rec = CollageCard {
+            id: Uuid::new_v4().to_string(),
+            session_id: session_id.to_string(),
+            kind,
+            title: title.trim().to_string(),
+            body: body.trim().to_string(),
+            media_path: media_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            hex_colors: hex_colors.to_vec(),
+            created_at: Utc::now().to_rfc3339(),
+        };
+        let hex_json = serde_json::to_string(&rec.hex_colors)?;
+        self.conn.execute(
+            "INSERT INTO collage_cards (id, session_id, kind, title, body, media_path, hex_colors_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                rec.id,
+                rec.session_id,
+                rec.kind.as_str(),
+                rec.title,
+                rec.body,
+                rec.media_path,
+                hex_json,
+                rec.created_at,
+            ],
+        )?;
+        Ok(rec)
+    }
+
+    pub fn delete_collage_card(&self, card_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM collage_cards WHERE id = ?1", params![card_id])?;
+        Ok(())
+    }
+
+    pub fn clear_collage_cards(&self, session_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM collage_cards WHERE session_id = ?1",
+            params![session_id],
+        )?;
         Ok(())
     }
 
@@ -2239,5 +2440,35 @@ mod tests {
         let stars2 = store.list_deck_stars().unwrap();
         assert_eq!(stars2.len(), 1);
         assert!(!stars2.contains("Visuals/hero_01.png"));
+
+        // Collage cards persist per session, clone on duplicate/fork, and delete cleanly
+        let c1 = store
+            .add_collage_card(&s.id, CollageCardKind::Word, "lambent", "softly glowing", None, &[])
+            .unwrap();
+        let c2 = store
+            .add_collage_card(
+                &s.id,
+                CollageCardKind::Palette,
+                "Harbor Brass",
+                "Muted coastal warmth",
+                None,
+                &["#1E2A32".into(), "#C89B3C".into()],
+            )
+            .unwrap();
+        let loaded = store.list_collage_cards(&s.id).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].title, "lambent");
+        assert_eq!(loaded[1].hex_colors, vec!["#1E2A32", "#C89B3C"]);
+
+        let dup = store.duplicate_session(&s.id).unwrap();
+        let dup_cards = store.list_collage_cards(&dup.id).unwrap();
+        assert_eq!(dup_cards.len(), 2);
+        assert_eq!(dup_cards[0].title, "lambent");
+
+        store.delete_collage_card(&c1.id).unwrap();
+        assert_eq!(store.list_collage_cards(&s.id).unwrap().len(), 1);
+        assert_eq!(store.list_collage_cards(&s.id).unwrap()[0].id, c2.id);
+        store.clear_collage_cards(&s.id).unwrap();
+        assert!(store.list_collage_cards(&s.id).unwrap().is_empty());
     }
 }

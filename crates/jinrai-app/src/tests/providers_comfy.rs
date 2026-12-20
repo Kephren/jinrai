@@ -1529,19 +1529,27 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         // Toggle in-popover Lexicon Guide via bordered bottom-right `?` icon & F1
         assert!(app_entity.read(cx).lexicon_search_focused(window, cx));
         assert!(app_entity.read(cx).has_blocking_modal_overlay());
+        assert!(window.try_find("lexicon-pin-collage-link").is_some());
+        assert!(window.try_find("lexicon-open-deck-web").is_some());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         window.render_frame(cx);
         assert!(app_entity.read(cx).lexicon.help_open);
         assert!(window.try_find("lexicon-help-sheet").is_some());
-        assert!(window.try_find("lexicon-help-row-Lookup & Navigation  (Alt + L)-0").is_some());
+        assert!(
+            window
+                .try_find("lexicon-help-row-Quick Dictionary & Synonyms  (Alt + L)-0")
+                .is_some()
+        );
         window.click("lexicon-help-btn", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).lexicon.help_open);
 
-        // Switch to 2D Radial Constellation Word-Web (`W1`) + Sensory Texture + Fresh Leaps
+        // Handoff from Alt+L -> Deck Word-Web Constellation (full pane!) + Texture + Fresh Leaps + Pin Word
         app_entity.update(cx, |app, cx| {
-            app.set_lexicon_mode(LexiconMode::WordWeb, cx);
-            assert!(app.lexicon.web_mode);
+            app.open_word_in_deck_web("storm".to_string(), Some(window), cx);
+            assert!(!app.lexicon.open);
+            assert!(app.layout.collage_mode);
+            assert_eq!(app.deck.view, DeckViewMode::WordWeb);
             assert!(!app.lexicon.web_constellation.spokes.is_empty());
             assert!(app.lexicon.web_nodes.iter().any(|n| n.word == "lantern"));
 
@@ -1555,48 +1563,64 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
                     .any(|n| n.word == "lantern" && n.texture_match)
             );
 
-            // Step deeper into first constellation node, verify history trail, then step back
-            app.step_into_lexicon_web_node(0, window, cx);
-            assert_eq!(app.lexicon.history, vec!["storm".to_string()]);
-            app.lexicon_go_back(window, cx);
-            assert!(app.lexicon.history.is_empty());
-
-            // Fresh leaps increments shuffle seed without panicking
+            // Fresh leaps increments shuffle seed cleanly
             app.reshuffle_lexicon_word_web(cx);
             assert_eq!(app.lexicon.web_shuffle_seed, 1);
+
+            // Pin word straight onto Deck Collage!
+            app.pin_word_to_collage("lantern", Some("warm glowing brass light"), cx);
         });
         window.render_frame(cx);
-        assert!(window.try_find("lexicon-constellation-canvas").is_some());
-        assert!(window.try_find("lexicon-web-trail").is_some());
-        assert!(window.try_find("lexicon-web-reshuffle").is_some());
-        assert!(window.try_find("lexicon-web-inspector").is_some());
-        assert!(window.try_find("lexicon-web-seed-node").is_some());
-        assert!(window.try_find("lexicon-ai-fit-link").is_some());
-        assert!(window.try_find("lexicon-help-btn").is_some());
-        assert!(window.try_find("lexicon-resize-corner-br").is_some());
+        assert!(window.try_find("jinrai-deck-word-web").is_some());
+        assert!(window.try_find("deck-constellation-canvas").is_some());
+        assert!(window.try_find("deck-web-trail").is_some());
+        assert!(window.try_find("deck-web-reshuffle").is_some());
+        assert!(window.try_find("deck-web-inspector").is_some());
+        assert!(window.try_find("deck-web-pin-collage").is_some());
 
-        // Switch to 2×2 Multi-Category Spark Board (`SP1`): 4 categories at once + Pin lock + Roll All + Pull Pinned
+        // Switch Deck to 2×2 Multi-Category Spark Board (`Spark` view): 4 categories + Lock + Pin to Collage
         app_entity.update(cx, |app, cx| {
-            app.roll_lexicon_spark_board(SparkCategory::All, false, cx);
-            assert_eq!(app.lexicon.mode, LexiconMode::Spark);
+            app.set_deck_view(DeckViewMode::Spark, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Spark);
             assert_eq!(app.lexicon.spark_board.len(), 4);
             assert_eq!(app.lexicon.spark_board[0].category, SparkCategory::Constraint);
             assert_eq!(app.lexicon.spark_board[1].category, SparkCategory::Visual);
             assert_eq!(app.lexicon.spark_board[2].category, SparkCategory::Story);
             assert_eq!(app.lexicon.spark_board[3].category, SparkCategory::Palette);
 
-            // Pin card #1 (Visual), roll the board -> pinned card stays locked while others roll!
-            let pinned_title = app.lexicon.spark_board[1].title.clone();
+            let locked_title = app.lexicon.spark_board[1].title.clone();
             app.toggle_lexicon_spark_pin(1, cx);
             app.roll_lexicon_spark_board(SparkCategory::All, true, cx);
-            assert_eq!(app.lexicon.spark_board[1].title, pinned_title);
+            assert_eq!(app.lexicon.spark_board[1].title, locked_title);
+
+            // Pin Palette Spark card onto Deck Collage!
+            let pal = app.lexicon.spark_board[3].clone();
+            app.pin_spark_to_collage(&pal, cx);
         });
         window.render_frame(cx);
-        assert!(window.try_find("lexicon-spark-card").is_some());
-        assert!(window.try_find("lexicon-spark-card-0").is_some());
-        assert!(window.try_find("lexicon-spark-card-1").is_some());
-        assert!(window.try_find("lexicon-spark-card-2").is_some());
-        assert!(window.try_find("lexicon-spark-card-3").is_some());
+        assert!(window.try_find("jinrai-deck-spark").is_some());
+        assert!(window.try_find("deck-spark-card-0").is_some());
+        assert!(window.try_find("deck-spark-card-1").is_some());
+        assert!(window.try_find("deck-spark-card-2").is_some());
+        assert!(window.try_find("deck-spark-card-3").is_some());
+
+        // Switch Deck to Mixed-Media Collage Pinboard (`Collage` view): verify Word chip + Palette card + Compose!
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Collage, cx);
+            assert_eq!(app.deck.view, DeckViewMode::Collage);
+            assert_eq!(app.deck.collage_cards.len(), 2);
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.compose_collage_to_prompt(window, cx);
+            let composed = app.prompt.input.read(cx).value().to_string();
+            assert!(composed.contains("lantern"));
+            assert!(composed.contains("Palette —"));
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("jinrai-deck-collage").is_some());
+        assert!(window.try_find("deck-collage-words-strip").is_some());
+        assert!(window.try_find("collage-word-chip-0").is_some());
+        assert!(window.try_find("collage-rich-card-0").is_some());
+        assert!(window.try_find("deck-collage-compose").is_some());
 
         // 3. Divergent Perspective Cards + Mood Strip links + Living Mood Board (`/board`)
         app_entity.update(cx, |app, cx| {

@@ -296,9 +296,18 @@ impl JinraiApp {
         self.prompt.history_cursor = None;
         self.prompt.history_saved_draft.clear();
         self.prompt.session_vocab = extract_session_vocab(&self.turns, &self.prompt.history, 300);
+        self.reload_deck_collage_cards();
         self.refresh_predictive_sources();
         self.prompt.slash_matches.clear();
         self.prompt.ghost_suggestion = None;
+    }
+
+    pub(crate) fn reload_deck_collage_cards(&mut self) {
+        self.deck.collage_cards = self
+            .store
+            .list_collage_cards(&self.active_session_id)
+            .unwrap_or_default();
+        self.deck.collage_selected.clear();
     }
 
 
@@ -3113,7 +3122,7 @@ impl JinraiApp {
     ) {
         self.lexicon.web_texture = texture;
         self.lexicon.selects_dirty = true;
-        if self.lexicon.web_mode {
+        if self.lexicon.web_mode || self.deck.view == DeckViewMode::WordWeb {
             self.refresh_lexicon_word_web();
         }
         self.status_text = SharedString::from(format!(
@@ -3284,6 +3293,376 @@ impl JinraiApp {
         };
         self.lexicon.open = false;
         self.pull_text_into_prompt(combined, &label, window, cx);
+    }
+
+    pub(crate) fn open_word_in_deck_web(
+        &mut self,
+        word: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = word.trim().to_string();
+        self.lexicon.open = false;
+        self.lexicon.help_open = false;
+        if !self.layout.collage_mode {
+            self.set_collage_mode(true, cx);
+        }
+        self.set_deck_view(DeckViewMode::WordWeb, cx);
+        if !clean.is_empty() {
+            if let Some(prev) = self.active_lexicon_word()
+                && !prev.eq_ignore_ascii_case(&clean)
+            {
+                self.lexicon.history.push(prev);
+                if self.lexicon.history.len() > 32 {
+                    self.lexicon.history.remove(0);
+                }
+            }
+            self.lexicon.scratch_word = Some(clean.clone());
+            if let Some(win) = window {
+                self.deck.web_search_input.update(cx, |inp, cx| {
+                    inp.set_value(clean.clone(), win, cx);
+                });
+            }
+            self.ensure_lexicon_loaded();
+            self.refresh_lexicon_word_web();
+            self.status_text = SharedString::from(format!("Deck Word-Web: '{clean}'"));
+        } else {
+            self.ensure_lexicon_loaded();
+            if self.lexicon.web_constellation.spokes.is_empty()
+                && self.active_lexicon_word().is_some()
+            {
+                self.refresh_lexicon_word_web();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn submit_deck_web_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.deck.web_search_input.read(cx).value().trim().to_string();
+        if typed.is_empty() {
+            return;
+        }
+        self.open_word_in_deck_web(typed, Some(window), cx);
+    }
+
+    pub(crate) fn pin_word_to_collage(
+        &mut self,
+        word: &str,
+        gloss: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = word.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if self.deck.collage_cards.iter().any(|c| {
+            c.kind == CollageCardKind::Word && c.title.eq_ignore_ascii_case(clean)
+        }) {
+            self.status_text = SharedString::from(format!("'{clean}' is already pinned on Collage"));
+            cx.notify();
+            return;
+        }
+        let body = gloss
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.lookup_lexicon_gloss_cached(clean))
+            .unwrap_or_default();
+        if let Ok(card) = self.store.add_collage_card(
+            &self.active_session_id,
+            CollageCardKind::Word,
+            clean,
+            &body,
+            None,
+            &[],
+        ) {
+            self.deck.collage_cards.push(card);
+            self.status_text = SharedString::from(format!("Pinned word '{clean}' to Collage"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pin_spark_to_collage(&mut self, spark: &CreativeSpark, cx: &mut Context<Self>) {
+        let kind = if spark.category == SparkCategory::Palette && !spark.hex_colors.is_empty() {
+            CollageCardKind::Palette
+        } else {
+            CollageCardKind::Spark
+        };
+        let title = if kind == CollageCardKind::Palette {
+            spark.title.clone()
+        } else {
+            format!("{} — {}", spark.category.label(), spark.title)
+        };
+        if let Ok(card) = self.store.add_collage_card(
+            &self.active_session_id,
+            kind,
+            &title,
+            &spark.body,
+            None,
+            &spark.hex_colors,
+        ) {
+            self.deck.collage_cards.push(card);
+            self.status_text = SharedString::from(format!("Pinned '{}' to Collage", spark.title));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pin_note_to_collage(&mut self, title: &str, body: &str, cx: &mut Context<Self>) {
+        let t = title.trim();
+        let b = body.trim();
+        if t.is_empty() && b.is_empty() {
+            return;
+        }
+        if let Ok(card) = self.store.add_collage_card(
+            &self.active_session_id,
+            CollageCardKind::Note,
+            t,
+            b,
+            None,
+            &[],
+        ) {
+            self.deck.collage_cards.push(card);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn pin_image_to_collage(
+        &mut self,
+        path: &std::path::Path,
+        caption: &str,
+        prompt_excerpt: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let path_s = path.to_string_lossy().to_string();
+        if self.deck.collage_cards.iter().any(|c| {
+            c.kind == CollageCardKind::Image && c.media_path.as_deref() == Some(path_s.as_str())
+        }) {
+            self.status_text = SharedString::from("Image is already pinned on Collage");
+            cx.notify();
+            return;
+        }
+        let cap = if caption.trim().is_empty() {
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Render")
+                .to_string()
+        } else {
+            caption.trim().to_string()
+        };
+        if let Ok(card) = self.store.add_collage_card(
+            &self.active_session_id,
+            CollageCardKind::Image,
+            &cap,
+            prompt_excerpt,
+            Some(&path_s),
+            &[],
+        ) {
+            self.deck.collage_cards.push(card);
+            self.status_text = SharedString::from(format!("Pinned '{cap}' to Collage"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn submit_collage_note_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let raw = self.deck.collage_note_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.deck.collage_note_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+
+        let mut hexes = Vec::new();
+        let mut label_parts = Vec::new();
+        for tok in raw.split([',', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
+            let norm = tok.trim_start_matches('#');
+            if tok.starts_with('#')
+                && norm.len() == 6
+                && norm.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                hexes.push(format!("#{}", norm.to_ascii_uppercase()));
+            } else {
+                label_parts.push(tok);
+            }
+        }
+        if hexes.len() >= 2 {
+            let title = if label_parts.is_empty() {
+                "Custom Palette".to_string()
+            } else {
+                label_parts.join(" ")
+            };
+            if let Ok(card) = self.store.add_collage_card(
+                &self.active_session_id,
+                CollageCardKind::Palette,
+                &title,
+                "",
+                None,
+                &hexes,
+            ) {
+                self.deck.collage_cards.push(card);
+                self.status_text = SharedString::from(format!("Pinned palette '{title}' to Collage"));
+                cx.notify();
+            }
+            return;
+        }
+
+        if !raw.contains(char::is_whitespace) && raw.chars().all(|c| c.is_alphabetic() || c == '-') {
+            self.ensure_lexicon_loaded();
+            self.pin_word_to_collage(&raw, None, cx);
+            return;
+        }
+
+        let (title, body) = if let Some((l, r)) = raw.split_once(':')
+            && !l.trim().is_empty()
+            && l.trim().len() <= 36
+            && !r.trim().is_empty()
+        {
+            (l.trim().to_string(), r.trim().to_string())
+        } else {
+            (String::new(), raw)
+        };
+        self.pin_note_to_collage(&title, &body, cx);
+        self.status_text = SharedString::from("Pinned note to Collage");
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_collage_card_select(&mut self, card_id: &str, cx: &mut Context<Self>) {
+        if !self.deck.collage_selected.remove(card_id) {
+            self.deck.collage_selected.insert(card_id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn delete_collage_card_by_id(&mut self, card_id: &str, cx: &mut Context<Self>) {
+        let _ = self.store.delete_collage_card(card_id);
+        self.deck.collage_cards.retain(|c| c.id != card_id);
+        self.deck.collage_selected.remove(card_id);
+        self.status_text = SharedString::from("Removed card from Collage");
+        cx.notify();
+    }
+
+    pub(crate) fn clear_deck_collage(&mut self, cx: &mut Context<Self>) {
+        let _ = self.store.clear_collage_cards(&self.active_session_id);
+        self.deck.collage_cards.clear();
+        self.deck.collage_selected.clear();
+        self.status_text = SharedString::from("Cleared Collage board");
+        cx.notify();
+    }
+
+    pub(crate) fn compose_collage_to_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let any_sel = !self.deck.collage_selected.is_empty();
+        let chosen: Vec<&CollageCard> = self
+            .deck
+            .collage_cards
+            .iter()
+            .filter(|c| !any_sel || self.deck.collage_selected.contains(&c.id))
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+
+        let words: Vec<String> = chosen
+            .iter()
+            .filter(|c| c.kind == CollageCardKind::Word)
+            .map(|c| c.title.clone())
+            .collect();
+        let palettes: Vec<String> = chosen
+            .iter()
+            .filter(|c| c.kind == CollageCardKind::Palette)
+            .map(|c| c.prompt_fragment())
+            .collect();
+        let visuals: Vec<String> = chosen
+            .iter()
+            .filter(|c| c.kind == CollageCardKind::Image)
+            .map(|c| c.prompt_fragment())
+            .collect();
+        let ideas: Vec<String> = chosen
+            .iter()
+            .filter(|c| matches!(c.kind, CollageCardKind::Spark | CollageCardKind::Note))
+            .map(|c| c.prompt_fragment())
+            .collect();
+
+        let mut parts = Vec::new();
+        if !words.is_empty() {
+            parts.push(format!("Keywords & Texture: {}", words.join(", ")));
+        }
+        for p in palettes {
+            parts.push(p);
+        }
+        for v in visuals {
+            parts.push(v);
+        }
+        for idea in ideas {
+            parts.push(format!("- {idea}"));
+        }
+
+        let text = parts.join("\n");
+        let label = format!("Composed {} Collage card(s) into Prompt", chosen.len());
+        self.pull_text_into_prompt(text, &label, window, cx);
+    }
+
+    pub(crate) fn export_collage_to_moodboard(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from(
+                "Attach a Workspace folder (Alt+W) to save Collage into moodboard.md",
+            );
+            cx.notify();
+            return;
+        };
+        if self.deck.collage_cards.is_empty() {
+            return;
+        }
+        let any_sel = !self.deck.collage_selected.is_empty();
+        let cards: Vec<CollageCard> = self
+            .deck
+            .collage_cards
+            .iter()
+            .filter(|c| !any_sel || self.deck.collage_selected.contains(&c.id))
+            .cloned()
+            .collect();
+        for c in &cards {
+            match c.kind {
+                CollageCardKind::Image => {
+                    if let Some(ref p) = c.media_path {
+                        let _ = append_moodboard_visual(&root, std::path::Path::new(p), &c.title, &c.body);
+                    }
+                }
+                CollageCardKind::Palette => {
+                    let _ = append_moodboard_palette(&root, &c.title, &c.hex_colors, &c.body);
+                }
+                CollageCardKind::Word => {
+                    let _ = append_moodboard_note(&root, &c.prompt_fragment());
+                }
+                CollageCardKind::Spark | CollageCardKind::Note => {
+                    let _ = append_moodboard_snippet(&root, &c.title, &c.body);
+                }
+            }
+        }
+        self.refresh_workspace_files();
+        if self.workspace.active_doc.as_deref() == Some(MOODBOARD_FILENAME) {
+            self.open_workspace_doc(MOODBOARD_FILENAME, window, cx);
+        }
+        self.status_text = SharedString::from(format!(
+            "Saved {} Collage card(s) to {MOODBOARD_FILENAME}",
+            cards.len()
+        ));
+        cx.notify();
     }
 
     pub(crate) fn accept_lexicon_web_node(

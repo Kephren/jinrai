@@ -39,7 +39,7 @@ use gpui_kit::{
 use jinrai_core::{
     BoardCommand, BrowserAuthKind, BrowserAuthOutcome, COMFY_DEFAULT_ASPECT_RATIOS,
     COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue, ChatMessage, ChatOptions,
-    ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
+    CollageCard, CollageCardKind, ColumnType, ComfyAuthMode, ComfyClient, ComfyPatchOptions, ComfyProgress, ComfyProviderConfig,
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark, DEFAULT_LOCAL_PROVIDER_ID,
     DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem, DeckMetaDiffEntry, DeckScope, DelimitedConfig,
     DiffSummary, DivergeCard, ErrorCategory,

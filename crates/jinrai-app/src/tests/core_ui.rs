@@ -651,7 +651,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Lexicon));
         window.render_frame(cx);
-        assert!(window.find("help-row-Lookup & Navigation  (Alt + L)-0").visible());
+        assert!(window.find("help-row-Quick Dictionary & Synonyms  (Alt + L)-0").visible());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
