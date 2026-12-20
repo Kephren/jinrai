@@ -351,6 +351,40 @@ impl PickerKind {
             Self::DeckCompareA | Self::DeckCompareB => 320.0,
         }
     }
+
+    pub(crate) fn tooltip(self) -> &'static str {
+        match self {
+            Self::Session => "Switch active session (Alt+S • Ctrl+Shift+[ / ])",
+            Self::Provider => "Select active LLM provider (configure in Providers: Alt+A)",
+            Self::ComfyBar => "Select active ComfyUI server (configure in ComfyUI: Alt+G)",
+            Self::ProviderEditProfile => "Choose a configured LLM provider profile to edit",
+            Self::ProviderAddPreset => "Add a new LLM provider from built-in presets",
+            Self::ProviderProtocol => "Select wire API protocol for this LLM provider",
+            Self::ComfyEditProfile => "Choose a configured ComfyUI server profile to edit",
+            Self::ComfyAddPreset => "Add a new ComfyUI server from built-in presets",
+            Self::ComfyAuthMode => "Select authentication method for this ComfyUI server",
+            Self::Model => "Select active LLM model (Alt+M • F5 refreshes list)",
+            Self::WorkspaceDoc => "Switch active Workspace file (Ctrl+P • Alt+←/→ cycles files)",
+            Self::ComfyWorkflow => "Select ComfyUI workflow JSON template",
+            Self::ComfyAspect => "Select output image aspect ratio",
+            Self::ComfySampler => "Select diffusion sampler override (Auto uses workflow default)",
+            Self::ComfyScheduler => "Select diffusion scheduler override (Auto uses workflow default)",
+            Self::UiFont => "Choose font family for all UI chrome, buttons & menus",
+            Self::MonoFont => "Choose monospace font family for Prompt & code blocks",
+            Self::DocFont => "Choose font family for Document prose & Results",
+            Self::TableDelimiter => "Change CSV/TSV column delimiter character",
+            Self::TableWriteQuotes => "Control quoting behavior when saving delimited tables",
+            Self::TableSheet => "Switch active spreadsheet worksheet (Alt+←/→)",
+            Self::StructuredPath => "Jump to structured key, tag, or node (Alt+←/→/↑/↓ • /go)",
+            Self::PdfPage => "Jump to PDF page (Alt+←/→ • /go)",
+            Self::HtmlSection => "Jump to HTML heading or section (Alt+←/→ • /go)",
+            Self::DeckSlide => "Jump to presentation slide (Alt+←/→ • /go)",
+            Self::MarkdownSection => "Jump to Markdown heading (Alt+←/→ • /go)",
+            Self::ExportDoc => "Export active document to PDF, HTML, or Markdown (/export)",
+            Self::DeckCompareA => "Select render image for Compare slot A",
+            Self::DeckCompareB => "Select render image for Compare slot B",
+        }
+    }
 }
 
 

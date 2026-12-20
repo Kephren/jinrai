@@ -541,6 +541,7 @@ impl JinraiApp {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
+                                    .tooltip("Close predictive menu (Esc)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prompt.predictive_popup_open = false;
                                         this.prompt.predictive_items.clear();
@@ -697,6 +698,7 @@ impl JinraiApp {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
+                            .tooltip("Close slash command menu (Esc)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prompt.slash_matches.clear();
                                 cx.notify();
@@ -1096,6 +1098,7 @@ impl JinraiApp {
                                     .outline()
                                     .large().h(px(28.)).px_2()
                                     .label("Stay Local (Esc)")
+                                    .tooltip("Keep Global Online OFF — block all external network requests (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.overlays.global_online_confirm_open = false;
                                         this.status_text = SharedString::from(
@@ -1110,6 +1113,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Globe))
                                     .label("Go Online")
+                                    .tooltip("Enable cloud LLMs, remote ComfyUI servers, and Online web search")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.confirm_global_online(cx);
                                     })),
@@ -1341,6 +1345,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Server))
                                     .label("LLM Providers")
+                                    .tooltip("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.llm.providers_modal_tab = ProvidersModalTab::Llm;
                                         let eid = this.llm.provider_edit_id.clone();
@@ -1353,6 +1358,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Paintbrush))
                                     .label("ComfyUI / Diffusion")
+                                    .tooltip("Configure ComfyUI servers, workflows, steps & aspect ratios (Alt+G)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.save_current_provider_edit(cx);
                                         this.llm.providers_modal_tab = ProvidersModalTab::ComfyUi;
@@ -1488,6 +1494,7 @@ impl JinraiApp {
                                         } else {
                                             "Show"
                                         })
+                                        .tooltip("Toggle API key visibility")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.llm.provider_key_revealed =
                                                 !this.llm.provider_key_revealed;
@@ -1667,6 +1674,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::RefreshCw))
                                                 .label("Test")
+                                                .tooltip("Verify connection and fetch available models from this provider")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.test_edited_provider_connection(cx);
                                                 })),
@@ -1676,6 +1684,7 @@ impl JinraiApp {
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
                                                 .label("Use in Session")
+                                                .tooltip("Save and activate this provider for the current session")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_current_provider_edit(cx);
                                                     let eid = this.llm.provider_edit_id.clone();
@@ -1687,6 +1696,7 @@ impl JinraiApp {
                                                 .outline()
                                                 .large().h(px(28.)).px_2()
                                                 .label("Set Default")
+                                                .tooltip("Save and make this the default LLM provider for new sessions")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.save_current_provider_edit(cx);
                                                     this.config.providers.default_llm_id =
@@ -1716,6 +1726,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Save")
+                                        .tooltip("Save provider configuration and close modal (Esc)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.save_comfy_settings(true, cx);
                                         })),
@@ -1907,6 +1918,7 @@ impl JinraiApp {
                                             } else {
                                                 "Show"
                                             })
+                                            .tooltip("Toggle ComfyUI secret token visibility")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.comfy.auth_revealed =
                                                     !this.comfy.auth_revealed;
@@ -1983,12 +1995,21 @@ impl JinraiApp {
                                         .child("Megapixels"),
                                 )
                                 .child(
-                                    div().w(px(140.)).child(
-                                        Select::new(&self.comfy.mp_select)
-                                            .small().text_base()
-                                            .w_full()
-                                            .placeholder(AUTO_SYMBOL),
-                                    ),
+                                    div()
+                                        .id("comfy-mp-select-wrap")
+                                        .w(px(140.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Target output resolution in megapixels (Auto uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.mp_select)
+                                                .small().text_base()
+                                                .w_full()
+                                                .placeholder(AUTO_SYMBOL),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -2033,11 +2054,20 @@ impl JinraiApp {
                                         .child("Batch"),
                                 )
                                 .child(
-                                    div().w(px(140.)).child(
-                                        Select::new(&self.comfy.batch_select)
-                                            .small().text_base()
-                                            .w_full(),
-                                    ),
+                                    div()
+                                        .id("comfy-batch-select-wrap")
+                                        .w(px(140.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Number of images generated per render request (1–4)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.batch_select)
+                                                .small().text_base()
+                                                .w_full(),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -2047,11 +2077,21 @@ impl JinraiApp {
                                         .child("Thumb px"),
                                 )
                                 .child(
-                                    div().flex_1().min_w_0().child(
-                                        Select::new(&self.comfy.thumb_select)
-                                            .small().text_base()
-                                            .w_full(),
-                                    ),
+                                    div()
+                                        .id("comfy-thumb-select-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Maximum inline preview thumbnail dimension in pixels",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.thumb_select)
+                                                .small().text_base()
+                                                .w_full(),
+                                        ),
                                 ),
                         )
                         .child(
@@ -2067,12 +2107,21 @@ impl JinraiApp {
                                         .child("Steps"),
                                 )
                                 .child(
-                                    div().w(px(140.)).child(
-                                        Select::new(&self.comfy.steps_select)
-                                            .small().text_base()
-                                            .w_full()
-                                            .placeholder(AUTO_SYMBOL),
-                                    ),
+                                    div()
+                                        .id("comfy-steps-select-wrap")
+                                        .w(px(140.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Sampling steps override (Auto uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.steps_select)
+                                                .small().text_base()
+                                                .w_full()
+                                                .placeholder(AUTO_SYMBOL),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -2082,12 +2131,22 @@ impl JinraiApp {
                                         .child("CFG"),
                                 )
                                 .child(
-                                    div().flex_1().min_w_0().child(
-                                        Select::new(&self.comfy.cfg_select)
-                                            .small().text_base()
-                                            .w_full()
-                                            .placeholder(AUTO_SYMBOL),
-                                    ),
+                                    div()
+                                        .id("comfy-cfg-select-wrap")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Classifier-Free Guidance scale override (Auto uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.cfg_select)
+                                                .small().text_base()
+                                                .w_full()
+                                                .placeholder(AUTO_SYMBOL),
+                                        ),
                                 ),
                         )
                         .child(
@@ -2137,6 +2196,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::FolderOpen))
                                         .label("Browse…")
+                                        .tooltip("Choose folder where ComfyUI renders are saved")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.browse_comfy_output_dir(window, cx);
                                         })),
@@ -2154,6 +2214,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Save")
+                                        .tooltip("Save ComfyUI settings and close modal (Esc)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.save_comfy_settings(true, cx);
                                         })),
@@ -2733,6 +2794,7 @@ impl JinraiApp {
                                     .px_3()
                                     .icon(Icon::new(IconName::Check))
                                     .label("Done")
+                                    .tooltip("Close Typography & Font settings (Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.overlays.font_modal_open = false;
                                         cx.notify();
@@ -3222,6 +3284,7 @@ impl JinraiApp {
                                             .large().h(px(28.)).px_2()
                                             .icon(Icon::new(IconName::X))
                                             .label("Close")
+                                            .tooltip("Close Help (Esc)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.overlays.help_modal = None;
                                                 this.prompt.input
@@ -3235,6 +3298,7 @@ impl JinraiApp {
                                             .large().h(px(28.)).px_2()
                                             .icon(Icon::new(IconName::CircleQuestionMark))
                                             .label(switch_label)
+                                            .tooltip("Cycle to the next Help guide tab (F1)")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.overlays.help_modal = Some(next_tab);
                                                 this.overlays.help_search_input
@@ -3740,6 +3804,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Square))
                                     .label("Stop")
+                                    .tooltip("Stop AI Drawer generation (Ctrl+. • Esc)")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.stop_ai_drawer(cx);
                                     }))
@@ -3749,6 +3814,7 @@ impl JinraiApp {
                                     .large().h(px(28.)).px_2()
                                     .icon(Icon::new(IconName::Send))
                                     .label(if is_session_mode { "Send" } else { "Run" })
+                                    .tooltip("Run AI Drawer command or prompt (Enter)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_ai_drawer(window, cx);
                                     }))
@@ -3869,6 +3935,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::X))
                                                 .label("Reject (Alt+N)")
+                                                .tooltip("Reject pending Workspace file edit (Alt+N)")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         false,
@@ -3883,6 +3950,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::Check))
                                                 .label("Approve (Alt+Y)")
+                                                .tooltip("Apply pending Workspace file edit to disk (Alt+Y)")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.resolve_pending_ws_approval(
                                                         true,
@@ -3897,6 +3965,7 @@ impl JinraiApp {
                                                     .primary()
                                                     .large().h(px(28.)).px_2()
                                                     .label(format!("All ({total})"))
+                                                    .tooltip("Approve and apply all queued Workspace file edits (Alt+Shift+Y)")
                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                         this.approve_all_pending_ws_approvals(
                                                             Some(window),
@@ -3969,6 +4038,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::Copy))
                                                 .label("Copy")
+                                                .tooltip("Copy AI Drawer reply to clipboard")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.copy_ai_drawer_reply(cx);
                                                 })),
@@ -3979,6 +4049,7 @@ impl JinraiApp {
                                                 .large().h(px(28.)).px_2()
                                                 .icon(Icon::new(IconName::CornerDownLeft))
                                                 .label("Insert at Cursor")
+                                                .tooltip("Insert AI Drawer reply at cursor in Prompt")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.insert_ai_drawer_at_cursor(window, cx);
                                                 })),
@@ -4216,6 +4287,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("Close")
+                                    .tooltip("Close About Jinr.ai (Esc)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.overlays.about_modal_open = false;
                                         this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));

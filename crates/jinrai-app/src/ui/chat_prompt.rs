@@ -111,6 +111,7 @@ impl JinraiApp {
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
+                    .tooltip("Close Find bar (Esc)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.results.find_bar_open = false;
                         cx.notify();
@@ -615,6 +616,7 @@ impl JinraiApp {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
+                            .tooltip("Close Global Search (Esc)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.results.global_search_open = false;
                                 this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -1483,6 +1485,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Square))
                                         .label("Stop")
+                                        .tooltip("Stop LLM generation or ComfyUI render (Ctrl+.)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stop_generation(cx);
                                         })),
@@ -2663,6 +2666,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::X))
                                         .label("Reject (Alt+N)")
+                                        .tooltip("Reject pending Workspace file edit (Alt+N)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(
                                                 false,
@@ -2677,6 +2681,7 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Check))
                                         .label("Approve (Alt+Y)")
+                                        .tooltip("Apply pending Workspace file edit to disk (Alt+Y)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_pending_ws_approval(
                                                 true,
@@ -2691,6 +2696,7 @@ impl JinraiApp {
                                             .primary()
                                             .large().h(px(28.)).px_2()
                                             .label(format!("Approve All ({total})"))
+                                            .tooltip("Approve and apply all queued Workspace file edits (Alt+Shift+Y)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.approve_all_pending_ws_approvals(
                                                     Some(window),

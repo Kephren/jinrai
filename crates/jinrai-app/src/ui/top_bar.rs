@@ -315,6 +315,7 @@ impl JinraiApp {
             .cloned()
             .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
 
+        let tip = kind.tooltip();
         div()
             .id(trigger_id)
             .test_support()
@@ -331,6 +332,9 @@ impl JinraiApp {
             .items_center()
             .justify_between()
             .gap_1p5()
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
             .on_prepaint(move |bounds, _window, _cx| {
                 bounds_cell.set(bounds);
             })
@@ -539,13 +543,22 @@ impl JinraiApp {
                                 .gap_1()
                                 .child(ctx_auto_btn)
                                 .child(
-                                    div().w(px(86.)).child(
-                                        Select::new(&self.llm.ctx_select)
-                                            .id("ctx-select")
-                                            .small().text_base()
-                                            .accessibility_label("Context size")
-                                            .menu_width(px(104.)),
-                                    ),
+                                    div()
+                                        .id("ctx-select-wrap")
+                                        .w(px(86.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Context window size in tokens (Alt+C cycle • Alt+Shift+C Auto)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.llm.ctx_select)
+                                                .id("ctx-select")
+                                                .small().text_base()
+                                                .accessibility_label("Context size")
+                                                .menu_width(px(104.)),
+                                        ),
                                 ),
                         )
                     })
@@ -557,13 +570,22 @@ impl JinraiApp {
                                 .gap_1()
                                 .child(temp_auto_btn)
                                 .child(
-                                    div().w(px(66.)).child(
-                                        Select::new(&self.llm.temp_select)
-                                            .id("temp-select")
-                                            .small().text_base()
-                                            .accessibility_label("Temperature")
-                                            .menu_width(px(84.)),
-                                    ),
+                                    div()
+                                        .id("temp-select-wrap")
+                                        .w(px(66.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Sampling temperature (Alt+T cycle • Alt+Shift+T Auto)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.llm.temp_select)
+                                                .id("temp-select")
+                                                .small().text_base()
+                                                .accessibility_label("Temperature")
+                                                .menu_width(px(84.)),
+                                        ),
                                 ),
                         )
                     })
@@ -575,13 +597,22 @@ impl JinraiApp {
                                 .gap_1()
                                 .child(rep_auto_btn)
                                 .child(
-                                    div().w(px(68.)).child(
-                                        Select::new(&self.llm.rep_select)
-                                            .id("rep-select")
-                                            .small().text_base()
-                                            .accessibility_label("Repeat penalty")
-                                            .menu_width(px(84.)),
-                                    ),
+                                    div()
+                                        .id("rep-select-wrap")
+                                        .w(px(68.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Repeat penalty (Alt+R cycle • Alt+Shift+R Auto)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.llm.rep_select)
+                                                .id("rep-select")
+                                                .small().text_base()
+                                                .accessibility_label("Repeat penalty")
+                                                .menu_width(px(84.)),
+                                        ),
                                 ),
                         )
                     })
@@ -958,25 +989,45 @@ impl JinraiApp {
                                             ),
                                     )
                                     .child(
-                                        div().w(px(116.)).flex_shrink_0().child(
-                                            Select::new(&self.deck.view_select)
-                                                .id("deck-view-select")
-                                                .small()
-                                                .text_base()
-                                                .accessibility_label("Deck view")
-                                                .menu_width(px(136.)),
-                                        ),
+                                        div()
+                                            .id("deck-view-select-wrap")
+                                            .w(px(116.))
+                                            .flex_shrink_0()
+                                            .tooltip(|window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    "Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+[ / Alt+])",
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(
+                                                Select::new(&self.deck.view_select)
+                                                    .id("deck-view-select")
+                                                    .small()
+                                                    .text_base()
+                                                    .accessibility_label("Deck view")
+                                                    .menu_width(px(136.)),
+                                            ),
                                     )
                                     .when(self.deck.view.is_image_view(), |row| {
                                         row.child(
-                                            div().w(px(114.)).flex_shrink_0().child(
-                                                Select::new(&self.deck.scope_select)
-                                                    .id("deck-scope-select")
-                                                    .small()
-                                                    .text_base()
-                                                    .accessibility_label("Deck scope")
-                                                    .menu_width(px(136.)),
-                                            ),
+                                            div()
+                                                .id("deck-scope-select-wrap")
+                                                .w(px(114.))
+                                                .flex_shrink_0()
+                                                .tooltip(|window, cx| {
+                                                    gpui_kit::component::tooltip::Tooltip::new(
+                                                        "Filter renders by scope: Session • Starred • All • Trash",
+                                                    )
+                                                    .build(window, cx)
+                                                })
+                                                .child(
+                                                    Select::new(&self.deck.scope_select)
+                                                        .id("deck-scope-select")
+                                                        .small()
+                                                        .text_base()
+                                                        .accessibility_label("Deck scope")
+                                                        .menu_width(px(136.)),
+                                                ),
                                         )
                                         .child(deck_refresh_btn)
                                     })
@@ -1332,6 +1383,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::ArrowUp))
+                                        .tooltip("Move active session up (Alt+Shift+↑)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.move_active_session(-1, cx);
                                         })),
@@ -1344,6 +1396,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::ArrowDown))
+                                        .tooltip("Move active session down (Alt+Shift+↓)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.move_active_session(1, cx);
                                         })),
@@ -1356,6 +1409,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Pencil))
+                                        .tooltip("Rename active session inline (F2)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.start_rename_session(window, cx);
                                         })),
@@ -1374,6 +1428,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Plus))
+                                        .tooltip("Create new session (Ctrl+Shift+N)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.create_new_session(window, cx);
                                         })),
@@ -1386,6 +1441,7 @@ impl JinraiApp {
                                         .xsmall()
                                         .w_full()
                                         .icon(Icon::new(IconName::Copy))
+                                        .tooltip("Duplicate active session (Ctrl+Shift+D)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.duplicate_active_session(window, cx);
                                         })),

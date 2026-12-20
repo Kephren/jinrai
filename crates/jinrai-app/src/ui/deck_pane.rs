@@ -1086,6 +1086,7 @@ impl JinraiApp {
                                         .h(px(28.))
                                         .px_2()
                                         .label("Confirm Empty")
+                                        .tooltip("Permanently delete all renders in Deck Trash")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.empty_deck_trash_confirmed(cx);
                                         })),
@@ -1097,6 +1098,7 @@ impl JinraiApp {
                                         .h(px(28.))
                                         .px_2()
                                         .label("Cancel")
+                                        .tooltip("Keep renders in Deck Trash")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.deck.confirm_empty_trash = false;
                                             cx.notify();
@@ -1505,6 +1507,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("← Gallery")
+                                    .tooltip("Return to Deck Gallery (Alt+[ / Alt+])")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_deck_view(DeckViewMode::Grid, cx);
                                     })),
@@ -1555,6 +1558,7 @@ impl JinraiApp {
                                         .h(px(28.))
                                         .px_2()
                                         .label("Set A")
+                                        .tooltip("Assign this render as A/B Compare slot A")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
                                                 false,
@@ -1571,6 +1575,7 @@ impl JinraiApp {
                                         .h(px(28.))
                                         .px_2()
                                         .label("Set B")
+                                        .tooltip("Assign this render as A/B Compare slot B and open Compare")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
                                                 true,
@@ -1587,6 +1592,7 @@ impl JinraiApp {
                                         .h(px(28.))
                                         .px_2()
                                         .label("Pull Prompt")
+                                        .tooltip("Load this render's ComfyUI prompt into the Prompt editor")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
@@ -1618,6 +1624,7 @@ impl JinraiApp {
                                         .px_2()
                                         .icon(Icon::new(IconName::Paintbrush))
                                         .label("Re-render")
+                                        .tooltip("Re-render this prompt in ComfyUI with a fresh seed")
                                         .disabled(self.llm.busy || self.comfy.progress.is_some())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.rerender_deck_item(
@@ -1656,6 +1663,7 @@ impl JinraiApp {
                                         .px_2()
                                         .icon(Icon::new(IconName::RotateCcw))
                                         .label("Restore")
+                                        .tooltip("Restore this render from Deck Trash back to Gallery")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.restore_deck_item_path(&path_restore, cx);
                                         })),
@@ -1920,6 +1928,7 @@ impl JinraiApp {
                             .px_2()
                             .icon(Icon::new(IconName::ArrowLeftRight))
                             .label("Swap A ↔ B")
+                            .tooltip("Swap Compare slots A and B")
                             .disabled(item_a.is_none() && item_b.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.swap_deck_compare(cx);
@@ -2221,14 +2230,24 @@ impl JinraiApp {
                             .child("Sweep"),
                     )
                     .child(
-                        div().w(px(142.)).flex_shrink_0().child(
-                            Select::new(&self.deck.matrix_axis_select)
-                                .id("deck-matrix-axis-select")
-                                .small()
-                                .text_base()
-                                .accessibility_label("Matrix sweep axis")
-                                .menu_width(px(156.)),
-                        ),
+                        div()
+                            .id("deck-matrix-axis-wrap")
+                            .w(px(142.))
+                            .flex_shrink_0()
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Choose sweep axis: Seeds • Workflows • Aspect Ratios",
+                                )
+                                .build(window, cx)
+                            })
+                            .child(
+                                Select::new(&self.deck.matrix_axis_select)
+                                    .id("deck-matrix-axis-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Matrix sweep axis")
+                                    .menu_width(px(156.)),
+                            ),
                     )
                     .child(inline_axis_control)
                     .child(
@@ -2240,6 +2259,7 @@ impl JinraiApp {
                                 .px_2()
                                 .icon(Icon::new(IconName::Paintbrush))
                                 .label("Run Matrix")
+                                .tooltip("Queue ComfyUI batch sweep for the selected axis (/deck matrix)")
                                 .disabled(busy || prompt_src.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.deck.matrix_menu_open = false;
@@ -2626,14 +2646,23 @@ impl JinraiApp {
                             .gap_1p5()
                             .child(div().text_base().text_color(muted_fg).child("Texture"))
                             .child(
-                                div().w(px(126.)).child(
-                                    Select::new(&self.lexicon.texture_select)
-                                        .id("deck-web-texture-select")
-                                        .small()
-                                        .text_base()
-                                        .accessibility_label("Sensory texture")
-                                        .menu_width(px(142.)),
-                                ),
+                                div()
+                                    .id("deck-web-texture-wrap")
+                                    .w(px(126.))
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Bias Word-Web constellation toward All, Visual, Tactile, Atmospheric, or Archaic words",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .child(
+                                        Select::new(&self.lexicon.texture_select)
+                                            .id("deck-web-texture-select")
+                                            .small()
+                                            .text_base()
+                                            .accessibility_label("Sensory texture")
+                                            .menu_width(px(142.)),
+                                    ),
                             ),
                     ),
             );
@@ -3342,14 +3371,23 @@ impl JinraiApp {
                     .gap_1p5()
                     .child(div().text_base().text_color(muted_fg).child("Category"))
                     .child(
-                        div().w(px(142.)).child(
-                            Select::new(&self.lexicon.spark_cat_select)
-                                .id("deck-spark-cat-select")
-                                .small()
-                                .text_base()
-                                .accessibility_label("Spark category")
-                                .menu_width(px(156.)),
-                        ),
+                        div()
+                            .id("deck-spark-cat-wrap")
+                            .w(px(142.))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Show all 4 Spark categories at once or filter to one category",
+                                )
+                                .build(window, cx)
+                            })
+                            .child(
+                                Select::new(&self.lexicon.spark_cat_select)
+                                    .id("deck-spark-cat-select")
+                                    .small()
+                                    .text_base()
+                                    .accessibility_label("Spark category")
+                                    .menu_width(px(156.)),
+                            ),
                     ),
             )
             .child(
@@ -3365,6 +3403,12 @@ impl JinraiApp {
                             .text_base()
                             .text_color(primary)
                             .hover(|s| s.underline())
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(
+                                    "Roll fresh ideas for all unpinned Spark cards",
+                                )
+                                .build(window, cx)
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -3384,6 +3428,12 @@ impl JinraiApp {
                                 .font_semibold()
                                 .text_color(primary)
                                 .hover(|s| s.underline())
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Insert pinned Spark cards (or all 4 cards) into the Prompt",
+                                    )
+                                    .build(window, cx)
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {

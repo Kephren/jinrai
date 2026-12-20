@@ -2686,6 +2686,7 @@ impl JinraiApp {
                                         .primary()
                                         .large().h(px(28.)).px_2()
                                         .label("Reload from Disk")
+                                        .tooltip("Discard unsaved in-app edits and reload the latest file from disk")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.reload_disk_conflict_file(window, cx);
                                         })),
@@ -2695,6 +2696,7 @@ impl JinraiApp {
                                         .outline()
                                         .large().h(px(28.)).px_2()
                                         .label("Keep My Edits")
+                                        .tooltip("Keep your current in-app edits and ignore the external disk change")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.keep_my_edits_for_disk_conflict(cx);
                                         })),

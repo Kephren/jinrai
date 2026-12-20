@@ -479,14 +479,23 @@ impl JinraiApp {
                                         .child("Register"),
                                 )
                                 .child(
-                                    div().w(px(124.)).child(
-                                        Select::new(&self.lexicon.register_select)
-                                            .id("lexicon-register-select")
-                                            .small()
-                                            .text_base()
-                                            .accessibility_label("Word register")
-                                            .menu_width(px(142.)),
-                                    ),
+                                    div()
+                                        .id("lexicon-register-select-wrap")
+                                        .w(px(124.))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Filter synonyms by Register: Prose • Ideation • Literary • Technical (Ctrl+Tab)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.lexicon.register_select)
+                                                .id("lexicon-register-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Word register")
+                                                .menu_width(px(142.)),
+                                        ),
                                 ),
                         ),
                 );
@@ -713,6 +722,12 @@ impl JinraiApp {
                                     theme.primary
                                 })
                                 .hover(|s| s.underline())
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Rank synonyms for your active sentence using the selected LLM",
+                                    )
+                                    .build(window, cx)
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
@@ -747,6 +762,12 @@ impl JinraiApp {
                                     theme.primary
                                 })
                                 .hover(|s| s.underline())
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "Ask the active LLM to explain subtle connotations and usage nuance",
+                                    )
+                                    .build(window, cx)
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, window, cx| {
