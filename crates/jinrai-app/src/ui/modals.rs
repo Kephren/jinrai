@@ -347,7 +347,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("history-close")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close (Esc)")
@@ -538,7 +538,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("pred-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close predictive menu (Esc)")
@@ -695,7 +695,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("slash-close")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close slash command menu (Esc)")
@@ -806,7 +806,7 @@ impl JinraiApp {
                         .child(div().flex_1().min_w_0().child(open_btn))
                         .child(
                             Button::new(SharedString::from(format!("ws-file-tag-{idx}")))
-                                .ghost()
+                                .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::AtSign))
                                 .tooltip("Tag file into Prompt & preload for LLM edit")
@@ -817,7 +817,7 @@ impl JinraiApp {
                         )
                         .child(
                             Button::new(SharedString::from(format!("ws-file-edit-{idx}")))
-                                .ghost()
+                                .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::SquareArrowLeft))
                                 .tooltip("Yank document into Prompt (Alt+E)")
@@ -896,7 +896,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("ws-modal-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
@@ -1327,7 +1327,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("comfy-modal-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Save & Close (Esc)")
@@ -2382,7 +2382,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("skills-modal-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
@@ -2508,7 +2508,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("font-modal-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")
@@ -3219,7 +3219,7 @@ impl JinraiApp {
                                             .when(has_query, |wrap| {
                                                 wrap.child(
                                                     Button::new("help-search-clear")
-                                                        .ghost()
+                                                        .outline()
                                                         .xsmall()
                                                         .icon(Icon::new(IconName::X))
                                                         .tooltip("Clear filter")
@@ -3263,7 +3263,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         Button::new("help-modal-close")
-                                            .ghost()
+                                            .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Close (Esc)")
@@ -3784,7 +3784,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         Button::new("ai-drawer-close")
-                                            .ghost()
+                                            .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::X))
                                             .tooltip("Close & return focus (Esc)")
@@ -4191,7 +4191,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("about-modal-close")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close (Esc)")

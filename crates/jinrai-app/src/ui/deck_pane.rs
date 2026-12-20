@@ -1338,7 +1338,7 @@ impl JinraiApp {
                                     .gap_0p5()
                                     .child({
                                         let btn = Button::new(SharedString::from(format!("deck-star-{idx}")))
-                                            .ghost()
+                                            .outline()
                                             .xsmall()
                                             .icon(
                                                 Icon::new(if item.starred {
@@ -1398,7 +1398,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         Button::new(SharedString::from(format!("deck-trash-{idx}")))
-                                            .ghost()
+                                            .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Trash))
                                             .tooltip("Move render to Deck Trash (recoverable)")
@@ -1811,7 +1811,7 @@ impl JinraiApp {
                                         Button::new(SharedString::from(format!(
                                             "deck-cmp-star-{slot_lbl}"
                                         )))
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .icon(
                                             Icon::new(if it.starred {
@@ -3504,27 +3504,27 @@ impl JinraiApp {
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(
-                                    Button::new(SharedString::from(format!("deck-spark-pin-{idx}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(
-                                            Icon::new(if pinned {
-                                                IconName::PinOff
-                                            } else {
-                                                IconName::Pin
-                                            })
-                                            .text_color(if pinned { primary } else { muted_fg }),
-                                        )
-                                        .tooltip(if pinned {
-                                            "Unpin card"
-                                        } else {
-                                            "Pin card while rolling"
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_lexicon_spark_pin(idx, cx);
-                                        })),
-                                )
+                                .child({
+                                    let pin_btn = Button::new(SharedString::from(format!(
+                                        "deck-spark-pin-{idx}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(if pinned {
+                                        IconName::PinOff
+                                    } else {
+                                        IconName::Pin
+                                    }))
+                                    .tooltip(if pinned {
+                                        "Unpin card"
+                                    } else {
+                                        "Pin card while rolling"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_lexicon_spark_pin(idx, cx);
+                                    }));
+                                    if pinned { pin_btn.primary() } else { pin_btn }
+                                })
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("deck-spark-roll-{idx}")))

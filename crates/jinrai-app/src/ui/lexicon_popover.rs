@@ -971,7 +971,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("lexicon-close")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close (Esc)")

@@ -108,7 +108,7 @@ impl JinraiApp {
             )
             .child(
                 Button::new("find-close")
-                    .ghost()
+                    .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .tooltip("Close Find bar (Esc)")
@@ -620,7 +620,7 @@ impl JinraiApp {
                     )
                     .child(
                         Button::new("global-search-close")
-                            .ghost()
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close Global Search (Esc)")
@@ -953,7 +953,7 @@ impl JinraiApp {
                                 )
                                 .child(
                                     Button::new("ws-edit-cancel-btn")
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::X))
                                         .tooltip("Discard unsaved edits & exit (Ctrl+L / :q!)")
@@ -1278,6 +1278,7 @@ impl JinraiApp {
                             .gap_1()
                             .child({
                                 let btn = Button::new("rail-vim-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Terminal))
                                     .tooltip("Toggle Prompt Vim mode (/vim • Esc=Normal block, i=Insert bar, ?=Help)")
@@ -1287,11 +1288,12 @@ impl JinraiApp {
                                 if self.prompt.vim_enabled {
                                     btn.primary()
                                 } else {
-                                    btn.ghost()
+                                    btn
                                 }
                             })
                             .child({
                                 let btn = Button::new("rail-spell-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::SpellCheck))
                                     .tooltip("Toggle live Hunspell spellcheck (/spell • right-click for fixes)")
@@ -1301,11 +1303,12 @@ impl JinraiApp {
                                 if self.prompt.spell_enabled {
                                     btn.primary()
                                 } else {
-                                    btn.ghost()
+                                    btn
                                 }
                             })
                             .child({
                                 let btn = Button::new("rail-history-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Clock))
                                     .tooltip("Reverse prompt history search — active session (Ctrl+R)")
@@ -1315,7 +1318,7 @@ impl JinraiApp {
                                 if self.prompt.history_popup_open {
                                     btn.primary()
                                 } else {
-                                    btn.ghost()
+                                    btn
                                 }
                             }),
                     )
@@ -2548,7 +2551,7 @@ impl JinraiApp {
                             .when(self.workspace.editing_file.is_some(), |el| {
                                 el.child(
                                     Button::new("zen-save-btn")
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Save))
                                         .tooltip("Save in place (Ctrl+S / :w)")
@@ -2575,11 +2578,11 @@ impl JinraiApp {
                             .child(ai_btn)
                             .child(
                                 Button::new("zen-exit-btn")
-                                    .ghost()
-                                    .large().h(px(28.)).px_2()
+                                    .outline()
+                                    .primary()
+                                    .xsmall()
                                     .icon(Icon::new(IconName::Minimize2))
-                                    .label("Exit Zen")
-                                    .tooltip("Exit Focus / Zen Mode (Ctrl+Shift+Z / F11)")
+                                    .tooltip("Return from Zen Mode (Ctrl+Shift+Z / F11)")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_zen_mode(window, cx);
                                     })),

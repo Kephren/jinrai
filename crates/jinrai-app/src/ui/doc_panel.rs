@@ -706,7 +706,7 @@ impl JinraiApp {
                 )
                 .child(
                     Button::new("table-filter-clear-btn")
-                        .ghost()
+                        .outline()
                         .xsmall()
                         .icon(Icon::new(IconName::X))
                         .tooltip("Clear filter and close bar (/filter clear)")
@@ -982,7 +982,7 @@ impl JinraiApp {
                     .child(
                         Button::new("tbl-ed-cancel")
                             .xsmall()
-                            .ghost()
+                            .outline()
                             .icon(Icon::new(IconName::X))
                             .tooltip("Discard unsaved table edits & exit (Ctrl+L)")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2391,6 +2391,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .when(show_table_tools, |el| {
                                 let filter_btn = Button::new("table-filter-toggle-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ListFilter))
                                     .tooltip("Filter table rows non-destructively (/filter <query> • e.g. price > 20)")
@@ -2398,6 +2399,7 @@ impl JinraiApp {
                                         this.toggle_table_filter_bar(Some(window), cx);
                                     }));
                                 let chart_btn = Button::new("table-chart-toggle-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::ChartColumn))
                                     .tooltip("Toggle interactive table chart (/chart [bar|line|area|pie|scatter])")
@@ -2407,16 +2409,17 @@ impl JinraiApp {
                                 el.child(if self.doc.table_filter_open || is_filtered {
                                     filter_btn.primary()
                                 } else {
-                                    filter_btn.outline()
+                                    filter_btn
                                 })
                                 .child(if self.doc.table_chart_open {
                                     chart_btn.primary()
                                 } else {
-                                    chart_btn.outline()
+                                    chart_btn
                                 })
                             })
                             .when(has_active_ws_doc, |el| {
                                 let hist_btn = Button::new("ws-doc-history-btn")
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::RotateCcw))
                                     .tooltip("Time-Travel Backup History (.jinrai-backups/ • /history • /undo-edit)")
@@ -2430,7 +2433,7 @@ impl JinraiApp {
                                 el.child(if self.doc.history_open {
                                     hist_btn.primary()
                                 } else {
-                                    hist_btn.outline()
+                                    hist_btn
                                 })
                                 .child({
                                     let bounds_cell = self
@@ -2440,6 +2443,7 @@ impl JinraiApp {
                                         .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
                                     let is_open = self.overlays.active_picker == Some(PickerKind::ExportDoc);
                                     let exp_btn = Button::new("ws-doc-export-btn")
+                                        .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Download))
                                         .tooltip("Export document (CSV / Excel / PDF / HTML — /export)")
@@ -2451,7 +2455,7 @@ impl JinraiApp {
                                         .child(if is_open {
                                             exp_btn.primary()
                                         } else {
-                                            exp_btn.outline()
+                                            exp_btn
                                         })
                                 })
                                 .child(
@@ -2468,7 +2472,7 @@ impl JinraiApp {
                             .when(!self.layout.collage_mode, |row| {
                                 row.child(
                                     Button::new("close-doc")
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::X))
                                         .tooltip("Hide Document (Alt+D)")
@@ -3209,7 +3213,7 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .child(
                                 Button::new("table-chart-save-svg-btn")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Save))
                                     .tooltip("Save chart as SVG to workspace charts/ folder")
@@ -3219,7 +3223,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("table-chart-board-btn")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::BookmarkPlus))
                                     .tooltip("Save chart PNG & pin to moodboard.md")
@@ -3229,7 +3233,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("table-chart-close-btn")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Hide chart panel")
@@ -3346,7 +3350,7 @@ impl JinraiApp {
                             )
                             .child(
                                 Button::new("doc-history-close-btn")
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::X))
                                     .tooltip("Close backup history (Esc)")

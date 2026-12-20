@@ -94,16 +94,21 @@ impl JinraiApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("toggle-sidebar")
-                            .ghost()
-                            .small()
+                    .child({
+                        let sidebar_btn = Button::new("toggle-sidebar")
+                            .outline()
+                            .xsmall()
                             .icon(Icon::new(IconName::PanelLeft))
                             .tooltip("Toggle Sessions sidebar (Ctrl+B)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_sidebar(cx);
-                            })),
-                    )
+                            }));
+                        if self.layout.sidebar_open {
+                            sidebar_btn.primary()
+                        } else {
+                            sidebar_btn
+                        }
+                    })
                     .child({
                         let global_tip = if global_on {
                             "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
@@ -270,13 +275,23 @@ impl JinraiApp {
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
                     .child({
                         let zen_btn = Button::new("ws-doc-zen-btn")
+                            .outline()
                             .xsmall()
-                            .icon(Icon::new(IconName::Maximize2))
-                            .tooltip("Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)")
+                            .icon(Icon::new(if self.layout.zen_mode {
+                                IconName::Minimize2
+                            } else {
+                                IconName::Maximize2
+                            }))
+                            .tooltip(if self.layout.zen_mode {
+                                "Return from Zen Mode (Ctrl+Shift+Z / F11)"
+                            } else {
+                                "Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)"
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_zen_mode(window, cx);
                             }));
                         let doc_btn = Button::new("toggle-doc")
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::FileText))
                             .tooltip("Toggle Document view (Alt+D)")
@@ -284,6 +299,7 @@ impl JinraiApp {
                                 this.toggle_doc_column(cx);
                             }));
                         let collage_btn = Button::new("toggle-collage-btn")
+                            .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::Grid2x2))
                             .tooltip("Toggle Conversation ↔ Collage layout (Alt+Shift+D)")
@@ -297,17 +313,17 @@ impl JinraiApp {
                             .child(if self.layout.zen_mode {
                                 zen_btn.primary()
                             } else {
-                                zen_btn.outline()
+                                zen_btn
                             })
                             .child(if self.layout.doc_col_open && !self.layout.collage_mode {
                                 doc_btn.primary()
                             } else {
-                                doc_btn.outline()
+                                doc_btn
                             })
                             .child(if self.layout.collage_mode {
                                 collage_btn.primary()
                             } else {
-                                collage_btn.outline()
+                                collage_btn
                             })
                     })
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
@@ -460,17 +476,13 @@ impl JinraiApp {
         };
 
         let ctx_auto_btn = Button::new("ctx-auto-btn")
+            .outline()
             .xsmall()
             .icon(Icon::new(IconName::Database))
             .tooltip("Context size / num_ctx (Alt+C, saved per model) — click or Alt+Shift+C to reset to Auto (✦)")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_ctx(cx);
             }));
-        let ctx_auto_btn = if self.llm.ctx_override.is_some() {
-            ctx_auto_btn.primary()
-        } else {
-            ctx_auto_btn.outline()
-        };
 
         let fam_hint = model_family_hint(&self.llm.selected_model);
         let temp_tip = if let Some(ref h) = fam_hint {
@@ -482,17 +494,13 @@ impl JinraiApp {
             "Temperature (Alt+T, saved per model) — click or Alt+Shift+T to reset to Auto (✦)".to_string()
         };
         let temp_auto_btn = Button::new("temp-auto-btn")
+            .outline()
             .xsmall()
             .icon(Icon::new(IconName::Thermometer))
             .tooltip(temp_tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset_temp(cx);
             }));
-        let temp_auto_btn = if self.llm.temp_override.is_some() {
-            temp_auto_btn.primary()
-        } else {
-            temp_auto_btn.outline()
-        };
 
         let rep_warn = repeat_penalty_warning(&self.llm.selected_model, self.llm.repeat_penalty);
         let rep_tip = if let Some(ref w) = rep_warn {
@@ -508,6 +516,7 @@ impl JinraiApp {
             "Repeat penalty (Alt+R, saved per model) — click or Alt+Shift+R to reset to Auto (✦)".to_string()
         };
         let rep_auto_btn = Button::new("rep-auto-btn")
+            .outline()
             .xsmall()
             .icon(Icon::new(IconName::Repeat))
             .tooltip(rep_tip)
@@ -516,10 +525,8 @@ impl JinraiApp {
             }));
         let rep_auto_btn = if rep_warn.is_some() {
             rep_auto_btn.danger()
-        } else if self.llm.repeat_penalty.is_some() {
-            rep_auto_btn.primary()
         } else {
-            rep_auto_btn.outline()
+            rep_auto_btn
         };
 
         div()
@@ -744,6 +751,7 @@ impl JinraiApp {
         let md_on = self.results.markdown_formatted;
 
         let find_btn = Button::new("toggle-find")
+            .outline()
             .xsmall()
             .icon(Icon::new(IconName::Search))
             .tooltip("Find in Results (Ctrl+F • Global Search: Ctrl+Shift+F)")
@@ -753,7 +761,7 @@ impl JinraiApp {
         let find_btn = if self.results.find_bar_open {
             find_btn.primary()
         } else {
-            find_btn.outline()
+            find_btn
         };
 
         let est_tokens = self
@@ -799,6 +807,7 @@ impl JinraiApp {
         };
 
         let compact_btn = Button::new("compact-session-btn")
+            .outline()
             .xsmall()
             .icon(Icon::new(IconName::Archive))
             .disabled(self.llm.busy || self.turns.len() < 6)
@@ -809,7 +818,7 @@ impl JinraiApp {
         let compact_btn = if ctx_near_full && self.turns.len() >= 6 {
             compact_btn.primary()
         } else {
-            compact_btn.outline()
+            compact_btn
         };
 
         let gpu_color = match self.llm.gpu_pct {
@@ -964,8 +973,8 @@ impl JinraiApp {
             .child(results_header)
             .child(if self.layout.collage_mode {
                 let deck_refresh_btn = Button::new("deck-refresh-btn")
+                    .outline()
                     .xsmall()
-                    .ghost()
                     .icon(Icon::new(IconName::RefreshCw))
                     .tooltip("Refresh Deck renders from disk")
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1220,6 +1229,7 @@ impl JinraiApp {
                     )
                 };
                 let btn = Button::new(pin_btn_id)
+                    .outline()
                     .xsmall()
                     .icon(Icon::new(if is_pinned {
                         IconName::PinOff
@@ -1230,12 +1240,12 @@ impl JinraiApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_workspace_pin(pin.clone(), cx);
                     }));
-                row.child(if is_pinned { btn.primary() } else { btn.ghost() })
+                row.child(if is_pinned { btn.primary() } else { btn })
             })
             .when_some(table_actions, |row, (copy_tip, yank_tip, writable)| {
                 row.child(
                     Button::new("table-copy-btn")
-                        .ghost()
+                        .outline()
                         .xsmall()
                         .icon(Icon::new(IconName::Copy))
                         .tooltip(copy_tip)
@@ -1245,6 +1255,7 @@ impl JinraiApp {
                 )
                 .when(writable, |r| {
                     let btn = Button::new("table-pluck-btn")
+                        .outline()
                         .xsmall()
                         .icon(Icon::new(IconName::ArrowLeftFromLine))
                         .tooltip(yank_tip)
@@ -1254,12 +1265,13 @@ impl JinraiApp {
                     r.child(if self.workspace.editing_snippet.is_some() {
                         btn.primary()
                     } else {
-                        btn.ghost()
+                        btn
                     })
                 })
             })
             .when(show_structured_yank, |row| {
                 let btn = Button::new("structured-pluck-btn")
+                    .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowLeftFromLine))
                     .tooltip("Yank highlighted key/value/node into Prompt — Ctrl+Enter validates & splices back (Alt+Shift+E • /yank)")
@@ -1269,11 +1281,12 @@ impl JinraiApp {
                 row.child(if self.workspace.editing_snippet.is_some() {
                     btn.primary()
                 } else {
-                    btn.ghost()
+                    btn
                 })
             })
             .when(show_md_yank, |row| {
                 let btn = Button::new("md-pluck-btn")
+                    .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowLeftFromLine))
                     .tooltip("Yank focused Markdown section into Prompt (Alt+Shift+E • /yank)")
@@ -1283,7 +1296,7 @@ impl JinraiApp {
                 row.child(if self.workspace.editing_snippet.is_some() {
                     btn.primary()
                 } else {
-                    btn.ghost()
+                    btn
                 })
             })
             .when(has_active_ws_doc && !is_readonly, |row| {
@@ -1293,6 +1306,7 @@ impl JinraiApp {
                     "Yank document into Prompt editor (Alt+E)"
                 };
                 let edit_btn = Button::new("ws-doc-edit-btn")
+                    .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::SquareArrowLeft))
                     .tooltip(tip)
@@ -1305,7 +1319,7 @@ impl JinraiApp {
                     {
                         edit_btn.primary()
                     } else {
-                        edit_btn.ghost()
+                        edit_btn
                     },
                 )
             })
@@ -1500,7 +1514,7 @@ impl JinraiApp {
                         )
                         .child(
                             Button::new("rename-cancel")
-                                .ghost()
+                                .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::X))
                                 .tooltip("Cancel rename (Esc)")
