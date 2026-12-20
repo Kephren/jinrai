@@ -167,7 +167,7 @@ impl JinraiApp {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_sm()
                                             .font_semibold()
                                             .text_color(if global_on {
                                                 online_amber
@@ -517,7 +517,7 @@ impl JinraiApp {
                                     .bg(rgb(0xf59e0b).opacity(0.16))
                                     .border_1()
                                     .border_color(rgb(0xf59e0b).opacity(0.6))
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(rgb(0xf59e0b))
                                     .child("Online OFF"),
                             )
@@ -534,7 +534,7 @@ impl JinraiApp {
                                     div().w(px(86.)).child(
                                         Select::new(&self.llm.ctx_select)
                                             .id("ctx-select")
-                                            .xsmall()
+                                            .small()
                                             .accessibility_label("Context size")
                                             .menu_width(px(104.)),
                                     ),
@@ -552,7 +552,7 @@ impl JinraiApp {
                                     div().w(px(66.)).child(
                                         Select::new(&self.llm.temp_select)
                                             .id("temp-select")
-                                            .xsmall()
+                                            .small()
                                             .accessibility_label("Temperature")
                                             .menu_width(px(84.)),
                                     ),
@@ -570,7 +570,7 @@ impl JinraiApp {
                                     div().w(px(68.)).child(
                                         Select::new(&self.llm.rep_select)
                                             .id("rep-select")
-                                            .xsmall()
+                                            .small()
                                             .accessibility_label("Repeat penalty")
                                             .menu_width(px(84.)),
                                     ),
@@ -790,7 +790,7 @@ impl JinraiApp {
                     div()
                         .id("jinrai-compacting-note")
                         .test_support()
-                        .text_xs()
+                        .text_sm()
                         .italic()
                         .text_color(primary)
                         .child("Compacting…"),
@@ -913,7 +913,7 @@ impl JinraiApp {
                                     format!("Pin `{}` into Context Pin Tray (/pin)", pin.canonical_address())
                                 };
                                 let btn = Button::new("doc-breadcrumb-pin-btn")
-                                    .xsmall()
+                                    .small()
                                     .label(if is_pinned { "Pinned" } else { "Pin" })
                                     .tooltip(tip)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -953,7 +953,7 @@ impl JinraiApp {
                 .items_center()
                 .overflow_hidden()
                 .font_family(mono_font)
-                .text_xs()
+                .text_sm()
                 .child(
                     div()
                         .flex_shrink_0()
@@ -986,7 +986,7 @@ impl JinraiApp {
                 .flex_1()
                 .min_w_0()
                 .font_family(mono_font)
-                .text_xs()
+                .text_sm()
                 .font_medium()
                 .text_color(fg)
                 .whitespace_nowrap()
@@ -1109,7 +1109,7 @@ impl JinraiApp {
                                 Input::new(&self.rename_input)
                                     .id("rename-session-input")
                                     .aria_label("Rename session")
-                                    .xsmall(),
+                                    .small(),
                             ),
                         )
                         .child(

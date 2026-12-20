@@ -891,7 +891,12 @@ Launch Q3.
             assert!(app_entity.read(cx).workspace.editing_snippet.is_none());
             assert!(ws_dir.join(".jinrai-backups").exists());
 
-            // Click row 2 `#` cell (`table-row-num-1`) -> press `Alt+Shift+E` -> plucks `row 2` as `key: value`!
+            // Scroll back to row-number column `#`, click row 2 (`table-row-num-1`) -> press `Alt+Shift+E` -> plucks `row 2` as `key: value`!
+            app_entity.update(cx, |app, cx| {
+                app.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            window.render_frame(cx);
             window.click("table-row-num-1", cx);
             window.render_frame(cx);
             assert_eq!(app_entity.read(cx).doc.active_table_selected_row, Some(1));

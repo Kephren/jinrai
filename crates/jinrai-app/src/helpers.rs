@@ -476,7 +476,7 @@ pub(crate) fn compact_markdown_table_style(base_font_px: f32, doc_heading_px: Op
     tbl.overflow.x = Some(Overflow::Scroll);
     style.table = tbl;
 
-    let cell_sz = (base_font_px - 1.5).clamp(11.0, 14.5);
+    let cell_sz = base_font_px;
     let mut head = StyleRefinement::default()
         .px(px(6.))
         .py(px(2.))
@@ -521,13 +521,13 @@ pub(crate) fn build_code_block_action_bar(
         .items_center()
         .gap_1()
         .when_some(lang.filter(|l| !l.trim().is_empty()), |el, l| {
-            el.child(div().text_xs().text_color(muted_fg).px_1().child(l))
+            el.child(div().text_sm().text_color(muted_fg).px_1().child(l))
         })
         .when(is_prompt_card, |el| {
             el.child(
                 Button::new(render_btn_id)
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icon::new(IconName::Paintbrush))
                     .label("Render")
                     .tooltip("Render this prompt block in ComfyUI")
@@ -548,7 +548,7 @@ pub(crate) fn build_code_block_action_bar(
         .child(
             Button::new(btn_id)
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(Icon::new(IconName::Copy))
                 .label("Copy")
                 .tooltip("Copy code block to clipboard")
@@ -898,7 +898,7 @@ pub(crate) fn apply_omarchy_palette(
     font_size: f32,
     ui_font: &str,
     mono_font: &str,
-    window: Option<&mut Window>,
+    mut window: Option<&mut Window>,
     cx: &mut App,
 ) {
     let mode = if palette.is_dark {
@@ -906,13 +906,18 @@ pub(crate) fn apply_omarchy_palette(
     } else {
         ThemeMode::Light
     };
-    Theme::change(mode, window, cx);
+    Theme::change(mode, window.as_deref_mut(), cx);
     let installed_fonts = cx.text_system().all_font_names();
     let resolved_ui = resolve_installed_font(ui_font, &installed_fonts);
     let resolved_mono = resolve_installed_font(mono_font, &installed_fonts);
 
     let theme = Theme::global_mut(cx);
     let base_px = font_size.clamp(10.0, 24.0);
+    // Sync GPUI's root rem so `.text_sm()` (0.875rem) and every `.small()` Input/Button/Select
+    // renders at EXACTLY `base_px` and scales 1:1 with `Ctrl+=` / `Ctrl+-` and Typography zoom!
+    if let Some(win) = window {
+        win.set_rem_size(px(base_px / 0.875));
+    }
     theme.font_size = px(base_px);
     // Keep Prompt Editor, Vim line numbers, diffs, raw view, and code blocks scaling in lockstep with base font zoom.
     theme.mono_font_size = px((base_px * 0.94).round().clamp(10.0, 24.0));
