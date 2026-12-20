@@ -824,6 +824,50 @@ fn normalize_image_caption_breaks(content: &str) -> String {
     out
 }
 
+/// Splits a ComfyUI rendered-image turn into `(image_and_metadata_body, prompt_text)` so
+/// Results can render a compact collapsible 1-line prompt bar below the image by default
+/// without pushing the rendered image out of the viewport.
+fn split_rendered_image_prompt<'a>(model: &str, content: &'a str) -> Option<(&'a str, &'a str)> {
+    let is_comfy = model.starts_with("ComfyUI") || content.trim_start().starts_with("[![");
+    if !is_comfy {
+        return None;
+    }
+    let trimmed = content.trim_end();
+    let without_close = trimmed.strip_suffix("```")?;
+    let fence_pos = without_close.rfind("```prompt\n")?;
+    let prompt_body = without_close[fence_pos + "```prompt\n".len()..].trim();
+    if prompt_body.is_empty() {
+        return None;
+    }
+    let before = content[..fence_pos].trim_end();
+    Some((before, prompt_body))
+}
+
+fn format_render_prompt_preview(prompt: &str, max_chars: usize) -> String {
+    let collapsed = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in collapsed.chars() {
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        match ch {
+            '[' => out.push('('),
+            ']' => out.push(')'),
+            _ => out.push(ch),
+        }
+        count += 1;
+    }
+    if truncated {
+        let trimmed = out.trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == ';');
+        format!("{trimmed}…")
+    } else {
+        out
+    }
+}
+
 fn strip_markdown_images_to_links(md: &str) -> String {
     let mut out = String::with_capacity(md.len());
     let bytes = md.as_bytes();
@@ -1827,6 +1871,7 @@ pub struct JinraiApp {
     last_cleared_prompt: String,
     thinking_overrides: HashMap<String, bool>,
     error_details_expanded: std::collections::HashSet<String>,
+    render_prompt_expanded: std::collections::HashSet<String>,
     pending_validator_repairs: HashMap<String, PendingValidatorRepair>,
 
     // In-Results Find bar (Ctrl+F)
@@ -2908,6 +2953,7 @@ impl JinraiApp {
             last_cleared_prompt: String::new(),
             thinking_overrides: HashMap::new(),
             error_details_expanded: std::collections::HashSet::new(),
+            render_prompt_expanded: std::collections::HashSet::new(),
             pending_validator_repairs: HashMap::new(),
             find_bar_open: false,
             find_regex: false,
@@ -5152,6 +5198,14 @@ impl JinraiApp {
             cx.notify();
             return;
         }
+        if let Some(turn_id) = url.strip_prefix("jinrai://toggle-render-prompt/") {
+            if !self.render_prompt_expanded.remove(turn_id) {
+                self.render_prompt_expanded.insert(turn_id.to_string());
+            }
+            self.sync_results_views(Some(window), cx);
+            cx.notify();
+            return;
+        }
         if let Some(tab) = url.strip_prefix("jinrai://open-providers/") {
             let which = if tab == "comfy" {
                 ProvidersModalTab::ComfyUi
@@ -5376,6 +5430,7 @@ impl JinraiApp {
                                         app.store.list_turns(&session_id).unwrap_or_default();
                                     app.thinking_overrides.clear();
                                     app.error_details_expanded.clear();
+                                    app.render_prompt_expanded.clear();
                                     app.pending_validator_repairs.clear();
                                     app.last_prompt_tokens = None;
                                     app.sync_results_views(None, cx);
@@ -15648,6 +15703,7 @@ impl JinraiApp {
             self.editing_turn = None;
             self.thinking_overrides.clear();
             self.error_details_expanded.clear();
+            self.render_prompt_expanded.clear();
             self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
@@ -15729,6 +15785,7 @@ impl JinraiApp {
             self.editing_turn = None;
             self.thinking_overrides.clear();
             self.error_details_expanded.clear();
+            self.render_prompt_expanded.clear();
             self.pending_validator_repairs.clear();
             self.last_tok_per_sec = None;
             self.last_prompt_tokens = None;
@@ -18612,7 +18669,9 @@ impl JinraiApp {
                 };
                 let has_md_table = t.content.contains('|')
                     && !extract_markdown_tables_as_csv(&t.content).is_empty();
-                let has_prompt_card = !extract_prompt_cards(&t.content).is_empty();
+                let rendered_img_prompt = split_rendered_image_prompt(mlabel, &t.content);
+                let has_prompt_card = rendered_img_prompt.is_none()
+                    && !extract_prompt_cards(&t.content).is_empty();
                 let pending_repair = self.pending_validator_repairs.get(&t.id);
                 let mut actions: Vec<String> = Vec::new();
                 if has_md_table {
@@ -18656,7 +18715,29 @@ impl JinraiApp {
                         md.push_str("\n\n");
                     }
                 }
-                md.push_str(&normalize_image_caption_breaks(&t.content));
+                if let Some((img_body, prompt_text)) = rendered_img_prompt {
+                    md.push_str(&normalize_image_caption_breaks(img_body));
+                    let words = prompt_text.split_whitespace().count();
+                    let expanded = self.render_prompt_expanded.contains(&t.id);
+                    let bar_actions = format!(
+                        "[↑ Pull](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
+                        id = t.id
+                    );
+                    if !expanded {
+                        let preview = format_render_prompt_preview(prompt_text, 76);
+                        md.push_str(&format!(
+                            "\n\n> [+ Prompt ({words}w): \"{preview}\"](jinrai://toggle-render-prompt/{}) · {bar_actions}",
+                            t.id
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "\n\n> [- Hide prompt ({words}w)](jinrai://toggle-render-prompt/{}) · {bar_actions}\n\n```prompt\n{prompt_text}\n```",
+                            t.id
+                        ));
+                    }
+                } else {
+                    md.push_str(&normalize_image_caption_breaks(&t.content));
+                }
                 if let Some(rep) = pending_repair {
                     md.push_str(&format!(
                         "\n\n> **Validation error (`{}` → `{}`):** {} · [↻ Retry Repair](jinrai://retry-repair/{})",
@@ -38877,6 +38958,61 @@ Launch Q3.
                 assert_eq!(app.active_md_section, Some(4));
                 let (addr, _) = app.doc_breadcrumb_address();
                 assert_eq!(addr, "guide.md::section[sec-5]");
+
+                // --- D. Option 1B: Collapsible 1-line Prompt Bar below rendered ComfyUI images ---
+                let sid = app.active_session_id.clone();
+                let long_prompt = "A weathered brass lighthouse perched on wet basalt cliffs during a dramatic storm, glowing warm amber lantern light cutting through heavy fog and wind-swept ocean spray, moody twilight sky, 35mm cinema lens";
+                let comfy_md = format!(
+                    "[![render.png](file:///tmp/render.png)](file:///tmp/render.png)\n\n*moss-quality • 1344×768 • 16:9 • seed 42 • 18.4s*\n\n```prompt\n{long_prompt}\n```\n"
+                );
+                let comfy_turn = app
+                    .store
+                    .append_turn(&sid, "assistant", &comfy_md, "", "ComfyUI (moss-quality)")
+                    .unwrap();
+                app.turns.push(comfy_turn.clone());
+
+                // Collapsed by default: image + metadata + 1-line preview bar (NO expanded ```prompt fence!)
+                let md_collapsed = app.build_transcript_markdown();
+                assert!(md_collapsed.contains("moss-quality • 1344×768 • 16:9 • seed 42 • 18.4s"));
+                assert!(md_collapsed.contains(&format!(
+                    "jinrai://toggle-render-prompt/{}",
+                    comfy_turn.id
+                )));
+                assert!(md_collapsed.contains("A weathered brass lighthouse"));
+                assert!(md_collapsed.contains("…\"](jinrai://toggle-render-prompt/"));
+                assert!(md_collapsed.contains(&format!("jinrai://pull-card/{}", comfy_turn.id)));
+                assert!(md_collapsed.contains(&format!("jinrai://copy-card/{}", comfy_turn.id)));
+                assert!(md_collapsed.contains(&format!("jinrai://render-card/{}", comfy_turn.id)));
+                assert!(
+                    !md_collapsed.contains("```prompt\nA weathered brass lighthouse"),
+                    "Rendered image prompt must stay collapsed by default so the image stays in view"
+                );
+
+                // Pull works even while collapsed
+                app.handle_markdown_link_click(
+                    &format!("jinrai://pull-card/{}", comfy_turn.id),
+                    window,
+                    cx,
+                );
+                assert_eq!(app.prompt_input.read(cx).value().as_ref(), long_prompt);
+
+                // Clicking toggle expands full ```prompt block in place, second click collapses it back
+                app.handle_markdown_link_click(
+                    &format!("jinrai://toggle-render-prompt/{}", comfy_turn.id),
+                    window,
+                    cx,
+                );
+                let md_expanded = app.build_transcript_markdown();
+                assert!(md_expanded.contains("[- Hide prompt"));
+                assert!(md_expanded.contains(&format!("```prompt\n{long_prompt}\n```")));
+
+                app.handle_markdown_link_click(
+                    &format!("jinrai://toggle-render-prompt/{}", comfy_turn.id),
+                    window,
+                    cx,
+                );
+                let md_recollapsed = app.build_transcript_markdown();
+                assert!(!md_recollapsed.contains("```prompt\nA weathered brass lighthouse"));
             });
         })
         .unwrap();
