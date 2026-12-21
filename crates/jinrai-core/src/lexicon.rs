@@ -2683,9 +2683,103 @@ pub fn import_kaikki_jsonl<R: Read>(reader: R, conn: &mut Connection) -> Result<
 }
 
 /// Downloads and builds `~/.local/share/jinrai/lexicon.db` atomically (Core or Full pack).
+/// TLS and CA certificate configuration for downloading lexicon packs.
+#[derive(Debug, Clone, Default)]
+pub struct LexiconInstallOptions {
+    /// Bypass TLS certificate verification (explicit opt-in via `--insecure`,
+    /// `JINRAI_INSECURE_TLS=1`, or the UI force-override button when behind a corporate proxy
+    /// or custom CA store).
+    pub insecure_tls: bool,
+    /// Optional path to a PEM root CA bundle (auto-detected from `JINRAI_CA_BUNDLE` or
+    /// `SSL_CERT_FILE`).
+    pub ca_bundle_path: Option<PathBuf>,
+}
+
+impl LexiconInstallOptions {
+    /// Builds options from `JINRAI_INSECURE_TLS` (`1`/`true`/`yes`) and
+    /// `JINRAI_CA_BUNDLE` / `SSL_CERT_FILE`, merged with an explicit `force_insecure` flag.
+    pub fn from_env(force_insecure: bool) -> Self {
+        let env_insecure = std::env::var("JINRAI_INSECURE_TLS")
+            .ok()
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        let ca_bundle_path = std::env::var("JINRAI_CA_BUNDLE")
+            .ok()
+            .or_else(|| std::env::var("SSL_CERT_FILE").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        Self {
+            insecure_tls: force_insecure || env_insecure,
+            ca_bundle_path,
+        }
+    }
+}
+
+/// Returns `true` when an install error string looks like a TLS / certificate verification failure.
+pub fn is_tls_cert_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    [
+        "certificate",
+        "unknownissuer",
+        "unknown issuer",
+        "invalidpeer",
+        "invalid peer",
+        "self signed",
+        "self-signed",
+        "cert verify",
+        "verify failed",
+        "x509",
+        "webpki",
+        "tls handshake",
+        "ssl error",
+        "native certs",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
+fn build_lexicon_http_client(opts: &LexiconInstallOptions) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(concat!("Jinrai/", env!("CARGO_PKG_VERSION"), " (local lexicon installer)"));
+    if let Some(ref ca_path) = opts.ca_bundle_path {
+        let pem = std::fs::read(ca_path)
+            .with_context(|| format!("failed to read CA bundle at {}", ca_path.display()))?;
+        let certs = reqwest::Certificate::from_pem_bundle(&pem)
+            .or_else(|_| reqwest::Certificate::from_pem(&pem).map(|c| vec![c]))
+            .with_context(|| format!("failed to parse PEM certificates in {}", ca_path.display()))?;
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    if opts.insecure_tls {
+        builder = builder.danger_accept_invalid_certs(true);
+    }
+    builder.build().context("failed to build HTTP client")
+}
+
 pub async fn install_lexicon<F>(
     db_path: &Path,
     pack: LexiconPack,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<LexiconStatus>
+where
+    F: FnMut(LexiconProgress),
+{
+    let opts = LexiconInstallOptions::from_env(false);
+    install_lexicon_with_options(db_path, pack, &opts, cancel, on_progress).await
+}
+
+pub async fn install_lexicon_with_options<F>(
+    db_path: &Path,
+    pack: LexiconPack,
+    opts: &LexiconInstallOptions,
     cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<LexiconStatus>
@@ -2696,9 +2790,7 @@ where
     let store = LexiconStore::create_fresh(&tmp_path)?;
     drop(store);
 
-    let http = reqwest::Client::builder()
-        .user_agent("Jinrai/0.1 (local lexicon installer)")
-        .build()?;
+    let http = build_lexicon_http_client(opts)?;
 
     // 1. Open English WordNet (.xml.gz)
     on_progress(LexiconProgress {
@@ -3222,5 +3314,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn lexicon_tls_cert_error_detection_and_client_options() {
+        assert!(is_tls_cert_error(
+            "error sending request: invalid peer certificate: UnknownIssuer"
+        ));
+        assert!(is_tls_cert_error("TLS handshake failed: self-signed certificate in chain"));
+        assert!(!is_tls_cert_error("HTTP 404 Not Found"));
+        assert!(!is_tls_cert_error("cancelled by user"));
+
+        assert!(build_lexicon_http_client(&LexiconInstallOptions {
+            insecure_tls: false,
+            ca_bundle_path: None,
+        })
+        .is_ok());
+        assert!(build_lexicon_http_client(&LexiconInstallOptions {
+            insecure_tls: true,
+            ca_bundle_path: None,
+        })
+        .is_ok());
+        assert!(build_lexicon_http_client(&LexiconInstallOptions {
+            insecure_tls: false,
+            ca_bundle_path: Some(PathBuf::from("/nonexistent/jinrai-missing-ca.pem")),
+        })
+        .is_err());
     }
 }

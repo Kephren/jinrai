@@ -1315,6 +1315,8 @@ impl JinraiApp {
                 ai_note: None,
                 ai_note_md: lexicon_ai_note_md,
                 install_progress: None,
+                install_error: None,
+                last_install_pack: LexiconPack::Full,
             },
             ai_drawer: AiDrawerState {
                 open: false,

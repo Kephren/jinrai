@@ -665,6 +665,8 @@ pub(crate) struct LexiconState {
     pub(crate) ai_note: Option<String>,
     pub(crate) ai_note_md: Entity<TextViewState>,
     pub(crate) install_progress: Option<LexiconProgress>,
+    pub(crate) install_error: Option<String>,
+    pub(crate) last_install_pack: LexiconPack,
 }
 
 pub(crate) struct AiDrawerState {

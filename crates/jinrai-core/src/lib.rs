@@ -91,12 +91,13 @@ pub use guide::{
     format_guide_action_link, format_guide_grounded_footer, format_instant_guide_markdown,
 };
 pub use lexicon::{
-    LexiconEntry, LexiconPack, LexiconProgress, LexiconRegister, LexiconSense, LexiconStatus,
-    LexiconStore, LexiconSynonym, PositionedWordWebLeaf, PositionedWordWebSpoke, SensoryTexture,
-    WordWebConstellation, WordWebLayout, WordWebLeaf, WordWebNode, WordWebSpoke,
-    build_ai_fit_prompt, build_lexicon_nuance_prompt, default_lexicon_db_path,
-    extract_sentence_at_cursor, install_lexicon, layout_word_web_constellation, match_word_case,
-    normalize_lexicon_ai_markdown, parse_ai_fit_response, word_span_at_cursor,
+    LexiconEntry, LexiconInstallOptions, LexiconPack, LexiconProgress, LexiconRegister,
+    LexiconSense, LexiconStatus, LexiconStore, LexiconSynonym, PositionedWordWebLeaf,
+    PositionedWordWebSpoke, SensoryTexture, WordWebConstellation, WordWebLayout, WordWebLeaf,
+    WordWebNode, WordWebSpoke, build_ai_fit_prompt, build_lexicon_nuance_prompt,
+    default_lexicon_db_path, extract_sentence_at_cursor, install_lexicon,
+    install_lexicon_with_options, is_tls_cert_error, layout_word_web_constellation,
+    match_word_case, normalize_lexicon_ai_markdown, parse_ai_fit_response, word_span_at_cursor,
 };
 pub use manuscript::{
     ContinuityHit, ManuscriptChapterInfo, ManuscriptContextPack, ManuscriptStats,

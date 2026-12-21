@@ -1596,6 +1596,22 @@ fn lexicon_popover_lookup_register_lenses_and_in_place_replacement(cx: &mut Test
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             expected.as_str()
         );
+
+        // When lexicon is not installed and a TLS cert error occurs, popover surfaces both
+        // Retry and Force Install (Ignore TLS Cert) override buttons cleanly!
+        app_entity.update(cx, |app, cx| {
+            app.lexicon.store = None;
+            app.lexicon.db_path = tmp_dir.join("missing-lexicon.db");
+            app.lexicon.install_error = Some(
+                "error sending request: invalid peer certificate: UnknownIssuer".to_string(),
+            );
+            app.lexicon.open = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-lexicon-install-error").visible());
+        assert!(window.find("lexicon-install-retry-btn").visible());
+        assert!(window.find("lexicon-install-insecure-btn").visible());
     })
     .unwrap();
 

@@ -4823,15 +4823,31 @@ impl JinraiApp {
 
 
     pub(crate) fn start_lexicon_install(&mut self, pack: LexiconPack, cx: &mut Context<Self>) {
+        self.start_lexicon_install_with_tls(pack, false, cx);
+    }
+
+    pub(crate) fn start_lexicon_install_with_tls(
+        &mut self,
+        pack: LexiconPack,
+        insecure_tls: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.lexicon.install_progress.is_some() {
             return;
         }
         let db_path = self.lexicon.db_path.clone();
+        let opts = LexiconInstallOptions::from_env(insecure_tls);
         let cancel = Arc::new(AtomicBool::new(false));
         self.llm.cancel_flag = Some(cancel.clone());
+        self.lexicon.install_error = None;
+        self.lexicon.last_install_pack = pack;
         let init = LexiconProgress {
             stage: "Starting".to_string(),
-            detail: format!("Preparing {} lexicon pack…", pack.as_str()),
+            detail: if opts.insecure_tls {
+                format!("Preparing {} lexicon pack (TLS cert override)…", pack.as_str())
+            } else {
+                format!("Preparing {} lexicon pack…", pack.as_str())
+            },
             fraction: Some(0.0),
         };
         self.status_text = SharedString::from(init.format_status());
@@ -4841,7 +4857,7 @@ impl JinraiApp {
         let (tx, mut rx) = mpsc::unbounded_channel::<LexiconProgress>();
         let rt = self.rt.clone();
         let handle = rt.spawn(async move {
-            install_lexicon(&db_path, pack, &cancel, |p| {
+            install_lexicon_with_options(&db_path, pack, &opts, &cancel, |p| {
                 let _ = tx.send(p);
             })
             .await
@@ -4866,6 +4882,7 @@ impl JinraiApp {
                 app.llm.cancel_flag = None;
                 match res {
                     Ok(Ok(status)) => {
+                        app.lexicon.install_error = None;
                         app.lexicon.store = None;
                         app.ensure_lexicon_loaded();
                         app.status_text = SharedString::from(format!(
@@ -4877,10 +4894,14 @@ impl JinraiApp {
                         }
                     }
                     Ok(Err(err)) => {
-                        app.status_text = SharedString::from(format!("Lexicon install: {err}"));
+                        let msg = format!("{err:#}");
+                        app.lexicon.install_error = Some(msg.clone());
+                        app.status_text = SharedString::from(format!("Lexicon install failed: {msg}"));
                     }
                     Err(e) => {
-                        app.status_text = SharedString::from(format!("Lexicon task error: {e}"));
+                        let msg = format!("{e}");
+                        app.lexicon.install_error = Some(msg.clone());
+                        app.status_text = SharedString::from(format!("Lexicon task error: {msg}"));
                     }
                 }
                 cx.notify();

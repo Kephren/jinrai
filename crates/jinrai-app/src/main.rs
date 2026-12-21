@@ -53,7 +53,8 @@ use jinrai_core::{
     FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
     GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideSearchHit,
     HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
-    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry, LexiconPack,
+    IntentOverride, JinraiConfig, JinraiSpellChecker, JinraiStore, LexiconEntry,
+    LexiconInstallOptions, LexiconPack,
     LexiconProgress, LexiconRegister, LexiconStore, LexiconSynonym, LlmProtocol,
     LlmProviderConfig, LoadedDeckDoc, LoadedHtmlDoc, LoadedPdfDoc, LoadedStructuredDoc,
     LoadedWorkbook, MAX_AUTO_RENDER_IMAGES, MAX_WORKSPACE_PINS, MOODBOARD_FILENAME,
@@ -102,9 +103,10 @@ use jinrai_core::{
     format_grammar_report_markdown, format_guide_grounded_footer, format_instant_guide_markdown,
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
-    index_markdown_sections, install_lexicon, is_deck_path, is_html_path, is_local_or_lan_url,
+    index_markdown_sections, install_lexicon_with_options, is_deck_path, is_html_path,
+    is_local_or_lan_url,
     is_manuscript_workspace, is_pdf_path, is_readonly_doc_path, is_structured_path, is_table_path,
-    is_unusable_model_error, join_dataspace_segment, layout_word_web_constellation,
+    is_tls_cert_error, is_unusable_model_error, join_dataspace_segment, layout_word_web_constellation,
     list_comfy_session_images,
     list_comfy_workflows, list_file_backups, list_provider_models, list_workspace_files,
     load_deck_file, load_html_file, load_omarchy_palette, load_pdf_file, load_workbook_file,
@@ -1131,18 +1133,30 @@ fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
     match sub {
         "install" => {
             let full = args.iter().any(|a| a == "--full" || a == "full");
+            let insecure_flag = args
+                .iter()
+                .any(|a| a == "--insecure" || a == "--ignore-cert" || a == "-k");
             let pack = if full {
                 LexiconPack::Full
             } else {
                 LexiconPack::Core
             };
+            let opts = LexiconInstallOptions::from_env(insecure_flag);
             println!(
                 "Installing Jinrai {} lexicon pack into {}…",
                 pack.as_str(),
                 db_path.display()
             );
+            if let Some(ref ca) = opts.ca_bundle_path {
+                eprintln!("Using custom CA bundle: {}", ca.display());
+            }
+            if opts.insecure_tls {
+                eprintln!(
+                    "Warning: TLS certificate verification disabled (--insecure / JINRAI_INSECURE_TLS=1)."
+                );
+            }
             let cancel = AtomicBool::new(false);
-            let res = rt.block_on(install_lexicon(&db_path, pack, &cancel, |p| {
+            let res = rt.block_on(install_lexicon_with_options(&db_path, pack, &opts, &cancel, |p| {
                 if let Some(f) = p.fraction {
                     eprint!("\r  [{}] {} ({:3.0}%)   ", p.stage, p.detail, f * 100.0);
                 } else {
@@ -1162,7 +1176,14 @@ fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
                     Some(0)
                 }
                 Err(err) => {
-                    eprintln!("Lexicon install failed: {err:#}");
+                    let msg = format!("{err:#}");
+                    eprintln!("Lexicon install failed: {msg}");
+                    if !opts.insecure_tls && is_tls_cert_error(&msg) {
+                        let full_flag = if full { " --full" } else { "" };
+                        eprintln!(
+                            "Hint: TLS certificate verification failed. Set JINRAI_CA_BUNDLE=/path/to/ca.pem (or SSL_CERT_FILE), or retry ignoring certs:\n  jinrai lexicon install{full_flag} --insecure\n  (or JINRAI_INSECURE_TLS=1 jinrai lexicon install{full_flag})"
+                        );
+                    }
                     Some(1)
                 }
             }
@@ -1235,7 +1256,7 @@ fn maybe_run_lexicon_cli(rt: &tokio::runtime::Runtime) -> Option<i32> {
             }
         }
         _ => {
-            println!("Usage:\n  jinrai lexicon install [--full]\n  jinrai lexicon status\n  jinrai lexicon lookup <word> [--register prose|ideation|literary|technical]");
+            println!("Usage:\n  jinrai lexicon install [--full] [--insecure]\n  jinrai lexicon status\n  jinrai lexicon lookup <word> [--register prose|ideation|literary|technical]\n\nEnvironment:\n  JINRAI_CA_BUNDLE=/path/to/ca.pem  Trust an additional PEM root CA bundle (also honors SSL_CERT_FILE)\n  JINRAI_INSECURE_TLS=1             Bypass TLS certificate verification for lexicon downloads");
             Some(0)
         }
     }

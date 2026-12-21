@@ -93,6 +93,9 @@ impl JinraiApp {
         if self.lexicon.help_open {
             body = body.child(self.render_lexicon_help_sheet(cx));
         } else if !has_store {
+            let db_display = self.lexicon.db_path.display().to_string();
+            let last_pack = self.lexicon.last_install_pack;
+            let install_err = self.lexicon.install_error.clone();
             body = body.child(
                 div()
                     .flex_shrink_0()
@@ -111,11 +114,14 @@ impl JinraiApp {
                         div()
                             .text_base()
                             .text_color(theme.muted_foreground)
-                            .child("Downloads directly into ~/.local/share/jinrai/lexicon.db (or run `jinrai lexicon install --full`)."),
+                            .child(format!(
+                                "Downloads directly into {db_display} (or run `jinrai lexicon install --full`)."
+                            )),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(
@@ -144,7 +150,80 @@ impl JinraiApp {
                                         this.start_lexicon_install(LexiconPack::Full, cx);
                                     })),
                             ),
-                    ),
+                    )
+                    .when_some(install_err, |el, err_msg| {
+                        let is_cert = is_tls_cert_error(&err_msg);
+                        el.child(
+                            div()
+                                .id("jinrai-lexicon-install-error")
+                                .test_support()
+                                .mt_1()
+                                .p_2p5()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.danger)
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(theme.danger)
+                                        .child(if is_cert {
+                                            "TLS certificate verification failed"
+                                        } else {
+                                            "Lexicon download failed"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(theme.foreground)
+                                        .child(err_msg),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("lexicon-install-retry-btn")
+                                                .outline()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .disabled(installing)
+                                                .label("Retry")
+                                                .tooltip("Retry downloading the selected lexicon pack")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_lexicon_install_with_tls(
+                                                        last_pack, false, cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("lexicon-install-insecure-btn")
+                                                .danger()
+                                                .large()
+                                                .h(px(28.))
+                                                .px_2()
+                                                .disabled(installing)
+                                                .label("Force Install (Ignore TLS Cert)")
+                                                .tooltip(
+                                                    "Retry download ignoring TLS certificate errors (for corporate proxies or custom Mac/Windows CAs; CLI: --insecure or JINRAI_INSECURE_TLS=1)",
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.start_lexicon_install_with_tls(
+                                                        last_pack, true, cx,
+                                                    );
+                                                })),
+                                        ),
+                                ),
+                        )
+                    }),
             );
         } else if query_word.is_empty() {
             body = body.child(
