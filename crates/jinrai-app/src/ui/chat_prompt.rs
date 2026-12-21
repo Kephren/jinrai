@@ -1162,8 +1162,8 @@ impl JinraiApp {
                                                                 Button::new(SharedString::from(format!("turn-mood-board-{fi}")))
                                                                     .outline()
                                                                     .xsmall()
-                                                                    .icon(Icon::new(IconName::BookmarkPlus))
-                                                                    .tooltip("Pin frame to Moodboard")
+                                                                    .icon(Icon::new(IconName::Grid2x2Plus))
+                                                                    .tooltip("Send frame to Moodboard")
                                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                                         this.results.turn_actions_popover = None;
                                                                         this.handle_markdown_link_click(
@@ -1259,8 +1259,8 @@ impl JinraiApp {
                                                                 Button::new(SharedString::from(format!("turn-div-board-{ci}")))
                                                                     .outline()
                                                                     .xsmall()
-                                                                    .icon(Icon::new(IconName::BookmarkPlus))
-                                                                    .tooltip("Add angle to Moodboard")
+                                                                    .icon(Icon::new(IconName::Grid2x2Plus))
+                                                                    .tooltip("Send angle to Moodboard")
                                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                                         this.results.turn_actions_popover = None;
                                                                         this.handle_markdown_link_click(

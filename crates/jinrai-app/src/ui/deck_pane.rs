@@ -441,6 +441,9 @@ impl JinraiApp {
         if view != DeckViewMode::Matrix {
             self.deck.matrix_menu_open = false;
         }
+        if view != DeckViewMode::Inspect {
+            self.deck.inspect_menu_open = false;
+        }
         if view == DeckViewMode::Inspect && self.deck.selected_idx.is_none() && !self.deck.items.is_empty() {
             self.deck.selected_idx = Some(0);
         }
@@ -1466,16 +1469,24 @@ impl JinraiApp {
         let path_restore = item.path.clone();
         let item_for_pull = item.clone();
         let item_for_rerender = item.clone();
+        let item_for_board = item.clone();
+        let path_copy = item.path.to_string_lossy().to_string();
+        let prompt_for_copy = item.meta.prompt_text.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
         let preview_src = item
             .thumb_path
             .clone()
             .or_else(|| (item.size_bytes <= 2_500_000).then(|| item.path.clone()));
+        let menu_open = self.deck.inspect_menu_open && !item.in_trash;
+        let has_ws = self.workspace.dir.is_some();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
 
         div()
             .id("jinrai-deck-inspect")
             .test_support()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -1601,33 +1612,6 @@ impl JinraiApp {
                                     if is_b { btn.primary() } else { btn }
                                 })
                                 .child(
-                                    Button::new("deck-inspect-pull")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
-                                        .tooltip("Yank this render's ComfyUI prompt into Prompt")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.pull_deck_item_prompt(&item_for_pull, window, cx);
-                                        })),
-                                )
-                                .when(self.workspace.dir.is_some(), |r| {
-                                    let item_for_board = item.clone();
-                                    r.child(
-                                        Button::new("deck-inspect-board")
-                                            .outline()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::BookmarkPlus))
-                                            .tooltip("Pin render & prompt into moodboard.md")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.add_deck_item_to_moodboard(
-                                                    &item_for_board,
-                                                    Some(window),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                })
-                                .child(
                                     Button::new("deck-inspect-rerender")
                                         .outline()
                                         .xsmall()
@@ -1635,6 +1619,7 @@ impl JinraiApp {
                                         .tooltip("Generate a new render from this prompt with a fresh seed (keeps original)")
                                         .disabled(self.llm.busy || self.comfy.progress.is_some())
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.deck.inspect_menu_open = false;
                                             this.rerender_deck_item(
                                                 &item_for_rerender,
                                                 cx,
@@ -1642,13 +1627,14 @@ impl JinraiApp {
                                         })),
                                 )
                                 .child(
-                                    Button::new("deck-inspect-open")
+                                    Button::new("deck-inspect-pull")
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::ExternalLink))
-                                        .tooltip("Open image in external viewer")
-                                        .on_click(cx.listener(move |_, _, _, _| {
-                                            open_external_target(&path_open);
+                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .tooltip("Yank this render's ComfyUI prompt into Prompt")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.deck.inspect_menu_open = false;
+                                            this.pull_deck_item_prompt(&item_for_pull, window, cx);
                                         })),
                                 )
                                 .child(
@@ -1658,9 +1644,22 @@ impl JinraiApp {
                                         .icon(Icon::new(IconName::Trash))
                                         .tooltip("Move render to Deck Trash (recoverable)")
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.deck.inspect_menu_open = false;
                                             this.trash_deck_item_path(&path_trash, cx);
                                         })),
                                 )
+                                .child({
+                                    let btn = Button::new("deck-inspect-more")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Ellipsis))
+                                        .tooltip("More actions (Send to Moodboard, Open External, Copy Prompt, Copy Path) • or right-click image")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.deck.inspect_menu_open = !this.deck.inspect_menu_open;
+                                            cx.notify();
+                                        }));
+                                    if menu_open { btn.primary() } else { btn }
+                                })
                             })
                             .when(item.in_trash, |row| {
                                 row.child(
@@ -1689,6 +1688,15 @@ impl JinraiApp {
                     .flex()
                     .flex_col()
                     .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.deck.inspect_menu_open {
+                                this.deck.inspect_menu_open = false;
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .child(
                         div()
                             .w_full()
@@ -1702,6 +1710,14 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    this.deck.inspect_menu_open = !this.deck.inspect_menu_open;
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(if let Some(src) = preview_src {
                                 img(src)
                                     .w_full()
@@ -1743,6 +1759,145 @@ impl JinraiApp {
                         )
                     }),
             )
+            .when(menu_open, |root| {
+                let has_prompt = !prompt_for_copy.trim().is_empty();
+                root.child(
+                    div()
+                        .id("jinrai-deck-inspect-menu")
+                        .test_support()
+                        .absolute()
+                        .top(px(40.))
+                        .right(px(10.))
+                        .w(px(230.))
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .rounded_md()
+                        .bg(pop_bg)
+                        .border_1()
+                        .border_color(border)
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .when(has_ws, |m| {
+                            m.child(
+                                div()
+                                    .id("deck-inspect-menu-board")
+                                    .px_2()
+                                    .py_1p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_base()
+                                    .text_color(fg)
+                                    .hover(move |s| s.bg(pop_hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.deck.inspect_menu_open = false;
+                                            this.add_deck_item_to_moodboard(
+                                                &item_for_board,
+                                                Some(window),
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(Icon::new(IconName::Grid2x2Plus).small().text_color(muted_fg))
+                                    .child("Send to Moodboard"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("deck-inspect-menu-open")
+                                .px_2()
+                                .py_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_base()
+                                .text_color(fg)
+                                .hover(move |s| s.bg(pop_hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.deck.inspect_menu_open = false;
+                                        open_external_target(&path_open);
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(Icon::new(IconName::ExternalLink).small().text_color(muted_fg))
+                                .child("Open External"),
+                        )
+                        .when(has_prompt, |m| {
+                            m.child(
+                                div()
+                                    .id("deck-inspect-menu-copy-prompt")
+                                    .px_2()
+                                    .py_1p5()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_base()
+                                    .text_color(fg)
+                                    .hover(move |s| s.bg(pop_hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.deck.inspect_menu_open = false;
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                prompt_for_copy.clone(),
+                                            ));
+                                            this.status_text = SharedString::from(
+                                                "Copied render prompt to clipboard",
+                                            );
+                                            cx.notify();
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(Icon::new(IconName::Copy).small().text_color(muted_fg))
+                                    .child("Copy Prompt"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("deck-inspect-menu-copy-path")
+                                .px_2()
+                                .py_1p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_base()
+                                .text_color(fg)
+                                .hover(move |s| s.bg(pop_hover))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.deck.inspect_menu_open = false;
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path_copy.clone(),
+                                        ));
+                                        this.status_text =
+                                            SharedString::from("Copied image path to clipboard");
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(Icon::new(IconName::Copy).small().text_color(muted_fg))
+                                .child("Copy Image Path"),
+                        ),
+                )
+            })
     }
 
     fn render_deck_compare(&self, cx: &mut Context<Self>) -> impl IntoElement {
