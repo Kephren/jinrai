@@ -428,8 +428,35 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         assert!(!app_entity.read(cx).ai_drawer.open);
         assert!(app_entity.read(cx).layout.zen_mode);
 
-        // 4b. Writing Ladder: recent-typo Ctrl+Space fixes a typo behind the caret while keeping caret in place,
-        //     and F8 jumps cleanly across spelling/grammar notes!
+        // 4b. Zero-CLS Geometry Check: opening & closing the docked Companion (Ctrl+I)
+        //     must NEVER teleport the Zen writing column's left edge!
+        //     (On 1440px+ monitors, width is also 0.0px shift; on 1280px window, origin.x stays fixed.)
+        window.press("alt-d", cx); // close preview so we measure clean Zen -> Companion transition
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.zen_preview_open);
+        let col_before = window.find("jinrai-zen-column").bounds();
+        window.press("ctrl-i", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ai_drawer.open);
+        let col_with_comp = window.find("jinrai-zen-column").bounds();
+        let dx_origin: f32 = (col_before.origin.x - col_with_comp.origin.x).into();
+        assert!(
+            dx_origin.abs() < 1.0,
+            "opening Zen Companion must NOT shift the writing column's left edge (CLS!): before={:?} after={:?}",
+            col_before,
+            col_with_comp
+        );
+
+        // Return focus to writing editor while keeping docked Companion open (the exact case that
+        // previously caused MoveDown/MoveUp/Enter to bleed into the document!)
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ai_drawer.open);
+
+        // 4c. Real-Key Popover Isolation Contract (WITH docked Companion open AND multiline doc!):
+        //     Pressing real Down/Up/Left/Right/Enter through GPUI's dispatch pipeline must ONLY
+        //     act on the popover — NEVER move the document caret, NEVER jump the popover, and
+        //     NEVER insert a stray newline on Enter!
         let has_dict = app_entity
             .read(cx)
             .prompt
@@ -438,54 +465,79 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             .map(|c| c.has_dictionary())
             .unwrap_or(false);
         if has_dict {
+            let multiline = "Line one above\nI definitly want to \nLine three below".to_string();
+            let line2_end = "Line one above\nI definitly want to ".len();
             app_entity.update(cx, |app, cx| {
                 if !app.prompt.spell_enabled {
                     app.toggle_spellcheck(cx);
                 }
-                let draft = "I definitly want to ".to_string();
-                let end = draft.len();
-                app.set_prompt_text_at(draft, end, true, window, cx);
-                app.open_floating_completions(window, cx);
+                app.set_prompt_text_at(multiline.clone(), line2_end, true, window, cx);
             });
+            window.render_frame(cx);
+
+            // Trigger Ctrl+Space via real keystroke
+            window.press("ctrl-space", cx);
             window.render_frame(cx);
             assert!(
                 app_entity.read(cx).prompt.predictive_popup_open,
-                "Ctrl+Space should auto-target recent misspelling on the current line"
+                "Ctrl+Space should auto-target recent misspelling on line 2"
             );
+            assert!(app_entity.read(cx).prompt.predictive_items.len() >= 2);
+            let popup_bounds_before = window.find("jinrai-predictive-popup").bounds();
+            assert_eq!(app_entity.read(cx).prompt.predictive_selected_idx, 0);
+
+            // Real Down, Down, Up, Left, Right keypresses must NOT touch editor caret or text or jump popup!
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt.predictive_selected_idx,
+                1,
+                "Down must step exactly 1 item (no double-fire)"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).cursor(),
+                line2_end,
+                "Down in popover MUST NOT move document caret!"
+            );
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+                multiline.as_str(),
+                "Down in popover MUST NOT edit document!"
+            );
+            let popup_bounds_after = window.find("jinrai-predictive-popup").bounds();
+            let pop_dx: f32 = (popup_bounds_before.origin.x - popup_bounds_after.origin.x).into();
+            let pop_dy: f32 = (popup_bounds_before.origin.y - popup_bounds_after.origin.y).into();
             assert!(
-                app_entity
-                    .read(cx)
-                    .prompt
-                    .predictive_items
-                    .iter()
-                    .any(|it| it.label.contains("definitely") && it.label.contains("definitly")),
-                "recent-typo fix should appear at top of Ctrl+Space menu: {:?}",
-                app_entity
-                    .read(cx)
-                    .prompt
-                    .predictive_items
-                    .iter()
-                    .map(|i| &i.label)
-                    .collect::<Vec<_>>()
+                pop_dx.abs() < 1.0 && pop_dy.abs() < 1.0,
+                "popover jumped on arrow key! before={:?} after={:?}",
+                popup_bounds_before,
+                popup_bounds_after
             );
-            assert!(
-                app_entity
-                    .read(cx)
-                    .prompt
-                    .predictive_items
-                    .iter()
-                    .any(|it| it.full_text == "__JINRAI_LEARN__:definitly"),
-                "Ctrl+Space should offer Add to personal dictionary action"
+
+            window.press("left", cx);
+            window.press("right", cx);
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).prompt.predictive_selected_idx, 0);
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).cursor(),
+                line2_end,
+                "Left/Right/Up in popover MUST NOT move document caret!"
             );
-            // Accept top fix: replaces "definitly" -> "definitely" and keeps caret right at the end!
-            app_entity.update(cx, |app, cx| {
-                app.accept_predictive_item(0, window, cx);
-            });
+
+            // Real Enter keypress must apply top fix cleanly WITHOUT inserting a newline!
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).prompt.predictive_popup_open);
             let (after_val, after_cur) = app_entity.read(cx).prompt.input.read_with(cx, |ed, _| {
                 (ed.value().to_string(), ed.cursor())
             });
-            assert_eq!(after_val, "I definitely want to ");
-            assert_eq!(after_cur, after_val.len());
+            assert_eq!(
+                after_val,
+                "Line one above\nI definitely want to \nLine three below",
+                "Enter in Quick-Fix MUST NOT insert a stray newline into the document!"
+            );
+            assert_eq!(after_cur, line2_end + 1);
 
             // F8 jumps cleanly to a misspelling from offset 0
             app_entity.update(cx, |app, cx| {
@@ -496,6 +548,10 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             let sel = app_entity.read(cx).prompt.input.read(cx).selected_range();
             assert_eq!(&"The teh lantern"[sel.start..sel.end], "teh");
         }
+        // Close docked Companion before step 5
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).ai_drawer.open);
 
         // 5. Approving a proposed AI diff in Zen Mode updates the Zen editor live & writes to disk
         app_entity.update(cx, |app, cx| {

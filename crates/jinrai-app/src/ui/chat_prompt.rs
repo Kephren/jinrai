@@ -2245,75 +2245,37 @@ impl JinraiApp {
             .size_full()
             .flex()
             .flex_col()
-            // Intercept Input/Editor arrow/enter/escape actions BEFORE Editor/Input consumes them
-            // so keyboard navigation works 100% identically in History (Ctrl+R), Predictive (Ctrl+Space), and Slash (/) popups!
+            // Popover/picker navigation (`MoveDown`, `MoveUp`, `InputEnter`, `IndentInline`) is
+            // owned exclusively by the root `ActivePopover` router (`main.rs`). Here we only handle
+            // non-popover Prompt history recall (`↑`/`↓`), Vim `:ex` / Normal guards, and Fish ghost text.
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.overlays.active_picker.is_some()
-                    || this.results.global_search_open
+                if this.active_keyboard_popover(window, cx).is_some()
                     || this.doc.active_table_editor.is_some()
                     || this.ai_drawer.open
                     || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.lexicon.open {
-                    this.navigate_active_popup(true, cx);
-                    cx.stop_propagation();
-                } else if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
-                    this.prompt.history_selected_idx =
-                        (this.prompt.history_selected_idx + 1) % this.prompt.history_matches.len();
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    this.prompt.predictive_selected_idx =
-                        (this.prompt.predictive_selected_idx + 1) % this.prompt.predictive_items.len();
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.prompt.slash_selected_idx =
-                        (this.prompt.slash_selected_idx + 1) % this.prompt.slash_matches.len();
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.prompt.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
+                if this.prompt.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
                     this.step_history(false, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.overlays.active_picker.is_some()
-                    || this.results.global_search_open
+                if this.active_keyboard_popover(window, cx).is_some()
                     || this.doc.active_table_editor.is_some()
                     || this.ai_drawer.open
                     || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.lexicon.open {
-                    this.navigate_active_popup(false, cx);
-                    cx.stop_propagation();
-                } else if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
-                    let len = this.prompt.history_matches.len();
-                    this.prompt.history_selected_idx = (this.prompt.history_selected_idx + len - 1) % len;
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    let len = this.prompt.predictive_items.len();
-                    this.prompt.predictive_selected_idx = (this.prompt.predictive_selected_idx + len - 1) % len;
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    let len = this.prompt.slash_matches.len();
-                    this.prompt.slash_selected_idx = (this.prompt.slash_selected_idx + len - 1) % len;
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.can_arrow_navigate_history(cx) {
+                if this.can_arrow_navigate_history(cx) {
                     this.step_history(true, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, ev: &InputEnter, window, cx| {
-                if this.overlays.active_picker.is_some()
-                    || this.results.global_search_open
+                if this.active_keyboard_popover(window, cx).is_some()
                     || this.doc.active_table_editor.is_some()
                     || this.ai_drawer.open
                 {
@@ -2322,36 +2284,12 @@ impl JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
-                if this.lexicon.open {
-                    if this.lexicon_search_focused(window, cx) {
-                        this.submit_lexicon_search(window, cx);
-                    } else if !this.lexicon.suggestions.is_empty() {
-                        this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
-                    } else if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
-                        this.accept_lexicon_web_node(this.lexicon.selected_idx, window, cx);
-                    } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
-                        this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
-                    }
-                    cx.stop_propagation();
-                    return;
-                }
                 if this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command {
                     this.commit_vim_command(window, cx);
                     cx.stop_propagation();
                     return;
                 }
                 if this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Insert {
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
-                    this.accept_selected_history(window, cx);
-                    cx.stop_propagation();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    this.accept_predictive_item(this.prompt.predictive_selected_idx, window, cx);
-                    cx.stop_propagation();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.accept_slash_item(this.prompt.slash_selected_idx, true, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -2427,22 +2365,12 @@ impl JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.overlays.active_picker.is_some()
-                    || this.results.global_search_open
+                if this.active_keyboard_popover(window, cx).is_some()
                     || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
                 {
                     return;
                 }
-                if this.prompt.history_popup_open && !this.prompt.history_matches.is_empty() {
-                    this.accept_selected_history(window, cx);
-                    cx.stop_propagation();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    this.accept_predictive_item(this.prompt.predictive_selected_idx, window, cx);
-                    cx.stop_propagation();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.accept_slash_item(this.prompt.slash_selected_idx, false, window, cx);
-                    cx.stop_propagation();
-                } else if this.accept_active_suggestion(window, cx) {
+                if this.accept_active_suggestion(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -3075,34 +3003,26 @@ impl JinraiApp {
             }
         };
 
-        let side_pane_open = self.layout.zen_preview_open || self.ai_drawer.open;
-        let writing_canvas = if side_pane_open {
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .px_6()
-                .py_5()
-                .child(zen_editor_wrap)
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(780.))
-                        .h_full()
-                        .px_8()
-                        .py_6()
-                        .child(zen_editor_wrap),
-                )
-                .into_any_element()
-        };
+        // Zero-CLS writing column: always anchored cleanly from the left with generous 920px measure,
+        // so opening or closing the right-side Companion (Ctrl+I) or Preview (Alt+D) never teleports
+        // text horizontally or re-wraps lines on standard/wide displays.
+        let writing_canvas = div()
+            .id("jinrai-zen-canvas")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_8()
+            .py_6()
+            .child(
+                div()
+                    .id("jinrai-zen-column")
+                    .test_support()
+                    .w_full()
+                    .max_w(px(920.))
+                    .h_full()
+                    .child(zen_editor_wrap),
+            );
 
         let stage = {
             let mut row = div()
@@ -4133,45 +4053,6 @@ impl JinraiApp {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        let live_val = this.ai_drawer.input.read(cx).value().to_string();
-                        let matches = filter_slash_commands(&live_val);
-                        if matches.is_empty() {
-                            return;
-                        }
-                        let ks = &ev.keystroke;
-                        let n = matches.len();
-                        if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
-                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % n;
-                            this.ai_drawer
-                                .slash_scroll
-                                .scroll_to_item(this.ai_drawer.slash_idx);
-                            cx.notify();
-                            cx.stop_propagation();
-                        } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
-                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + n - 1) % n;
-                            this.ai_drawer
-                                .slash_scroll
-                                .scroll_to_item(this.ai_drawer.slash_idx);
-                            cx.notify();
-                            cx.stop_propagation();
-                        } else if ks.key == "tab" {
-                            let idx = this.ai_drawer.slash_idx.min(n - 1);
-                            if let Some(spec) = matches.get(idx).copied() {
-                                let fill = if spec.needs_arg {
-                                    format!("{} ", spec.cmd)
-                                } else {
-                                    spec.cmd.to_string()
-                                };
-                                this.ai_drawer.input.update(cx, |inp, cx| {
-                                    inp.set_value(fill, window, cx);
-                                });
-                                this.ai_drawer.slash_matches.clear();
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }
-                    }))
                     .child(results_area)
                     .children(reply_actions)
                     .child(quick_row)

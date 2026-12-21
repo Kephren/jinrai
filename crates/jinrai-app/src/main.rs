@@ -23,7 +23,8 @@ use gpui_kit::{
         input::{
             Backspace as InputBackspace, Copy as InputCopy, Cut as InputCut,
             Delete as InputDelete, Editor, EditorState, Enter as InputEnter, Escape as InputEscape,
-            GutterStyle, IndentInline, Input, InputEvent, InputState, MoveDown, MoveRight, MoveUp,
+            GutterStyle, IndentInline, Input, InputEvent, InputState, MoveDown, MoveLeft,
+            MovePageDown, MovePageUp, MoveRight, MoveUp,
             Paste as InputPaste, SelectAll as InputSelectAll, SpellChecker, Textarea,
             TextareaState, spelling_context_menu,
         },
@@ -482,93 +483,33 @@ impl Render for JinraiApp {
                     }
                 }),
             )
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.overlays.active_picker.is_some() {
-                    if !this.overlays.picker_filtered.is_empty() {
-                        this.overlays.picker_selected_idx =
-                            (this.overlays.picker_selected_idx + 1) % this.overlays.picker_filtered.len();
-                        this.overlays.picker_scroll.scroll_to_item(this.overlays.picker_selected_idx);
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                } else if this.results.global_search_open {
-                    let len = this.global_search_total_len();
-                    if len > 0 {
-                        this.results.global_search_selected_idx =
-                            (this.results.global_search_selected_idx + 1) % len;
-                        this.results.global_search_scroll
-                            .scroll_to_item(this.results.global_search_selected_idx);
-                        cx.notify();
-                    }
-                    cx.stop_propagation();
-                } else if this.lexicon.open {
-                    this.navigate_active_popup(true, cx);
-                    cx.stop_propagation();
-                } else if this.ai_drawer.open {
-                    let live_val = this.ai_drawer.input.read(cx).value().to_string();
-                    let matches = filter_slash_commands(&live_val);
-                    if !matches.is_empty() {
-                        let len = matches.len();
-                        this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % len;
-                        this.ai_drawer
-                            .slash_scroll
-                            .scroll_to_item(this.ai_drawer.slash_idx);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                } else if this.prompt.history_popup_open {
-                    this.navigate_active_popup(true, cx);
-                    cx.stop_propagation();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    this.navigate_active_popup(true, cx);
-                    cx.stop_propagation();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.navigate_active_popup(true, cx);
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.route_popover_nav(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.overlays.active_picker.is_some() {
-                    if !this.overlays.picker_filtered.is_empty() {
-                        let len = this.overlays.picker_filtered.len();
-                        this.overlays.picker_selected_idx = (this.overlays.picker_selected_idx + len - 1) % len;
-                        this.overlays.picker_scroll.scroll_to_item(this.overlays.picker_selected_idx);
-                        cx.notify();
-                    }
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.route_popover_nav(false, window, cx) {
                     cx.stop_propagation();
-                } else if this.results.global_search_open {
-                    let len = this.global_search_total_len();
-                    if len > 0 {
-                        this.results.global_search_selected_idx =
-                            (this.results.global_search_selected_idx + len - 1) % len;
-                        this.results.global_search_scroll
-                            .scroll_to_item(this.results.global_search_selected_idx);
-                        cx.notify();
-                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
+                if this.route_popover_nav(true, window, cx) {
                     cx.stop_propagation();
-                } else if this.lexicon.open {
-                    this.navigate_active_popup(false, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
+                if this.route_popover_nav(false, window, cx) {
                     cx.stop_propagation();
-                } else if this.ai_drawer.open {
-                    let live_val = this.ai_drawer.input.read(cx).value().to_string();
-                    let matches = filter_slash_commands(&live_val);
-                    if !matches.is_empty() {
-                        let len = matches.len();
-                        this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + len - 1) % len;
-                        this.ai_drawer
-                            .slash_scroll
-                            .scroll_to_item(this.ai_drawer.slash_idx);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                } else if this.prompt.history_popup_open {
-                    this.navigate_active_popup(false, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
+                if this.route_popover_lock_horizontal_nav(window, cx) {
                     cx.stop_propagation();
-                } else if this.prompt.predictive_popup_open && !this.prompt.predictive_items.is_empty() {
-                    this.navigate_active_popup(false, cx);
-                    cx.stop_propagation();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.navigate_active_popup(false, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
+                if this.route_popover_lock_horizontal_nav(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -576,43 +517,12 @@ impl Render for JinraiApp {
                 if ev.secondary || ev.shift {
                     return;
                 }
-                if this.overlays.active_picker.is_some() {
-                    this.confirm_selected_picker_item(window, cx);
-                    cx.stop_propagation();
-                } else if this.results.global_search_open {
-                    this.accept_selected_global_search(window, cx);
-                    cx.stop_propagation();
-                } else if this.lexicon.open {
-                    if this.lexicon_search_focused(window, cx) {
-                        this.submit_lexicon_search(window, cx);
-                    } else if !this.lexicon.suggestions.is_empty() {
-                        this.accept_lexicon_suggestion(this.lexicon.selected_idx, window, cx);
-                    } else if this.lexicon.web_mode && !this.lexicon.web_nodes.is_empty() {
-                        this.accept_lexicon_web_node(this.lexicon.selected_idx, window, cx);
-                    } else if !this.lexicon.candidates.is_empty() && !this.lexicon.tab_full_def {
-                        this.accept_lexicon_synonym(this.lexicon.selected_idx, window, cx);
-                    }
-                    cx.stop_propagation();
-                } else if this.renaming_session {
-                    this.commit_rename_session(window, cx);
-                    cx.stop_propagation();
-                } else if !this.prompt.slash_matches.is_empty() {
-                    this.accept_slash_item(this.prompt.slash_selected_idx, false, window, cx);
+                if this.route_popover_accept(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
-                if this.lexicon.open {
-                    if this.lexicon.mode == LexiconMode::Synonyms {
-                        this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                } else if this.overlays.active_picker.is_some() {
-                    this.confirm_selected_picker_item(window, cx);
-                    cx.stop_propagation();
-                } else if this.results.global_search_open {
-                    this.accept_selected_global_search(window, cx);
+                if this.route_popover_tab(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -947,16 +857,10 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &AcceptSuggestion, window, cx| {
-                if this.lexicon.open {
-                    if this.lexicon.mode == LexiconMode::Synonyms {
-                        this.lexicon.tab_full_def = !this.lexicon.tab_full_def;
-                        cx.notify();
-                    }
-                } else if this.overlays.active_picker.is_some() {
-                    this.confirm_selected_picker_item(window, cx);
-                } else if this.results.global_search_open {
-                    this.accept_selected_global_search(window, cx);
-                } else if let Some(te) = this.doc.active_table_editor.as_ref()
+                if this.route_popover_tab(window, cx) {
+                    return;
+                }
+                if let Some(te) = this.doc.active_table_editor.as_ref()
                     && !this.ai_drawer.open
                 {
                     let keep_edit = te.editing_cell;
@@ -968,11 +872,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
                 this.close_overlays(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &PopupNavDown, _, cx| {
-                this.navigate_active_popup(true, cx);
+            .on_action(cx.listener(|this, _: &PopupNavDown, window, cx| {
+                this.route_popover_nav(true, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &PopupNavUp, _, cx| {
-                this.navigate_active_popup(false, cx);
+            .on_action(cx.listener(|this, _: &PopupNavUp, window, cx| {
+                this.route_popover_nav(false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteWordBackward, window, cx| {
                 this.delete_word_backward_in_prompt(window, cx);

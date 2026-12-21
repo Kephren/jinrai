@@ -15,6 +15,21 @@ pub(crate) enum ZenCompanionTab {
     Spark,
 }
 
+/// Single-source-of-truth priority owner for keyboard navigation (`↑`/`↓`/`←`/`→`/`Enter`/`Tab`/`Esc`)
+/// whenever a transient popup, picker, or modal list is open—guaranteeing keys NEVER bleed through
+/// to underlying editors or double-fire across capture layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivePopover {
+    Picker,
+    GlobalSearch,
+    Lexicon,
+    SessionRename,
+    HistoryPopup,
+    PredictivePopup,
+    SlashPopup,
+    AiDrawerSlash,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct WritingIssue {
     pub(crate) byte_range: std::ops::Range<usize>,
