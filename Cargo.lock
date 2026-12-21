@@ -5794,7 +5794,7 @@ dependencies = [
 
 [[package]]
 name = "jinrai-app"
-version = "0.16.153"
+version = "0.25.212"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -5807,7 +5807,7 @@ dependencies = [
 
 [[package]]
 name = "jinrai-core"
-version = "0.16.153"
+version = "0.25.212"
 dependencies = [
  "anyhow",
  "calamine",

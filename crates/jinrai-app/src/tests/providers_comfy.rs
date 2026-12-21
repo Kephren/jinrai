@@ -1058,7 +1058,12 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
 
             // 5. Monotonic Option A build version is non-zero and formatted `jinrai-v0.<phase>.<build>-<date>`
             let ver = env!("JINRAI_BUILD_VERSION");
-            assert!(ver.starts_with("jinrai-v0.16."), "unexpected version: {ver}");
+            let pkg_parts: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+            let expected_prefix = format!("jinrai-v{}.{}.", pkg_parts[0], pkg_parts[1]);
+            assert!(
+                ver.starts_with(&expected_prefix),
+                "expected version starting with {expected_prefix}, got: {ver}"
+            );
             assert!(!ver.contains(".0-"), "monotonic build number must never be 0: {ver}");
         });
     })

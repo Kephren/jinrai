@@ -887,7 +887,7 @@ fn build_http_client(timeout_secs: u64) -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("Jinr.ai/0.16")
+        .user_agent(concat!("Jinr.ai/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
