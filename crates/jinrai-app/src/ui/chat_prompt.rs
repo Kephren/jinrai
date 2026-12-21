@@ -3023,7 +3023,12 @@ impl JinraiApp {
             .h_full()
             .px_3()
             .py_5()
-            .child(zen_editor_wrap);
+            .child(if self.workspace.zen_redline.is_some() {
+                self.render_zen_redline_sheet(doc_px, doc_font_override.clone(), cx)
+                    .into_any_element()
+            } else {
+                zen_editor_wrap.into_any_element()
+            });
 
         let stage = {
             let mut left_slot = div()
@@ -4109,6 +4114,488 @@ impl JinraiApp {
             .border_color(border.opacity(0.6))
             .child(header)
             .child(body)
+    }
+
+    pub(crate) fn render_zen_redline_sheet(
+        &self,
+        doc_px: f32,
+        doc_font_override: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let border = theme.border;
+        let primary = theme.primary;
+        let secondary = theme.secondary;
+        let danger = theme.danger;
+        let success = theme.success;
+
+        let Some(ref st) = self.workspace.zen_redline else {
+            return div().id("jinrai-zen-redline-empty").into_any_element();
+        };
+
+        let pending_ids = st.redline.pending_ids();
+        let pending_total = pending_ids.len();
+        let accepted_total = st.redline.accepted_count();
+        let active_id = st.active_change;
+        let active_pos = pending_ids
+            .iter()
+            .position(|&id| id == active_id)
+            .map(|i| i + 1)
+            .unwrap_or(1);
+        let scroll = st.scroll.clone();
+
+        // Split the lossless segment stream into visual lines/paragraphs so GPUI's StyledText
+        // gives silky-smooth native word wrapping with inline strikethrough + tinted replacements.
+        struct RedlinePara {
+            text: String,
+            highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+            pending_ids: Vec<usize>,
+            contains_active: bool,
+        }
+
+        let mut paras: Vec<RedlinePara> = vec![RedlinePara {
+            text: String::new(),
+            highlights: Vec::new(),
+            pending_ids: Vec::new(),
+            contains_active: false,
+        }];
+
+        let push_multiline_text = |paras: &mut Vec<RedlinePara>,
+                                   chunk: &str,
+                                   style: Option<HighlightStyle>,
+                                   change_id: Option<usize>,
+                                   is_active: bool| {
+            for (idx, part) in chunk.split('\n').enumerate() {
+                if idx > 0 {
+                    paras.push(RedlinePara {
+                        text: String::new(),
+                        highlights: Vec::new(),
+                        pending_ids: Vec::new(),
+                        contains_active: false,
+                    });
+                }
+                if !part.is_empty() {
+                    let cur = paras.last_mut().unwrap();
+                    let start = cur.text.len();
+                    cur.text.push_str(part);
+                    let end = cur.text.len();
+                    if let Some(st_hl) = style {
+                        cur.highlights.push((start..end, st_hl));
+                    }
+                    if let Some(cid) = change_id {
+                        if !cur.pending_ids.contains(&cid) {
+                            cur.pending_ids.push(cid);
+                        }
+                        if is_active {
+                            cur.contains_active = true;
+                        }
+                    }
+                }
+            }
+        };
+
+        for seg in &st.redline.segments {
+            match seg {
+                RedlineSegment::Equal(s) => {
+                    push_multiline_text(&mut paras, s, None, None, false);
+                }
+                RedlineSegment::Change {
+                    id,
+                    old,
+                    new,
+                    decision,
+                } => match decision {
+                    RedlineDecision::Accepted => {
+                        push_multiline_text(&mut paras, new, None, None, false);
+                    }
+                    RedlineDecision::Rejected => {
+                        push_multiline_text(&mut paras, old, None, None, false);
+                    }
+                    RedlineDecision::Pending => {
+                        let is_active = *id == active_id;
+                        if !old.is_empty() {
+                            let del_style = HighlightStyle {
+                                color: Some(muted_fg.opacity(if is_active { 0.9 } else { 0.7 })),
+                                background_color: Some(
+                                    danger.opacity(if is_active { 0.22 } else { 0.12 }),
+                                ),
+                                strikethrough: Some(StrikethroughStyle {
+                                    thickness: px(1.5),
+                                    color: Some(danger.opacity(0.9)),
+                                }),
+                                underline: if is_active {
+                                    Some(UnderlineStyle {
+                                        thickness: px(2.0),
+                                        color: Some(primary),
+                                        wavy: false,
+                                    })
+                                } else {
+                                    None
+                                },
+                                ..Default::default()
+                            };
+                            push_multiline_text(
+                                &mut paras,
+                                old,
+                                Some(del_style),
+                                Some(*id),
+                                is_active,
+                            );
+                        }
+                        if !old.is_empty()
+                            && !new.is_empty()
+                            && !old.ends_with(char::is_whitespace)
+                            && !new.starts_with(char::is_whitespace)
+                        {
+                            let cur = paras.last_mut().unwrap();
+                            cur.text.push(' ');
+                        }
+                        if !new.is_empty() {
+                            let ins_style = HighlightStyle {
+                                color: Some(fg),
+                                font_weight: Some(FontWeight::MEDIUM),
+                                background_color: Some(
+                                    success.opacity(if is_active { 0.30 } else { 0.16 }),
+                                ),
+                                underline: if is_active {
+                                    Some(UnderlineStyle {
+                                        thickness: px(2.0),
+                                        color: Some(primary),
+                                        wavy: false,
+                                    })
+                                } else {
+                                    None
+                                },
+                                ..Default::default()
+                            };
+                            push_multiline_text(
+                                &mut paras,
+                                new,
+                                Some(ins_style),
+                                Some(*id),
+                                is_active,
+                            );
+                        }
+                    }
+                },
+            }
+        }
+
+        let active_summary = st.redline.get_change(active_id).map(|(o, n, _)| {
+            let clip = |s: &str| {
+                let single = s.replace('\n', " ↵ ");
+                if single.chars().count() > 36 {
+                    let head: String = single.chars().take(35).collect();
+                    format!("{head}…")
+                } else {
+                    single
+                }
+            };
+            (clip(o), clip(n))
+        });
+
+        let summary_label = if accepted_total > 0 {
+            format!("Redline · {active_pos}/{pending_total} remaining ({accepted_total} accepted)")
+        } else {
+            format!("Redline · {active_pos}/{pending_total} remaining")
+        };
+
+        let header = div()
+            .id("jinrai-zen-redline-bar")
+            .test_support()
+            .flex_shrink_0()
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .bg(secondary.opacity(0.45))
+            .border_1()
+            .border_color(border.opacity(0.65))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(primary))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_medium()
+                            .text_color(fg)
+                            .truncate()
+                            .child(summary_label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("zen-redline-prev-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .tooltip("Previous suggestion (Shift+F8 / ↑)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_zen_redline(false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-redline-next-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowDown))
+                            .tooltip("Next suggestion (F8 / ↓)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.step_zen_redline(true, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-redline-accept-btn")
+                            .outline()
+                            .primary()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Check))
+                            .tooltip("Accept focused suggestion (Enter / Alt+Y)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.resolve_zen_redline_active(true, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-redline-reject-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Reject focused suggestion (Backspace / Alt+N)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.resolve_zen_redline_active(false, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-redline-accept-all-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ShieldCheck))
+                            .tooltip("Accept all remaining suggestions into draft buffer (Alt+Shift+Y)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.accept_all_zen_redline(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-redline-done-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Pencil))
+                            .tooltip("Return to writing, keeping accepted suggestions (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_zen_redline(window, cx);
+                            })),
+                    ),
+            );
+
+        let mut prose_col = div()
+            .id("jinrai-zen-redline-body")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .px_2()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(doc_px));
+        if let Some(fam) = doc_font_override {
+            prose_col = prose_col.font_family(fam);
+        }
+
+        for (p_idx, para) in paras.into_iter().enumerate() {
+            if para.text.is_empty() {
+                prose_col = prose_col.child(div().h(px((doc_px * 0.65).max(8.0))));
+                continue;
+            }
+            let first_pending = para.pending_ids.first().copied();
+            let is_active_para = para.contains_active;
+            let styled = StyledText::new(para.text).with_highlights(para.highlights);
+
+            let mut row = div()
+                .id(("zen-redline-para", p_idx))
+                .w_full()
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .border_l_2()
+                .border_color(if is_active_para {
+                    primary
+                } else {
+                    bg
+                })
+                .bg(if is_active_para {
+                    primary.opacity(0.05)
+                } else {
+                    bg
+                })
+                .text_color(fg)
+                .line_height(px((doc_px * 1.65).max(22.0)))
+                .child(styled);
+
+            if let Some(cid) = first_pending {
+                row = row.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(ref mut rl) = this.workspace.zen_redline {
+                            rl.active_change = cid;
+                        }
+                        window.focus(&this.workspace.zen_redline_focus, cx);
+                        cx.notify();
+                    }),
+                );
+            }
+            prose_col = prose_col.child(row);
+
+            if is_active_para && let Some((ref old_clip, ref new_clip)) = active_summary {
+                let mut preview_spans = div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .overflow_hidden()
+                    .text_base();
+                if !old_clip.is_empty() {
+                    preview_spans = preview_spans.child(
+                        div()
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(danger.opacity(0.14))
+                            .text_color(muted_fg)
+                            .line_through()
+                            .truncate()
+                            .child(old_clip.clone()),
+                    );
+                }
+                if !old_clip.is_empty() && !new_clip.is_empty() {
+                    preview_spans = preview_spans.child(
+                        div().text_color(muted_fg).child("→"),
+                    );
+                }
+                if !new_clip.is_empty() {
+                    preview_spans = preview_spans.child(
+                        div()
+                            .px_1p5()
+                            .rounded_sm()
+                            .bg(success.opacity(0.20))
+                            .text_color(fg)
+                            .font_medium()
+                            .truncate()
+                            .child(new_clip.clone()),
+                    );
+                }
+
+                let inline_pill = div()
+                    .id("jinrai-zen-redline-active-pill")
+                    .test_support()
+                    .ml_3()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_md()
+                    .bg(secondary.opacity(0.55))
+                    .border_1()
+                    .border_color(border.opacity(0.75))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(preview_spans)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("zen-redline-pill-accept")
+                                    .outline()
+                                    .primary()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Check))
+                                    .tooltip("Accept suggestion (Enter / Alt+Y)")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.resolve_zen_redline_change(active_id, true, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("zen-redline-pill-reject")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::X))
+                                    .tooltip("Reject suggestion (Backspace / Alt+N)")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.resolve_zen_redline_change(active_id, false, window, cx);
+                                    })),
+                            ),
+                    );
+                prose_col = prose_col.child(inline_pill);
+            }
+        }
+
+        div()
+            .id("jinrai-zen-redline")
+            .test_support()
+            .track_focus(&self.workspace.zen_redline_focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+                    return;
+                }
+                match ks.key.as_str() {
+                    "down" | "j" => {
+                        this.step_zen_redline(true, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" | "k" => {
+                        this.step_zen_redline(false, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.resolve_zen_redline_active(true, window, cx);
+                        cx.stop_propagation();
+                    }
+                    "backspace" | "delete" => {
+                        this.resolve_zen_redline_active(false, window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(prose_col)
+                    .child(Scrollbar::vertical(&scroll)),
+            )
+            .into_any_element()
     }
 
 }

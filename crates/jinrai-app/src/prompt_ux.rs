@@ -151,6 +151,17 @@ impl JinraiApp {
             && !filter_slash_commands(&self.ai_drawer.input.read(cx).value()).is_empty()
         {
             Some(ActivePopover::AiDrawerSlash)
+        } else if self.layout.zen_mode
+            && self.workspace.zen_redline.is_some()
+            && !(self.ai_drawer.open
+                && self
+                    .ai_drawer
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+        {
+            Some(ActivePopover::ZenRedline)
         } else {
             None
         }
@@ -162,7 +173,11 @@ impl JinraiApp {
     pub(crate) fn route_popover_lock_horizontal_nav(&self, window: &Window, cx: &App) -> bool {
         matches!(
             self.active_keyboard_popover(window, cx),
-            Some(ActivePopover::PredictivePopup | ActivePopover::SlashPopup)
+            Some(
+                ActivePopover::PredictivePopup
+                    | ActivePopover::SlashPopup
+                    | ActivePopover::ZenRedline
+            )
         )
     }
 
@@ -297,6 +312,10 @@ impl JinraiApp {
                 }
                 true
             }
+            ActivePopover::ZenRedline => {
+                self.step_zen_redline(down, cx);
+                true
+            }
         }
     }
 
@@ -369,6 +388,10 @@ impl JinraiApp {
                     false
                 }
             }
+            ActivePopover::ZenRedline => {
+                self.resolve_zen_redline_active(true, window, cx);
+                true
+            }
         }
     }
 
@@ -429,6 +452,10 @@ impl JinraiApp {
                     self.ai_drawer.slash_matches.clear();
                     cx.notify();
                 }
+                true
+            }
+            ActivePopover::ZenRedline => {
+                self.step_zen_redline(true, cx);
                 true
             }
         }
@@ -5194,6 +5221,7 @@ impl JinraiApp {
             .workspace.editing_file
             .clone()
             .or_else(|| self.workspace.active_doc.clone());
+        let mut proofread_focus: Option<String> = None;
 
         // Instant zero-token local slash commands inside the AI Drawer
         if let Some((cmd, arg)) = parse_slash_command(&raw) {
@@ -5397,35 +5425,19 @@ impl JinraiApp {
                             self.set_ai_drawer_reply(self.status_text.to_string(), cx);
                         }
                         GrammarCommand::AiProofread(focus) => {
-                            let target_text = if self.workspace.editing_file.is_some()
-                                || !live_prose.trim().is_empty()
-                            {
-                                live_prose
-                            } else {
-                                self.doc.content.to_string()
-                            };
-                            let issues = self.check_text_grammar_snapshot(&target_text);
-                            let sys = build_proofread_system_prompt(
-                                &focus,
-                                self.prompt.grammar_dialect,
-                                &issues,
-                            );
-                            let full_prompt = format!(
-                                "{sys}\n\n---\nText to review:\n\n{target_text}"
-                            );
-                            self.ai_drawer.open = false;
-                            self.focus_after_overlay(window, cx);
-                            self.send_prompt_from_text(full_prompt, false, window, cx);
+                            proofread_focus = Some(focus);
                         }
                         GrammarCommand::CheckDefault | GrammarCommand::CheckFile(_) => {
                             let is_prompt = self.workspace.editing_file.is_some()
                                 || !live_prose.trim().is_empty();
                             let target_text = if is_prompt {
-                                live_prose
+                                live_prose.clone()
                             } else {
                                 self.doc.content.to_string()
                             };
-                            let label = active_rel.unwrap_or_else(|| "Draft".to_string());
+                            let label = active_rel
+                                .clone()
+                                .unwrap_or_else(|| "Draft".to_string());
                             let issues = self.check_text_grammar_snapshot(&target_text);
                             let md = format_grammar_report_markdown(
                                 &label,
@@ -5441,7 +5453,12 @@ impl JinraiApp {
                             ));
                         }
                     }
-                    return;
+                    if proofread_focus.is_none() {
+                        return;
+                    }
+                }
+                "/proofread" => {
+                    proofread_focus = Some(arg.clone());
                 }
                 "/history" => {
                     self.open_doc_history(Some(window), cx);
@@ -5514,14 +5531,97 @@ impl JinraiApp {
             return;
         }
 
-        // Check if this is an explicit or natural edit request targeting the active workspace file
-        let (is_write_cmd, user_instruction) = if let Some((cmd, arg)) = parse_slash_command(&raw)
+        let selected_excerpt: Option<String> = if self.layout.zen_mode {
+            let (ed_val, sel) = {
+                let ed = self.prompt.input.read(cx);
+                (ed.value().to_string(), ed.selected_range())
+            };
+            if sel.end > sel.start {
+                ed_val
+                    .get(
+                        clamp_char_boundary(&ed_val, sel.start)
+                            ..clamp_char_boundary(&ed_val, sel.end),
+                    )
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let active_is_specialized = active_rel.as_deref().is_some_and(|r| {
+            let p = std::path::Path::new(r);
+            is_structured_path(p) || is_table_path(p) || is_readonly_doc_path(p)
+        });
+
+        let active_doc_text = if self.workspace.editing_file.is_some() && self.workspace.editing_snippet.is_none()
+        {
+            Some(live_prose.clone())
+        } else if let (Some(root), Some(rel)) = (&self.workspace.dir, active_rel.as_deref())
+            && !is_table_path(std::path::Path::new(rel))
+            && !is_pdf_path(std::path::Path::new(rel))
+            && let Ok((_, disk_txt)) = read_workspace_file(root, rel)
+        {
+            Some(disk_txt)
+        } else if !self.doc.content.trim().is_empty() {
+            Some(self.doc.content.to_string())
+        } else if !live_prose.trim().is_empty() {
+            Some(live_prose.clone())
+        } else {
+            None
+        };
+
+        let mut proofread_sys: Option<String> = None;
+        let (is_write_cmd, user_instruction) = if let Some(focus) = proofread_focus {
+            let target_text = selected_excerpt
+                .clone()
+                .or_else(|| active_doc_text.clone())
+                .unwrap_or_default();
+            if target_text.trim().is_empty() {
+                self.set_ai_drawer_reply(
+                    "*Nothing to proofread yet — write a few lines or open a document first.*"
+                        .to_string(),
+                    cx,
+                );
+                self.status_text = SharedString::from("Proofread: empty draft");
+                cx.notify();
+                return;
+            }
+            let issues = self.check_text_grammar_snapshot(&target_text);
+            proofread_sys = Some(build_proofread_system_prompt(
+                &focus,
+                self.prompt.grammar_dialect,
+                &issues,
+            ));
+            let can_propose_file = self.workspace.dir.is_some()
+                && active_rel.is_some()
+                && selected_excerpt.is_none()
+                && !active_is_specialized;
+            let instr = if let Some(ref excerpt) = selected_excerpt {
+                format!(
+                    "Please proofread only the highlighted passage gently while preserving my voice:\n\n{excerpt}"
+                )
+            } else if let Some(ref rel) = active_rel {
+                format!(
+                    "Please proofread `{rel}` gently while preserving my voice. Give 2–5 brief observations of only the actual edits you make, then return the complete polished file."
+                )
+            } else {
+                format!(
+                    "Please proofread my current draft gently while preserving my voice:\n\n{target_text}"
+                )
+            };
+            (can_propose_file, instr)
+        } else if let Some((cmd, arg)) = parse_slash_command(&raw)
             && cmd.cmd == "/write"
         {
             (true, arg)
         } else {
             let low = raw.to_ascii_lowercase();
-            let wants_edit = active_rel.is_some()
+            let wants_edit = self.workspace.dir.is_some()
+                && active_rel.is_some()
+                && selected_excerpt.is_none()
                 && (detect_workspace_write_intent(&raw, true, active_rel.as_deref())
                     || low.starts_with("edit ")
                     || low.starts_with("rewrite ")
@@ -5541,22 +5641,6 @@ impl JinraiApp {
         };
 
         let mut msgs = Vec::new();
-        let active_doc_text = if self.workspace.editing_file.is_some() && self.workspace.editing_snippet.is_none()
-        {
-            Some(live_prose.clone())
-        } else if let (Some(root), Some(rel)) = (&self.workspace.dir, active_rel.as_deref())
-            && !is_table_path(std::path::Path::new(rel))
-            && !is_pdf_path(std::path::Path::new(rel))
-            && let Ok((_, disk_txt)) = read_workspace_file(root, rel)
-        {
-            Some(disk_txt)
-        } else if !self.doc.content.trim().is_empty() {
-            Some(self.doc.content.to_string())
-        } else if !live_prose.trim().is_empty() {
-            Some(live_prose.clone())
-        } else {
-            None
-        };
 
         // 1. KV-cache-ordered Context Pack when inside a structured manuscript workspace
         let mut sys_parts = Vec::new();
@@ -5711,39 +5795,27 @@ impl JinraiApp {
             ));
         }
 
-        let active_is_specialized = active_rel.as_deref().is_some_and(|r| {
-            let p = std::path::Path::new(r);
-            is_structured_path(p) || is_table_path(p) || is_readonly_doc_path(p)
-        });
+        if let Some(p_sys) = proofread_sys {
+            sys_parts.push(p_sys);
+        }
         if is_write_cmd && !active_is_specialized && let Some(ref rel) = active_rel {
             sys_parts.push(format!(
-                "The user wants to edit `{rel}`. To propose a direct file update that Jinrai can apply as a clean diff, include the full updated file inside a fenced block formatted EXACTLY like:\n```jinrai-file path=\"{rel}\"\n<full updated file content>\n```\nKeep commentary concise."
+                "The user wants to revise `{rel}`. Do NOT claim you already edited or saved the file directly. To propose an actual file update that Jinrai can diff and apply, include the COMPLETE updated file inside a fenced block formatted EXACTLY like:\n````jinrai-file path=\"{rel}\"\n<full updated file content>\n````\nOnly list changes in your commentary that actually appear inside that block."
             ));
         } else if !is_write_cmd {
             sys_parts.push(
-                "Respond concisely and directly in clean Markdown so the user can read or insert your reply at cursor without losing writing flow."
+                "Respond concisely and directly in clean Markdown so the user can read or insert your reply at cursor without losing writing flow. Never claim you edited or saved a file directly."
                     .to_string(),
             );
         }
 
         // If the user has text highlighted in Zen Mode, include the selected excerpt explicitly so
         // requests like "reword this" or "tighten selection" act directly on what's highlighted!
-        if self.layout.zen_mode {
-            let (ed_val, sel) = {
-                let ed = self.prompt.input.read(cx);
-                (ed.value().to_string(), ed.selected_range())
-            };
-            if sel.end > sel.start
-                && let Some(excerpt) = ed_val.get(
-                    clamp_char_boundary(&ed_val, sel.start)..clamp_char_boundary(&ed_val, sel.end),
-                )
-                && !excerpt.trim().is_empty()
-            {
-                sys_parts.push(format!(
-                    "The user currently has the following passage selected in their draft:\n\n> {}",
-                    excerpt.trim().replace('\n', "\n> ")
-                ));
-            }
+        if let Some(ref excerpt) = selected_excerpt {
+            sys_parts.push(format!(
+                "The user currently has the following passage selected in their draft:\n\n> {}",
+                excerpt.replace('\n', "\n> ")
+            ));
         }
 
         msgs.push(ChatMessage {
@@ -5806,7 +5878,7 @@ impl JinraiApp {
             .await;
         });
 
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let mut acc = String::new();
             let mut err_msg: Option<String> = None;
             let mut cancelled = false;
@@ -5819,7 +5891,7 @@ impl JinraiApp {
                             last_tick = std::time::Instant::now();
                             let snap = normalize_lexicon_ai_markdown(&acc);
                             if !snap.is_empty() {
-                                let _ = this.update(cx, |app, cx| {
+                                let _ = this.update_in(cx, |app, _window, cx| {
                                     app.set_ai_drawer_reply(snap, cx);
                                 });
                             }
@@ -5837,7 +5909,7 @@ impl JinraiApp {
                     StreamDelta::Done { .. } => break,
                 }
             }
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
                 app.ai_drawer.busy = false;
                 app.ai_drawer.cancel = None;
                 if let Some(err) = err_msg {
@@ -5859,31 +5931,163 @@ impl JinraiApp {
                     let structured_splices = extract_structured_splices(&final_text, fallback_doc);
                     let proposals = if is_write_cmd {
                         extract_file_proposals_with_fallback(&final_text, fallback_doc, true)
+                    } else if app.layout.zen_mode && fallback_doc.is_none() {
+                        // Scratchpad proofread/tighten in Zen Mode: accept a polished markdown block
+                        extract_file_proposals_with_fallback(&final_text, Some("draft.md"), true)
                     } else {
                         extract_file_proposals(&final_text, fallback_doc)
                     };
-                    let total_edits =
-                        table_patches.len() + structured_splices.len() + proposals.len();
-                    if total_edits > 0 {
+                    let structured_or_table_edits = table_patches.len() + structured_splices.len();
+                    let total_edits = structured_or_table_edits + proposals.len();
+
+                    // In Zen Mode (Approval mode, or scratchpad with no workspace), route single-draft
+                    // prose revisions into our calm In-Place Editorial Redline Sheet (strikethrough +
+                    // inline replacement) instead of jarring coder unified diffs!
+                    let zen_in_place_prose = app.layout.zen_mode
+                        && structured_or_table_edits == 0
+                        && proposals.len() == 1
+                        && (app.workspace.dir.is_none()
+                            || (app.workspace.mode == WorkspaceMode::Approval
+                                && app.workspace.editing_file.as_deref()
+                                    == Some(proposals[0].rel_path.as_str())
+                                && app.workspace.editing_snippet.is_none()
+                                && !is_structured_path(std::path::Path::new(&proposals[0].rel_path))
+                                && !is_table_path(std::path::Path::new(&proposals[0].rel_path))
+                                && !is_readonly_doc_path(std::path::Path::new(&proposals[0].rel_path))));
+
+                    if zen_in_place_prose {
+                        let prop = &proposals[0];
+                        let rel_opt = if app.workspace.dir.is_some() {
+                            Some(prop.rel_path.clone())
+                        } else {
+                            None
+                        };
+                        let notes = strip_file_proposal_blocks(
+                            &final_text,
+                            fallback_doc.or(Some("draft.md")),
+                            true,
+                        );
+                        let join_notes = |footer: String| {
+                            if notes.is_empty() {
+                                footer
+                            } else {
+                                format!("{notes}\n\n---\n{footer}")
+                            }
+                        };
+                        let count = app.enter_zen_redline(rel_opt, &prop.new_content, window, cx);
+                        let msg = if count == 0 {
+                            let tgt = fallback_doc
+                                .map(|r| format!("`{r}`"))
+                                .unwrap_or_else(|| "your current draft".to_string());
+                            join_notes(format!(
+                                "*No changes were applied to {tgt} — the returned text matched your current draft verbatim (0 lines changed).*"
+                            ))
+                        } else {
+                            join_notes(format!(
+                                "✓ **{count} inline suggestion(s) ready on your draft** — `F8`/`↓` step · `Enter`/`Alt+Y` accept · `Alt+N` reject · `Alt+Shift+Y` accept all · `Esc` return to writing (`Ctrl+S` to save)."
+                            ))
+                        };
+                        app.commit_ai_drawer_turn(msg, cx);
+                    } else if total_edits > 0 {
                         if !table_patches.is_empty() {
                             let _ = app.propose_or_apply_table_patches(table_patches, cx);
                         }
                         if !structured_splices.is_empty() {
                             let _ = app.propose_or_apply_structured_splices(structured_splices, cx);
                         }
-                        if !proposals.is_empty() {
-                            app.propose_or_apply_ws_writes(proposals, cx);
-                        }
-                        let msg = if total_edits == 1 {
-                            "Proposed edit ready — review the diff below and press **Alt+Y** to apply or **Alt+N** to reject.".to_string()
+                        let ws_outcome = if !proposals.is_empty() {
+                            Some(app.propose_or_apply_ws_writes_in_window(
+                                proposals,
+                                Some(window),
+                                cx,
+                            ))
                         } else {
-                            format!(
-                                "Proposed **{total_edits} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
-                            )
+                            None
+                        };
+                        let notes = strip_file_proposal_blocks(
+                            &final_text,
+                            fallback_doc,
+                            is_write_cmd,
+                        );
+                        let join_notes = |footer: String| {
+                            if notes.is_empty() {
+                                footer
+                            } else {
+                                format!("{notes}\n\n---\n{footer}")
+                            }
+                        };
+                        let msg = match ws_outcome {
+                            Some(WsWriteOutcome::QueuedForApproval {
+                                count,
+                                primary_rel,
+                                added,
+                                removed,
+                            }) => {
+                                let total_q = count + structured_or_table_edits;
+                                if total_q == 1 {
+                                    join_notes(format!(
+                                        "✓ **Proposed edit ready for `{primary_rel}` (+{added} / -{removed})** — review the diff and press **Alt+Y** to apply or **Alt+N** to reject."
+                                    ))
+                                } else {
+                                    join_notes(format!(
+                                        "✓ **Proposed {total_q} file edits** — review diffs and press **Alt+Y** to approve each, **Alt+Shift+Y** for all, or **Alt+N** to reject."
+                                    ))
+                                }
+                            }
+                            Some(WsWriteOutcome::AppliedYolo { files }) => {
+                                let list = files
+                                    .iter()
+                                    .map(|(r, a, rm)| format!("`{r}` (+{a} / -{rm})"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                join_notes(format!(
+                                    "✓ **Applied in YOLO mode:** {list} — updated in editor and on disk."
+                                ))
+                            }
+                            Some(WsWriteOutcome::NoChanges { rel_path }) => {
+                                let tgt = if rel_path.is_empty() {
+                                    "your current draft".to_string()
+                                } else {
+                                    format!("`{rel_path}`")
+                                };
+                                join_notes(format!(
+                                    "*No changes were applied to {tgt} — the returned text matched your current draft verbatim (0 lines changed).*"
+                                ))
+                            }
+                            Some(WsWriteOutcome::NoWorkspace) => {
+                                format!(
+                                    "{final_text}\n\n---\n*No workspace file is attached — nothing was modified automatically. Use **Insert**, **Replace selection**, or **Copy** below to apply.*"
+                                )
+                            }
+                            Some(WsWriteOutcome::Blocked(err)) => {
+                                join_notes(format!("⚠ **Could not modify file:** {err}"))
+                            }
+                            None => {
+                                if structured_or_table_edits == 1 {
+                                    join_notes(
+                                        "✓ **Proposed structured/table edit ready** — review the diff and press **Alt+Y** to apply or **Alt+N** to reject."
+                                            .to_string(),
+                                    )
+                                } else {
+                                    join_notes(format!(
+                                        "✓ **Proposed {structured_or_table_edits} structured/table edits ready** — press **Alt+Y** to approve each, **Alt+Shift+Y** for all, or **Alt+N** to reject."
+                                    ))
+                                }
+                            }
                         };
                         app.commit_ai_drawer_turn(msg, cx);
                     } else if final_text.is_empty() {
                         app.commit_ai_drawer_turn("*(empty response)*".to_string(), cx);
+                    } else if is_write_cmd {
+                        app.commit_ai_drawer_turn(
+                            format!(
+                                "{final_text}\n\n---\n⚠ **No document changes were queued or applied** — the AI returned commentary without a file revision block. Use **Insert**, **Replace**, or **Copy** below, or run `/write <change>`."
+                            ),
+                            cx,
+                        );
+                        app.status_text = SharedString::from(
+                            "AI replied with commentary only — no file changes applied",
+                        );
                     } else {
                         app.commit_ai_drawer_turn(final_text, cx);
                         app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");

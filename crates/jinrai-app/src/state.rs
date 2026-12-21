@@ -28,6 +28,7 @@ pub(crate) enum ActivePopover {
     PredictivePopup,
     SlashPopup,
     AiDrawerSlash,
+    ZenRedline,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +47,31 @@ pub(crate) struct PendingWsApproval {
     pub(crate) workbook_write: Option<LoadedWorkbook>,
     pub(crate) focus_target: Option<String>,
     pub(crate) focus_line: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ZenRedlineState {
+    pub(crate) redline: EditorialRedline,
+    pub(crate) active_change: usize,
+    pub(crate) scroll: ScrollHandle,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum WsWriteOutcome {
+    QueuedForApproval {
+        count: usize,
+        primary_rel: String,
+        added: usize,
+        removed: usize,
+    },
+    AppliedYolo {
+        files: Vec<(String, usize, usize)>,
+    },
+    NoChanges {
+        rel_path: String,
+    },
+    Blocked(String),
+    NoWorkspace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -762,6 +788,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) file_stamps: HashMap<String, FileStatStamp>,
     pub(crate) self_write_guards: HashMap<String, Instant>,
     pub(crate) disk_conflict_file: Option<String>,
+    pub(crate) zen_redline: Option<ZenRedlineState>,
+    pub(crate) zen_redline_focus: FocusHandle,
 }
 
 pub(crate) struct DocViewState {

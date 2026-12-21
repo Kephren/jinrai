@@ -877,7 +877,8 @@ pub fn build_proofread_system_prompt(
          3. Keep your response calm, concise, and immediately usable:\n\
             - First, give 2–5 brief, concrete observations (only what genuinely improves the piece).\n\
             - Then provide a clean, voice-preserving polished version in a single clear block.\n\
-            - End with at most one optional gentle creative suggestion if it would elevate the piece.\n",
+            - End with at most one optional gentle creative suggestion if it would elevate the piece.\n\
+         4. BE STRICTLY TRUTHFUL ABOUT EDITS: Never claim you already edited, saved, or modified the user's file directly—you are proposing suggestions for the writer to review. Only describe changes in your observations that you actually made in the revised text below; if the draft is already clean, say so plainly.\n",
         dialect.label()
     );
     if !focus.trim().is_empty() {

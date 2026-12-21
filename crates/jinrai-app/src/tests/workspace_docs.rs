@@ -2011,4 +2011,380 @@ fn phase19_workspace_fts5_search_pin_tray_and_disk_watcher(cx: &mut TestAppConte
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    // Spin up a real local mock Ollama server so `run_ai_drawer_command("/proofread")` runs
+    // through the exact HTTP streaming, proposal extraction, diffing, and UI update pipeline!
+    let mock_replies: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+            // 1. Hallucinated commentary-only reply (claims edits, returns NO file block!)
+            "I have proofread your document and fixed all spelling and grammar issues!".to_string(),
+            // 2. No-op reply (returns exact unchanged draft verbatim inside jinrai-file)
+            "Looks great!\n\n````jinrai-file path=\"notes.md\"\n# Draft\nThis is an test of the the prose.\n````\n".to_string(),
+            // 3. Real proofread edit in Approval mode (2 distinct word changes via ```markdown fallback)
+            "- Fixed `an test` -> `a test` and removed duplicate `the`.\n\n```markdown\n# Draft\nThis is a test of the prose.\n```\n".to_string(),
+            // 4. Real proofread edit in YOLO mode (jinrai-file block)
+            "- Sharpened opening sentence.\n\n````jinrai-file path=\"notes.md\"\n# Draft\nThis is a crisp test of the prose.\n````\n".to_string(),
+        ])));
+    let captured_requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock_url = format!("http://127.0.0.1:{mock_port}");
+    let replies_srv = mock_replies.clone();
+    let reqs_srv = captured_requests.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut expected_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    expected_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                        if let (Some(he), Some(cl)) = (header_end, expected_len)
+                            && buf.len() >= he + cl
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body_str = header_end
+                .map(|he| String::from_utf8_lossy(&buf[he..]).to_string())
+                .unwrap_or_default();
+            reqs_srv.lock().unwrap().push(body_str);
+
+            let content = replies_srv
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
+            let esc_json = |s: &str| {
+                let mut out = String::with_capacity(s.len() + 16);
+                for ch in s.chars() {
+                    match ch {
+                        '\\' => out.push_str("\\\\"),
+                        '"' => out.push_str("\\\""),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c => out.push(c),
+                    }
+                }
+                out
+            };
+            let chunk1 = format!(
+                "{{\"model\":\"mock-llm\",\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}},\"done\":false}}",
+                esc_json(&content)
+            );
+            let chunk2 = "{\"model\":\"mock-llm\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"prompt_eval_count\":20,\"eval_count\":12}";
+            let payload = format!("{chunk1}\n{chunk2}\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-zen-proofread-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let initial_draft = "# Draft\nThis is an test of the the prose.\n";
+    std::fs::write(ws_dir.join("notes.md"), initial_draft).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.ollama.default_url = mock_url.clone();
+    if let Some(p) = cfg
+        .providers
+        .llm
+        .iter_mut()
+        .find(|p| p.id == cfg.providers.default_llm_id)
+    {
+        p.base_url = mock_url.clone();
+    }
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let sess = store
+        .create_session("ZenProofread", &mock_url, "mock-llm")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &sess.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("notes.md"),
+        )
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity_opt: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.selected_model = "mock-llm".to_string();
+            app
+        });
+        app_entity_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity_opt.unwrap();
+
+    let wait_drawer_idle = |cx: &mut TestAppContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let busy = cx.read(|cx| app_entity.read(cx).ai_drawer.busy);
+            if !busy {
+                break;
+            }
+        }
+    };
+
+    // Enter Zen Mode, open AI Companion (`Ctrl+I`), capture center column anchor X for zero-CLS check
+    let center_x_before = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            window.press("ctrl-shift-z", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).layout.zen_mode);
+            assert_eq!(
+                app_entity.read(cx).workspace.editing_file.as_deref(),
+                Some("notes.md")
+            );
+            window.press("ctrl-i", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).ai_drawer.open);
+            let b = window.find("jinrai-zen-column").bounds();
+            // 1. Click real "Proofread" button -> mock #1 returns commentary-only hallucination!
+            window.click("ai-drawer-proofread-btn", cx);
+            window.render_frame(cx);
+            b.origin.x
+        })
+        .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // Assert #1: Anti-hallucination guardrail caught commentary-only reply cleanly!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = app_entity.read(cx);
+        assert!(
+            app.workspace.pending_approvals.is_empty(),
+            "commentary-only reply must NOT queue a fake approval"
+        );
+        assert!(
+            app.ai_drawer
+                .reply_raw
+                .contains("No document changes were queued or applied"),
+            "Companion must honestly warn when AI made no actual edit: {}",
+            app.ai_drawer.reply_raw
+        );
+        assert_eq!(
+            app.prompt.input.read(cx).value().as_str(),
+            initial_draft,
+            "editor content must remain untouched"
+        );
+        // Verify the request sent to LLM actually ran the editorial proofread prompt (NOT raw `/proofread`!)
+        let reqs = captured_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].contains("PRESERVE THE WRITER'S VOICE"));
+        assert!(reqs[0].contains("BE STRICTLY TRUTHFUL ABOUT EDITS"));
+        assert!(reqs[0].contains("jinrai-file"));
+        assert!(!reqs[0].contains("\"content\":\"/proofread\""));
+
+        // 2. Click "Proofread" again -> mock #2 returns verbatim identical file (0-line no-op)!
+        window.click("ai-drawer-proofread-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // Assert #2: No-op honesty — 0-line diff is NOT queued and clearly reported!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = app_entity.read(cx);
+        assert!(
+            app.workspace.pending_approvals.is_empty(),
+            "verbatim identical proposal must NOT queue a phantom (+0/-0) diff"
+        );
+        assert!(
+            app.ai_drawer
+                .reply_raw
+                .contains("No changes were applied"),
+            "Companion must honestly report 0 lines changed: {}",
+            app.ai_drawer.reply_raw
+        );
+
+        // 3. Click "Proofread" again -> mock #3 returns real edit via ```markdown fallback!
+        window.click("ai-drawer-proofread-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // Assert #3: In-place Editorial Redline opens right on the centered writing sheet (NO code diff!),
+    // preserves 0px CLS, supports keyboard cherry-picking, updates live buffer only (user saves with Ctrl+S)!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = app_entity.read(cx);
+        assert!(
+            app.workspace.pending_approvals.is_empty(),
+            "Zen prose proofread must use in-place redline, NOT coder pending_approvals diff"
+        );
+        assert!(
+            !app.layout.zen_preview_open,
+            "In-place Zen redline must NOT pop open a left code-diff pane"
+        );
+        assert!(window.try_find("jinrai-zen-approval-bar").is_none());
+        assert!(window.find("jinrai-zen-redline").visible());
+        assert!(window.find("jinrai-zen-redline-bar").visible());
+        assert!(window.find("jinrai-zen-redline-active-pill").visible());
+        let rl = app.workspace.zen_redline.as_ref().unwrap();
+        assert_eq!(rl.redline.change_count, 2);
+        assert_eq!(rl.active_change, 0);
+        assert!(
+            app.ai_drawer.reply_raw.contains("Fixed `an test`"),
+            "Companion must preserve the AI's editorial observations: {}",
+            app.ai_drawer.reply_raw
+        );
+        assert!(
+            app.ai_drawer
+                .reply_raw
+                .contains("2 inline suggestion(s) ready on your draft"),
+            "Companion must confirm inline redline suggestions: {}",
+            app.ai_drawer.reply_raw
+        );
+        let center_x_after_redline = window.find("jinrai-zen-column").bounds().origin.x;
+        assert!(
+            (center_x_after_redline - center_x_before).abs() <= px(1.0),
+            "Entering in-place redline in Zen Mode must keep writing column at 0px CLS ({center_x_before:?} vs {center_x_after_redline:?})"
+        );
+
+        // Step via real keyboard (`down` -> #1, `up` -> #0), then cherry-pick:
+        // Accept #0 (`an` -> `a`) with real `enter`, Reject #1 (duplicate `the`) with real `backspace`!
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_redline.as_ref().unwrap().active_change, 1);
+
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_redline.as_ref().unwrap().active_change, 0);
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let rl_mid = app_entity.read(cx).workspace.zen_redline.as_ref().unwrap();
+        assert_eq!(rl_mid.redline.pending_count(), 1);
+        assert_eq!(rl_mid.active_change, 1);
+
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        // Redline finished cleanly -> back in live Zen editor, ONLY accepted edit in buffer, disk untouched!
+        let app_after = app_entity.read(cx);
+        assert!(app_after.workspace.zen_redline.is_none());
+        assert!(window.find("jinrai-zen-editor").visible());
+        assert_eq!(
+            app_after.prompt.input.read(cx).value().as_str(),
+            "# Draft\nThis is a test of the the prose.\n",
+            "Live draft buffer must reflect cherry-picked redline decisions"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("notes.md")).unwrap(),
+            initial_draft,
+            "Accepting Zen redline suggestions must NOT auto-save to disk before user presses Ctrl+S"
+        );
+
+        // Now user explicitly saves with real Ctrl+S -> disk updates!
+        window.press("ctrl-s", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("notes.md")).unwrap(),
+            "# Draft\nThis is a test of the the prose.\n"
+        );
+
+        // 4. Switch to YOLO mode and click "Proofread" -> mock #4 must update BOTH disk AND live Zen editor!
+        app_entity.update(cx, |app, _cx| {
+            app.workspace.mode = WorkspaceMode::Yolo;
+        });
+        window.click("ai-drawer-proofread-btn", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let app = app_entity.read(cx);
+        assert!(app.workspace.pending_approvals.is_empty());
+        assert_eq!(
+            app.prompt.input.read(cx).value().as_str(),
+            "# Draft\nThis is a crisp test of the prose.\n",
+            "YOLO mode in Zen Mode must immediately sync the live editor buffer"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("notes.md")).unwrap(),
+            "# Draft\nThis is a crisp test of the prose.\n"
+        );
+        assert!(
+            app.ai_drawer.reply_raw.contains("Applied in YOLO mode"),
+            "Companion must confirm YOLO apply honestly: {}",
+            app.ai_drawer.reply_raw
+        );
+        assert!(
+            app.ai_drawer.reply_raw.contains("Sharpened opening sentence"),
+            "Companion must keep editorial notes in YOLO mode: {}",
+            app.ai_drawer.reply_raw
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
