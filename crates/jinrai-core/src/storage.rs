@@ -142,6 +142,76 @@ impl CollageCard {
     }
 }
 
+/// Explicit semantic kind for a persisted conversation turn.
+/// Stored directly in SQLite (`turns.kind`) so Results rendering and action menus dispatch on
+/// known turn identity instead of guessing from arbitrary Markdown headings or prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnKind {
+    /// Normal chat prompt or assistant prose reply — never misclassified as cards or renders.
+    #[default]
+    Chat,
+    /// `/diverge` creative angles (auto / story / product).
+    Diverge,
+    /// `/diverge --visual` visual creative angles (eligible for Draw).
+    DivergeVisual,
+    /// `/mood` 3-frame visual mood strip.
+    Mood,
+    /// `/spark` offline creative spark card.
+    Spark,
+    /// `/draw` or `/draft` image prompt card turn.
+    DrawPrompt,
+    /// ComfyUI rendered image output turn.
+    ComfyRender,
+    /// Offline diagnostic / utility report (`/grammar`, `/guide`, `/radar`, `/continuity`, etc.).
+    Report,
+    /// Visual-only error note (`role == "error"`).
+    Error,
+}
+
+impl TurnKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Diverge => "diverge",
+            Self::DivergeVisual => "diverge_visual",
+            Self::Mood => "mood",
+            Self::Spark => "spark",
+            Self::DrawPrompt => "draw_prompt",
+            Self::ComfyRender => "comfy_render",
+            Self::Report => "report",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn from_db_str(s: &str, role: &str, model: &str) -> Self {
+        match s.trim() {
+            "diverge" => Self::Diverge,
+            "diverge_visual" => Self::DivergeVisual,
+            "mood" => Self::Mood,
+            "spark" => Self::Spark,
+            "draw_prompt" => Self::DrawPrompt,
+            "comfy_render" => Self::ComfyRender,
+            "report" => Self::Report,
+            "error" => Self::Error,
+            _ => Self::infer_default(role, model),
+        }
+    }
+
+    /// Safe default for legacy rows or direct `append_turn` calls that don't pass an explicit kind.
+    pub fn infer_default(role: &str, model: &str) -> Self {
+        if role == "error" {
+            Self::Error
+        } else if model.starts_with("ComfyUI") {
+            Self::ComfyRender
+        } else if model.starts_with("Spark") {
+            Self::Spark
+        } else {
+            Self::Chat
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRecord {
     pub id: String,
@@ -151,6 +221,8 @@ pub struct TurnRecord {
     pub content: String,
     pub thinking: String,
     pub model: String,
+    #[serde(default)]
+    pub kind: TurnKind,
     pub created_at: String,
 }
 
@@ -343,6 +415,7 @@ impl JinraiStore {
                 content TEXT NOT NULL,
                 thinking TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'chat',
                 created_at TEXT NOT NULL
             );
 
@@ -483,6 +556,7 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN provider_models_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE sessions ADD COLUMN pinned_context_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE sessions ADD COLUMN collage_mode INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
         ] {
             let _ = self.conn.execute(alter, []);
         }
@@ -1005,7 +1079,14 @@ impl JinraiStore {
             all_turns.len()
         };
         for t in &all_turns[..copy_end] {
-            self.append_turn(&dup.id, &t.role, &t.content, &t.thinking, &t.model)?;
+            self.append_turn_with_kind(
+                &dup.id,
+                &t.role,
+                &t.content,
+                &t.thinking,
+                &t.model,
+                t.kind,
+            )?;
         }
         let refreshed = self
             .list_sessions()?
@@ -1335,21 +1416,26 @@ impl JinraiStore {
 
     pub fn list_turns(&self, session_id: &str) -> Result<Vec<TurnRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, session_id, seq, role, content, thinking, model, created_at
+            "SELECT id, session_id, seq, role, content, thinking, model, kind, created_at
              FROM turns
              WHERE session_id = ?1
              ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![session_id], |row| {
+            let role: String = row.get(3)?;
+            let model: String = row.get(6)?;
+            let kind_raw: String = row.get::<_, Option<String>>(7)?.unwrap_or_default();
+            let kind = TurnKind::from_db_str(&kind_raw, &role, &model);
             Ok(TurnRecord {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
                 seq: row.get(2)?,
-                role: row.get(3)?,
+                role,
                 content: row.get(4)?,
                 thinking: row.get(5)?,
-                model: row.get(6)?,
-                created_at: row.get(7)?,
+                model,
+                kind,
+                created_at: row.get(8)?,
             })
         })?;
         let mut out = Vec::new();
@@ -1367,6 +1453,19 @@ impl JinraiStore {
         thinking: &str,
         model: &str,
     ) -> Result<TurnRecord> {
+        let kind = TurnKind::infer_default(role, model);
+        self.append_turn_with_kind(session_id, role, content, thinking, model, kind)
+    }
+
+    pub fn append_turn_with_kind(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        thinking: &str,
+        model: &str,
+        kind: TurnKind,
+    ) -> Result<TurnRecord> {
         let seq: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(seq) + 1, 0) FROM turns WHERE session_id = ?1",
             params![session_id],
@@ -1380,11 +1479,12 @@ impl JinraiStore {
             content: content.to_string(),
             thinking: thinking.to_string(),
             model: model.to_string(),
+            kind,
             created_at: Utc::now().to_rfc3339(),
         };
         self.conn.execute(
-            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 rec.id,
                 rec.session_id,
@@ -1393,6 +1493,7 @@ impl JinraiStore {
                 rec.content,
                 rec.thinking,
                 rec.model,
+                rec.kind.as_str(),
                 rec.created_at,
             ],
         )?;
@@ -1463,6 +1564,26 @@ impl JinraiStore {
         new_thinking: &str,
         model: &str,
     ) -> Result<TurnRecord> {
+        let kind = TurnKind::infer_default("assistant", model);
+        self.replace_assistant_reply_for_user_turn_with_kind(
+            session_id,
+            user_turn_id,
+            new_content,
+            new_thinking,
+            model,
+            kind,
+        )
+    }
+
+    pub fn replace_assistant_reply_for_user_turn_with_kind(
+        &self,
+        session_id: &str,
+        user_turn_id: &str,
+        new_content: &str,
+        new_thinking: &str,
+        model: &str,
+        kind: TurnKind,
+    ) -> Result<TurnRecord> {
         let turns = self.list_turns(session_id)?;
         let idx = turns
             .iter()
@@ -1474,8 +1595,8 @@ impl JinraiStore {
             let mut reply = turns[idx + 1].clone();
             let was_error = reply.role == "error";
             self.conn.execute(
-                "UPDATE turns SET role = 'assistant', content = ?1, thinking = ?2, model = ?3, created_at = ?4 WHERE id = ?5",
-                params![new_content, new_thinking, model, now, reply.id],
+                "UPDATE turns SET role = 'assistant', content = ?1, thinking = ?2, model = ?3, kind = ?4, created_at = ?5 WHERE id = ?6",
+                params![new_content, new_thinking, model, kind.as_str(), now, reply.id],
             )?;
             if was_error {
                 self.conn.execute(
@@ -1500,6 +1621,7 @@ impl JinraiStore {
             reply.content = new_content.to_string();
             reply.thinking = new_thinking.to_string();
             reply.model = model.to_string();
+            reply.kind = kind;
             reply.created_at = now;
             return Ok(reply);
         }
@@ -1518,11 +1640,12 @@ impl JinraiStore {
             content: new_content.to_string(),
             thinking: new_thinking.to_string(),
             model: model.to_string(),
+            kind,
             created_at: now.clone(),
         };
         self.conn.execute(
-            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 turn.id,
                 turn.session_id,
@@ -1531,6 +1654,7 @@ impl JinraiStore {
                 turn.content,
                 turn.thinking,
                 turn.model,
+                turn.kind.as_str(),
                 turn.created_at,
             ],
         )?;
@@ -1564,7 +1688,7 @@ impl JinraiStore {
         if idx + 1 < turns.len() && matches!(turns[idx + 1].role.as_str(), "assistant" | "error") {
             let mut reply = turns[idx + 1].clone();
             self.conn.execute(
-                "UPDATE turns SET role = 'error', content = ?1, thinking = '', model = ?2, created_at = ?3 WHERE id = ?4",
+                "UPDATE turns SET role = 'error', content = ?1, thinking = '', model = ?2, kind = 'error', created_at = ?3 WHERE id = ?4",
                 params![error_note, model, now, reply.id],
             )?;
             self.conn.execute(
@@ -1579,6 +1703,7 @@ impl JinraiStore {
             reply.content = error_note.to_string();
             reply.thinking.clear();
             reply.model = model.to_string();
+            reply.kind = TurnKind::Error;
             reply.created_at = now;
             return Ok(reply);
         }
@@ -1596,11 +1721,12 @@ impl JinraiStore {
             content: error_note.to_string(),
             thinking: String::new(),
             model: model.to_string(),
+            kind: TurnKind::Error,
             created_at: now.clone(),
         };
         self.conn.execute(
-            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 turn.id,
                 turn.session_id,
@@ -1609,6 +1735,7 @@ impl JinraiStore {
                 turn.content,
                 turn.thinking,
                 turn.model,
+                turn.kind.as_str(),
                 turn.created_at,
             ],
         )?;
@@ -1701,8 +1828,8 @@ impl JinraiStore {
                 params![session_id],
             )?;
             self.conn.execute(
-                "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
-                 VALUES (?1, ?2, 0, 'assistant', ?3, '', 'jinrai-compact', ?4)",
+                "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
+                 VALUES (?1, ?2, 0, 'assistant', ?3, '', 'jinrai-compact', 'report', ?4)",
                 params![summary_id, session_id, summary_content, now],
             )?;
             self.conn.execute(
@@ -1712,8 +1839,8 @@ impl JinraiStore {
             for (idx, t) in recent.iter().enumerate() {
                 let new_seq = (idx + 1) as i64;
                 self.conn.execute(
-                    "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT INTO turns (id, session_id, seq, role, content, thinking, model, kind, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         t.id,
                         session_id,
@@ -1722,6 +1849,7 @@ impl JinraiStore {
                         t.content,
                         t.thinking,
                         t.model,
+                        t.kind.as_str(),
                         t.created_at,
                     ],
                 )?;

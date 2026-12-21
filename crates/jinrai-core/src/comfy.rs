@@ -1013,17 +1013,16 @@ pub fn parse_render_overrides(
     out
 }
 
+/// Extracts explicit fenced image-prompt cards (```` ```prompt ````, ```` ```image ````,
+/// ```` ```comfy ````, etc.). Never guesses from ordinary prose labels like `**Prompt:** > ...`
+/// or generic `text`/`md` code blocks so normal Q&A replies never bleed into render actions.
 pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
-    static LABEL_RE: OnceLock<Regex> = OnceLock::new();
     let fence_re = FENCE_RE.get_or_init(|| {
         Regex::new(
             r"(?i)^(`{3,}|~{3,})[ \t]*(prompt|jinrai[-_]prompt|prompt[-_]card|image[-_]prompt|comfy[-_]prompt|image|comfy|comfyui)[ \t]*$",
         )
         .unwrap()
-    });
-    let label_re = LABEL_RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:#{1,6}\s+|\*{1,2})?(?:final\s+|refined\s+|updated\s+|revised\s+|image\s+|comfy(?:ui)?\s+|moss\s+|qwen\s+)?prompt(?:\s+card)?\s*[:*]*\s*$").unwrap()
     });
 
     let lines: Vec<&str> = markdown.lines().collect();
@@ -1058,79 +1057,6 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
                 cards.push(text);
             }
             continue;
-        }
-
-        if label_re.is_match(trimmed) {
-            let mut j = i + 1;
-            while j < n && lines[j].trim().is_empty() {
-                j += 1;
-            }
-            if j < n {
-                let nxt = lines[j].trim();
-                if nxt.starts_with('>') {
-                    let mut bq = Vec::new();
-                    while j < n {
-                        let s = lines[j].trim();
-                        if let Some(rest) = s.strip_prefix('>') {
-                            bq.push(rest.trim_start());
-                            j += 1;
-                        } else if s.is_empty()
-                            && j + 1 < n
-                            && lines[j + 1].trim().starts_with('>')
-                        {
-                            bq.push("");
-                            j += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    let raw = bq.join("\n").trim().to_string();
-                    if !raw.is_empty() && !raw.starts_with("[!") {
-                        let text = crate::output_normalizer::clean_extracted_prompt_card(&raw);
-                        if !text.is_empty() {
-                            cards.push(text);
-                        }
-                    }
-                    i = j;
-                    continue;
-                }
-                if nxt.starts_with("```") || nxt.starts_with("~~~") {
-                    let ch = nxt.chars().next().unwrap_or('`');
-                    let len = nxt.chars().take_while(|&c| c == ch).count();
-                    let lang = nxt[len..].trim().to_lowercase();
-                    if lang.is_empty()
-                        || matches!(
-                            lang.as_str(),
-                            "prompt"
-                                | "jinrai-prompt"
-                                | "jinrai_prompt"
-                                | "image"
-                                | "comfy"
-                                | "comfyui"
-                                | "text"
-                                | "txt"
-                                | "md"
-                        )
-                    {
-                        j += 1;
-                        let mut body = Vec::new();
-                        while j < n && !is_fence_close(lines[j], ch, len) {
-                            body.push(lines[j]);
-                            j += 1;
-                        }
-                        if j < n {
-                            j += 1;
-                        }
-                        let text =
-                            crate::output_normalizer::clean_extracted_prompt_card(&body.join("\n"));
-                        if !text.is_empty() {
-                            cards.push(text);
-                        }
-                        i = j;
-                        continue;
-                    }
-                }
-            }
         }
         i += 1;
     }
@@ -1257,54 +1183,47 @@ pub fn build_prompt_draft_system_prompt() -> &'static str {
      ```"
 }
 
-/// Detects natural-language image generation requests when Diffusion is ON
-/// (e.g. "Draw me a tree in a lake", "render a cyberpunk alley 2mp 16:9"),
-/// while skipping prompt-drafting discussions, meta questions, and real-photo lookups.
+/// Detects explicit, leading-imperative image generation requests when Diffusion is ON
+/// (e.g. `"Draw me a tree in a lake"`, `"render a cyberpunk alley 2mp 16:9"`, `"upscale it"`).
+///
+/// Strict by design: only matches explicit leading commands or explicit ComfyUI / `<N>mp` /
+/// `same seed` directives—never scans mid-sentence prose and rejects figurative/non-visual
+/// idioms like `"draw a comparison"`, `"sketch out an architecture"`, or `"render Markdown"`.
 pub fn detect_natural_render_intent(prompt: &str) -> bool {
-    static TRIGGER_RE: OnceLock<Regex> = OnceLock::new();
-    static DRAFTING_RE: OnceLock<Regex> = OnceLock::new();
-    static EXPLICIT_ACTION_RE: OnceLock<Regex> = OnceLock::new();
-    static META_Q_RE: OnceLock<Regex> = OnceLock::new();
-    static LOOKUP_RE: OnceLock<Regex> = OnceLock::new();
+    static LEADING_CMD_RE: OnceLock<Regex> = OnceLock::new();
+    static EXPLICIT_DIRECTIVE_RE: OnceLock<Regex> = OnceLock::new();
+    static NON_VISUAL_OBJECT_RE: OnceLock<Regex> = OnceLock::new();
 
-    let trigger_re = TRIGGER_RE.get_or_init(|| {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let leading_re = LEADING_CMD_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|generate\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|photo|photos|art|variation|variations|it|this|that)|create\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|art|illustration)|make\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|it\s+bigger|that\s+bigger)|send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?|try\s+(?:it|this|that)\s+in\s+comfy(?:ui)?|same\s+seed|\d+(?:\.\d+)?\s*mp)\b",
+            r"(?i)^(?:please\s+)?(?:draw|render|re-?render|reroll|re-?roll|upscale|sketch|paint|(?:generate|create|make)\s+(?:an?\s+|me\s+(?:an?\s+)?)?(?:image|images|picture|pictures|photo|photos|art|illustration|variation|variations|it\s+bigger|that\s+bigger))\b",
         )
         .unwrap()
     });
-    let drafting_re = DRAFTING_RE.get_or_init(|| {
+    let explicit_re = EXPLICIT_DIRECTIVE_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:write|draft|craft|refine|tweak|adjust|improve|discuss|brainstorm|articulate|rewrite|edit)\b.{0,40}\bprompt\b",
+            r"(?i)\b(?:send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?|try\s+(?:it|this|that)\s+in\s+comfy(?:ui)?|same\s+seed|\d+(?:\.\d+)?\s*mp)\b",
         )
         .unwrap()
     });
-    let explicit_re = EXPLICIT_ACTION_RE.get_or_init(|| {
+    let non_visual_re = NON_VISUAL_OBJECT_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)\b(?:and\s+(?:render|draw|generate)|then\s+(?:render|draw|generate)|send\s+(?:it|this|that)?\s*to\s+comfy(?:ui)?)\b",
-        )
-        .unwrap()
-    });
-    let meta_re = META_Q_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)^\s*(?:why|how|what|when|where|can\s+you\s+explain|explain|tell\s+me\s+about)\b",
-        )
-        .unwrap()
-    });
-    let lookup_re = LOOKUP_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\b(?:look\s+up|lookup|real\s+(?:photo|picture)|wikipedia|wikimedia|what\s+(?:does|do|did)\b.{1,50}\blook\s+like)\b",
+            r"(?i)^(?:please\s+)?(?:sketch\s+out\b|paint\s+(?:me\s+)?a\s+(?:mental\s+)?picture\s+of\s+(?:how|what|why|daily|life)\b|(?:draw|sketch|paint|render)\b.{0,50}\b(?:comparison|parallel|conclusion|distinction|architecture|schema|outline|roadmap|database|markdown|html|json|yaml|toml|xml|csv|table|flowchart|mermaid|code|function|component|template)\b)",
         )
         .unwrap()
     });
 
-    if !trigger_re.is_match(prompt) {
+    if explicit_re.is_match(trimmed) {
+        return true;
+    }
+    if !leading_re.is_match(trimmed) {
         return false;
     }
-    if meta_re.is_match(prompt) || lookup_re.is_match(prompt) {
-        return false;
-    }
-    if drafting_re.is_match(prompt) && !explicit_re.is_match(prompt) {
+    if non_visual_re.is_match(trimmed) {
         return false;
     }
     true
@@ -2642,6 +2561,7 @@ mod tests {
                 content: "Here you go:\n```prompt\nFirst fox\n```".into(),
                 thinking: String::new(),
                 model: "m".into(),
+                kind: crate::TurnKind::DrawPrompt,
                 created_at: String::new(),
             },
             TurnRecord {
@@ -2652,6 +2572,7 @@ mod tests {
                 content: "Refined version:\n```image\nNeon rainy Kyoto alley at midnight\n```".into(),
                 thinking: String::new(),
                 model: "m".into(),
+                kind: crate::TurnKind::DrawPrompt,
                 created_at: String::new(),
             },
         ];
@@ -2669,6 +2590,15 @@ mod tests {
         assert!(!detect_natural_render_intent("Help me refine this image prompt for MOSS"));
         assert!(!detect_natural_render_intent("Explain how diffusion samplers work"));
         assert!(!detect_natural_render_intent("Look up a real photo of a snow leopard"));
+        // Figurative / non-visual idioms & mid-sentence prose must NEVER hijack into ComfyUI!
+        assert!(!detect_natural_render_intent("Draw a comparison between Rust and Go"));
+        assert!(!detect_natural_render_intent("Sketch out the SQLite architecture for sessions"));
+        assert!(!detect_natural_render_intent("Paint a picture of daily life in ancient Rome"));
+        assert!(!detect_natural_render_intent("Render this Markdown table cleanly"));
+        assert!(!detect_natural_render_intent("Can you draw a parallel between Rayleigh scattering and ocean waves?"));
+        // Ordinary prose `**Prompt:** > ...` must NOT be misclassified as an image prompt card!
+        let writing_prompt_qa = "Here is a creative writing exercise:\n\n**Prompt:**\n> Write about a clockmaker who forgets time.";
+        assert!(extract_prompt_cards(writing_prompt_qa).is_empty());
     }
 
     #[test]

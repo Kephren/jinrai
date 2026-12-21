@@ -796,12 +796,13 @@ fn phase16b_output_normalization_prompt_card_links_and_validator_repair(
             let sid = app.active_session_id.clone();
             let turn = app
                 .store
-                .append_turn(
+                .append_turn_with_kind(
                     &sid,
                     "assistant",
                     &norm.content,
                     &norm.thinking,
                     "gemini-2.5-flash",
+                    TurnKind::DrawPrompt,
                 )
                 .unwrap();
             let tid = turn.id.clone();
@@ -1671,7 +1672,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
                 "regular Q&A must not emit noisy inline diverge links"
             );
 
-            // Seed a real /diverge turn and verify quiet single turn-actions trigger (no noisy wall!)
+            // Seed a real /diverge turn with explicit TurnKind::Diverge and verify quiet single turn-actions trigger
             let diverge_md = "### 1. Unconventional — Tidal Clockwork\nThe lighthouse only glows at low tide.\n\n\
                               ### 2. Minimal / Grounded — Wet Slate\nOne oil wick behind cracked salt glass.\n\n\
                               ### 3. Contrarian / Subversive — Wreckers' Lure\nBuilt to draw ships onto the reef.\n\n\
@@ -1679,7 +1680,7 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             let _du = app.store.append_turn(&sid, "user", "/diverge lighthouse", "", "").unwrap();
             let da = app
                 .store
-                .append_turn(&sid, "assistant", diverge_md, "", "gemma4:latest")
+                .append_turn_with_kind(&sid, "assistant", diverge_md, "", "gemma4:latest", TurnKind::Diverge)
                 .unwrap();
             app.turns.push(_du);
             app.turns.push(da.clone());
@@ -1690,7 +1691,8 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
                 "diverge cards must live inside the quiet actions popover, not as noisy inline walls"
             );
 
-            // Opening the quiet turn-actions popover binds cleanly to the turn
+            // Opening the quiet turn-actions popover binds cleanly to the turn AND actually paints visibly!
+            app.comfy.diffusion_enabled = true;
             app.handle_markdown_link_click(
                 &format!("jinrai://turn-actions/{}", da.id),
                 window,
@@ -1700,6 +1702,23 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
                 app.results.turn_actions_popover.as_deref(),
                 Some(da.id.as_str())
             );
+            // Non-visual TurnKind::Diverge must NEVER expose Draw!
+            assert!(!app.turn_is_visual_diverge(&da.id));
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-turn-actions-popover").visible());
+        assert!(
+            window.try_find("turn-div-draw-1").is_none(),
+            "non-visual /diverge must NOT render a Draw button inside the Turn Actions popover"
+        );
+        app_entity.update(cx, |app, cx| {
+            let sid = app.active_session_id.clone();
+            let da = app
+                .turns
+                .iter()
+                .find(|t| t.kind == TurnKind::Diverge)
+                .unwrap()
+                .clone();
 
             // Click Pull on Angle #2
             app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
@@ -1719,20 +1738,54 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
             let board_txt = std::fs::read_to_string(ws_dir.join(MOODBOARD_FILENAME)).unwrap();
             assert!(board_txt.contains("Tidal Clockwork"));
 
-            // Seed a Mood Strip turn and verify Render All 3 + quiet turn-actions trigger
+            // Seed a Mood Strip turn with explicit TurnKind::Mood and verify Render All 3 + quiet turn-actions trigger
             let mood_md = "### Frame 1 — Establishing\n```prompt\nWide misty harbor at dawn.\n```\n\n\
                            ### Frame 2 — Focal Detail\n```prompt\nMacro brass astrolabe crusted with salt.\n```\n\n\
                            ### Frame 3 — Atmosphere\n```prompt\nDiagonal golden shaft through coastal spray.\n```";
             let _mu = app.store.append_turn(&sid, "user", "/mood harbor", "", "").unwrap();
             let ma = app
                 .store
-                .append_turn(&sid, "assistant", mood_md, "", "gemma4:latest")
+                .append_turn_with_kind(&sid, "assistant", mood_md, "", "gemma4:latest", TurnKind::Mood)
                 .unwrap();
             app.turns.push(_mu);
             app.turns.push(ma.clone());
             let md2 = app.build_transcript_markdown();
             assert!(md2.contains(&format!("jinrai://mood-render-all/{}", ma.id)));
             assert!(md2.contains(&format!("jinrai://turn-actions/{}", ma.id)));
+
+            // Adversarial no-bleed checks:
+            // 1. Writing prompt prose (`**Prompt:** > ...`) must NOT trigger [◈ Render] or prompt card extraction
+            let writing_qa = "Try this exercise:\n\n**Prompt:**\n> Write about a clockmaker who forgets time.";
+            let _wu = app.store.append_turn(&sid, "user", "Give me a writing prompt", "", "").unwrap();
+            let wa = app.store.append_turn(&sid, "assistant", writing_qa, "", "gemma4:latest").unwrap();
+            app.turns.push(_wu);
+            app.turns.push(wa.clone());
+            let md_w = app.build_transcript_markdown();
+            assert!(
+                !md_w.contains(&format!("jinrai://render-card/{}", wa.id)),
+                "prose '**Prompt:** > ...' must never trigger [◈ Render]"
+            );
+            // 2. latest_result_text() MUST return the actual latest assistant turn (writing_qa),
+            //    NEVER bleeding back to the earlier Mood Strip ```prompt``` card!
+            let (latest_txt, _) = app.latest_result_text().unwrap();
+            assert!(
+                latest_txt.contains("clockmaker"),
+                "latest_result_text bled back to an older prompt card instead of latest reply: {latest_txt:?}"
+            );
+            // 3. TurnKind persists cleanly across SQLite reload & session fork
+            let reloaded = app.store.list_turns(&sid).unwrap();
+            assert_eq!(
+                reloaded.iter().find(|t| t.id == da.id).map(|t| t.kind),
+                Some(TurnKind::Diverge)
+            );
+            assert_eq!(
+                reloaded.iter().find(|t| t.id == ma.id).map(|t| t.kind),
+                Some(TurnKind::Mood)
+            );
+            assert_eq!(
+                reloaded.iter().find(|t| t.id == wa.id).map(|t| t.kind),
+                Some(TurnKind::Chat)
+            );
 
             app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
             app.handle_markdown_link_click(&format!("jinrai://mood-pull/{}/2", ma.id), window, cx);

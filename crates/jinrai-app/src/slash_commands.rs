@@ -9,6 +9,7 @@ pub(crate) struct SlashPromptPrep {
     pub(crate) web_search_query: Option<String>,
     pub(crate) lock_online_off_for_turn: bool,
     pub(crate) guide_footer: Option<String>,
+    pub(crate) reply_turn_kind: TurnKind,
 }
 
 impl JinraiApp {
@@ -30,6 +31,7 @@ impl JinraiApp {
         let mut web_search_query: Option<String> = None;
         let mut lock_online_off_for_turn = false;
         let mut guide_footer: Option<String> = None;
+        let mut reply_turn_kind = TurnKind::Chat;
 
         // Inspect existing paired reply when editing an entry in place so ComfyUI / Wikimedia entries
         // re-execute directly through their original engine instead of being sent to Ollama LLM!
@@ -154,6 +156,7 @@ impl JinraiApp {
                     auto_render_after_draw = true;
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_draw_system_prompt().to_string());
+                    reply_turn_kind = TurnKind::DrawPrompt;
                     *prompt = arg;
                 }
                 "/diverge" => {
@@ -167,6 +170,11 @@ impl JinraiApp {
                     }
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_diverge_system_prompt(req.preset));
+                    reply_turn_kind = if req.preset == DivergePreset::Visual {
+                        TurnKind::DivergeVisual
+                    } else {
+                        TurnKind::Diverge
+                    };
                     *prompt = format!("/diverge ({}) {}", req.preset.flag_name(), req.seed);
                 }
                 "/mood" => {
@@ -186,6 +194,7 @@ impl JinraiApp {
                     auto_render_mood_strip = req.auto_render;
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_mood_strip_system_prompt());
+                    reply_turn_kind = TurnKind::Mood;
                     *prompt = if req.auto_render {
                         format!("/mood --go {}", req.concept)
                     } else {
@@ -200,6 +209,7 @@ impl JinraiApp {
                     }
                     lock_online_off_for_turn = true;
                     extra_system_prompt = Some(build_prompt_draft_system_prompt().to_string());
+                    reply_turn_kind = TurnKind::DrawPrompt;
                     *prompt = arg;
                 }
                 "/web" => {
@@ -937,6 +947,7 @@ impl JinraiApp {
                                 web_search_query: None,
                                 lock_online_off_for_turn,
                                 guide_footer,
+                                reply_turn_kind: TurnKind::Report,
                             });
                         }
                         "/vim" => {
@@ -1017,6 +1028,7 @@ impl JinraiApp {
                                         web_search_query: None,
                                         lock_online_off_for_turn: true,
                                         guide_footer: None,
+                                        reply_turn_kind: TurnKind::Report,
                                     });
                                 }
                                 GrammarCommand::CheckDefault => {
@@ -1151,6 +1163,7 @@ impl JinraiApp {
                                 web_search_query: None,
                                 lock_online_off_for_turn: true,
                                 guide_footer: None,
+                                reply_turn_kind: TurnKind::Report,
                             });
                         }
                         "/font" => {
@@ -1315,6 +1328,7 @@ impl JinraiApp {
             web_search_query,
             lock_online_off_for_turn,
             guide_footer,
+            reply_turn_kind,
         })
     }
 }
