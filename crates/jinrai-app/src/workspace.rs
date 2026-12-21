@@ -2733,6 +2733,9 @@ impl JinraiApp {
             self.save_table_editor_to_disk(false, Some(window), cx);
         } else if self.workspace.editing_file.is_some() {
             self.save_ws_file_from_prompt(false, false, window, cx);
+            if self.layout.zen_mode && self.layout.zen_preview_open {
+                self.snapshot_zen_preview_from_editor(cx);
+            }
         } else {
             self.status_text =
                 SharedString::from("No Workspace file open in editor (press Alt+E to edit active doc)");

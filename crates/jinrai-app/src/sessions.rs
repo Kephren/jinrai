@@ -1550,10 +1550,31 @@ impl JinraiApp {
             self.stop_ai_drawer(cx);
             return;
         } else if self.ai_drawer.open {
-            self.ai_drawer.open = false;
-            self.ai_drawer.slash_matches.clear();
-            self.focus_after_overlay(window, cx);
-            changed = true;
+            if self.layout.zen_mode {
+                let ai_focused = self
+                    .ai_drawer
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                if ai_focused || self.ai_drawer.zen_tab != ZenCompanionTab::Assistant {
+                    // In Zen Mode, Esc from the Companion returns focus straight to your writing
+                    // cursor while keeping the Assistant results visible beside your draft!
+                    self.ai_drawer.slash_matches.clear();
+                    self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    changed = true;
+                } else {
+                    self.ai_drawer.open = false;
+                    self.ai_drawer.slash_matches.clear();
+                    self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    changed = true;
+                }
+            } else {
+                self.ai_drawer.open = false;
+                self.ai_drawer.slash_matches.clear();
+                self.focus_after_overlay(window, cx);
+                changed = true;
+            }
         } else if let Some(te) = self.doc.active_table_editor.as_mut()
             && te.editing_cell
         {
@@ -1899,7 +1920,7 @@ impl JinraiApp {
             self.overlays
                 .help_search_input
                 .update(cx, |inp, cx| inp.focus(window, cx));
-        } else if self.ai_drawer.open {
+        } else if self.ai_drawer.open && !self.layout.zen_mode {
             self.ai_drawer
                 .input
                 .update(cx, |inp, cx| inp.focus(window, cx));

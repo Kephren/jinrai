@@ -2740,7 +2740,7 @@ impl JinraiApp {
     }
 
     /// Full-pane Interactive 2D Radial Constellation Word-Web inside the Deck (`Word-Web` view).
-    fn render_deck_word_web(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_deck_word_web(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let primary = theme.primary;
         let border_col = theme.border;
@@ -3481,7 +3481,7 @@ impl JinraiApp {
     }
 
     /// Full-pane 2×2 Multi-Category Creative Spark Board inside the Deck (`Spark` view).
-    fn render_deck_spark(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_deck_spark(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;

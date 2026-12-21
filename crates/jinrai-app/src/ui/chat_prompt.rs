@@ -2829,7 +2829,7 @@ impl JinraiApp {
     /// Keeps full Vim, Hunspell, offline Lexicon (`K`/`Alt+L`), Ghost/Predictive, live book word count,
     /// optional side-by-side Markdown preview (`Alt+D`), and the floating `Ctrl+I` AI Command Drawer.
     pub(crate) fn render_zen_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let bg = theme.background;
         let secondary = theme.secondary;
         let border = theme.border;
@@ -3016,33 +3016,53 @@ impl JinraiApp {
                 )
             });
 
-        let preview_btn = Button::new("zen-preview-btn")
-            .large().h(px(28.)).px_2()
-            .icon(Icon::new(IconName::Columns2))
-            .label("Preview")
-            .tooltip("Toggle live Markdown preview split (Alt+D)")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.layout.zen_preview_open = !this.layout.zen_preview_open;
-                cx.notify();
-            }));
-        let preview_btn = if self.layout.zen_preview_open {
-            preview_btn.primary()
-        } else {
-            preview_btn.ghost()
+        let preview_btn = {
+            let btn = Button::new("zen-preview-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(IconName::Columns2))
+                .tooltip("Toggle on-demand Markdown preview snapshot (Alt+D)")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.layout.zen_preview_open = !this.layout.zen_preview_open;
+                    if this.layout.zen_preview_open {
+                        this.snapshot_zen_preview_from_editor(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }));
+            if self.layout.zen_preview_open {
+                btn.primary()
+            } else {
+                btn
+            }
         };
 
-        let ai_btn = Button::new("zen-ai-btn")
-            .large().h(px(28.)).px_2()
-            .icon(Icon::new(IconName::Sparkles))
-            .label("AI (Ctrl+I)")
-            .tooltip("Open floating AI Command Drawer (Ctrl+I)")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle_ai_drawer(window, cx);
-            }));
-        let ai_btn = if self.ai_drawer.open {
-            ai_btn.primary()
-        } else {
-            ai_btn.outline()
+        let lexicon_btn = {
+            let btn = Button::new("zen-lexicon-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(IconName::BookOpen))
+                .tooltip("Dictionary & Thesaurus for word at cursor (Alt+L • Vim: K)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_lexicon_at_cursor(window, cx);
+                }));
+            if self.lexicon.open { btn.primary() } else { btn }
+        };
+
+        let ai_btn = {
+            let btn = Button::new("zen-ai-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(IconName::Sparkles))
+                .tooltip("Toggle docked AI Writing Companion & Creative tools (Ctrl+I)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_ai_drawer(window, cx);
+                }));
+            if self.ai_drawer.open {
+                btn.primary()
+            } else {
+                btn
+            }
         };
 
         let is_vim_cmd = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Command;
@@ -3055,67 +3075,21 @@ impl JinraiApp {
             }
         };
 
-        let stage = if self.layout.zen_preview_open {
-            let thumbs_dir = self.thumbs_dir.clone();
-            let thumb_px = self.config.comfyui.thumb_px;
-            let weak_for_copy = cx.weak_entity();
-            let weak_for_link = cx.weak_entity();
-            let tv = TextView::new(&self.doc.md_state)
-                .style(compact_markdown_table_style(
-                    doc_px,
-                    Some(doc_px),
-                ))
-                .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
-                .code_block_actions(move |block, _, cx| {
-                    build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
-                })
-                .on_link_click(move |url, _, window, cx| {
-                    if let Some(app) = weak_for_link.upgrade() {
-                        let url_s = url.to_string();
-                        app.update(cx, |this, cx| {
-                            this.handle_markdown_link_click(&url_s, window, cx);
-                        });
-                    }
-                })
-                .selectable(true)
-                .scrollable(true)
-                .size_full();
-            let mut preview_wrap = div()
-                .id("jinrai-zen-preview")
-                .test_support()
+        let side_pane_open = self.layout.zen_preview_open || self.ai_drawer.open;
+        let writing_canvas = if side_pane_open {
+            div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .px_8()
-                .py_6()
-                .border_l_1()
-                .border_color(border.opacity(0.6))
-                .text_size(px(doc_px));
-            if let Some(fam) = doc_font_override {
-                preview_wrap = preview_wrap.font_family(fam);
-            }
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_row()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .px_8()
-                        .py_6()
-                        .child(zen_editor_wrap),
-                )
-                .child(preview_wrap.child(tv))
+                .px_6()
+                .py_5()
+                .child(zen_editor_wrap)
                 .into_any_element()
         } else {
             div()
                 .flex_1()
-                .min_h_0()
-                .w_full()
+                .min_w_0()
+                .h_full()
                 .flex()
                 .justify_center()
                 .child(
@@ -3130,6 +3104,133 @@ impl JinraiApp {
                 .into_any_element()
         };
 
+        let stage = {
+            let mut row = div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_row()
+                .child(writing_canvas);
+
+            if self.layout.zen_preview_open {
+                let thumbs_dir = self.thumbs_dir.clone();
+                let thumb_px = self.config.comfyui.thumb_px;
+                let weak_for_copy = cx.weak_entity();
+                let weak_for_link = cx.weak_entity();
+                let tv = TextView::new(&self.doc.md_state)
+                    .style(compact_markdown_table_style(doc_px, Some(doc_px)))
+                    .image_source(move |uri| {
+                        resolve_markdown_image_source(uri, &thumbs_dir, thumb_px)
+                    })
+                    .code_block_actions(move |block, _, cx| {
+                        build_code_block_action_bar(
+                            weak_for_copy.clone(),
+                            block.lang(),
+                            block.code(),
+                            cx,
+                        )
+                    })
+                    .on_link_click(move |url, _, window, cx| {
+                        if let Some(app) = weak_for_link.upgrade() {
+                            let url_s = url.to_string();
+                            app.update(cx, |this, cx| {
+                                this.handle_markdown_link_click(&url_s, window, cx);
+                            });
+                        }
+                    })
+                    .selectable(true)
+                    .scrollable(true)
+                    .size_full();
+                let mut preview_wrap = div()
+                    .id("jinrai-zen-preview")
+                    .test_support()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px_6()
+                    .py_5()
+                    .border_l_1()
+                    .border_color(border.opacity(0.6))
+                    .text_size(px(doc_px));
+                if let Some(fam) = doc_font_override {
+                    preview_wrap = preview_wrap.font_family(fam);
+                }
+                row = row.child(
+                    preview_wrap.child(tv).child(
+                        div()
+                            .absolute()
+                            .top_2()
+                            .right_3()
+                            .rounded_md()
+                            .bg(bg.opacity(0.85))
+                            .child(
+                                Button::new("zen-preview-refresh-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RefreshCw))
+                                    .tooltip("Refresh preview snapshot from editor (Ctrl+S also refreshes)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.snapshot_zen_preview_from_editor(cx);
+                                    })),
+                            ),
+                    ),
+                );
+            }
+
+            if self.ai_drawer.open {
+                let comp_w = self.layout.zen_companion_width.clamp(300.0, 760.0);
+                let drag_handle = div()
+                    .id("zen-companion-resize")
+                    .w(px(6.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .cursor_col_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(border.opacity(0.25))
+                    .hover(|s| s.bg(primary.opacity(0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if ev.click_count >= 2 {
+                                this.layout.zen_companion_width = 440.0;
+                                this.layout.active_resize = None;
+                                cx.notify();
+                                return;
+                            }
+                            this.layout.active_resize = Some((
+                                ResizeKind::ZenCompanion,
+                                ev.position,
+                                this.layout.zen_companion_width,
+                            ));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(2.))
+                            .h(px(28.))
+                            .rounded_full()
+                            .bg(muted_fg.opacity(0.35)),
+                    );
+                row = row
+                    .child(drag_handle)
+                    .child(
+                        div()
+                            .w(px(comp_w))
+                            .flex_shrink_0()
+                            .h_full()
+                            .child(self.render_zen_companion_pane(cx)),
+                    );
+            }
+
+            row.into_any_element()
+        };
+
         div()
             .id("jinrai-zen-view")
             .test_support()
@@ -3140,15 +3241,15 @@ impl JinraiApp {
             .bg(bg)
             .child(
                 div()
-                    .h(px(38.))
+                    .h(px(36.))
                     .px_4()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap_3()
-                    .bg(secondary.opacity(0.55))
+                    .bg(secondary.opacity(0.45))
                     .border_b_1()
-                    .border_color(border.opacity(0.55))
+                    .border_color(border.opacity(0.5))
                     .child(
                         div()
                             .flex()
@@ -3177,44 +3278,50 @@ impl JinraiApp {
                             .when(is_dirty, |el| {
                                 el.child(
                                     div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(theme.warning.opacity(0.18))
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(theme.warning)
-                                        .child("Modified"),
+                                        .id("zen-dirty-dot")
+                                        .w(px(8.))
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(theme.warning)
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Unsaved changes — press Ctrl+S or :w to save",
+                                            )
+                                            .build(window, cx)
+                                        }),
                                 )
                             })
                             .when(self.workspace.editing_file.is_some(), |el| {
-                                el.child(
-                                    Button::new("zen-save-btn")
+                                el.child({
+                                    let btn = Button::new("zen-save-btn")
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Save))
                                         .tooltip("Save in place (Ctrl+S / :w)")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.save_active_doc_shortcut(window, cx);
-                                        })),
-                                )
+                                        }));
+                                    if is_dirty { btn.primary() } else { btn }
+                                })
                             }),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .id("jinrai-zen-stats")
                                     .test_support()
+                                    .pr_1()
                                     .text_base()
-                                    .text_color(fg.opacity(0.75))
+                                    .text_color(fg.opacity(0.72))
                                     .child(stats_str),
                             )
-                            .child(preview_btn)
                             .child(ai_btn)
+                            .child(lexicon_btn)
+                            .child(preview_btn)
                             .child(
                                 Button::new("zen-exit-btn")
                                     .outline()
@@ -3387,15 +3494,52 @@ impl JinraiApp {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .when(self.prompt.grammar_enabled, |row| {
-                                let cnt = self.prompt.grammar_issues.len();
-                                let mode_lbl = self.prompt.grammar_mode.label();
-                                let pill_txt = if cnt == 0 {
-                                    mode_lbl.to_string()
+                            .gap_1p5()
+                            .when(self.prompt.last_underline_count > 0, |row| {
+                                let total_notes = self.prompt.last_underline_count;
+                                let note_lbl = if total_notes == 1 {
+                                    "1 note".to_string()
                                 } else {
-                                    format!("{mode_lbl} · {cnt}")
+                                    format!("{total_notes} notes")
                                 };
+                                row.child(
+                                    div()
+                                        .id("zen-issues-pill")
+                                        .test_support()
+                                        .cursor_pointer()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .border_1()
+                                        .border_color(theme.warning.opacity(0.45))
+                                        .text_base()
+                                        .text_color(theme.warning)
+                                        .hover(|s| s.border_color(primary))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Spelling & grammar notes — click or F8 next • right-click or Shift+F8 prev • Ctrl+Space fix (Vim: ]s / [s / z= / zg)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.jump_to_writing_issue(true, window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _, window, cx| {
+                                                this.jump_to_writing_issue(false, window, cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(note_lbl),
+                                )
+                            })
+                            .when(self.prompt.grammar_enabled, |row| {
+                                let mode_lbl = self.prompt.grammar_mode.label().to_string();
                                 row.child(
                                     div()
                                         .id("zen-grammar-pill")
@@ -3405,28 +3549,20 @@ impl JinraiApp {
                                         .py(px(1.))
                                         .rounded_sm()
                                         .border_1()
-                                        .border_color(if cnt > 0 {
-                                            theme.warning.opacity(0.45)
-                                        } else {
-                                            border
-                                        })
+                                        .border_color(border)
                                         .text_base()
-                                        .text_color(if cnt > 0 {
-                                            theme.warning
-                                        } else {
-                                            muted_fg
-                                        })
+                                        .text_color(muted_fg)
                                         .hover(|s| s.border_color(primary))
                                         .tooltip(|window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Click to jump to next grammar note • right-click or Alt+Shift+M to cycle mode • Alt+Shift+G toggle",
+                                                "Grammar mode — click or Alt+Shift+M to cycle (Light • Standard • Strict)",
                                             )
                                             .build(window, cx)
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                this.jump_to_next_grammar_issue(window, cx);
+                                            cx.listener(|this, _, _, cx| {
+                                                this.cycle_grammar_mode(cx);
                                                 cx.stop_propagation();
                                             }),
                                         )
@@ -3437,8 +3573,38 @@ impl JinraiApp {
                                                 cx.stop_propagation();
                                             }),
                                         )
-                                        .child(pill_txt),
+                                        .child(mode_lbl),
                                 )
+                            })
+                            .child({
+                                let btn = Button::new("zen-vim-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::Terminal))
+                                    .tooltip("Toggle Prompt Vim mode (Alt+Shift+V • ]s/[s issues • z= fix • zg learn • K Lexicon)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_vim_mode(window, cx);
+                                    }));
+                                if self.prompt.vim_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
+                            })
+                            .child({
+                                let btn = Button::new("zen-spell-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::SpellCheck))
+                                    .tooltip("Toggle live Hunspell spellcheck (Alt+Shift+S • F8 jump • Ctrl+Space fix)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_spellcheck(cx);
+                                    }));
+                                if self.prompt.spell_enabled {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                }
                             })
                             .child({
                                 let g_tip = if self.prompt.grammar_enabled {
@@ -3468,12 +3634,6 @@ impl JinraiApp {
                                 }
                             })
                             .child(
-                                div()
-                                    .text_base()
-                                    .text_color(muted_fg)
-                                    .child("Ctrl+S Save • Ctrl+I AI • K / Alt+L Lexicon • Alt+D Preview • Ctrl+Shift+Z Exit"),
-                            )
-                            .child(
                                 Button::new("app-help-btn")
                                     .outline()
                                     .xsmall()
@@ -3499,6 +3659,539 @@ impl JinraiApp {
                 !self.prompt.slash_matches.is_empty() && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_slash_popup(cx)),
             )
+    }
+
+    /// Docked right-side Zen Writing Companion (`Ctrl+I` in Zen Mode):
+    /// Tab 1 (`Assistant`): Multi-turn LLM conversation + Results + Insert/Replace/Copy + quick actions.
+    /// Tab 2 (`Web`): 2D radial Word-Web constellation seeded from the word under cursor.
+    /// Tab 3 (`Spark`): Multi-category Creative Spark board.
+    fn render_zen_companion_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+
+        let active_tab = self.ai_drawer.zen_tab;
+        let has_reply = !self.ai_drawer.reply_raw.trim().is_empty()
+            || !self.ai_drawer.history.is_empty();
+        let has_selection = {
+            let sel = self.prompt.input.read(cx).selected_range();
+            sel.end > sel.start
+        };
+        let live_drawer_val = self.ai_drawer.input.read(cx).value().to_string();
+        let slash_matches = filter_slash_commands(&live_drawer_val);
+        let slash_idx = self
+            .ai_drawer
+            .slash_idx
+            .min(slash_matches.len().saturating_sub(1));
+
+        let tab_pill = |id: &'static str,
+                        label: &'static str,
+                        tab: ZenCompanionTab,
+                        tip: &'static str| {
+            let is_active = active_tab == tab;
+            let btn = Button::new(id)
+                .large()
+                .h(px(26.))
+                .px_2()
+                .label(label)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.switch_zen_companion_tab(tab, window, cx);
+                }));
+            if is_active {
+                btn.primary()
+            } else {
+                btn.ghost()
+            }
+        };
+
+        let header = div()
+            .h(px(36.))
+            .px_2p5()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .bg(secondary.opacity(0.4))
+            .border_b_1()
+            .border_color(border.opacity(0.6))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(tab_pill(
+                        "zen-comp-tab-assistant",
+                        "Assistant",
+                        ZenCompanionTab::Assistant,
+                        "LLM Writing Assistant & Results (Ctrl+I)",
+                    ))
+                    .child(tab_pill(
+                        "zen-comp-tab-web",
+                        "Web",
+                        ZenCompanionTab::WordWeb,
+                        "Interactive Word-Web seeded from word at cursor",
+                    ))
+                    .child(tab_pill(
+                        "zen-comp-tab-spark",
+                        "Spark",
+                        ZenCompanionTab::Spark,
+                        "Creative Spark multi-category inspiration board",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(
+                        active_tab == ZenCompanionTab::Assistant && has_reply && !self.ai_drawer.busy,
+                        |row| {
+                            row.child(
+                                Button::new("zen-comp-clear-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::RotateCcw))
+                                    .tooltip("Clear Assistant conversation")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_ai_drawer_history(cx);
+                                    })),
+                            )
+                        },
+                    )
+                    .child(
+                        Button::new("zen-comp-close-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Close Companion pane (Ctrl+I while focused here)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ai_drawer.open = false;
+                                this.ai_drawer.slash_matches.clear();
+                                this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let body = match active_tab {
+            ZenCompanionTab::WordWeb => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_deck_word_web(cx))
+                .into_any_element(),
+            ZenCompanionTab::Spark => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_deck_spark(cx))
+                .into_any_element(),
+            ZenCompanionTab::Assistant => {
+                let thumbs_dir = self.thumbs_dir.clone();
+                let thumb_px = self.config.comfyui.thumb_px;
+                let weak_for_copy = cx.weak_entity();
+                let weak_for_link = cx.weak_entity();
+                let ui_px = self.config.ui.font_size;
+
+                let results_area = if has_reply {
+                    div()
+                        .id("zen-comp-results-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.ai_drawer.scroll)
+                        .px_3()
+                        .py_2p5()
+                        .child(
+                            TextView::new(&self.ai_drawer.md_state)
+                                .style(compact_markdown_table_style(ui_px, None))
+                                .image_source(move |uri| {
+                                    resolve_markdown_image_source(uri, &thumbs_dir, thumb_px)
+                                })
+                                .code_block_actions(move |block, _, cx| {
+                                    build_code_block_action_bar(
+                                        weak_for_copy.clone(),
+                                        block.lang(),
+                                        block.code(),
+                                        cx,
+                                    )
+                                })
+                                .on_link_click(move |url, _, window, cx| {
+                                    if let Some(app) = weak_for_link.upgrade() {
+                                        let url_s = url.to_string();
+                                        app.update(cx, |this, cx| {
+                                            this.handle_markdown_link_click(&url_s, window, cx);
+                                        });
+                                    }
+                                })
+                                .selectable(true)
+                                .scrollable(false)
+                                .w_full(),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(fg.opacity(0.8))
+                                .child("Writing Companion"),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(muted_fg)
+                                .child("Ask about your draft, highlight a passage to reword or tighten, or run /proofread, /radar, /grammar, /diverge."),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(muted_fg.opacity(0.85))
+                                .child("Esc returns to your draft while keeping results open beside you."),
+                        )
+                        .into_any_element()
+                };
+
+                let reply_actions = if !self.ai_drawer.reply_raw.trim().is_empty() && !self.ai_drawer.busy {
+                    Some(
+                        div()
+                            .flex_shrink_0()
+                            .px_2p5()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(border.opacity(0.5))
+                            .bg(secondary.opacity(0.25))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("zen-comp-insert-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                            .tooltip("Insert latest AI reply at writing cursor")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.insert_ai_drawer_at_cursor(window, cx);
+                                            })),
+                                    )
+                                    .when(has_selection, |row| {
+                                        row.child(
+                                            Button::new("zen-comp-replace-btn")
+                                                .outline()
+                                                .primary()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Replace))
+                                                .tooltip("Replace selected passage in draft with latest AI reply")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.replace_selection_with_ai_drawer(
+                                                        window, cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("zen-comp-copy-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Copy))
+                                            .tooltip("Copy latest AI reply to clipboard")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.copy_ai_drawer_reply(cx);
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child(if has_selection {
+                                        "Selection active"
+                                    } else {
+                                        "Latest reply"
+                                    }),
+                            ),
+                    )
+                } else {
+                    None
+                };
+
+                let quick_row = div()
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(border.opacity(0.5))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("ai-drawer-proofread-btn")
+                            .ghost()
+                            .large()
+                            .h(px(26.))
+                            .px_1p5()
+                            .label("Proofread")
+                            .tooltip("Gentle voice-preserving flow & clarity check (/proofread)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_ai_drawer_command(
+                                    "/proofread".to_string(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-drawer-tighten-btn")
+                            .ghost()
+                            .large()
+                            .h(px(26.))
+                            .px_1p5()
+                            .label(if has_selection { "Reword" } else { "Tighten" })
+                            .tooltip(if has_selection {
+                                "Offer 3 crisp alternatives for the highlighted passage"
+                            } else {
+                                "Tighten prose and trim filler while keeping my voice"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let cmd = if has_selection {
+                                    "Offer 3 crisp, natural rewrites of my selected passage while keeping my voice."
+                                } else {
+                                    "Tighten the current draft for clarity and rhythm while preserving my voice."
+                                };
+                                this.run_ai_drawer_command(cmd.to_string(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-drawer-radar-btn")
+                            .ghost()
+                            .large()
+                            .h(px(26.))
+                            .px_1p5()
+                            .label("Radar")
+                            .tooltip("Run instant 0-tk Prose Radar (repetition, pacing, clichés)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_ai_drawer_command("/radar".to_string(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ai-drawer-continue-btn")
+                            .ghost()
+                            .large()
+                            .h(px(26.))
+                            .px_1p5()
+                            .label("Continue")
+                            .tooltip("Draft the next paragraph matching my draft's voice")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.run_ai_drawer_command(
+                                    "Continue the draft naturally with one concise paragraph matching my tone and style."
+                                        .to_string(),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    );
+
+                let slash_list = if !slash_matches.is_empty() {
+                    Some(
+                        div()
+                            .id("zen-comp-slash-list")
+                            .flex_shrink_0()
+                            .max_h(px(176.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.ai_drawer.slash_scroll)
+                            .border_t_1()
+                            .border_color(border.opacity(0.6))
+                            .bg(secondary.opacity(0.35))
+                            .p_1()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .children(slash_matches.iter().enumerate().map(|(idx, spec)| {
+                                let selected = idx == slash_idx;
+                                let fill = if spec.needs_arg {
+                                    format!("{} ", spec.cmd)
+                                } else {
+                                    spec.cmd.to_string()
+                                };
+                                div()
+                                    .id(SharedString::from(format!("zen-comp-slash-{idx}")))
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(if selected {
+                                        primary.opacity(0.18)
+                                    } else {
+                                        gpui_kit::transparent_black()
+                                    })
+                                    .hover(|s| s.bg(primary.opacity(0.12)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.ai_drawer.input.update(cx, |inp, cx| {
+                                                inp.set_value(fill.clone(), window, cx);
+                                                inp.focus(window, cx);
+                                            });
+                                            this.ai_drawer.slash_matches.clear();
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(primary)
+                                            .child(spec.cmd),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child(spec.description),
+                                    )
+                            })),
+                    )
+                } else {
+                    None
+                };
+
+                let prompt_bar = div()
+                    .flex_shrink_0()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(border.opacity(0.6))
+                    .bg(secondary.opacity(0.3))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Input::new(&self.ai_drawer.input)
+                                    .id("zen-comp-input")
+                                    .text_base(),
+                            ),
+                    )
+                    .child(if self.ai_drawer.busy {
+                        Button::new("zen-comp-stop-btn")
+                            .outline()
+                            .primary()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Square))
+                            .tooltip("Stop Assistant generation (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stop_ai_drawer(cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        Button::new("zen-comp-send-btn")
+                            .outline()
+                            .primary()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Send))
+                            .tooltip("Ask Assistant (Enter)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_ai_drawer(window, cx);
+                            }))
+                            .into_any_element()
+                    });
+
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let live_val = this.ai_drawer.input.read(cx).value().to_string();
+                        let matches = filter_slash_commands(&live_val);
+                        if matches.is_empty() {
+                            return;
+                        }
+                        let ks = &ev.keystroke;
+                        let n = matches.len();
+                        if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
+                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % n;
+                            this.ai_drawer
+                                .slash_scroll
+                                .scroll_to_item(this.ai_drawer.slash_idx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
+                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + n - 1) % n;
+                            this.ai_drawer
+                                .slash_scroll
+                                .scroll_to_item(this.ai_drawer.slash_idx);
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if ks.key == "tab" {
+                            let idx = this.ai_drawer.slash_idx.min(n - 1);
+                            if let Some(spec) = matches.get(idx).copied() {
+                                let fill = if spec.needs_arg {
+                                    format!("{} ", spec.cmd)
+                                } else {
+                                    spec.cmd.to_string()
+                                };
+                                this.ai_drawer.input.update(cx, |inp, cx| {
+                                    inp.set_value(fill, window, cx);
+                                });
+                                this.ai_drawer.slash_matches.clear();
+                                cx.notify();
+                            }
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(results_area)
+                    .children(reply_actions)
+                    .child(quick_row)
+                    .children(slash_list)
+                    .child(prompt_bar)
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .id("jinrai-ai-drawer-panel")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_l_1()
+            .border_color(border.opacity(0.6))
+            .child(header)
+            .child(body)
     }
 
 }

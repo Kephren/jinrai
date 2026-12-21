@@ -389,7 +389,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         let on_disk = std::fs::read_to_string(ws_dir.join("chapters/01-opening.md")).unwrap();
         assert!(on_disk.contains("beside the lantern post in the gale"));
 
-        // 4. Ctrl+I opens floating AI Command Drawer; /radar runs zero-token check right in drawer
+        // 4. Ctrl+I opens docked right-side AI Companion; /radar runs zero-token check right in pane
         window.press("ctrl-i", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
@@ -400,11 +400,102 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         assert!(app_entity.read(cx).ai_drawer.reply_raw.contains("Prose Radar"));
         assert!(app_entity.read(cx).ai_drawer.reply_raw.contains("lantern"));
 
-        // Esc closes AI Drawer WITHOUT exiting Zen Mode!
+        // Creative tabs (Web & Spark) are 1 click away inside the docked Companion
+        window.click("zen-comp-tab-spark", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).ai_drawer.zen_tab,
+            ZenCompanionTab::Spark
+        );
+        window.click("zen-comp-tab-assistant", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).ai_drawer.zen_tab,
+            ZenCompanionTab::Assistant
+        );
+
+        // Esc from AI Companion returns focus to writing editor while KEEPING results visible beside draft;
+        // a second Esc (or Ctrl+I while AI input is focused) closes the Companion without exiting Zen Mode!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).ai_drawer.open,
+            "first Esc from Zen Companion should return focus to draft while keeping results visible"
+        );
+        assert!(app_entity.read(cx).layout.zen_mode);
         window.press("escape", cx);
         window.render_frame(cx);
         assert!(!app_entity.read(cx).ai_drawer.open);
         assert!(app_entity.read(cx).layout.zen_mode);
+
+        // 4b. Writing Ladder: recent-typo Ctrl+Space fixes a typo behind the caret while keeping caret in place,
+        //     and F8 jumps cleanly across spelling/grammar notes!
+        let has_dict = app_entity
+            .read(cx)
+            .prompt
+            .spell_checker
+            .lock()
+            .map(|c| c.has_dictionary())
+            .unwrap_or(false);
+        if has_dict {
+            app_entity.update(cx, |app, cx| {
+                if !app.prompt.spell_enabled {
+                    app.toggle_spellcheck(cx);
+                }
+                let draft = "I definitly want to ".to_string();
+                let end = draft.len();
+                app.set_prompt_text_at(draft, end, true, window, cx);
+                app.open_floating_completions(window, cx);
+            });
+            window.render_frame(cx);
+            assert!(
+                app_entity.read(cx).prompt.predictive_popup_open,
+                "Ctrl+Space should auto-target recent misspelling on the current line"
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt
+                    .predictive_items
+                    .iter()
+                    .any(|it| it.label.contains("definitely") && it.label.contains("definitly")),
+                "recent-typo fix should appear at top of Ctrl+Space menu: {:?}",
+                app_entity
+                    .read(cx)
+                    .prompt
+                    .predictive_items
+                    .iter()
+                    .map(|i| &i.label)
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                app_entity
+                    .read(cx)
+                    .prompt
+                    .predictive_items
+                    .iter()
+                    .any(|it| it.full_text == "__JINRAI_LEARN__:definitly"),
+                "Ctrl+Space should offer Add to personal dictionary action"
+            );
+            // Accept top fix: replaces "definitly" -> "definitely" and keeps caret right at the end!
+            app_entity.update(cx, |app, cx| {
+                app.accept_predictive_item(0, window, cx);
+            });
+            let (after_val, after_cur) = app_entity.read(cx).prompt.input.read_with(cx, |ed, _| {
+                (ed.value().to_string(), ed.cursor())
+            });
+            assert_eq!(after_val, "I definitely want to ");
+            assert_eq!(after_cur, after_val.len());
+
+            // F8 jumps cleanly to a misspelling from offset 0
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at("The teh lantern".to_string(), 0, true, window, cx);
+            });
+            window.press("f8", cx);
+            window.render_frame(cx);
+            let sel = app_entity.read(cx).prompt.input.read(cx).selected_range();
+            assert_eq!(&"The teh lantern"[sel.start..sel.end], "teh");
+        }
 
         // 5. Approving a proposed AI diff in Zen Mode updates the Zen editor live & writes to disk
         app_entity.update(cx, |app, cx| {
