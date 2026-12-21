@@ -915,7 +915,7 @@ impl JinraiApp {
         });
         let deck_scope_items: Vec<SharedString> = vec![
             SharedString::from("Session"),
-            SharedString::from("Starred"),
+            SharedString::from("Favorites"),
             SharedString::from("All"),
             SharedString::from("Trash"),
         ];
@@ -959,7 +959,7 @@ impl JinraiApp {
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, _, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
                     let s = chosen.as_ref().trim().to_ascii_lowercase();
-                    let scope = if s.starts_with("star") {
+                    let scope = if s.starts_with("fav") || s.starts_with("star") {
                         DeckScope::Starred
                     } else if s.starts_with("all") {
                         DeckScope::All

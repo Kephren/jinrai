@@ -36,7 +36,7 @@ impl JinraiApp {
         };
         let scope_items = SearchableVec::new(vec![
             SharedString::from("Session"),
-            SharedString::from("Starred"),
+            SharedString::from("Favorites"),
             SharedString::from("All"),
             trash_label,
         ]);
@@ -557,9 +557,9 @@ impl JinraiApp {
         self.refresh_deck_items();
         self.hydrate_visible_deck_items(cx);
         self.status_text = SharedString::from(if next {
-            "Starred render ★"
+            "Added to Favorites ★"
         } else {
-            "Unstarred render"
+            "Removed from Favorites"
         });
         cx.notify();
     }
@@ -926,7 +926,7 @@ impl JinraiApp {
                 self.set_deck_scope(DeckScope::Trash, cx);
                 self.set_deck_view(DeckViewMode::Grid, cx);
             }
-            "starred" | "stars" => {
+            "favorites" | "favorite" | "fav" | "favs" | "starred" | "stars" => {
                 self.set_deck_scope(DeckScope::Starred, cx);
                 self.set_deck_view(DeckViewMode::Grid, cx);
             }
@@ -972,7 +972,7 @@ impl JinraiApp {
             }
             _ => {
                 self.status_text = SharedString::from(
-                    "Usage: /deck [gallery | inspect | compare | matrix ... | trash | starred | all | session]",
+                    "Usage: /deck [gallery | inspect | compare | matrix ... | trash | favorites | all | session]",
                 );
             }
         }
@@ -1143,7 +1143,7 @@ impl JinraiApp {
         if self.deck.items.is_empty() {
             let empty_msg = match self.deck.scope {
                 DeckScope::Session => "No renders in this session yet — render with /comfy, /render, or Deck → Matrix.",
-                DeckScope::Starred => "No starred renders yet — click ★ on any render to bookmark it.",
+                DeckScope::Starred => "No favorites yet — click ★ on any render to save it here.",
                 DeckScope::All => "No rendered images found in your ComfyUI output folder.",
                 DeckScope::Trash => "Trash is empty.",
             };
@@ -1354,9 +1354,9 @@ impl JinraiApp {
                                                 }),
                                             )
                                             .tooltip(if item.starred {
-                                                "Unstar render"
+                                                "Remove from Favorites"
                                             } else {
-                                                "Star render"
+                                                "Favorite render"
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.toggle_deck_star_by_key(&rel_key, cx);
@@ -1547,7 +1547,11 @@ impl JinraiApp {
                                                 muted_fg
                                             }),
                                         )
-                                        .tooltip("Toggle Star")
+                                        .tooltip(if item.starred {
+                                            "Remove from Favorites"
+                                        } else {
+                                            "Favorite render"
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_deck_star_by_key(&rel_key, cx);
                                         })),
@@ -1824,7 +1828,11 @@ impl JinraiApp {
                                                 muted_fg
                                             }),
                                         )
-                                        .tooltip(format!("Star {slot_lbl}"))
+                                        .tooltip(if it.starred {
+                                            format!("Remove {slot_lbl} from Favorites")
+                                        } else {
+                                            format!("Favorite {slot_lbl}")
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_deck_star_by_key(&rel_key, cx);
                                         })),
