@@ -1869,6 +1869,280 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn meta_aware_multi_card_draw_renders_sequentially_and_supports_stop(cx: &mut TestAppContext) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_meta_draw_multi_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let wf_dir = tmp_dir.join("comfy-workflows");
+    let out_dir = tmp_dir.join("pictures");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let sample_wf = r#"{
+        "30": { "inputs": { "aspect_ratio": "1:1 (Square)", "megapixels": 1, "multiple": 32 }, "class_type": "ResolutionSelector" },
+        "174": { "inputs": { "seed": 42 }, "class_type": "SeedNode" },
+        "18:4": { "inputs": { "text": "test", "clip": ["18:2", 0] }, "class_type": "CLIPTextEncode" },
+        "18:6": { "inputs": { "width": ["30", 0], "height": ["30", 1] }, "class_type": "EmptyFlux2LatentImage" },
+        "18:7": { "inputs": { "seed": ["174", 0], "steps": 4, "cfg": 1, "sampler_name": "euler", "scheduler": "simple", "positive": ["18:4", 0], "latent_image": ["18:6", 0] }, "class_type": "KSampler" },
+        "200": { "inputs": { "clean_cache": false }, "class_type": "CleanVRAM" }
+    }"#;
+    std::fs::write(wf_dir.join("moss-quality.json"), sample_wf).unwrap();
+    std::fs::write(wf_dir.join("qwen-turbo.json"), sample_wf).unwrap();
+
+    // Valid minimal 1x1 RGB PNG bytes for mock `/view` endpoint
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+        0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+        0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+        0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+        0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let recorded_payloads: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded_clone = recorded_payloads.clone();
+
+    let server_url: String = rt.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut prompt_seq = 0usize;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let rec = recorded_clone.clone();
+                prompt_seq += 1;
+                let seq = prompt_seq;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("POST /prompt") {
+                        let header_end = req.find("\r\n\r\n").unwrap_or(req.len());
+                        let body_str = if header_end + 4 <= req.len() {
+                            req[header_end + 4..].to_string()
+                        } else {
+                            String::new()
+                        };
+                        rec.lock().unwrap().push(body_str);
+                        let pid = format!("mock-pid-{seq}");
+                        let resp_body = format!(r#"{{"prompt_id":"{pid}"}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /history/") {
+                        let pid = first_line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/history/x")
+                            .trim_start_matches("/history/");
+                        let fname = format!("render_{pid}.png");
+                        let resp_body = format!(
+                            r#"{{"{pid}":{{"outputs":{{"9":{{"images":[{{"filename":"{fname}","subfolder":"","type":"output"}}]}}}}}}}}"#
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /view") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            TINY_PNG.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(TINY_PNG).await;
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    });
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.url = server_url.clone();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    cfg.comfyui.aspect_ratio = Some("3:2 (Photo)".to_string());
+    cfg.comfyui.megapixels = Some(2.0);
+    cfg.comfyui.max_mp = 4.0;
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.comfy.diffusion_enabled = true;
+            app.comfy.active_workflow = Some("qwen-turbo".to_string());
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // 1. Live draw system prompt reflects active & installed workflows + defaults.
+    let manifest = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            app_entity.update(cx, |app, cx| {
+                app.comfy.url_input.update(cx, |ed, cx| {
+                    ed.set_value(server_url.clone(), window, cx);
+                });
+                app.build_live_draw_system_prompt()
+            })
+        })
+        .unwrap();
+    assert!(manifest.contains("Active workflow: qwen-turbo"));
+    assert!(manifest.contains("moss-quality"));
+    assert!(manifest.contains("qwen-turbo"));
+    assert!(manifest.contains("aspect_ratio=3:2 (Photo)"));
+    assert!(manifest.contains("megapixels=2.0mp (max 4.0mp)"));
+
+    // 2. Multi-card structured reply auto-queues both cards sequentially with per-card directives!
+    let llm_reply = r#"```prompt
+workflow: moss-quality
+aspect_ratio: 16:9
+megapixels: 1.5
+---
+A dramatic wide-angle storm sky with indigo clouds and bright white lightning.
+```
+
+```prompt
+workflow: qwen-turbo
+aspect_ratio: 1:1
+megapixels: 1.0
+---
+A serene golden-hour sunset with fiery vermillion horizon.
+```"#;
+
+    cx.update_window(window_handle.into(), |_, _, cx| {
+        app_entity.update(cx, |app, cx| {
+            let cards = sanitize_draw_render_cards(llm_reply, &app.comfy.workflows);
+            assert_eq!(cards.len(), 2);
+            app.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
+            assert!(app.llm.busy);
+        });
+    })
+    .unwrap();
+
+    // Wait for both sequential cards to finish on the mock server
+    for _ in 0..200 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let busy = cx.read(|cx| app_entity.read(cx).llm.busy);
+        if !busy {
+            break;
+        }
+    }
+
+    cx.read(|cx| {
+        let app = app_entity.read(cx);
+        assert!(!app.llm.busy, "multi-card render should complete");
+        let comfy_turns: Vec<&TurnRecord> = app
+            .turns
+            .iter()
+            .filter(|t| t.kind == TurnKind::ComfyRender)
+            .collect();
+        assert_eq!(
+            comfy_turns.len(),
+            2,
+            "expected 2 streamed ComfyRender turns; got: {:?}",
+            app.turns
+        );
+        assert_eq!(comfy_turns[0].model, "ComfyUI (moss-quality)");
+        assert_eq!(comfy_turns[1].model, "ComfyUI (qwen-turbo)");
+        assert!(comfy_turns[0].content.contains("dramatic wide-angle storm sky"));
+        assert!(comfy_turns[1].content.contains("serene golden-hour sunset"));
+        assert!(!comfy_turns[0].content.contains("workflow:"));
+        assert!(!comfy_turns[1].content.contains("megapixels:"));
+        assert!(app.status_text.contains("rendered 2 images"));
+
+        // Both ComfyRender turns stay excluded from LLM context
+        let ctx_msgs = build_llm_context_messages(&app.turns, None);
+        assert!(ctx_msgs.is_empty());
+    });
+
+    // Inspect exact payloads sent to the mock ComfyUI server!
+    let payloads = recorded_payloads.lock().unwrap().clone();
+    assert_eq!(payloads.len(), 2);
+    assert!(payloads[0].contains("dramatic wide-angle storm sky"));
+    assert!(!payloads[0].contains("moss-quality"));
+    assert!(payloads[0].contains("\"megapixels\":1.5"));
+    assert!(payloads[0].contains("\"clean_cache\":true"));
+    assert!(payloads[1].contains("serene golden-hour sunset"));
+    assert!(!payloads[1].contains("qwen-turbo"));
+    assert!(
+        payloads[1].contains("\"megapixels\":1.0")
+            || payloads[1].contains("\"megapixels\":1,")
+            || payloads[1].contains("\"megapixels\":1}"),
+        "expected 1mp in card 2 payload: {}",
+        payloads[1]
+    );
+    assert!(payloads[1].contains("\"clean_cache\":true"));
+
+    // 3. Stop button cancels a multi-card run cleanly and releases busy state.
+    cx.update_window(window_handle.into(), |_, _, cx| {
+        app_entity.update(cx, |app, cx| {
+            let cards = sanitize_draw_render_cards(llm_reply, &app.comfy.workflows);
+            app.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
+            assert!(app.llm.busy);
+            app.stop_generation(cx);
+        });
+    })
+    .unwrap();
+    for _ in 0..200 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let busy = cx.read(|cx| app_entity.read(cx).llm.busy);
+        if !busy {
+            break;
+        }
+    }
+    cx.read(|cx| {
+        assert!(
+            !app_entity.read(cx).llm.busy,
+            "cancelled multi-card render must release busy state"
+        );
+    });
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 
 
 

@@ -533,8 +533,6 @@ pub(crate) fn build_code_block_action_bar(
     let hash = fnv1a_hash(code.as_ref());
     let btn_id = SharedString::from(format!("code-copy-{hash:016x}"));
     let render_btn_id = SharedString::from(format!("code-render-{hash:016x}"));
-    let code_copy = code.to_string();
-    let code_render = code.to_string();
     let is_prompt_card = lang
         .as_deref()
         .map(|l| {
@@ -542,15 +540,27 @@ pub(crate) fn build_code_block_action_bar(
             matches!(low.as_str(), "prompt" | "image" | "comfy" | "comfyui")
         })
         .unwrap_or(false);
+    let code_copy = if is_prompt_card {
+        extract_prompt_cards(&format!("```prompt\n{code}\n```"))
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| code.to_string())
+    } else {
+        code.to_string()
+    };
+    let code_render = code.to_string();
     let weak_for_render = weak_app.clone();
 
     div()
         .flex()
         .items_center()
         .gap_1()
-        .when_some(lang.filter(|l| !l.trim().is_empty()), |el, l| {
-            el.child(div().text_base().text_color(muted_fg).px_1().child(l))
-        })
+        .when_some(
+            lang.filter(|l| !l.trim().is_empty() && !is_prompt_card),
+            |el, l| {
+                el.child(div().text_base().text_color(muted_fg).px_1().child(l))
+            },
+        )
         .when(is_prompt_card, |el| {
             el.child(
                 Button::new(render_btn_id)
@@ -558,16 +568,29 @@ pub(crate) fn build_code_block_action_bar(
                     .large().h(px(28.)).px_2()
                     .icon(Icon::new(IconName::Paintbrush))
                     .label("Render")
-                    .tooltip("Render this prompt block in ComfyUI")
+                    .tooltip("Render this prompt in ComfyUI")
                     .on_click(move |_, _, cx| {
                         if let Some(app) = weak_for_render.upgrade() {
                             app.update(cx, |this, cx| {
-                                this.render_in_comfy(
-                                    code_render.clone(),
-                                    RenderOverrides::default(),
-                                    None,
-                                    cx,
+                                let cards = extract_structured_prompt_cards(
+                                    &format!("```prompt\n{code_render}\n```"),
+                                    &this.comfy.workflows,
                                 );
+                                if !cards.is_empty() {
+                                    this.render_prompt_cards_in_comfy(
+                                        cards,
+                                        RenderOverrides::default(),
+                                        None,
+                                        cx,
+                                    );
+                                } else {
+                                    this.render_in_comfy(
+                                        code_render.clone(),
+                                        RenderOverrides::default(),
+                                        None,
+                                        cx,
+                                    );
+                                }
                             });
                         }
                     }),
@@ -579,13 +602,20 @@ pub(crate) fn build_code_block_action_bar(
                 .large().h(px(28.)).px_2()
                 .icon(Icon::new(IconName::Copy))
                 .label("Copy")
-                .tooltip("Copy code block to clipboard")
+                .tooltip(if is_prompt_card {
+                    "Copy prompt to clipboard"
+                } else {
+                    "Copy code block to clipboard"
+                })
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
                     if let Some(app) = weak_app.upgrade() {
                         app.update(cx, |this, cx| {
-                            this.status_text =
-                                SharedString::from("Copied code block to clipboard");
+                            this.status_text = SharedString::from(if is_prompt_card {
+                                "Copied prompt to clipboard"
+                            } else {
+                                "Copied code block to clipboard"
+                            });
                             cx.notify();
                         });
                     }

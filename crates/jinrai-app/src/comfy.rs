@@ -480,6 +480,427 @@ impl JinraiApp {
         resolve_comfy_workflow(&self.comfy.workflows, req)
     }
 
+    pub(crate) fn build_live_comfy_draw_context(&self) -> ComfyDrawContext {
+        let active = self
+            .active_comfy_workflow_summary()
+            .map(|wf| wf.stem)
+            .or_else(|| self.comfy.active_workflow.clone());
+        let available = self
+            .comfy
+            .workflows
+            .iter()
+            .map(|wf| wf.stem.clone())
+            .collect();
+        ComfyDrawContext {
+            active_workflow: active,
+            available_workflows: available,
+            default_aspect_ratio: self.config.comfyui.aspect_ratio.clone(),
+            default_megapixels: self.config.comfyui.megapixels,
+            max_mp: self.config.comfyui.max_mp,
+            default_batch_count: self
+                .config
+                .comfyui
+                .batch_count
+                .clamp(1, MAX_AUTO_RENDER_IMAGES as u8),
+            default_steps: self.config.comfyui.steps,
+            default_cfg: self.config.comfyui.cfg,
+            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+        }
+    }
+
+    pub(crate) fn build_live_draw_system_prompt(&self) -> String {
+        build_draw_system_prompt_with_context(&self.build_live_comfy_draw_context())
+    }
+
+    /// Queues one or more parsed ```prompt cards sequentially in ComfyUI (auto-capped at
+    /// `MAX_AUTO_RENDER_IMAGES`). Each card respects its own structured directives
+    /// (`workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`)
+    /// with explicit user overrides taking priority. Pressing Stop (`Esc`) cancels immediately
+    /// while preserving any cards that already finished rendering.
+    pub(crate) fn render_prompt_cards_in_comfy(
+        &mut self,
+        cards: Vec<ParsedPromptCard>,
+        explicit_overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let valid_cards: Vec<ParsedPromptCard> = cards
+            .into_iter()
+            .filter(|c| !c.prompt.trim().is_empty())
+            .collect();
+        if valid_cards.is_empty() {
+            return;
+        }
+        if valid_cards.len() == 1 {
+            let card = valid_cards.into_iter().next().unwrap();
+            let merged = explicit_overrides.merge_over(&card.overrides);
+            self.render_in_comfy(card.prompt, merged, in_place_user_turn_id, cx);
+            return;
+        }
+        if self.llm.busy {
+            return;
+        }
+
+        // Build bounded sequential job list across all cards (capped at MAX_AUTO_RENDER_IMAGES).
+        struct QueuedCardJob {
+            wf: ComfyWorkflowSummary,
+            prompt: String,
+            patch_opts: ComfyPatchOptions,
+            batch_count: u8,
+        }
+
+        let mut jobs: Vec<QueuedCardJob> = Vec::new();
+        let mut remaining = MAX_AUTO_RENDER_IMAGES;
+        let mut was_capped = false;
+        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+
+        for card in valid_cards {
+            if remaining == 0 {
+                was_capped = true;
+                break;
+            }
+            let merged = explicit_overrides.merge_over(&card.overrides);
+            let wf_req = merged.workflow.as_deref().unwrap_or(active_wf_req);
+            let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_req)
+                .or_else(|| resolve_comfy_workflow(&self.comfy.workflows, active_wf_req))
+            else {
+                let err_msg =
+                    "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
+                let session_id = self.active_session_id.clone();
+                if let Ok(turn) =
+                    self.store
+                        .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+                {
+                    self.turns.push(turn);
+                }
+                self.sync_results_views(None, cx);
+                self.status_text = SharedString::from(err_msg);
+                cx.notify();
+                return;
+            };
+            let requested_count = merged.batch_count.unwrap_or(1).max(1) as usize;
+            let count_for_card = requested_count.min(remaining);
+            if requested_count > remaining {
+                was_capped = true;
+            }
+            remaining -= count_for_card;
+
+            let clean_prompt = card.prompt.trim().to_string();
+            let patch_opts = ComfyPatchOptions {
+                prompt: clean_prompt.clone(),
+                negative_prompt: merged.negative_prompt.clone(),
+                seed: merged.seed,
+                megapixels: merged
+                    .megapixels
+                    .or_else(|| self.config.comfyui.megapixels.map(f64::from)),
+                aspect_ratio: merged
+                    .aspect_ratio
+                    .or_else(|| self.config.comfyui.aspect_ratio.clone()),
+                max_mp: f64::from(self.config.comfyui.max_mp),
+                steps: merged.steps.or(self.config.comfyui.steps),
+                cfg: merged
+                    .cfg
+                    .or_else(|| self.config.comfyui.cfg.map(f64::from)),
+                sampler_name: merged
+                    .sampler_name
+                    .or_else(|| self.config.comfyui.sampler_name.clone()),
+                scheduler: merged
+                    .scheduler
+                    .or_else(|| self.config.comfyui.scheduler.clone()),
+                clean_cache: None,
+                valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            };
+            jobs.push(QueuedCardJob {
+                wf,
+                prompt: clean_prompt,
+                patch_opts,
+                batch_count: count_for_card as u8,
+            });
+        }
+
+        if jobs.is_empty() {
+            return;
+        }
+        // Evict VRAM when switching workflows between consecutive cards, and on the final card.
+        let job_len = jobs.len();
+        for i in 0..job_len {
+            let switches_wf = i + 1 < job_len && jobs[i].wf.stem != jobs[i + 1].wf.stem;
+            let is_last = i + 1 == job_len;
+            jobs[i].patch_opts.clean_cache = Some(switches_wf || is_last);
+        }
+
+        let live_url = self.comfy.url_input.read(cx).value().trim().to_string();
+        if !live_url.is_empty() && live_url != self.config.comfyui.url {
+            self.config.comfyui.url = live_url;
+            self.persist_config();
+        }
+        let comfy_url = self.config.comfyui.url.clone();
+        let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let thumb_px = self.config.comfyui.thumb_px;
+        let auth_hdr = self.active_comfy_auth_header();
+        let global_online = self.config.providers.global_online;
+
+        let total_images: u8 = jobs.iter().map(|j| j.batch_count).sum();
+        let first_wf_label = jobs[0].wf.stem.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.llm.cancel_flag = Some(cancel.clone());
+        self.llm.busy = true;
+        let is_remote_comfy = !is_local_or_lan_url(&comfy_url);
+        self.comfy.started_at = Some(Instant::now());
+        self.comfy.is_remote = is_remote_comfy;
+        let init_prog = ComfyProgress {
+            workflow: first_wf_label.clone(),
+            batch_index: 1,
+            batch_total: total_images,
+            stage: "queuing".to_string(),
+            step: None,
+            max_steps: None,
+            elapsed_secs: 0,
+        };
+        self.status_text = SharedString::from(init_prog.format_status());
+        self.comfy.progress = Some(init_prog);
+        self.sync_results_views(None, cx);
+        if self.results.autoscroll {
+            self.results.scroll.scroll_to_bottom();
+        }
+        cx.notify();
+
+        if is_remote_comfy && !cfg!(test) {
+            let wf_tick_name = first_wf_label;
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(1))
+                        .await;
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            let Some(ref prog) = app.comfy.progress else {
+                                return false;
+                            };
+                            if !app.llm.busy || !app.comfy.is_remote {
+                                return false;
+                            }
+                            let elapsed = app
+                                .comfy
+                                .started_at
+                                .map(|t| t.elapsed().as_secs())
+                                .unwrap_or(0);
+                            if elapsed >= 3
+                                && prog.step.is_none()
+                                && matches!(
+                                    prog.stage.as_str(),
+                                    "queuing" | "re-rendering" | "connecting"
+                                )
+                            {
+                                app.status_text = SharedString::from(format!(
+                                    "ComfyUI ({wf_tick_name}): waking remote container… ({elapsed}s)"
+                                ));
+                                app.sync_results_views(None, cx);
+                                cx.notify();
+                            }
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        enum MultiCardEvent {
+            Progress(ComfyProgress),
+            CardCompleted {
+                card_idx: usize,
+                wf_stem: String,
+                prompt: String,
+                images: Vec<RenderedImage>,
+            },
+        }
+
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<MultiCardEvent>();
+        let rt = self.rt.clone();
+        let cancel_bg = cancel.clone();
+        let client_wf_label = jobs[0].wf.stem.clone();
+
+        let handle = rt.spawn(async move {
+            let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)
+                .map_err(|err| (client_wf_label, err))?;
+            let mut completed_images: usize = 0;
+            for (card_idx, job) in jobs.into_iter().enumerate() {
+                if cancel_bg.load(Ordering::Relaxed) {
+                    break;
+                }
+                let tx_inner = ev_tx.clone();
+                let wf_stem = job.wf.stem.clone();
+                let base_offset = completed_images as u8;
+                let imgs = client
+                    .run_batch(
+                        &job.wf.path,
+                        &job.wf.stem,
+                        &job.patch_opts,
+                        job.batch_count,
+                        &out_root,
+                        &session_name,
+                        thumb_px,
+                        &cancel_bg,
+                        |mut prog| {
+                            prog.batch_index =
+                                (base_offset.saturating_add(prog.batch_index)).min(total_images);
+                            prog.batch_total = total_images;
+                            let _ = tx_inner.send(MultiCardEvent::Progress(prog));
+                        },
+                    )
+                    .await;
+                match imgs {
+                    Ok(images) => {
+                        completed_images += images.len();
+                        if !images.is_empty() {
+                            let _ = ev_tx.send(MultiCardEvent::CardCompleted {
+                                card_idx,
+                                wf_stem,
+                                prompt: job.prompt,
+                                images,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        if cancel_bg.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        return Err((wf_stem, err));
+                    }
+                }
+            }
+            Ok::<usize, (String, anyhow::Error)>(completed_images)
+        });
+
+        cx.spawn(async move |this, cx| {
+            let mut rendered_so_far: usize = 0;
+            while let Some(ev) = ev_rx.recv().await {
+                if this
+                    .update(cx, |app, cx| match ev {
+                        MultiCardEvent::Progress(prog) => {
+                            app.status_text = SharedString::from(prog.format_status());
+                            app.comfy.progress = Some(prog);
+                            cx.notify();
+                        }
+                        MultiCardEvent::CardCompleted {
+                            card_idx,
+                            wf_stem,
+                            prompt,
+                            images,
+                        } => {
+                            rendered_so_far += images.len();
+                            let model_tag = format!("ComfyUI ({wf_stem})");
+                            let md = format_rendered_images_markdown(&images, &prompt);
+                            if card_idx == 0
+                                && let Some(ref uid) = in_place_user_turn_id
+                            {
+                                let _ = app.store.replace_assistant_reply_for_user_turn(
+                                    &session_id,
+                                    uid,
+                                    &md,
+                                    "",
+                                    &model_tag,
+                                );
+                                app.turns = app
+                                    .store
+                                    .list_turns(&session_id)
+                                    .unwrap_or_default();
+                            } else if let Ok(turn) = app.store.append_turn_with_kind(
+                                &session_id,
+                                "assistant",
+                                &md,
+                                "",
+                                &model_tag,
+                                TurnKind::ComfyRender,
+                            ) {
+                                app.turns.push(turn);
+                            }
+                            app.refresh_predictive_sources();
+                            if app.layout.collage_mode {
+                                app.refresh_deck_items_async(cx);
+                            }
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let res = handle.await;
+            let was_cancelled = cancel.load(Ordering::Relaxed);
+            let _ = this.update(cx, |app, cx| {
+                app.llm.busy = false;
+                app.llm.cancel_flag = None;
+                app.comfy.progress = None;
+                app.comfy.started_at = None;
+                app.comfy.is_remote = false;
+                match res {
+                    Ok(Ok(total_done)) => {
+                        let done = total_done.max(rendered_so_far);
+                        if was_cancelled {
+                            app.status_text = SharedString::from(format!(
+                                "ComfyUI: rendered {done}/{total_images} images (stopped)"
+                            ));
+                        } else if done > 0 {
+                            let cap_note = if was_capped {
+                                format!(" (capped at {MAX_AUTO_RENDER_IMAGES})")
+                            } else {
+                                String::new()
+                            };
+                            app.status_text = SharedString::from(format!(
+                                "ComfyUI: rendered {done} {}{cap_note}",
+                                if done == 1 { "image" } else { "images" }
+                            ));
+                        } else {
+                            app.status_text = SharedString::from(
+                                "ComfyUI finished without producing any images",
+                            );
+                        }
+                    }
+                    Ok(Err((wf_stem, err))) => {
+                        let err_str = err.to_string();
+                        let model_tag = format!("ComfyUI ({wf_stem})");
+                        let diag = diagnose_error(ErrorDomain::ComfyUi, &err_str);
+                        if let Ok(turn) = app.store.append_turn(
+                            &session_id,
+                            "error",
+                            &err_str,
+                            "",
+                            &model_tag,
+                        ) {
+                            app.turns.push(turn);
+                        }
+                        app.sync_results_views(None, cx);
+                        if app.results.autoscroll {
+                            app.results.scroll.scroll_to_bottom();
+                        }
+                        app.status_text = SharedString::from(format!(
+                            "{}: {}",
+                            model_tag, diag.headline
+                        ));
+                    }
+                    Err(join_err) => {
+                        app.status_text =
+                            SharedString::from(format!("ComfyUI task error: {join_err}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
 
     pub(crate) fn render_in_comfy(
         &mut self,
@@ -539,7 +960,7 @@ impl JinraiApp {
         let thumb_px = self.config.comfyui.thumb_px;
         let patch_opts = ComfyPatchOptions {
             prompt: clean_prompt.clone(),
-            negative_prompt: None,
+            negative_prompt: overrides.negative_prompt.clone(),
             seed: overrides.seed,
             megapixels: overrides
                 .megapixels
@@ -548,10 +969,18 @@ impl JinraiApp {
                 .aspect_ratio
                 .or_else(|| self.config.comfyui.aspect_ratio.clone()),
             max_mp: f64::from(self.config.comfyui.max_mp),
-            steps: self.config.comfyui.steps,
-            cfg: self.config.comfyui.cfg.map(f64::from),
-            sampler_name: self.config.comfyui.sampler_name.clone(),
-            scheduler: self.config.comfyui.scheduler.clone(),
+            steps: overrides.steps.or(self.config.comfyui.steps),
+            cfg: overrides
+                .cfg
+                .or_else(|| self.config.comfyui.cfg.map(f64::from)),
+            sampler_name: overrides
+                .sampler_name
+                .clone()
+                .or_else(|| self.config.comfyui.sampler_name.clone()),
+            scheduler: overrides
+                .scheduler
+                .clone()
+                .or_else(|| self.config.comfyui.scheduler.clone()),
             clean_cache: None,
             valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
         };
@@ -796,9 +1225,25 @@ impl JinraiApp {
         } else {
             &self.turns
         };
-        let Some(card) = extract_latest_prompt_card(search_slice)
-            .or_else(|| extract_latest_prompt_card(&self.turns))
-        else {
+        let latest_cards = search_slice
+            .iter()
+            .rev()
+            .filter(|t| t.role == "assistant")
+            .find_map(|t| {
+                let c = extract_structured_prompt_cards(&t.content, &self.comfy.workflows);
+                (!c.is_empty()).then_some(c)
+            })
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .rev()
+                    .filter(|t| t.role == "assistant")
+                    .find_map(|t| {
+                        let c = extract_structured_prompt_cards(&t.content, &self.comfy.workflows);
+                        (!c.is_empty()).then_some(c)
+                    })
+            });
+        let Some(cards) = latest_cards else {
             self.status_text = SharedString::from(
                 "No snippet found in this session — use /draw <idea> or /comfy <prompt>",
             );
@@ -819,7 +1264,7 @@ impl JinraiApp {
             self.turns.push(turn);
             self.sync_results_views(Some(window), cx);
         }
-        self.render_in_comfy(card, overrides, in_place_user_turn_id, cx);
+        self.render_prompt_cards_in_comfy(cards, overrides, in_place_user_turn_id, cx);
     }
 
 

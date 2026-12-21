@@ -2061,7 +2061,7 @@ impl JinraiApp {
             auto_render_after_draw = true;
             draw_render_overrides = parse_render_overrides(&prompt, &self.comfy.workflows);
             lock_online_off_for_turn = true;
-            extra_system_prompt = Some(build_draw_system_prompt().to_string());
+            extra_system_prompt = Some(self.build_live_draw_system_prompt());
             reply_turn_kind = TurnKind::DrawPrompt;
         }
         let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
@@ -2649,8 +2649,9 @@ impl JinraiApp {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
                             }
                             if auto_render_after_draw && app.comfy.diffusion_enabled {
-                                let render_prompt = sanitize_draw_render_prompt(&content);
-                                if let Some(render_prompt) = render_prompt {
+                                let render_cards =
+                                    sanitize_draw_render_cards(&content, &app.comfy.workflows);
+                                if !render_cards.is_empty() {
                                     app.sync_results_views(None, cx);
                                     if splice_tid.is_none() && app.results.autoscroll {
                                         app.results.scroll.scroll_to_bottom();
@@ -2663,8 +2664,8 @@ impl JinraiApp {
                                         let llm_reply = app.turns.get(u_idx + 1)?;
                                         (llm_reply.role == "assistant").then(|| llm_reply.id.clone())
                                     });
-                                    app.render_in_comfy(
-                                        render_prompt,
+                                    app.render_prompt_cards_in_comfy(
+                                        render_cards,
                                         draw_render_overrides.clone(),
                                         comfy_splice_anchor,
                                         cx,
