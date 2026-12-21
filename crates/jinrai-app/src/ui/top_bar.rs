@@ -1666,8 +1666,8 @@ impl JinraiApp {
                                         .danger()
                                         .xsmall()
                                         .w_full()
-                                        .icon(Icon::new(IconName::Minus))
-                                        .tooltip("Delete active session (Ctrl+Shift+Backspace)")
+                                        .icon(Icon::new(IconName::Flame))
+                                        .tooltip("Permanently delete active session (Ctrl+Shift+Backspace)")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.request_delete_active_session(cx);
                                         })),

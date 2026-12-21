@@ -1085,6 +1085,7 @@ impl JinraiApp {
                                         .large()
                                         .h(px(28.))
                                         .px_2()
+                                        .icon(Icon::new(IconName::Flame))
                                         .label("Confirm Empty")
                                         .tooltip("Permanently delete all renders in Deck Trash")
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1112,7 +1113,7 @@ impl JinraiApp {
                                 .large()
                                 .h(px(28.))
                                 .px_2()
-                                .icon(Icon::new(IconName::Trash))
+                                .icon(Icon::new(IconName::Flame))
                                 .label("Empty Trash")
                                 .tooltip("Permanently delete all renders in Trash")
                                 .on_click(cx.listener(|this, _, _, cx| {

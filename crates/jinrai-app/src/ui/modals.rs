@@ -1947,10 +1947,10 @@ impl JinraiApp {
                                         )
                                         .child(
                                             Button::new("provider-delete-btn")
-                                                .ghost()
-                                                .small()
-                                                .icon(Icon::new(IconName::Trash))
-                                                .tooltip("Delete this provider profile")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Flame))
+                                                .tooltip("Permanently delete this provider profile")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.delete_edited_provider(window, cx);
                                                 })),
@@ -1992,10 +1992,10 @@ impl JinraiApp {
                                 .child(div().w(px(160.)).child(comfy_add_preset_trigger))
                                 .child(
                                     Button::new("comfy-delete-btn")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::Trash))
-                                        .tooltip("Delete this ComfyUI server preset")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Flame))
+                                        .tooltip("Permanently delete this ComfyUI server preset")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.delete_edited_comfy_profile(window, cx);
                                         })),
@@ -4124,7 +4124,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
+                            .child(Icon::new(IconName::Flame).small().text_color(theme.danger))
                             .child(
                                 div()
                                     .text_base()
@@ -4169,7 +4169,7 @@ impl JinraiApp {
                                 Button::new("del-turn-confirm")
                                     .danger()
                                     .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Trash))
+                                    .icon(Icon::new(IconName::Flame))
                                     .label("Delete")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_entry(window, cx);
@@ -4226,7 +4226,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(Icon::new(IconName::Trash).small().text_color(theme.danger))
+                            .child(Icon::new(IconName::Flame).small().text_color(theme.danger))
                             .child(
                                 div()
                                     .text_base()
@@ -4264,7 +4264,7 @@ impl JinraiApp {
                                 Button::new("del-session-confirm")
                                     .danger()
                                     .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Trash))
+                                    .icon(Icon::new(IconName::Flame))
                                     .label("Delete")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_delete_session(window, cx);

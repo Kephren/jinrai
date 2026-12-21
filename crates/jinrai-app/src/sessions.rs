@@ -2462,7 +2462,7 @@ impl JinraiApp {
                     md.push_str("`[prompt]` · *reprocessing in place…*\n\n");
                 } else {
                     md.push_str(&format!(
-                        "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [✕ Delete](jinrai://delete-turn/{})\n\n",
+                        "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
                         t.id, t.id
                     ));
                 }
@@ -2675,7 +2675,7 @@ impl JinraiApp {
                 }
                 let is_standalone_turn = idx == 0 || self.turns[idx - 1].role != "user";
                 if t.kind == TurnKind::ComfyRender || is_standalone_turn {
-                    actions.push(format!("[✕ Delete](jinrai://delete-turn/{})", t.id));
+                    actions.push(format!("[🔥 Delete](jinrai://delete-turn/{})", t.id));
                 }
                 if t.kind == TurnKind::ComfyRender {
                     actions.push("*(excluded from LLM context)*".to_string());
