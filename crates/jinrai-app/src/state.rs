@@ -5,6 +5,21 @@ pub(crate) enum ResizeKind {
     Sidebar,
     Prompt,
     Doc,
+    ZenCompanion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZenCompanionTab {
+    Assistant,
+    WordWeb,
+    Spark,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct WritingIssue {
+    pub(crate) byte_range: std::ops::Range<usize>,
+    pub(crate) message: String,
+    pub(crate) top_suggestion: Option<String>,
 }
 
 
@@ -448,6 +463,7 @@ pub(crate) struct LayoutState {
     pub(crate) zen_mode: bool,
     pub(crate) zen_preview_open: bool,
     pub(crate) zen_auto_opened_doc: bool,
+    pub(crate) zen_companion_width: f32,
 }
 
 pub(crate) struct ResultsState {
@@ -613,11 +629,14 @@ pub(crate) struct LexiconState {
 pub(crate) struct AiDrawerState {
     pub(crate) open: bool,
     pub(crate) mode: AiDrawerMode,
+    pub(crate) zen_tab: ZenCompanionTab,
     pub(crate) input: Entity<InputState>,
     pub(crate) slash_matches: Vec<&'static SlashCommandSpec>,
     pub(crate) slash_idx: usize,
     pub(crate) slash_scroll: ScrollHandle,
     pub(crate) reply_raw: String,
+    pub(crate) history: Vec<(String, String)>,
+    pub(crate) pending_prompt: Option<String>,
     pub(crate) md_state: Entity<TextViewState>,
     pub(crate) scroll: ScrollHandle,
     pub(crate) width: f32,

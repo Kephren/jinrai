@@ -243,6 +243,8 @@ gpui_kit::actions!(
         ToggleSpellcheck,
         ToggleGrammar,
         CycleGrammarMode,
+        NextWritingIssue,
+        PrevWritingIssue,
         Quit,
     ]
 );
@@ -450,6 +452,10 @@ impl Render for JinraiApp {
                     ResizeKind::Prompt => {
                         let dy: f32 = (start_pos.y - cur.y).into();
                         this.layout.prompt_height = (start_size + dy).clamp(120.0, 560.0);
+                    }
+                    ResizeKind::ZenCompanion => {
+                        let dx: f32 = (start_pos.x - cur.x).into();
+                        this.layout.zen_companion_width = (start_size + dx).clamp(300.0, 760.0);
                     }
                 }
                 cx.notify();
@@ -746,7 +752,11 @@ impl Render for JinraiApp {
                 }
                 if this.layout.zen_mode {
                     this.layout.zen_preview_open = !this.layout.zen_preview_open;
-                    cx.notify();
+                    if this.layout.zen_preview_open {
+                        this.snapshot_zen_preview_from_editor(cx);
+                    } else {
+                        cx.notify();
+                    }
                 } else {
                     this.toggle_doc_column(cx);
                 }
@@ -1048,6 +1058,16 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &CycleGrammarMode, _, cx| {
                 this.cycle_grammar_mode(cx);
             }))
+            .on_action(cx.listener(|this, _: &NextWritingIssue, window, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.jump_to_writing_issue(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevWritingIssue, window, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.jump_to_writing_issue(false, window, cx);
+                }
+            }))
             .on_action(|_: &Quit, _, cx: &mut App| {
                 cx.quit();
             })
@@ -1069,7 +1089,7 @@ impl Render for JinraiApp {
                     .child(div().flex_1().min_h_0().w_full().child(main_split))
                     .into_any_element()
             })
-            .when(self.ai_drawer.open, |el| {
+            .when(self.ai_drawer.open && !self.layout.zen_mode, |el| {
                 el.child(self.render_ai_drawer(cx))
             })
             .when(self.lexicon.open, |el| {
@@ -1148,7 +1168,9 @@ impl Render for JinraiApp {
                         .inset_0()
                         .map(|d| match kind {
                             ResizeKind::Prompt => d.cursor_row_resize(),
-                            ResizeKind::Sidebar | ResizeKind::Doc => d.cursor_col_resize(),
+                            ResizeKind::Sidebar | ResizeKind::Doc | ResizeKind::ZenCompanion => {
+                                d.cursor_col_resize()
+                            }
                         }),
                 )
             })

@@ -45,6 +45,14 @@ pub enum VimEffect {
     ShowHelp,
     /// Open offline Dictionary & Thesaurus popover (`K`) for word under cursor.
     LookupLexicon,
+    /// Jump to next spelling/grammar writing issue (`]s`).
+    NextWritingIssue,
+    /// Jump to previous spelling/grammar writing issue (`[s`).
+    PrevWritingIssue,
+    /// Open spelling/grammar quick-fix completions (`z=`).
+    QuickFixSpelling,
+    /// Add word under cursor to personal dictionary (`zg`).
+    LearnWordAtCursor,
     /// Execute Ex command delegated to the app (`:w`, `:wq`, `:x`, `:q`, `:q!`, `:set`, or `:slash`).
     ExAction(VimExAction),
 }
@@ -87,6 +95,8 @@ pub struct VimEngine {
     count_buf: String,
     pending_op: Option<PendingOp>,
     pending_g: bool,
+    pending_z: bool,
+    pending_bracket: Option<char>,
     pending_replace: bool,
     pending_find: Option<FindKind>,
     pending_text_obj: Option<bool>, // Some(true) = inner ('i'), Some(false) = around ('a')
@@ -105,6 +115,8 @@ impl Default for VimEngine {
             count_buf: String::new(),
             pending_op: None,
             pending_g: false,
+            pending_z: false,
+            pending_bracket: None,
             pending_replace: false,
             pending_find: None,
             pending_text_obj: None,
@@ -240,6 +252,12 @@ impl VimEngine {
         if self.pending_g {
             s.push('g');
         }
+        if self.pending_z {
+            s.push('z');
+        }
+        if let Some(br) = self.pending_bracket {
+            s.push(br);
+        }
         if self.pending_replace {
             s.push('r');
         }
@@ -261,6 +279,8 @@ impl VimEngine {
         self.count_buf.clear();
         self.pending_op = None;
         self.pending_g = false;
+        self.pending_z = false;
+        self.pending_bracket = None;
         self.pending_replace = false;
         self.pending_find = None;
         self.pending_text_obj = None;
@@ -673,6 +693,30 @@ impl VimEngine {
             return (true, Vec::new());
         }
 
+        // Pending `z` prefix (`z=` quick-fix spelling/grammar, `zg` learn word)
+        if self.pending_z {
+            self.pending_z = false;
+            self.reset_pending();
+            return match ch {
+                Some('=') => (true, vec![VimEffect::QuickFixSpelling]),
+                Some('g') => (true, vec![VimEffect::LearnWordAtCursor]),
+                _ => (true, Vec::new()),
+            };
+        }
+
+        // Pending `]` / `[` prefix (`]s` next spelling/grammar issue, `[s` prev issue)
+        if let Some(br) = self.pending_bracket.take() {
+            self.reset_pending();
+            if ch == Some('s') {
+                return if br == ']' {
+                    (true, vec![VimEffect::NextWritingIssue])
+                } else {
+                    (true, vec![VimEffect::PrevWritingIssue])
+                };
+            }
+            return (true, Vec::new());
+        }
+
         // Pending `g` prefix (`gg`, `ge`, `gE`)
         if self.pending_g {
             self.pending_g = false;
@@ -745,6 +789,18 @@ impl VimEngine {
                 }
                 Some('g') => {
                     self.pending_g = true;
+                    return (true, Vec::new());
+                }
+                Some('z') => {
+                    self.pending_z = true;
+                    return (true, Vec::new());
+                }
+                Some(']') => {
+                    self.pending_bracket = Some(']');
+                    return (true, Vec::new());
+                }
+                Some('[') => {
+                    self.pending_bracket = Some('[');
                     return (true, Vec::new());
                 }
                 Some('r') => {
@@ -1805,5 +1861,32 @@ mod tests {
         let (_, sub) = vim.handle_key("enter", None, "foo and foo", 0, None);
         assert_eq!(vim.mode, VimMode::Normal);
         assert!(sub.iter().any(|e| matches!(e, VimEffect::UpdateBuffer { text, .. } if text == "bar and bar")));
+    }
+
+    #[test]
+    fn vim_writing_ladder_prefixes_work() {
+        let mut vim = VimEngine::default();
+        let text = "I definitly went";
+        // ]s -> NextWritingIssue
+        let (c1, e1) = vim.handle_key("]", Some("]"), text, 0, None);
+        assert!(c1 && e1.is_empty() && vim.pending_display() == "]");
+        let (c2, e2) = vim.handle_key("s", Some("s"), text, 0, None);
+        assert!(c2 && e2 == vec![VimEffect::NextWritingIssue]);
+
+        // [s -> PrevWritingIssue
+        vim.handle_key("[", Some("["), text, 5, None);
+        let (_, e3) = vim.handle_key("s", Some("s"), text, 5, None);
+        assert_eq!(e3, vec![VimEffect::PrevWritingIssue]);
+
+        // z= -> QuickFixSpelling
+        vim.handle_key("z", Some("z"), text, 2, None);
+        assert_eq!(vim.pending_display(), "z");
+        let (_, e4) = vim.handle_key("=", Some("="), text, 2, None);
+        assert_eq!(e4, vec![VimEffect::QuickFixSpelling]);
+
+        // zg -> LearnWordAtCursor
+        vim.handle_key("z", Some("z"), text, 2, None);
+        let (_, e5) = vim.handle_key("g", Some("g"), text, 2, None);
+        assert_eq!(e5, vec![VimEffect::LearnWordAtCursor]);
     }
 }

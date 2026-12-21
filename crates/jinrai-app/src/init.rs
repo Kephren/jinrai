@@ -1177,6 +1177,7 @@ impl JinraiApp {
                 zen_mode: false,
                 zen_preview_open: false,
                 zen_auto_opened_doc: false,
+                zen_companion_width: 440.0,
             },
             results: ResultsState {
                 markdown_formatted,
@@ -1318,11 +1319,14 @@ impl JinraiApp {
             ai_drawer: AiDrawerState {
                 open: false,
                 mode: AiDrawerMode::Session,
+                zen_tab: ZenCompanionTab::Assistant,
                 input: ai_drawer_input,
                 slash_matches: Vec::new(),
                 slash_idx: 0,
                 slash_scroll: ScrollHandle::new(),
                 reply_raw: String::new(),
+                history: Vec::new(),
+                pending_prompt: None,
                 md_state: ai_drawer_md_state,
                 scroll: ScrollHandle::new(),
                 width: 720.0,

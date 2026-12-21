@@ -710,15 +710,100 @@ impl JinraiApp {
             dict_completions: &dict_suggs,
         };
         let mut items = suggest_completions(&pctx, 10);
+        let mut learned_target_word: Option<String> = None;
+        if !spell_suggs.is_empty() {
+            let (_, _, raw_tok) = token_at_cursor(&prompt, cursor);
+            let core = raw_tok
+                .trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+            if core.chars().count() >= 2 {
+                learned_target_word = Some(core.to_string());
+            }
+        }
+
+        // If cursor is on a grammar issue, prioritize its fixes + Mute rule action.
+        let mut mute_grammar_rule: Option<String> = None;
         if self.prompt.grammar_enabled {
             let grammar_items = self.grammar_completions_for_cursor(&prompt, cursor);
             if !grammar_items.is_empty() {
+                if let Some(issue) = self.grammar_issue_at_offset(cursor) {
+                    mute_grammar_rule = Some(issue.rule_name);
+                }
                 let mut merged = grammar_items;
                 merged.extend(items);
                 merged.truncate(12);
                 items = merged;
             }
         }
+
+        // Recent-typo auto-targeting: if cursor isn't on a misspelling or grammar note
+        // (e.g. you typed 2-3 words past a typo on the current line), surface fixes for
+        // that most recent misspelling right at the top and keep your caret where you are!
+        if spell_suggs.is_empty() && mute_grammar_rule.is_none() && self.prompt.spell_enabled {
+            let line_start = prompt[..cursor].rfind('\n').map_or(0, |i| i + 1);
+            let search_floor = cursor.saturating_sub(96).max(line_start);
+            let recent_typo: Option<(std::ops::Range<usize>, String, Vec<String>)> =
+                if let Ok(checker) = self.prompt.spell_checker.lock()
+                    && checker.has_dictionary()
+                {
+                    let bad_ranges = checker.check_text(&prompt);
+                    bad_ranges
+                        .into_iter()
+                        .rev()
+                        .find(|r| r.end <= cursor && r.start >= search_floor)
+                        .and_then(|r| {
+                            let bad = prompt.get(r.clone())?.to_string();
+                            let suggs = checker.suggest(&bad, 5);
+                            (!suggs.is_empty()).then_some((r, bad, suggs))
+                        })
+                } else {
+                    None
+                };
+
+            if let Some((range, bad_word, suggs)) = recent_typo {
+                learned_target_word = Some(bad_word.clone());
+                let mut recent_items: Vec<CompletionItem> = suggs
+                    .into_iter()
+                    .map(|s| {
+                        let mut full_text = String::with_capacity(prompt.len() + s.len());
+                        full_text.push_str(&prompt[..range.start]);
+                        full_text.push_str(&s);
+                        full_text.push_str(&prompt[range.end..]);
+                        let delta = s.len() as isize - (range.end - range.start) as isize;
+                        let cursor_after = (cursor as isize + delta).clamp(0, full_text.len() as isize) as usize;
+                        CompletionItem {
+                            label: format!("{s}  (fixes \"{bad_word}\")"),
+                            full_text,
+                            cursor_after,
+                            ghost_suffix: String::new(),
+                            source: SuggestionSource::Spelling,
+                        }
+                    })
+                    .collect();
+                recent_items.extend(items);
+                recent_items.truncate(12);
+                items = recent_items;
+            }
+        }
+
+        if let Some(word) = learned_target_word {
+            items.push(CompletionItem {
+                label: format!("Add \"{word}\" to personal dictionary"),
+                full_text: format!("__JINRAI_LEARN__:{word}"),
+                cursor_after: cursor,
+                ghost_suffix: String::new(),
+                source: SuggestionSource::Spelling,
+            });
+        }
+        if let Some(rule) = mute_grammar_rule {
+            items.push(CompletionItem {
+                label: format!("Mute grammar rule ({rule})"),
+                full_text: format!("__JINRAI_MUTE_GRAMMAR__:{rule}"),
+                cursor_after: cursor,
+                ghost_suffix: String::new(),
+                source: SuggestionSource::Grammar,
+            });
+        }
+
         if items.is_empty() {
             self.prompt.predictive_popup_open = false;
             self.prompt.predictive_items.clear();
@@ -738,6 +823,18 @@ impl JinraiApp {
             self.prompt.predictive_popup_open = false;
             self.prompt.predictive_items.clear();
             self.prompt.predictive_selected_idx = 0;
+            if let Some(word) = item.full_text.strip_prefix("__JINRAI_LEARN__:") {
+                self.learn_word_string(word, cx);
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            if let Some(rule) = item.full_text.strip_prefix("__JINRAI_MUTE_GRAMMAR__:") {
+                self.ignore_grammar_rule(rule, cx);
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                cx.notify();
+                return;
+            }
             self.set_prompt_text_at(item.full_text, item.cursor_after, true, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
@@ -1257,6 +1354,121 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn learn_word_string(&mut self, word: &str, cx: &mut Context<Self>) {
+        let clean = word.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut checker) = self.prompt.spell_checker.lock() {
+            let _ = checker.learn(clean);
+        }
+        self.prompt.last_underline_text.clear();
+        self.sync_editor_underlines(cx);
+        if self.prompt.grammar_enabled {
+            self.run_grammar_check_now(false, cx);
+        }
+        self.status_text = SharedString::from(format!("Added “{clean}” to personal dictionary"));
+        cx.notify();
+    }
+
+    pub(crate) fn learn_word_at_cursor(&mut self, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let ed = self.prompt.input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
+        let (_, _, raw_tok) = token_at_cursor(&text, cursor);
+        let core = raw_tok.trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’'));
+        if core.chars().count() < 2 {
+            self.status_text = SharedString::from("Place cursor on a word to add it to dictionary");
+            cx.notify();
+            return;
+        }
+        self.learn_word_string(core, cx);
+    }
+
+    pub(crate) fn collect_writing_issues(&self, text: &str) -> Vec<WritingIssue> {
+        let mut out: Vec<WritingIssue> = Vec::new();
+        if self.prompt.spell_enabled
+            && let Ok(checker) = self.prompt.spell_checker.lock()
+            && checker.has_dictionary()
+        {
+            for range in checker.check_text(text) {
+                if let Some(word) = text.get(range.clone()) {
+                    let top = checker.suggest(word, 1).into_iter().next();
+                    out.push(WritingIssue {
+                        byte_range: range,
+                        message: format!("Spelling: “{word}”"),
+                        top_suggestion: top,
+                    });
+                }
+            }
+        }
+        if self.prompt.grammar_enabled {
+            for issue in &self.prompt.grammar_issues {
+                let duplicate = out
+                    .iter()
+                    .any(|w| w.byte_range.start == issue.byte_range.start && w.byte_range.end == issue.byte_range.end);
+                if !duplicate {
+                    out.push(WritingIssue {
+                        byte_range: issue.byte_range.clone(),
+                        message: issue.message.clone(),
+                        top_suggestion: issue.suggestions.first().map(|s| s.label.clone()),
+                    });
+                }
+            }
+        }
+        out.sort_by_key(|i| (i.byte_range.start, i.byte_range.end));
+        out
+    }
+
+    /// Jumps to the next (`forward == true`) or previous (`forward == false`) spelling or grammar
+    /// issue relative to the editor caret, wrapping smoothly across the draft.
+    pub(crate) fn jump_to_writing_issue(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.grammar_enabled && self.prompt.grammar_issues.is_empty() {
+            self.run_grammar_check_now(false, cx);
+        }
+        let (text, sel_range) = {
+            let ed = self.prompt.input.read(cx);
+            (ed.value().to_string(), ed.selected_range())
+        };
+        let issues = self.collect_writing_issues(&text);
+        if issues.is_empty() {
+            self.status_text = SharedString::from("Writing check — clean");
+            cx.notify();
+            return;
+        }
+        let chosen_idx = if forward {
+            issues
+                .iter()
+                .position(|i| i.byte_range.start > sel_range.start)
+                .unwrap_or(0)
+        } else {
+            issues
+                .iter()
+                .rposition(|i| i.byte_range.start < sel_range.start)
+                .unwrap_or(issues.len() - 1)
+        };
+        let issue = issues[chosen_idx].clone();
+        self.jump_to_prompt_byte_range(issue.byte_range.start, issue.byte_range.end, window, cx);
+        let hint = issue
+            .top_suggestion
+            .as_deref()
+            .map(|s| format!(" → {s} (Ctrl+Space)"))
+            .unwrap_or_else(|| " (Ctrl+Space)".to_string());
+        self.status_text = SharedString::from(format!(
+            "[{}/{}] {}{hint}",
+            chosen_idx + 1,
+            issues.len(),
+            issue.message
+        ));
+        cx.notify();
+    }
+
     pub(crate) fn jump_to_next_grammar_issue(
         &mut self,
         window: &mut Window,
@@ -1500,6 +1712,18 @@ impl JinraiApp {
                 }
                 VimEffect::LookupLexicon => {
                     self.open_lexicon_at_cursor(window, cx);
+                }
+                VimEffect::NextWritingIssue => {
+                    self.jump_to_writing_issue(true, window, cx);
+                }
+                VimEffect::PrevWritingIssue => {
+                    self.jump_to_writing_issue(false, window, cx);
+                }
+                VimEffect::QuickFixSpelling => {
+                    self.open_floating_completions(window, cx);
+                }
+                VimEffect::LearnWordAtCursor => {
+                    self.learn_word_at_cursor(cx);
                 }
                 VimEffect::ExAction(act) => match act {
                     VimExAction::SendOrSave { close_after } => {
@@ -4448,6 +4672,46 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.zen_mode {
+            if !self.ai_drawer.open {
+                self.prompt.history_popup_open = false;
+                self.prompt.predictive_popup_open = false;
+                self.prompt.predictive_items.clear();
+                self.prompt.slash_matches.clear();
+                self.lexicon.open = false;
+                self.overlays.active_picker = None;
+                self.ai_drawer.mode = AiDrawerMode::Scratchpad;
+                self.ai_drawer.zen_tab = ZenCompanionTab::Assistant;
+                self.ai_drawer.open = true;
+                self.ai_drawer
+                    .input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            // In Zen Mode, Ctrl+I is a smooth single-key toggle:
+            // - If Assistant input already has focus -> close the docked Companion pane.
+            // - If writing editor (or Creative tab) has focus -> jump to Assistant tab & focus input!
+            let ai_focused = self
+                .ai_drawer
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            if ai_focused && self.ai_drawer.zen_tab == ZenCompanionTab::Assistant {
+                self.ai_drawer.open = false;
+                self.ai_drawer.slash_matches.clear();
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            } else {
+                self.ai_drawer.zen_tab = ZenCompanionTab::Assistant;
+                self.ai_drawer
+                    .input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            cx.notify();
+            return;
+        }
+
         if self.ai_drawer.open {
             self.ai_drawer.open = false;
             self.ai_drawer.slash_matches.clear();
@@ -4461,14 +4725,108 @@ impl JinraiApp {
         self.prompt.slash_matches.clear();
         self.lexicon.open = false;
         self.overlays.active_picker = None;
-        self.ai_drawer.mode = if self.layout.zen_mode {
-            AiDrawerMode::Scratchpad
-        } else {
-            AiDrawerMode::Session
-        };
+        self.ai_drawer.mode = AiDrawerMode::Session;
         self.ai_drawer.open = true;
         self.ai_drawer.input.update(cx, |inp, cx| inp.focus(window, cx));
         cx.notify();
+    }
+
+    pub(crate) fn switch_zen_companion_tab(
+        &mut self,
+        tab: ZenCompanionTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_drawer.open = true;
+        self.ai_drawer.zen_tab = tab;
+        match tab {
+            ZenCompanionTab::Assistant => {
+                self.ai_drawer
+                    .input
+                    .update(cx, |inp, cx| inp.focus(window, cx));
+            }
+            ZenCompanionTab::WordWeb => {
+                self.ensure_lexicon_loaded();
+                // Seed Word-Web from the word under the Zen cursor if available!
+                let (text, cursor) = {
+                    let ed = self.prompt.input.read(cx);
+                    (ed.value().to_string(), ed.cursor())
+                };
+                let (_, _, tok) = token_at_cursor(&text, cursor);
+                let clean = tok
+                    .trim_matches(|c: char| !(c.is_alphabetic() || c == '\'' || c == '-'))
+                    .to_lowercase();
+                if clean.chars().count() >= 2 && self.lexicon.store.is_some() {
+                    self.lexicon.scratch_word = Some(clean.clone());
+                    self.deck
+                        .web_search_input
+                        .update(cx, |inp, cx| inp.set_value(clean, window, cx));
+                    self.refresh_lexicon_word_web();
+                } else if self.lexicon.web_constellation.spokes.is_empty()
+                    && self.active_lexicon_word().is_some()
+                {
+                    self.refresh_lexicon_word_web();
+                }
+            }
+            ZenCompanionTab::Spark => {
+                if self.lexicon.spark_board.len() < 4 {
+                    self.roll_lexicon_spark_board(self.lexicon.spark_category, false, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Captures a still, on-demand Markdown preview snapshot from the current Zen editor buffer
+    /// (called only when opening Preview via `Alt+D`, clicking Refresh, or saving via `Ctrl+S` —
+    /// never per-keystroke while writing).
+    pub(crate) fn snapshot_zen_preview_from_editor(&mut self, cx: &mut Context<Self>) {
+        let live_text = self.prompt.input.read(cx).value().to_string();
+        let md = if live_text.trim().is_empty() {
+            "*Start writing to preview…*".to_string()
+        } else {
+            live_text
+        };
+        self.doc.md_state.update(cx, |st, cx| {
+            st.set_text(&md, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn clear_ai_drawer_history(&mut self, cx: &mut Context<Self>) {
+        self.ai_drawer.history.clear();
+        self.ai_drawer.pending_prompt = None;
+        self.ai_drawer.reply_raw.clear();
+        self.ai_drawer.md_state.update(cx, |st, cx| {
+            st.set_text("", cx);
+        });
+        self.status_text = SharedString::from("Cleared Assistant conversation");
+        cx.notify();
+    }
+
+    pub(crate) fn rebuild_ai_drawer_markdown(&mut self, streaming_reply: Option<&str>, cx: &mut Context<Self>) {
+        let mut md = String::new();
+        for (idx, (q, a)) in self.ai_drawer.history.iter().enumerate() {
+            if idx > 0 {
+                md.push_str("\n\n---\n\n");
+            }
+            md.push_str(&format!("**You:** {q}\n\n{a}"));
+        }
+        if let Some(live) = streaming_reply {
+            if !md.is_empty() {
+                md.push_str("\n\n---\n\n");
+            }
+            if let Some(ref q) = self.ai_drawer.pending_prompt {
+                md.push_str(&format!("**You:** {q}\n\n{live}"));
+            } else {
+                md.push_str(live);
+            }
+        } else if md.is_empty() && !self.ai_drawer.reply_raw.is_empty() {
+            md = self.ai_drawer.reply_raw.clone();
+        }
+        self.ai_drawer.md_state.update(cx, |st, cx| {
+            st.set_text(&md, cx);
+        });
     }
 
 
@@ -4477,16 +4835,76 @@ impl JinraiApp {
             flag.store(true, Ordering::Relaxed);
         }
         self.ai_drawer.busy = false;
-        self.status_text = SharedString::from("Stopped AI Drawer generation");
+        self.status_text = SharedString::from("Stopped AI Assistant generation");
         cx.notify();
     }
 
 
     pub(crate) fn set_ai_drawer_reply(&mut self, md: String, cx: &mut Context<Self>) {
         self.ai_drawer.reply_raw = md.clone();
-        self.ai_drawer.md_state.update(cx, |st, cx| {
-            st.set_text(&md, cx);
+        if self.layout.zen_mode && (!self.ai_drawer.history.is_empty() || self.ai_drawer.pending_prompt.is_some()) {
+            self.rebuild_ai_drawer_markdown(Some(&md), cx);
+        } else {
+            self.ai_drawer.md_state.update(cx, |st, cx| {
+                st.set_text(&md, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn commit_ai_drawer_turn(&mut self, final_reply: String, cx: &mut Context<Self>) {
+        self.ai_drawer.reply_raw = final_reply.clone();
+        if self.layout.zen_mode {
+            if let Some(q) = self.ai_drawer.pending_prompt.take() {
+                self.ai_drawer.history.push((q, final_reply));
+                if self.ai_drawer.history.len() > 16 {
+                    self.ai_drawer.history.remove(0);
+                }
+            }
+            self.rebuild_ai_drawer_markdown(None, cx);
+        } else {
+            self.ai_drawer.pending_prompt = None;
+            self.ai_drawer.md_state.update(cx, |st, cx| {
+                st.set_text(&final_reply, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn replace_selection_with_ai_drawer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.ai_drawer.reply_raw.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let (cur_val, sel) = {
+            let ed = self.prompt.input.read(cx);
+            (ed.value().to_string(), ed.selected_range())
+        };
+        if sel.start == sel.end {
+            self.insert_ai_drawer_at_cursor(window, cx);
+            return;
+        }
+        let start = clamp_char_boundary(&cur_val, sel.start);
+        let end = clamp_char_boundary(&cur_val, sel.end).max(start);
+        let mut next = String::with_capacity(cur_val.len() + text.len());
+        next.push_str(&cur_val[..start]);
+        next.push_str(&text);
+        let new_pos = next.len();
+        next.push_str(&cur_val[end..]);
+        self.prompt.input.update(cx, |ed, cx| {
+            ed.set_value(next, window, cx);
+            ed.set_selections(vec![(new_pos..new_pos, false)], cx);
+            ed.focus(window, cx);
         });
+        self.on_prompt_changed(cx);
+        if !self.layout.zen_mode {
+            self.ai_drawer.open = false;
+        }
+        self.status_text = SharedString::from("Replaced selection with AI reply");
         cx.notify();
     }
 
@@ -4528,8 +4946,10 @@ impl JinraiApp {
             ed.focus(window, cx);
         });
         self.on_prompt_changed(cx);
-        self.ai_drawer.open = false;
-        self.status_text = SharedString::from("Inserted AI Drawer reply at cursor");
+        if !self.layout.zen_mode {
+            self.ai_drawer.open = false;
+        }
+        self.status_text = SharedString::from("Inserted AI reply at cursor");
         cx.notify();
     }
 
@@ -5114,10 +5534,46 @@ impl JinraiApp {
             );
         }
 
+        // If the user has text highlighted in Zen Mode, include the selected excerpt explicitly so
+        // requests like "reword this" or "tighten selection" act directly on what's highlighted!
+        if self.layout.zen_mode {
+            let (ed_val, sel) = {
+                let ed = self.prompt.input.read(cx);
+                (ed.value().to_string(), ed.selected_range())
+            };
+            if sel.end > sel.start
+                && let Some(excerpt) = ed_val.get(
+                    clamp_char_boundary(&ed_val, sel.start)..clamp_char_boundary(&ed_val, sel.end),
+                )
+                && !excerpt.trim().is_empty()
+            {
+                sys_parts.push(format!(
+                    "The user currently has the following passage selected in their draft:\n\n> {}",
+                    excerpt.trim().replace('\n', "\n> ")
+                ));
+            }
+        }
+
         msgs.push(ChatMessage {
             role: "system".to_string(),
             content: sys_parts.join("\n\n"),
         });
+        // Preserve multi-turn context in Zen Mode's docked Companion conversation!
+        if self.layout.zen_mode {
+            for (prev_q, prev_a) in self.ai_drawer.history.iter().rev().take(6).rev() {
+                msgs.push(ChatMessage {
+                    role: "user".to_string(),
+                    content: prev_q.clone(),
+                });
+                msgs.push(ChatMessage {
+                    role: "assistant".to_string(),
+                    content: prev_a.clone(),
+                });
+            }
+            self.ai_drawer.pending_prompt = Some(raw.clone());
+        } else {
+            self.ai_drawer.pending_prompt = None;
+        }
         msgs.push(ChatMessage {
             role: "user".to_string(),
             content: user_instruction,
@@ -5193,16 +5649,16 @@ impl JinraiApp {
                 app.ai_drawer.busy = false;
                 app.ai_drawer.cancel = None;
                 if let Some(err) = err_msg {
-                    app.set_ai_drawer_reply(format!("**Error:** {err}"), cx);
-                    app.status_text = SharedString::from(format!("AI Drawer error: {err}"));
+                    app.commit_ai_drawer_turn(format!("**Error:** {err}"), cx);
+                    app.status_text = SharedString::from(format!("AI Assistant error: {err}"));
                 } else if cancelled {
                     let norm = normalize_assistant_output(&acc, "");
                     if norm.content.trim().is_empty() {
-                        app.set_ai_drawer_reply("*Cancelled.*".to_string(), cx);
+                        app.commit_ai_drawer_turn("*Cancelled.*".to_string(), cx);
                     } else {
-                        app.set_ai_drawer_reply(norm.content, cx);
+                        app.commit_ai_drawer_turn(norm.content, cx);
                     }
-                    app.status_text = SharedString::from("AI Drawer cancelled");
+                    app.status_text = SharedString::from("AI Assistant cancelled");
                 } else {
                     let norm = normalize_assistant_output(&acc, "");
                     let final_text = norm.content;
@@ -5233,12 +5689,12 @@ impl JinraiApp {
                                 "Proposed **{total_edits} file edits** ready — press **Alt+Y** to approve each, **Alt+Shift+Y** to approve all, or **Alt+N** to reject."
                             )
                         };
-                        app.set_ai_drawer_reply(msg, cx);
+                        app.commit_ai_drawer_turn(msg, cx);
                     } else if final_text.is_empty() {
-                        app.set_ai_drawer_reply("*(empty response)*".to_string(), cx);
+                        app.commit_ai_drawer_turn("*(empty response)*".to_string(), cx);
                     } else {
-                        app.set_ai_drawer_reply(final_text, cx);
-                        app.status_text = SharedString::from("AI Drawer ready — Insert or Copy");
+                        app.commit_ai_drawer_turn(final_text, cx);
+                        app.status_text = SharedString::from("AI Assistant ready — Insert, Replace, or Copy");
                     }
                 }
                 cx.notify();
