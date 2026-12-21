@@ -340,6 +340,53 @@ fn edit_entry_reexecutes_comfy_in_place_and_updates_llm_context(cx: &mut TestApp
         assert_eq!(app_entity.read(cx).turns[1].content, "![old1](file:///tmp/old1.png)");
         assert_eq!(app_entity.read(cx).turns[3].content, "![new2](file:///tmp/new2.png)");
         assert_eq!(app_entity.read(cx).turns[5].content, "Later chat reply");
+
+        // 4. ComfyUI image turns (and their /comfy prompts) stay in session history & Deck
+        //    but are strictly EXCLUDED from LLM context (`build_llm_context_messages`)!
+        let ctx_msgs = build_llm_context_messages(&app_entity.read(cx).turns, None);
+        assert_eq!(
+            ctx_msgs.len(),
+            2,
+            "ComfyUI turns must be excluded from LLM context; got: {ctx_msgs:?}"
+        );
+        assert_eq!(ctx_msgs[0].content, "Later chat prompt");
+        assert_eq!(ctx_msgs[1].content, "Later chat reply");
+
+        // 5. Standalone / orphaned ComfyUI image turns have a [✕ Delete] link and delete cleanly!
+        let orphan_id = app_entity.update(cx, |app, _cx| {
+            let sid = app.active_session_id.clone();
+            let orphan = app
+                .store
+                .append_turn_with_kind(
+                    &sid,
+                    "assistant",
+                    "![orphan](file:///tmp/orphan.png)",
+                    "",
+                    "ComfyUI (moss-turbo)",
+                    TurnKind::ComfyRender,
+                )
+                .unwrap();
+            let oid = orphan.id.clone();
+            app.turns.push(orphan);
+            oid
+        });
+        let md_orphan = app_entity.read(cx).build_transcript_markdown();
+        assert!(md_orphan.contains(&format!("jinrai://delete-turn/{orphan_id}")));
+        app_entity.update(cx, |app, cx| {
+            app.stop_generation(cx);
+            app.llm.busy = false;
+            app.request_delete_entry_by_id(&orphan_id, cx);
+            assert!(app.overlays.pending_delete_turn.is_some());
+            app.confirm_delete_entry(window, cx);
+        });
+        assert!(
+            app_entity
+                .read(cx)
+                .turns
+                .iter()
+                .all(|t| t.id != orphan_id),
+            "standalone ComfyUI image turn must be deletable"
+        );
     })
     .unwrap();
 

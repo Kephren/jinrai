@@ -1522,8 +1522,9 @@ impl JinraiStore {
         Ok(())
     }
 
-    /// Deletes a specific user entry (`user_turn_id`) and its immediately following assistant reply
-    /// (if present), preserving all earlier and later entries in the session.
+    /// Deletes a specific user entry (`turn_id`) and ALL immediately following chained assistant /
+    /// error replies (such as a `/draw` prompt card + its ComfyUI image turn), or deletes a single
+    /// standalone/orphaned assistant turn directly, preserving all earlier and later entries.
     pub fn delete_entry_by_user_turn_id(
         &self,
         session_id: &str,
@@ -1534,11 +1535,12 @@ impl JinraiStore {
             return Ok(0);
         };
         let mut to_delete = vec![turns[idx].id.clone()];
-        if turns[idx].role == "user"
-            && idx + 1 < turns.len()
-            && matches!(turns[idx + 1].role.as_str(), "assistant" | "error")
-        {
-            to_delete.push(turns[idx + 1].id.clone());
+        if turns[idx].role == "user" {
+            let mut j = idx + 1;
+            while j < turns.len() && matches!(turns[j].role.as_str(), "assistant" | "error") {
+                to_delete.push(turns[j].id.clone());
+                j += 1;
+            }
         }
         let count = to_delete.len();
         for tid in to_delete {
