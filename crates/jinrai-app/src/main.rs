@@ -111,7 +111,7 @@ use jinrai_core::{
     lookup_cached_thumbnail, match_word_case, materialize_markdown_diagrams, model_family_hint,
     normalize_assistant_output, normalize_lexicon_ai_markdown, ollama::DEFAULT_OLLAMA_URL,
     parse_ai_fit_response, parse_board_args, parse_chart_command, parse_deck_matrix_args,
-    parse_diverge_args, parse_export_args, parse_grammar_args, parse_hex_rgb,
+    parse_diverge_args, parse_export_args, parse_grammar_args,
     parse_html_document, parse_image_prompt_update, parse_mood_args, parse_pasted_delimited_grid,
     parse_render_overrides, parse_search_snippet, parse_slash_command,
     parse_style_guide_banned_words, parse_style_guide_target_words, parse_table_snippet_target,

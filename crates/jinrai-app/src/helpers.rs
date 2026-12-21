@@ -302,13 +302,6 @@ This full-height **Document Column** (`Alt+D`) spans from the shared **Response 
 "#;
 
 
-pub(crate) fn hex_to_hsla(hex: &str) -> Option<Hsla> {
-    let (r, g, b) = parse_hex_rgb(hex)?;
-    let u = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-    Some(rgb(u).into())
-}
-
-
 pub(crate) fn fnv1a_hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.as_bytes() {
@@ -984,12 +977,12 @@ pub(crate) fn apply_omarchy_palette(
     } else {
         ThemeMode::Light
     };
+    // Reset mode defaults (including full syntax-highlighting palette for dark/light) first.
     Theme::change(mode, window.as_deref_mut(), cx);
     let installed_fonts = cx.text_system().all_font_names();
     let resolved_ui = resolve_installed_font(ui_font, &installed_fonts);
     let resolved_mono = resolve_installed_font(mono_font, &installed_fonts);
 
-    let theme = Theme::global_mut(cx);
     let ui_px = ui_font_size.clamp(10.0, 28.0);
     let prompt_px = prompt_font_size.clamp(10.0, 28.0);
     // gpui_component::Root sets `window.set_rem_size(theme.font_size)` on every frame, so
@@ -997,119 +990,131 @@ pub(crate) fn apply_omarchy_palette(
     if let Some(win) = window {
         win.set_rem_size(px(ui_px));
     }
-    theme.font_size = px(ui_px);
-    // Prompt / Editor / Code / Diffs use the exact independent Prompt font size (no shrink).
-    theme.mono_font_size = px(prompt_px);
-    if let Some(fam) = resolved_ui {
-        theme.font_family = SharedString::from(fam);
-    }
-    if let Some(fam) = resolved_mono {
-        theme.mono_font_family = SharedString::from(fam);
-    }
 
-    if let Some(bg) = hex_to_hsla(&palette.background) {
-        theme.colors.background = bg;
-        theme.colors.popover = bg;
-        theme.tokens.popover = bg.into();
-    }
-    if let Some(panel) = hex_to_hsla(&palette.panel) {
-        theme.colors.sidebar = panel;
-        theme.colors.title_bar = panel;
-        theme.colors.secondary = panel;
-        theme.colors.button_secondary = panel;
-    }
-    if let Some(surface) = hex_to_hsla(&palette.surface) {
-        theme.colors.muted = surface;
-        theme.colors.accent = surface;
-        theme.tokens.accent = surface.into();
-        theme.colors.list_hover = surface;
-        theme.colors.secondary_hover = surface;
-        theme.colors.button_secondary_hover = surface;
-    }
-    if let Some(border) = hex_to_hsla(&palette.border) {
-        theme.colors.border = border;
-        theme.colors.sidebar_border = border;
-        theme.colors.input = border;
-    }
-    if let Some(fg) = hex_to_hsla(&palette.foreground) {
-        theme.colors.foreground = fg;
-        theme.colors.popover_foreground = fg;
-        theme.colors.sidebar_foreground = fg;
-        theme.colors.secondary_foreground = fg;
-        theme.colors.accent_foreground = fg;
-        theme.colors.button_foreground = fg;
-        theme.colors.button_secondary_foreground = fg;
-    }
-    if let Some(accent) = hex_to_hsla(&palette.accent) {
-        let on_accent = if relative_luminance(&palette.accent) > 0.34 {
-            hex_to_hsla("#18181b").unwrap()
+    let contrast_fg = |hex: &str| {
+        if relative_luminance(hex) > 0.34 {
+            "#18181b"
         } else {
-            hex_to_hsla("#fafafa").unwrap()
-        };
-        let accent_hover = accent.opacity(0.88);
-        let accent_active = accent.opacity(0.76);
-        theme.colors.primary = accent;
-        theme.colors.primary_hover = accent_hover;
-        theme.colors.primary_active = accent_active;
-        theme.colors.primary_foreground = on_accent;
-        theme.colors.button_primary = accent;
-        theme.colors.button_primary_hover = accent_hover;
-        theme.colors.button_primary_active = accent_active;
-        theme.colors.button_primary_foreground = on_accent;
-        theme.colors.sidebar_primary = accent;
-        theme.colors.sidebar_primary_foreground = on_accent;
-        theme.colors.progress_bar = accent;
-        theme.colors.ring = accent;
-        theme.colors.link = accent;
-        theme.colors.link_hover = accent_hover;
-        theme.colors.caret = accent;
-    }
-    if let Some(sel) = hex_to_hsla(&palette.selection) {
-        theme.colors.selection = sel.opacity(0.45);
-        theme.colors.list_active = sel.opacity(0.35);
-    }
-    // Keep muted_foreground clearly legible so 0.5-opacity Fish inline ghost text is bright & crisp!
-    if let Some(muted) = hex_to_hsla(&palette.muted) {
-        theme.colors.muted_foreground = muted;
-    }
-    if let Some(success) = hex_to_hsla(&palette.success) {
-        theme.colors.success = success;
-    }
-    if let Some(warning) = hex_to_hsla(&palette.warning) {
-        theme.colors.warning = warning;
-    }
-    if let Some(danger) = hex_to_hsla(&palette.danger) {
-        theme.colors.danger = danger;
-        theme.colors.button_danger = danger;
-    }
+            "#fafafa"
+        }
+    };
+    let on_accent = contrast_fg(&palette.accent);
+    let on_danger = contrast_fg(&palette.danger);
+    let on_warning = contrast_fg(&palette.warning);
+    let on_success = contrast_fg(&palette.success);
 
-    // Override `highlight_theme.style.status` so GPUI Editor's built-in `DiagnosticPopover`
-    // (grammar/style hover tooltips) renders in the active Jinr.ai / Omarchy theme palette
-    // instead of gpui-component's hardcoded `#0059D1` cobalt-blue / `#250c4b` purple defaults!
-    let status_json = serde_json::json!({
-        "error": palette.foreground,
-        "error.background": palette.panel,
-        "error.border": palette.danger,
-        "warning": palette.foreground,
-        "warning.background": palette.panel,
-        "warning.border": palette.warning,
-        "info": palette.foreground,
-        "info.background": palette.panel,
-        "info.border": palette.border,
-        "hint": palette.foreground,
-        "hint.background": palette.panel,
-        "hint.border": palette.border,
-        "success": palette.foreground,
-        "success.background": palette.panel,
-        "success.border": palette.success,
-    });
-    if let Ok(status_colors) =
-        serde_json::from_value::<gpui_kit::component::highlighter::StatusColors>(status_json)
-    {
-        let mut ht = (*theme.highlight_theme).clone();
-        ht.style.status = status_colors;
-        theme.highlight_theme = Arc::new(ht);
+    // Build a single canonical `ThemeConfig` and apply it via `Theme::update` + `apply_config`
+    // so EVERY `gpui-component` surface—all Button variants (default/outline, primary, secondary,
+    // ghost, danger, warning, success, info with normal/hover/active states), PopupMenus, Inputs,
+    // Lists, Tables, Tabs, Scrollbars, and Base projections—derives consistently from the same
+    // palette with zero token drift.
+    let mut colors_map = serde_json::Map::new();
+    for (k, v) in [
+        ("background", palette.background.as_str()),
+        ("foreground", palette.foreground.as_str()),
+        ("popover.background", palette.background.as_str()),
+        ("popover.foreground", palette.foreground.as_str()),
+        ("sidebar.background", palette.panel.as_str()),
+        ("sidebar.foreground", palette.foreground.as_str()),
+        ("sidebar.border", palette.border.as_str()),
+        ("sidebar.accent.background", palette.surface.as_str()),
+        ("sidebar.accent.foreground", palette.foreground.as_str()),
+        ("sidebar.primary.background", palette.accent.as_str()),
+        ("sidebar.primary.foreground", on_accent),
+        ("title_bar.background", palette.panel.as_str()),
+        ("title_bar.border", palette.border.as_str()),
+        ("status_bar.background", palette.panel.as_str()),
+        ("status_bar.border", palette.border.as_str()),
+        ("secondary.background", palette.panel.as_str()),
+        ("secondary.foreground", palette.foreground.as_str()),
+        ("secondary.hover.background", palette.surface.as_str()),
+        ("muted.background", palette.surface.as_str()),
+        ("muted.foreground", palette.muted.as_str()),
+        ("accent.background", palette.surface.as_str()),
+        ("accent.foreground", palette.foreground.as_str()),
+        ("border", palette.border.as_str()),
+        ("input.border", palette.border.as_str()),
+        ("primary.background", palette.accent.as_str()),
+        ("primary.foreground", on_accent),
+        ("ring", palette.accent.as_str()),
+        ("caret", palette.accent.as_str()),
+        ("link", palette.accent.as_str()),
+        ("progress.bar.background", palette.accent.as_str()),
+        ("selection.background", palette.selection.as_str()),
+        ("list.background", palette.background.as_str()),
+        ("list.hover.background", palette.surface.as_str()),
+        ("list.active.background", palette.selection.as_str()),
+        ("list.active.border", palette.accent.as_str()),
+        ("list.highlight.foreground", palette.accent.as_str()),
+        ("danger.background", palette.danger.as_str()),
+        ("danger.foreground", on_danger),
+        ("warning.background", palette.warning.as_str()),
+        ("warning.foreground", on_warning),
+        ("success.background", palette.success.as_str()),
+        ("success.foreground", on_success),
+        ("info.background", palette.accent.as_str()),
+        ("info.foreground", on_accent),
+        ("base.red", palette.danger.as_str()),
+        ("base.green", palette.success.as_str()),
+        ("base.yellow", palette.warning.as_str()),
+        ("base.blue", palette.accent.as_str()),
+        ("base.cyan", palette.accent.as_str()),
+    ] {
+        colors_map.insert(k.to_string(), serde_json::Value::String(v.to_string()));
     }
+    let mut cfg_map = serde_json::Map::new();
+    cfg_map.insert("name".into(), serde_json::Value::String(palette.name.clone()));
+    cfg_map.insert(
+        "mode".into(),
+        serde_json::Value::String(if palette.is_dark { "dark" } else { "light" }.to_string()),
+    );
+    cfg_map.insert("colors".into(), serde_json::Value::Object(colors_map));
+    let cfg_obj = serde_json::Value::Object(cfg_map);
+
+    let mut status_map = serde_json::Map::new();
+    for (k, v) in [
+        ("error", palette.foreground.as_str()),
+        ("error.background", palette.panel.as_str()),
+        ("error.border", palette.danger.as_str()),
+        ("warning", palette.foreground.as_str()),
+        ("warning.background", palette.panel.as_str()),
+        ("warning.border", palette.warning.as_str()),
+        ("info", palette.foreground.as_str()),
+        ("info.background", palette.panel.as_str()),
+        ("info.border", palette.border.as_str()),
+        ("hint", palette.foreground.as_str()),
+        ("hint.background", palette.panel.as_str()),
+        ("hint.border", palette.border.as_str()),
+        ("success", palette.foreground.as_str()),
+        ("success.background", palette.panel.as_str()),
+        ("success.border", palette.success.as_str()),
+    ] {
+        status_map.insert(k.to_string(), serde_json::Value::String(v.to_string()));
+    }
+    let status_json = serde_json::Value::Object(status_map);
+
+    Theme::update(cx, |theme| {
+        if let Ok(cfg) = serde_json::from_value::<gpui_kit::component::ThemeConfig>(cfg_obj) {
+            theme.apply_config(&std::rc::Rc::new(cfg));
+        }
+        theme.font_size = px(ui_px);
+        theme.mono_font_size = px(prompt_px);
+        if let Some(fam) = resolved_ui {
+            theme.font_family = SharedString::from(fam);
+        }
+        if let Some(fam) = resolved_mono {
+            theme.mono_font_family = SharedString::from(fam);
+        }
+        // Keep syntax colors for dark/light mode intact while overriding `highlight_theme.style.status`
+        // so Editor `DiagnosticPopover` tooltips render in the active palette (never `#0059D1` blue).
+        if let Ok(status_colors) =
+            serde_json::from_value::<gpui_kit::component::highlighter::StatusColors>(status_json)
+        {
+            let mut ht = (*theme.highlight_theme).clone();
+            ht.style.status = status_colors;
+            theme.highlight_theme = Arc::new(ht);
+        }
+    });
 }
 
 
