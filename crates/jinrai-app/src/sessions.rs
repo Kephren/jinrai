@@ -1510,6 +1510,10 @@ impl JinraiApp {
         } else if self.results.turn_actions_popover.take().is_some() {
             self.focus_after_overlay(window, cx);
             changed = true;
+        } else if self.deck.inspect_menu_open {
+            self.deck.inspect_menu_open = false;
+            self.focus_after_overlay(window, cx);
+            changed = true;
         } else if self.deck.matrix_menu_open {
             self.deck.matrix_menu_open = false;
             self.focus_after_overlay(window, cx);

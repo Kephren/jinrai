@@ -1513,6 +1513,7 @@ impl JinraiApp {
                 matrix_workflows: Vec::new(),
                 matrix_ars: vec!["1:1".to_string(), "3:2".to_string(), "16:9".to_string()],
                 matrix_menu_open: false,
+                inspect_menu_open: false,
                 matrix_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
                 view_select: deck_view_select,
                 scope_select: deck_scope_select,
