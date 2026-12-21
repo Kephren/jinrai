@@ -337,6 +337,12 @@ impl JinraiApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -606,6 +612,12 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }),
             )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -852,6 +864,12 @@ impl JinraiApp {
                     cx.stop_propagation();
                 }),
             )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -4397,44 +4415,12 @@ impl JinraiApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        let live_val = this.ai_drawer.input.read(cx).value().to_string();
-                        let matches = filter_slash_commands(&live_val);
-                        if matches.is_empty() {
-                            return;
-                        }
-                        let ks = &ev.keystroke;
-                        let n = matches.len();
-                        if ks.key == "down" || (ks.modifiers.control && ks.key == "j") {
-                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + 1) % n;
-                            this.ai_drawer
-                                .slash_scroll
-                                .scroll_to_item(this.ai_drawer.slash_idx);
-                            cx.notify();
-                            cx.stop_propagation();
-                        } else if ks.key == "up" || (ks.modifiers.control && ks.key == "k") {
-                            this.ai_drawer.slash_idx = (this.ai_drawer.slash_idx + n - 1) % n;
-                            this.ai_drawer
-                                .slash_scroll
-                                .scroll_to_item(this.ai_drawer.slash_idx);
-                            cx.notify();
-                            cx.stop_propagation();
-                        } else if ks.key == "tab" {
-                            let idx = this.ai_drawer.slash_idx.min(n - 1);
-                            if let Some(spec) = matches.get(idx).copied() {
-                                let fill = if spec.needs_arg {
-                                    format!("{} ", spec.cmd)
-                                } else {
-                                    spec.cmd.to_string()
-                                };
-                                this.ai_drawer.input
-                                    .update(cx, |inp, cx| inp.set_value(fill, window, cx));
-                                this.ai_drawer.slash_matches.clear();
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }
-                    }))
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .flex()

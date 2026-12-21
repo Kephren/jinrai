@@ -118,109 +118,321 @@ impl JinraiApp {
 
 
     /// Home-row `Ctrl+J` (down) / `Ctrl+K` (up) navigation across every interactive popup/picker/search list.
-    pub(crate) fn navigate_active_popup(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
-        if self.lexicon.open {
-            let len = if !self.lexicon.suggestions.is_empty() {
-                self.lexicon.suggestions.len()
-            } else if self.lexicon.web_mode {
-                self.lexicon.web_nodes.len()
-            } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
-                self.lexicon.candidates.len()
-            } else {
-                0
-            };
-            if len > 0 {
-                self.lexicon.selected_idx = if down {
-                    (self.lexicon.selected_idx + 1) % len
-                } else {
-                    (self.lexicon.selected_idx + len - 1) % len
-                };
-                if self.lexicon.mode == LexiconMode::Synonyms
-                    && self.lexicon.selected_idx + 4 >= self.lexicon.syn_visible_limit
-                    && self.lexicon.syn_visible_limit < self.lexicon.candidates.len()
-                {
-                    self.lexicon.syn_visible_limit = (self.lexicon.selected_idx + 16)
-                        .min(self.lexicon.candidates.len());
-                    self.hydrate_visible_lexicon_synonyms();
-                }
-                self.lexicon.scroll.scroll_to_item(self.lexicon.selected_idx);
-                cx.notify();
-            }
-            return true;
-        }
+    /// Determines the single frontmost keyboard-owning popover/picker/list (if any).
+    /// All root `capture_action` handlers (`MoveDown`, `MoveUp`, `MoveLeft`, `MoveRight`,
+    /// `MovePageUp`, `MovePageDown`, `InputEnter`, `IndentInline`, `PopupNavDown`, `PopupNavUp`)
+    /// route exclusively through this owner so keys can NEVER bleed through to the editor underneath.
+    pub(crate) fn active_keyboard_popover(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ActivePopover> {
         if self.overlays.active_picker.is_some() {
-            if !self.overlays.picker_filtered.is_empty() {
-                let len = self.overlays.picker_filtered.len();
-                self.overlays.picker_selected_idx = if down {
-                    (self.overlays.picker_selected_idx + 1) % len
-                } else {
-                    (self.overlays.picker_selected_idx + len - 1) % len
-                };
-                self.overlays.picker_scroll.scroll_to_item(self.overlays.picker_selected_idx);
-                cx.notify();
-            }
-            return true;
+            Some(ActivePopover::Picker)
+        } else if self.results.global_search_open {
+            Some(ActivePopover::GlobalSearch)
+        } else if self.lexicon.open {
+            Some(ActivePopover::Lexicon)
+        } else if self.renaming_session {
+            Some(ActivePopover::SessionRename)
+        } else if self.prompt.history_popup_open {
+            Some(ActivePopover::HistoryPopup)
+        } else if self.prompt.predictive_popup_open && !self.prompt.predictive_items.is_empty() {
+            Some(ActivePopover::PredictivePopup)
+        } else if !self.prompt.slash_matches.is_empty() {
+            Some(ActivePopover::SlashPopup)
+        } else if self.ai_drawer.open
+            && self
+                .ai_drawer
+                .input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            && !filter_slash_commands(&self.ai_drawer.input.read(cx).value()).is_empty()
+        {
+            Some(ActivePopover::AiDrawerSlash)
+        } else {
+            None
         }
-        if self.results.global_search_open {
-            let len = self.global_search_total_len();
-            if len > 0 {
-                self.results.global_search_selected_idx = if down {
-                    (self.results.global_search_selected_idx + 1) % len
-                } else {
-                    (self.results.global_search_selected_idx + len - 1) % len
-                };
-                self.results.global_search_scroll
-                    .scroll_to_item(self.results.global_search_selected_idx);
-                cx.notify();
-            }
-            return true;
-        }
-        if self.prompt.history_popup_open {
-            if !self.prompt.history_matches.is_empty() {
-                let len = self.prompt.history_matches.len();
-                self.prompt.history_selected_idx = if down {
-                    (self.prompt.history_selected_idx + 1) % len
-                } else {
-                    (self.prompt.history_selected_idx + len - 1) % len
-                };
-                self.prompt
-                    .history_scroll
-                    .scroll_to_item(self.prompt.history_selected_idx);
-                cx.notify();
-            }
-            return true;
-        }
-        if self.prompt.predictive_popup_open {
-            if !self.prompt.predictive_items.is_empty() {
-                let len = self.prompt.predictive_items.len();
-                self.prompt.predictive_selected_idx = if down {
-                    (self.prompt.predictive_selected_idx + 1) % len
-                } else {
-                    (self.prompt.predictive_selected_idx + len - 1) % len
-                };
-                self.prompt
-                    .predictive_scroll
-                    .scroll_to_item(self.prompt.predictive_selected_idx);
-                cx.notify();
-            }
-            return true;
-        }
-        if !self.prompt.slash_matches.is_empty() {
-            let len = self.prompt.slash_matches.len();
-            self.prompt.slash_selected_idx = if down {
-                (self.prompt.slash_selected_idx + 1) % len
-            } else {
-                (self.prompt.slash_selected_idx + len - 1) % len
-            };
-            self.prompt
-                .slash_scroll
-                .scroll_to_item(self.prompt.slash_selected_idx);
-            cx.notify();
-            return true;
-        }
-        false
     }
 
+    /// True when the active popover has no internal text input of its own (it floats over the
+    /// Prompt/Zen editor) so horizontal arrow keys (`←`/`→`) must also be swallowed instead of
+    /// moving the underlying editor caret out from under the popover.
+    pub(crate) fn route_popover_lock_horizontal_nav(&self, window: &Window, cx: &App) -> bool {
+        matches!(
+            self.active_keyboard_popover(window, cx),
+            Some(ActivePopover::PredictivePopup | ActivePopover::SlashPopup)
+        )
+    }
+
+    pub(crate) fn route_popover_nav(
+        &mut self,
+        down: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pop) = self.active_keyboard_popover(window, cx) else {
+            return false;
+        };
+        match pop {
+            ActivePopover::Picker => {
+                let len = self.overlays.picker_filtered.len();
+                if len > 0 {
+                    self.overlays.picker_selected_idx = if down {
+                        (self.overlays.picker_selected_idx + 1) % len
+                    } else {
+                        (self.overlays.picker_selected_idx + len - 1) % len
+                    };
+                    self.overlays
+                        .picker_scroll
+                        .scroll_to_item(self.overlays.picker_selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::GlobalSearch => {
+                let len = self.global_search_total_len();
+                if len > 0 {
+                    self.results.global_search_selected_idx = if down {
+                        (self.results.global_search_selected_idx + 1) % len
+                    } else {
+                        (self.results.global_search_selected_idx + len - 1) % len
+                    };
+                    self.results
+                        .global_search_scroll
+                        .scroll_to_item(self.results.global_search_selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::Lexicon => {
+                let len = if !self.lexicon.suggestions.is_empty() {
+                    self.lexicon.suggestions.len()
+                } else if self.lexicon.web_mode {
+                    self.lexicon.web_nodes.len()
+                } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
+                    self.lexicon.candidates.len()
+                } else {
+                    0
+                };
+                if len > 0 {
+                    self.lexicon.selected_idx = if down {
+                        (self.lexicon.selected_idx + 1) % len
+                    } else {
+                        (self.lexicon.selected_idx + len - 1) % len
+                    };
+                    if self.lexicon.mode == LexiconMode::Synonyms
+                        && self.lexicon.selected_idx + 4 >= self.lexicon.syn_visible_limit
+                        && self.lexicon.syn_visible_limit < self.lexicon.candidates.len()
+                    {
+                        self.lexicon.syn_visible_limit = (self.lexicon.selected_idx + 16)
+                            .min(self.lexicon.candidates.len());
+                        self.hydrate_visible_lexicon_synonyms();
+                    }
+                    self.lexicon.scroll.scroll_to_item(self.lexicon.selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::SessionRename => true,
+            ActivePopover::HistoryPopup => {
+                let len = self.prompt.history_matches.len();
+                if len > 0 {
+                    self.prompt.history_selected_idx = if down {
+                        (self.prompt.history_selected_idx + 1) % len
+                    } else {
+                        (self.prompt.history_selected_idx + len - 1) % len
+                    };
+                    self.prompt
+                        .history_scroll
+                        .scroll_to_item(self.prompt.history_selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::PredictivePopup => {
+                let len = self.prompt.predictive_items.len();
+                if len > 0 {
+                    self.prompt.predictive_selected_idx = if down {
+                        (self.prompt.predictive_selected_idx + 1) % len
+                    } else {
+                        (self.prompt.predictive_selected_idx + len - 1) % len
+                    };
+                    self.prompt
+                        .predictive_scroll
+                        .scroll_to_item(self.prompt.predictive_selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::SlashPopup => {
+                let len = self.prompt.slash_matches.len();
+                if len > 0 {
+                    self.prompt.slash_selected_idx = if down {
+                        (self.prompt.slash_selected_idx + 1) % len
+                    } else {
+                        (self.prompt.slash_selected_idx + len - 1) % len
+                    };
+                    self.prompt
+                        .slash_scroll
+                        .scroll_to_item(self.prompt.slash_selected_idx);
+                    cx.notify();
+                }
+                true
+            }
+            ActivePopover::AiDrawerSlash => {
+                let live_val = self.ai_drawer.input.read(cx).value().to_string();
+                let len = filter_slash_commands(&live_val).len();
+                if len > 0 {
+                    self.ai_drawer.slash_idx = if down {
+                        (self.ai_drawer.slash_idx + 1) % len
+                    } else {
+                        (self.ai_drawer.slash_idx + len - 1) % len
+                    };
+                    self.ai_drawer
+                        .slash_scroll
+                        .scroll_to_item(self.ai_drawer.slash_idx);
+                    cx.notify();
+                }
+                true
+            }
+        }
+    }
+
+    pub(crate) fn route_popover_accept(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pop) = self.active_keyboard_popover(window, cx) else {
+            return false;
+        };
+        match pop {
+            ActivePopover::Picker => {
+                self.confirm_selected_picker_item(window, cx);
+                true
+            }
+            ActivePopover::GlobalSearch => {
+                self.accept_selected_global_search(window, cx);
+                true
+            }
+            ActivePopover::Lexicon => {
+                if self.lexicon_search_focused(window, cx) {
+                    self.submit_lexicon_search(window, cx);
+                } else if !self.lexicon.suggestions.is_empty() {
+                    self.accept_lexicon_suggestion(self.lexicon.selected_idx, window, cx);
+                } else if self.lexicon.web_mode && !self.lexicon.web_nodes.is_empty() {
+                    self.accept_lexicon_web_node(self.lexicon.selected_idx, window, cx);
+                } else if !self.lexicon.candidates.is_empty() && !self.lexicon.tab_full_def {
+                    self.accept_lexicon_synonym(self.lexicon.selected_idx, window, cx);
+                }
+                true
+            }
+            ActivePopover::SessionRename => {
+                self.commit_rename_session(window, cx);
+                true
+            }
+            ActivePopover::HistoryPopup => {
+                if !self.prompt.history_matches.is_empty() {
+                    self.accept_selected_history(window, cx);
+                }
+                true
+            }
+            ActivePopover::PredictivePopup => {
+                self.accept_predictive_item(self.prompt.predictive_selected_idx, window, cx);
+                true
+            }
+            ActivePopover::SlashPopup => {
+                self.accept_slash_item(self.prompt.slash_selected_idx, false, window, cx);
+                true
+            }
+            ActivePopover::AiDrawerSlash => {
+                let live_val = self.ai_drawer.input.read(cx).value().to_string();
+                let matches = filter_slash_commands(&live_val);
+                if let Some(spec) = matches
+                    .get(self.ai_drawer.slash_idx.min(matches.len().saturating_sub(1)))
+                    .copied()
+                {
+                    if spec.needs_arg {
+                        let fill = format!("{} ", spec.cmd);
+                        self.ai_drawer
+                            .input
+                            .update(cx, |inp, cx| inp.set_value(fill, window, cx));
+                        self.ai_drawer.slash_matches.clear();
+                        cx.notify();
+                    } else {
+                        self.run_ai_drawer_command(spec.cmd.to_string(), window, cx);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    pub(crate) fn route_popover_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(pop) = self.active_keyboard_popover(window, cx) else {
+            return false;
+        };
+        match pop {
+            ActivePopover::Lexicon => {
+                if self.lexicon.mode == LexiconMode::Synonyms {
+                    self.lexicon.tab_full_def = !self.lexicon.tab_full_def;
+                }
+                cx.notify();
+                true
+            }
+            ActivePopover::Picker => {
+                self.confirm_selected_picker_item(window, cx);
+                true
+            }
+            ActivePopover::GlobalSearch => {
+                self.accept_selected_global_search(window, cx);
+                true
+            }
+            ActivePopover::SessionRename => true,
+            ActivePopover::HistoryPopup => {
+                if !self.prompt.history_matches.is_empty() {
+                    self.accept_selected_history(window, cx);
+                }
+                true
+            }
+            ActivePopover::PredictivePopup => {
+                self.accept_predictive_item(self.prompt.predictive_selected_idx, window, cx);
+                true
+            }
+            ActivePopover::SlashPopup => {
+                self.accept_slash_item(self.prompt.slash_selected_idx, false, window, cx);
+                true
+            }
+            ActivePopover::AiDrawerSlash => {
+                let live_val = self.ai_drawer.input.read(cx).value().to_string();
+                let matches = filter_slash_commands(&live_val);
+                if let Some(spec) = matches
+                    .get(self.ai_drawer.slash_idx.min(matches.len().saturating_sub(1)))
+                    .copied()
+                {
+                    let fill = if spec.needs_arg {
+                        format!("{} ", spec.cmd)
+                    } else {
+                        spec.cmd.to_string()
+                    };
+                    self.ai_drawer
+                        .input
+                        .update(cx, |inp, cx| inp.set_value(fill, window, cx));
+                    self.ai_drawer.slash_matches.clear();
+                    cx.notify();
+                }
+                true
+            }
+        }
+    }
 
     /// Rebuilds the gated predictive sources for all assets in the active session:
     /// - Workspace docs & active document structural symbols ONLY when Document is visible (or Collage layout is active)
@@ -576,15 +788,18 @@ impl JinraiApp {
     pub(crate) fn handle_history_keydown(
         &mut self,
         ev: &KeyDownEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.prompt.history_popup_open {
             return;
         }
+        // `down`, `up`, `enter`, `tab`, `escape` are owned exclusively by the root
+        // `ActivePopover` router (`main.rs`) so they never double-fire or bleed through.
+        // Only handle Emacs-style Ctrl+N/R/P chords here.
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
-        if key == "down" || (ctrl && (key == "n" || key == "r")) {
+        if ctrl && (key == "n" || key == "r") {
             if !self.prompt.history_matches.is_empty() {
                 self.prompt.history_selected_idx =
                     (self.prompt.history_selected_idx + 1) % self.prompt.history_matches.len();
@@ -594,7 +809,7 @@ impl JinraiApp {
                 cx.notify();
             }
             cx.stop_propagation();
-        } else if key == "up" || (ctrl && key == "p") {
+        } else if ctrl && key == "p" {
             if !self.prompt.history_matches.is_empty() {
                 let len = self.prompt.history_matches.len();
                 self.prompt.history_selected_idx = (self.prompt.history_selected_idx + len - 1) % len;
@@ -603,14 +818,6 @@ impl JinraiApp {
                     .scroll_to_item(self.prompt.history_selected_idx);
                 cx.notify();
             }
-            cx.stop_propagation();
-        } else if key == "enter" {
-            self.accept_selected_history(window, cx);
-            cx.stop_propagation();
-        } else if key == "escape" {
-            self.prompt.history_popup_open = false;
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            cx.notify();
             cx.stop_propagation();
         }
     }
@@ -846,16 +1053,19 @@ impl JinraiApp {
     pub(crate) fn handle_predictive_keydown(
         &mut self,
         ev: &KeyDownEvent,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.prompt.predictive_popup_open {
             return false;
         }
+        // `down`, `up`, `left`, `right`, `enter`, `tab`, `escape` are owned exclusively by
+        // the root `ActivePopover` router (`main.rs`) so they never bleed into the editor or
+        // double-fire. Only handle Emacs-style Ctrl+N/P chords here.
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control;
         let len = self.prompt.predictive_items.len();
-        if key == "down" || (ctrl && key == "n") {
+        if ctrl && key == "n" {
             if len > 0 {
                 self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + 1) % len;
                 self.prompt
@@ -866,7 +1076,7 @@ impl JinraiApp {
             cx.stop_propagation();
             return true;
         }
-        if key == "up" || (ctrl && key == "p") {
+        if ctrl && key == "p" {
             if len > 0 {
                 self.prompt.predictive_selected_idx = (self.prompt.predictive_selected_idx + len - 1) % len;
                 self.prompt
@@ -874,24 +1084,6 @@ impl JinraiApp {
                     .scroll_to_item(self.prompt.predictive_selected_idx);
                 cx.notify();
             }
-            cx.stop_propagation();
-            return true;
-        }
-        if key == "enter" || key == "tab" {
-            if len > 0 {
-                self.accept_predictive_item(self.prompt.predictive_selected_idx, window, cx);
-            } else {
-                self.prompt.predictive_popup_open = false;
-                cx.notify();
-            }
-            cx.stop_propagation();
-            return true;
-        }
-        if key == "escape" {
-            self.prompt.predictive_popup_open = false;
-            self.prompt.predictive_items.clear();
-            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
-            cx.notify();
             cx.stop_propagation();
             return true;
         }
