@@ -1865,6 +1865,9 @@ impl JinraiApp {
             }
         );
         self.layout.doc_col_open = true;
+        if self.layout.zen_mode {
+            self.layout.zen_preview_open = true;
+        }
         self.workspace.panel_open = false;
         self.doc.title = SharedString::from(format!("Diff{queue_tag}: {}", pending.rel_path));
         self.doc.content = SharedString::from(diff_md);
@@ -2235,11 +2238,20 @@ impl JinraiApp {
         proposals: Vec<ProposedFileWrite>,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.propose_or_apply_ws_writes_in_window(proposals, None, cx);
+    }
+
+    pub(crate) fn propose_or_apply_ws_writes_in_window(
+        &mut self,
+        proposals: Vec<ProposedFileWrite>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> WsWriteOutcome {
         let wrapped = proposals
             .into_iter()
             .map(|p| (p, None, None))
             .collect();
-        self.propose_or_apply_ws_writes_with_focus(wrapped, cx);
+        self.propose_or_apply_ws_writes_with_focus_in_window(wrapped, window, cx)
     }
 
 
@@ -2248,11 +2260,23 @@ impl JinraiApp {
         proposals: Vec<(ProposedFileWrite, Option<String>, Option<usize>)>,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.propose_or_apply_ws_writes_with_focus_in_window(proposals, None, cx);
+    }
+
+
+    pub(crate) fn propose_or_apply_ws_writes_with_focus_in_window(
+        &mut self,
+        proposals: Vec<(ProposedFileWrite, Option<String>, Option<usize>)>,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> WsWriteOutcome {
         if proposals.is_empty() {
-            return;
+            return WsWriteOutcome::NoChanges {
+                rel_path: String::new(),
+            };
         }
         let Some(root) = self.workspace.dir.clone() else {
-            return;
+            return WsWriteOutcome::NoWorkspace;
         };
 
         let mut prepared: Vec<PendingWsApproval> = Vec::new();
@@ -2266,18 +2290,26 @@ impl JinraiApp {
             match resolve_workspace_path(&root, &proposal.rel_path, false) {
                 Ok((target, norm_rel)) => {
                     let exists = target.is_file();
-                    let old_content = if exists {
+                    let editing_live = self.workspace.editing_file.as_deref()
+                        == Some(norm_rel.as_str())
+                        && self.workspace.editing_snippet.is_none();
+                    let old_content = if editing_live {
+                        self.prompt.input.read(cx).value().to_string()
+                    } else if exists {
                         std::fs::read_to_string(&target).unwrap_or_default()
                     } else {
                         String::new()
                     };
-                    if exists && old_content == proposal.new_content {
+                    let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
+                    if (exists || editing_live)
+                        && (old_content == proposal.new_content
+                            || (diff.added == 0 && diff.removed == 0))
+                    {
                         if skipped_noop.is_none() {
                             skipped_noop = Some(norm_rel);
                         }
                         continue;
                     }
-                    let diff = unified_diff(&old_content, &proposal.new_content, &norm_rel);
                     prepared.push(PendingWsApproval {
                         rel_path: norm_rel,
                         new_content: proposal.new_content,
@@ -2296,12 +2328,16 @@ impl JinraiApp {
             if let Some(err) = blocked_err {
                 self.status_text = SharedString::from(format!("Blocked workspace write: {err}"));
                 cx.notify();
+                return WsWriteOutcome::Blocked(err);
             } else if let Some(rel) = skipped_noop {
                 self.status_text =
                     SharedString::from(format!("Already up to date: {rel} (no changes needed)"));
                 cx.notify();
+                return WsWriteOutcome::NoChanges { rel_path: rel };
             }
-            return;
+            return WsWriteOutcome::NoChanges {
+                rel_path: String::new(),
+            };
         }
 
         match self.workspace.mode {
@@ -2319,6 +2355,18 @@ impl JinraiApp {
                     ) {
                         Ok((written_rel, d)) => {
                             self.mark_workspace_self_write(&written_rel);
+                            if self.workspace.editing_file.as_deref() == Some(written_rel.as_str())
+                                && self.workspace.editing_snippet.is_none()
+                            {
+                                self.workspace.edit_original_content = item.new_content.clone();
+                                if let Some(win) = window.as_deref_mut() {
+                                    let updated = item.new_content.clone();
+                                    self.prompt.input.update(cx, |ed, cx| {
+                                        ed.set_value(updated, win, cx);
+                                    });
+                                    self.on_prompt_changed(cx);
+                                }
+                            }
                             written.push((
                                 written_rel,
                                 d,
@@ -2341,7 +2389,7 @@ impl JinraiApp {
                     self.refresh_active_structured_from_doc(first_rel, first_content);
                     self.refresh_active_md_sections(first_rel, first_content);
                     self.doc.content = SharedString::from(first_content.clone());
-                    self.sync_doc_views(None, cx);
+                    self.sync_doc_views(window, cx);
                     self.refresh_workspace_files();
                     self.persist_active_workspace();
                     self.refresh_predictive_sources();
@@ -2364,8 +2412,20 @@ impl JinraiApp {
                             written.len()
                         ));
                     }
+                    let summary = written
+                        .iter()
+                        .map(|(r, d, _, _, _)| (r.clone(), d.added, d.removed))
+                        .collect();
+                    cx.notify();
+                    return WsWriteOutcome::AppliedYolo { files: summary };
                 } else if let Some(err) = last_err {
                     self.status_text = SharedString::from(format!("YOLO write failed: {err}"));
+                    cx.notify();
+                    return WsWriteOutcome::Blocked(err);
+                }
+                cx.notify();
+                WsWriteOutcome::NoChanges {
+                    rel_path: String::new(),
                 }
             }
             WorkspaceMode::Approval => {
@@ -2381,6 +2441,7 @@ impl JinraiApp {
                         self.workspace.approval_return_doc = None;
                     }
                 }
+                let count = prepared.len();
                 let mut first_inserted_idx: Option<usize> = None;
                 for item in prepared {
                     if let Some(existing_idx) = self
@@ -2401,9 +2462,15 @@ impl JinraiApp {
                     }
                 }
                 self.workspace.pending_idx = first_inserted_idx.unwrap_or(0);
-                self.sync_pending_approval_diff_view(None, cx);
+                self.sync_pending_approval_diff_view(window, cx);
                 let total = self.workspace.pending_approvals.len();
-                if let Some(cur) = self.current_pending_ws_approval() {
+                let outcome = if let Some(cur) = self.current_pending_ws_approval() {
+                    let out = WsWriteOutcome::QueuedForApproval {
+                        count,
+                        primary_rel: cur.rel_path.clone(),
+                        added: cur.diff.added,
+                        removed: cur.diff.removed,
+                    };
                     if total == 1 {
                         self.status_text = SharedString::from(format!(
                             "Review diff for {} — Alt+Y Approve • Alt+N Reject",
@@ -2416,10 +2483,16 @@ impl JinraiApp {
                             cur.rel_path
                         ));
                     }
-                }
+                    out
+                } else {
+                    WsWriteOutcome::NoChanges {
+                        rel_path: String::new(),
+                    }
+                };
+                cx.notify();
+                outcome
             }
         }
-        cx.notify();
     }
 
 
@@ -2503,6 +2576,7 @@ impl JinraiApp {
                     self.prompt.input.update(cx, |ed, cx| {
                         ed.set_value(req.new_content.clone(), win, cx);
                     });
+                    self.on_prompt_changed(cx);
                 }
                 self.refresh_workspace_files();
                 self.refresh_pinned_context_cache();
@@ -2716,6 +2790,9 @@ impl JinraiApp {
         } else {
             self.ai_drawer.open = false;
             self.overlays.active_picker = None;
+            if self.workspace.zen_redline.is_some() {
+                self.finish_zen_redline(window, cx);
+            }
             if self.layout.zen_auto_opened_doc && self.workspace.editing_file.is_some() {
                 self.save_ws_file_from_prompt(true, false, window, cx);
             }
@@ -2727,8 +2804,149 @@ impl JinraiApp {
         cx.notify();
     }
 
+    /// Enters in-place word-level Editorial Redline review right inside Zen Mode's centered writing
+    /// sheet (zero layout shift, no programmer diff pane). Returns the number of suggestions found
+    /// (0 if `new_content` matches the live draft verbatim).
+    pub(crate) fn enter_zen_redline(
+        &mut self,
+        rel_path: Option<String>,
+        new_content: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let old_content = self.prompt.input.read(cx).value().to_string();
+        let redline = EditorialRedline::build(rel_path, &old_content, new_content);
+        let count = redline.change_count;
+        if count == 0 {
+            self.status_text = SharedString::from("Draft already clean (0 suggestions)");
+            cx.notify();
+            return 0;
+        }
+        let first_id = redline.pending_ids().into_iter().next().unwrap_or(0);
+        self.workspace.zen_redline = Some(ZenRedlineState {
+            redline,
+            active_change: first_id,
+            scroll: ScrollHandle::new(),
+        });
+        window.focus(&self.workspace.zen_redline_focus, cx);
+        self.status_text = SharedString::from(format!(
+            "Redline: {count} suggestion(s) — F8/↓ step • Enter/Alt+Y accept • Alt+N reject • Esc write"
+        ));
+        cx.notify();
+        count
+    }
+
+    pub(crate) fn step_zen_redline(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(ref mut st) = self.workspace.zen_redline else {
+            return;
+        };
+        let pending = st.redline.pending_ids();
+        if pending.is_empty() {
+            return;
+        }
+        let next_id = match pending.iter().position(|&id| id == st.active_change) {
+            Some(pos) => {
+                if forward {
+                    pending[(pos + 1) % pending.len()]
+                } else {
+                    pending[(pos + pending.len() - 1) % pending.len()]
+                }
+            }
+            None => pending[0],
+        };
+        st.active_change = next_id;
+        cx.notify();
+    }
+
+    pub(crate) fn resolve_zen_redline_change(
+        &mut self,
+        change_id: usize,
+        accept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let should_finish = {
+            let Some(ref mut st) = self.workspace.zen_redline else {
+                return;
+            };
+            let decision = if accept {
+                RedlineDecision::Accepted
+            } else {
+                RedlineDecision::Rejected
+            };
+            if !st.redline.set_decision(change_id, decision) {
+                return;
+            }
+            let pending = st.redline.pending_ids();
+            if pending.is_empty() {
+                true
+            } else {
+                // Advance cleanly to the next pending change after `change_id` (wrapping around)
+                st.active_change = pending
+                    .iter()
+                    .copied()
+                    .find(|&id| id > change_id)
+                    .unwrap_or(pending[0]);
+                false
+            }
+        };
+        if should_finish {
+            self.finish_zen_redline(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn resolve_zen_redline_active(
+        &mut self,
+        accept: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_id) = self.workspace.zen_redline.as_ref().map(|s| s.active_change) else {
+            return;
+        };
+        self.resolve_zen_redline_change(active_id, accept, window, cx);
+    }
+
+    pub(crate) fn accept_all_zen_redline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ref mut st) = self.workspace.zen_redline {
+            st.redline.accept_all_pending();
+        }
+        self.finish_zen_redline(window, cx);
+    }
+
+    /// Commits all `Accepted` redline changes into the live Zen editor buffer (never auto-saves
+    /// to disk so the writer stays in full control of `Ctrl+S` / `Ctrl+Z`) and returns cursor focus
+    /// straight to the live editor.
+    pub(crate) fn finish_zen_redline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(st) = self.workspace.zen_redline.take() else {
+            return;
+        };
+        let accepted = st.redline.accepted_count();
+        let total = st.redline.change_count;
+        if accepted > 0 {
+            let next_text = st.redline.materialize();
+            self.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(next_text, window, cx);
+                ed.focus(window, cx);
+            });
+            self.on_prompt_changed(cx);
+            self.status_text = SharedString::from(format!(
+                "Applied {accepted} of {total} suggestion(s) to draft — Ctrl+S to save"
+            ));
+        } else {
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            self.status_text = SharedString::from("Returned to draft — no suggestions applied");
+        }
+        cx.notify();
+    }
+
 
     pub(crate) fn save_active_doc_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.zen_redline.is_some() {
+            self.finish_zen_redline(window, cx);
+        }
         if self.doc.active_table_editor.is_some() {
             self.save_table_editor_to_disk(false, Some(window), cx);
         } else if self.workspace.editing_file.is_some() {

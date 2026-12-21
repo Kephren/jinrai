@@ -1549,6 +1549,22 @@ impl JinraiApp {
         } else if self.ai_drawer.busy {
             self.stop_ai_drawer(cx);
             return;
+        } else if self.layout.zen_mode && self.workspace.zen_redline.is_some() {
+            let ai_focused = self.ai_drawer.open
+                && self
+                    .ai_drawer
+                    .input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+            if ai_focused {
+                self.ai_drawer.slash_matches.clear();
+                window.focus(&self.workspace.zen_redline_focus, cx);
+                changed = true;
+            } else {
+                self.finish_zen_redline(window, cx);
+                return;
+            }
         } else if self.ai_drawer.open {
             if self.layout.zen_mode {
                 let ai_focused = self

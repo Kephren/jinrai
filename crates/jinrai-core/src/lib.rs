@@ -194,14 +194,16 @@ pub use thumbs::{
 };
 pub use vim::{VIM_HELP_MARKDOWN, VimEffect, VimEngine, VimExAction, VimMode};
 pub use workspace::{
-    BackupDiffPreview, BackupSource, DiffSummary, FileBackupEntry, MAX_BACKUPS_PER_FILE,
-    ProposedFileWrite, RestoreOutcome, WorkspaceFileEntry, WorkspaceMode,
+    BackupDiffPreview, BackupSource, DiffSummary, EditorialRedline, FileBackupEntry,
+    MAX_BACKUPS_PER_FILE, ProposedFileWrite, RedlineDecision, RedlineSegment, RestoreOutcome,
+    WorkspaceFileEntry, WorkspaceMode,
     build_workspace_system_prompt, create_empty_workspace_file, create_empty_workspace_files,
     create_file_backup_snapshot, create_workspace_folder, detect_workspace_write_intent,
     diff_file_against_backup, extract_file_proposal, extract_file_proposal_with_fallback,
     extract_file_proposals, extract_file_proposals_with_fallback, find_mentioned_workspace_file,
     list_file_backups, list_workspace_files, read_workspace_file, resolve_workspace_path,
-    restore_file_from_backup, unified_diff, write_workspace_file, write_workspace_file_with_source,
+    restore_file_from_backup, strip_file_proposal_blocks, unified_diff, write_workspace_file,
+    write_workspace_file_with_source,
 };
 pub use workspace_index::{
     FileStatStamp, MAX_PIN_BYTES, MAX_WORKSPACE_PINS, PIN_BUDGET_WARN_RATIO, ResolvedPin,

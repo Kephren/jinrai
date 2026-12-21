@@ -1434,6 +1434,8 @@ impl JinraiApp {
                 file_stamps: HashMap::new(),
                 self_write_guards: HashMap::new(),
                 disk_conflict_file: None,
+                zen_redline: None,
+                zen_redline_focus: cx.focus_handle(),
             },
             doc: DocViewState {
                 title: SharedString::from("shortcuts.md"),

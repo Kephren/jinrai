@@ -40,7 +40,7 @@ use gpui_kit::{
 use gpui_kit::base::input::{
     Diagnostic, DiagnosticSeverity, Position, TextDecoration, TextDecorationCollection,
 };
-use gpui_kit::gpui::UnderlineStyle;
+use gpui_kit::gpui::{StrikethroughStyle, UnderlineStyle};
 use jinrai_core::{
     BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, CellValue,
@@ -49,7 +49,7 @@ use jinrai_core::{
     ComfyServerInfo, ComfyWorkflowSummary, CompletionItem, CreativeSpark,
     DEFAULT_LOCAL_PROVIDER_ID, DECK_TRASH_DIR_NAME, DataspaceAddress, DeckItem,
     DeckMetaDiffEntry, DeckScope, DelimitedConfig,
-    DiagramPalette, DiffSummary, DivergeCard, DivergePreset, ErrorCategory, ErrorDomain, ExportFormat,
+    DiagramPalette, DiffSummary, DivergeCard, DivergePreset, EditorialRedline, ErrorCategory, ErrorDomain, ExportFormat,
     FileBackupEntry, FileStatStamp, GrammarCommand, GrammarDialect, GrammarIssue, GrammarMode,
     GrammarSeverity, GuardStatus, GuardTripReason, GuideEntryKind, GuideSearchHit,
     HarvestedShortcut, JinraiGrammarChecker, LiveAppStateSnapshot, PLAYBOOKS, Playbook,
@@ -62,7 +62,7 @@ use jinrai_core::{
     OllamaClient, OllamaModelInfo, OmarchyPalette, OnlineClient, PIN_BUDGET_WARN_RATIO,
     ParsedPromptCard, PngComfyMeta, PredictiveContext, ProjectScaffoldKind, PromptIntent,
     ProposedFileWrite, ProposedStructuredSplice, ProposedTablePatch, QuoteWritePolicy,
-    RenderOverrides, RenderedImage, ResolvedPin, SearchHit, SecretsStore, SensoryTexture,
+    RedlineDecision, RedlineSegment, RenderOverrides, RenderedImage, ResolvedPin, SearchHit, SecretsStore, SensoryTexture,
     SessionRecord,
     SkillEntry, SlashCommandSpec, SparkCategory, StreamDelta, StreamGuard, StructuredFormat,
     StructuredTargetSlice, StructuredValidation, SuggestionSource, TableFileKind, TableSheet,
@@ -123,7 +123,8 @@ use jinrai_core::{
     run_browser_oauth_pkce, sanitize_draw_render_cards, scaffold_manuscript_workspace,
     scaffold_project_workspace, scan_deck_items, scan_workspace_file_stamps,
     search_manuscript_continuity, search_prompt_history, serialize_sheet_delimited,
-    splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_markdown_to_plain_text,
+    splice_markdown_section, stream_provider_chat, strip_file_anchor, strip_file_proposal_blocks,
+    strip_markdown_to_plain_text,
     suggest_completions,
     token_at_cursor, trash_deck_image, unified_diff, upsert_chapter_summary,
     word_span_at_cursor, write_workbook_file_with_backup, write_workbook_file_with_source,
@@ -526,6 +527,18 @@ impl Render for JinraiApp {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(|this, _: &InputBackspace, window, cx| {
+                if this.active_keyboard_popover(window, cx) == Some(ActivePopover::ZenRedline) {
+                    this.resolve_zen_redline_active(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &InputDelete, window, cx| {
+                if this.active_keyboard_popover(window, cx) == Some(ActivePopover::ZenRedline) {
+                    this.resolve_zen_redline_active(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
                 let any_overlay = this.overlays.active_picker.is_some()
                     || this.deck.matrix_menu_open
@@ -533,6 +546,7 @@ impl Render for JinraiApp {
                     || this.overlays.pending_delete_session.is_some()
                     || this.overlays.help_modal.is_some()
                     || this.overlays.about_modal_open
+                    || this.workspace.zen_redline.is_some()
                     || this.ai_drawer.busy
                     || this.ai_drawer.open
                     || this.comfy.modal_open
@@ -780,17 +794,29 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &ApproveWorkspaceEdit, window, cx| {
                 if !this.has_blocking_modal_overlay() {
-                    this.resolve_pending_ws_approval(true, Some(window), cx);
+                    if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
+                        this.resolve_zen_redline_active(true, window, cx);
+                    } else {
+                        this.resolve_pending_ws_approval(true, Some(window), cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &ApproveAllWorkspaceEdits, window, cx| {
                 if !this.has_blocking_modal_overlay() {
-                    this.approve_all_pending_ws_approvals(Some(window), cx);
+                    if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
+                        this.accept_all_zen_redline(window, cx);
+                    } else {
+                        this.approve_all_pending_ws_approvals(Some(window), cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &RejectWorkspaceEdit, window, cx| {
                 if !this.has_blocking_modal_overlay() {
-                    this.resolve_pending_ws_approval(false, Some(window), cx);
+                    if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
+                        this.resolve_zen_redline_active(false, window, cx);
+                    } else {
+                        this.resolve_pending_ws_approval(false, Some(window), cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleMarkdownMode, window, cx| {
@@ -964,12 +990,20 @@ impl Render for JinraiApp {
             }))
             .on_action(cx.listener(|this, _: &NextWritingIssue, window, cx| {
                 if !this.has_blocking_modal_overlay() {
-                    this.jump_to_writing_issue(true, window, cx);
+                    if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
+                        this.step_zen_redline(true, cx);
+                    } else {
+                        this.jump_to_writing_issue(true, window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevWritingIssue, window, cx| {
                 if !this.has_blocking_modal_overlay() {
-                    this.jump_to_writing_issue(false, window, cx);
+                    if this.layout.zen_mode && this.workspace.zen_redline.is_some() {
+                        this.step_zen_redline(false, cx);
+                    } else {
+                        this.jump_to_writing_issue(false, window, cx);
+                    }
                 }
             }))
             .on_action(|_: &Quit, _, cx: &mut App| {

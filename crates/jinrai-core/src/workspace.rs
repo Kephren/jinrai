@@ -268,6 +268,125 @@ pub fn extract_file_proposals_with_fallback(
     extract_file_proposals_inner(reply, fallback_active_doc, allow_lang_fallback)
 }
 
+/// Strips extracted file-proposal blocks (`jinrai-file`, `path=`, legacy `<<<JINRAI_WRITE_FILE>>>`,
+/// and — when `allow_lang_fallback` is true and no explicit proposal blocks exist — the matching
+/// full-document fenced block) so concise AI commentary can be displayed cleanly beside a diff.
+pub fn strip_file_proposal_blocks(
+    reply: &str,
+    fallback_active_doc: Option<&str>,
+    allow_lang_fallback: bool,
+) -> String {
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let path_re = PATH_RE
+        .get_or_init(|| Regex::new(r#"(?:path|file)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s`]+))"#).unwrap());
+    static MARKER_RE: OnceLock<Regex> = OnceLock::new();
+    let marker_re = MARKER_RE.get_or_init(|| {
+        Regex::new(r#"(?s)<<<JINRAI_WRITE_FILE\s+([^\n>]+)>>>\r?\n([\s\S]*?)<<<END_JINRAI_WRITE_FILE>>>"#)
+            .unwrap()
+    });
+
+    let has_explicit = !extract_file_proposals_inner(reply, fallback_active_doc, false).is_empty();
+    let strip_fallback = allow_lang_fallback && !has_explicit;
+    let active_ext = fallback_active_doc
+        .and_then(|rel| Path::new(rel).extension().and_then(|e| e.to_str()))
+        .map(|e| e.to_ascii_lowercase());
+
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut lines = reply.lines().peekable();
+    let mut stripped_one_fallback = false;
+
+    while let Some(line) = lines.next() {
+        let lead = line.bytes().take_while(|&b| b == b' ').count();
+        let rest = if lead <= 3 { &line[lead..] } else { "" };
+        let first = rest.chars().next();
+        if let Some(ch @ ('`' | '~')) = first {
+            let fence_len = rest.chars().take_while(|&c| c == ch).count();
+            if fence_len >= 3 {
+                let info = rest[fence_len..].trim();
+                let is_table_or_splice =
+                    info.starts_with("jinrai-table") || info.starts_with("jinrai-splice");
+                let is_explicit = !is_table_or_splice
+                    && (path_re.is_match(info) || info.starts_with("jinrai-file"));
+                let is_lang_fallback = !is_table_or_splice
+                    && !is_explicit
+                    && strip_fallback
+                    && !stripped_one_fallback
+                    && active_ext.as_deref().is_some_and(|ext| {
+                        let lang = info
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        matches!(
+                            (ext, lang.as_str()),
+                            ("md" | "markdown", "" | "md" | "markdown")
+                                | ("txt", "" | "txt" | "text")
+                                | ("json", "json")
+                                | ("yaml" | "yml", "yaml" | "yml")
+                                | ("toml", "toml")
+                                | ("csv" | "tsv", "csv" | "tsv")
+                                | ("xml", "xml")
+                        )
+                    });
+
+                let mut block_lines = vec![line];
+                let track_nested = fence_len == 3 && is_explicit;
+                let mut inner_depth = 0usize;
+                let mut closed = false;
+                for inner in lines.by_ref() {
+                    block_lines.push(inner);
+                    let i_lead = inner.bytes().take_while(|&b| b == b' ').count();
+                    let i_rest = if i_lead <= 3 { &inner[i_lead..] } else { "" };
+                    let i_run = if i_rest.starts_with(ch) {
+                        i_rest.chars().take_while(|&c| c == ch).count()
+                    } else {
+                        0
+                    };
+                    let i_after = if i_run > 0 { i_rest[i_run..].trim() } else { "" };
+                    if i_run >= fence_len && i_after.is_empty() {
+                        if inner_depth > 0 {
+                            inner_depth -= 1;
+                            continue;
+                        }
+                        closed = true;
+                        break;
+                    }
+                    if track_nested && i_run >= 3 && !i_after.is_empty() {
+                        inner_depth += 1;
+                    }
+                }
+                if closed && (is_explicit || is_lang_fallback) {
+                    if is_lang_fallback {
+                        stripped_one_fallback = true;
+                    }
+                    continue;
+                }
+                out_lines.extend(block_lines);
+                continue;
+            }
+        }
+        out_lines.push(line);
+    }
+
+    let joined = out_lines.join("\n");
+    let cleaned = marker_re.replace_all(&joined, "");
+    // Collapse excess blank lines left behind by removed blocks
+    let mut final_lines: Vec<&str> = Vec::new();
+    let mut blank_run = 0usize;
+    for l in cleaned.lines() {
+        if l.trim().is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 {
+                final_lines.push("");
+            }
+        } else {
+            blank_run = 0;
+            final_lines.push(l);
+        }
+    }
+    final_lines.join("\n").trim().to_string()
+}
+
 /// Extracts the first proposed file write from an LLM reply.
 pub fn extract_file_proposal(
     reply: &str,
@@ -949,6 +1068,325 @@ pub fn write_workspace_file_with_source(
     Ok((rel_posix, diff))
 }
 
+/// Resolution status for a single word-level editorial suggestion inside Zen Mode's
+/// in-place Redline Sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedlineDecision {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+/// One segment of an [`EditorialRedline`]: either unchanged prose or an atomic word/phrase
+/// suggestion (`old` struck through inline -> `new` highlighted replacement).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RedlineSegment {
+    Equal(String),
+    Change {
+        id: usize,
+        old: String,
+        new: String,
+        decision: RedlineDecision,
+    },
+}
+
+/// Word-level track-changes / editorial redline model for Zen Mode prose review.
+/// Lossless by construction: rejecting all changes reproduces `old` verbatim, and accepting
+/// all changes reproduces `new` verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorialRedline {
+    pub rel_path: Option<String>,
+    pub segments: Vec<RedlineSegment>,
+    pub change_count: usize,
+}
+
+impl EditorialRedline {
+    /// Builds a clean, human-readable word-level editorial redline between `old` and `new`.
+    /// Merges adjacent word replacements and short single-line whitespace bridges so phrase
+    /// rewrites appear as one calm suggestion rather than noisy fragmented tokens.
+    pub fn build(rel_path: Option<String>, old: &str, new: &str) -> Self {
+        if old == new {
+            return Self {
+                rel_path,
+                segments: if old.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![RedlineSegment::Equal(old.to_string())]
+                },
+                change_count: 0,
+            };
+        }
+
+        enum RawSeg {
+            Eq(String),
+            Ch { old: String, new: String },
+        }
+
+        let diff = TextDiff::from_words(old, new);
+        let mut raw: Vec<RawSeg> = Vec::new();
+        for ch in diff.iter_all_changes() {
+            let v = ch.value();
+            match ch.tag() {
+                ChangeTag::Equal => {
+                    if let Some(RawSeg::Eq(prev)) = raw.last_mut() {
+                        prev.push_str(v);
+                    } else {
+                        raw.push(RawSeg::Eq(v.to_string()));
+                    }
+                }
+                ChangeTag::Delete => {
+                    if let Some(RawSeg::Ch { old: prev_o, .. }) = raw.last_mut() {
+                        prev_o.push_str(v);
+                    } else {
+                        raw.push(RawSeg::Ch {
+                            old: v.to_string(),
+                            new: String::new(),
+                        });
+                    }
+                }
+                ChangeTag::Insert => {
+                    if let Some(RawSeg::Ch { new: prev_n, .. }) = raw.last_mut() {
+                        prev_n.push_str(v);
+                    } else {
+                        raw.push(RawSeg::Ch {
+                            old: String::new(),
+                            new: v.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Coalesce `Ch + Eq(spaces-only, no newline) + Ch` into one natural phrase suggestion
+        let mut merged: Vec<RawSeg> = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if i + 2 < raw.len()
+                && matches!(raw[i], RawSeg::Ch { .. })
+                && let RawSeg::Eq(ref bridge) = raw[i + 1]
+                && !bridge.contains('\n')
+                && bridge.chars().all(|c| c.is_whitespace())
+                && matches!(raw[i + 2], RawSeg::Ch { .. })
+            {
+                let (mut o, mut n) = match &raw[i] {
+                    RawSeg::Ch { old, new } => (old.clone(), new.clone()),
+                    _ => unreachable!(),
+                };
+                o.push_str(bridge);
+                n.push_str(bridge);
+                if let RawSeg::Ch { old: o2, new: n2 } = &raw[i + 2] {
+                    o.push_str(o2);
+                    n.push_str(n2);
+                }
+                if let Some(RawSeg::Ch { old: po, new: pn }) = merged.last_mut() {
+                    po.push_str(&o);
+                    pn.push_str(&n);
+                } else {
+                    merged.push(RawSeg::Ch { old: o, new: n });
+                }
+                i += 3;
+                continue;
+            }
+            match &raw[i] {
+                RawSeg::Eq(s) => {
+                    if let Some(RawSeg::Eq(prev)) = merged.last_mut() {
+                        prev.push_str(s);
+                    } else {
+                        merged.push(RawSeg::Eq(s.clone()));
+                    }
+                }
+                RawSeg::Ch { old: o, new: n } => {
+                    if let Some(RawSeg::Ch { old: po, new: pn }) = merged.last_mut() {
+                        po.push_str(o);
+                        pn.push_str(n);
+                    } else {
+                        merged.push(RawSeg::Ch {
+                            old: o.clone(),
+                            new: n.clone(),
+                        });
+                    }
+                }
+            }
+            i += 1;
+        }
+
+        // Trim common leading/trailing whitespace out of changes back into Equal segments
+        // so strikethrough hugs only the edited words themselves.
+        let mut segments: Vec<RedlineSegment> = Vec::with_capacity(merged.len());
+        let mut next_id = 0usize;
+        let push_eq = |segs: &mut Vec<RedlineSegment>, s: &str| {
+            if s.is_empty() {
+                return;
+            }
+            if let Some(RedlineSegment::Equal(prev)) = segs.last_mut() {
+                prev.push_str(s);
+            } else {
+                segs.push(RedlineSegment::Equal(s.to_string()));
+            }
+        };
+
+        for seg in merged {
+            match seg {
+                RawSeg::Eq(s) => push_eq(&mut segments, &s),
+                RawSeg::Ch { old: o, new: n } => {
+                    if o == n {
+                        push_eq(&mut segments, &o);
+                        continue;
+                    }
+                    let lead_common: usize = o
+                        .chars()
+                        .zip(n.chars())
+                        .take_while(|&(a, b)| a == b && !a.is_alphanumeric())
+                        .map(|(a, _)| a.len_utf8())
+                        .sum();
+                    let o_rem = &o[lead_common..];
+                    let n_rem = &n[lead_common..];
+                    let trail_common: usize = o_rem
+                        .chars()
+                        .rev()
+                        .zip(n_rem.chars().rev())
+                        .take_while(|&(a, b)| a == b && !a.is_alphanumeric())
+                        .map(|(a, _)| a.len_utf8())
+                        .sum();
+                    let o_core = &o_rem[..o_rem.len() - trail_common];
+                    let n_core = &n_rem[..n_rem.len() - trail_common];
+                    let lead = &o[..lead_common];
+                    let trail = &o_rem[o_rem.len() - trail_common..];
+
+                    push_eq(&mut segments, lead);
+                    if o_core == n_core {
+                        push_eq(&mut segments, o_core);
+                    } else {
+                        segments.push(RedlineSegment::Change {
+                            id: next_id,
+                            old: o_core.to_string(),
+                            new: n_core.to_string(),
+                            decision: RedlineDecision::Pending,
+                        });
+                        next_id += 1;
+                    }
+                    push_eq(&mut segments, trail);
+                }
+            }
+        }
+
+        Self {
+            rel_path,
+            segments,
+            change_count: next_id,
+        }
+    }
+
+    pub fn pending_ids(&self) -> Vec<usize> {
+        self.segments
+            .iter()
+            .filter_map(|s| match s {
+                RedlineSegment::Change {
+                    id,
+                    decision: RedlineDecision::Pending,
+                    ..
+                } => Some(*id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.segments
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    RedlineSegment::Change {
+                        decision: RedlineDecision::Pending,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    pub fn accepted_count(&self) -> usize {
+        self.segments
+            .iter()
+            .filter(|s| {
+                matches!(
+                    s,
+                    RedlineSegment::Change {
+                        decision: RedlineDecision::Accepted,
+                        ..
+                    }
+                )
+            })
+            .count()
+    }
+
+    pub fn get_change(&self, change_id: usize) -> Option<(&str, &str, RedlineDecision)> {
+        self.segments.iter().find_map(|s| match s {
+            RedlineSegment::Change {
+                id,
+                old,
+                new,
+                decision,
+            } if *id == change_id => Some((old.as_str(), new.as_str(), *decision)),
+            _ => None,
+        })
+    }
+
+    pub fn set_decision(&mut self, change_id: usize, next: RedlineDecision) -> bool {
+        for seg in &mut self.segments {
+            if let RedlineSegment::Change { id, decision, .. } = seg
+                && *id == change_id
+            {
+                *decision = next;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn accept_all_pending(&mut self) {
+        for seg in &mut self.segments {
+            if let RedlineSegment::Change { decision, .. } = seg
+                && *decision == RedlineDecision::Pending
+            {
+                *decision = RedlineDecision::Accepted;
+            }
+        }
+    }
+
+    pub fn reject_all_pending(&mut self) {
+        for seg in &mut self.segments {
+            if let RedlineSegment::Change { decision, .. } = seg
+                && *decision == RedlineDecision::Pending
+            {
+                *decision = RedlineDecision::Rejected;
+            }
+        }
+    }
+
+    /// Materializes the current prose buffer: `Accepted` changes use `new`, while `Rejected`
+    /// and still-`Pending` changes safely preserve `old`.
+    pub fn materialize(&self) -> String {
+        let mut out = String::new();
+        for seg in &self.segments {
+            match seg {
+                RedlineSegment::Equal(s) => out.push_str(s),
+                RedlineSegment::Change {
+                    old,
+                    new,
+                    decision,
+                    ..
+                } => match decision {
+                    RedlineDecision::Accepted => out.push_str(new),
+                    RedlineDecision::Pending | RedlineDecision::Rejected => out.push_str(old),
+                },
+            }
+        }
+        out
+    }
+}
+
 pub fn unified_diff(old: &str, new: &str, rel_label: &str) -> DiffSummary {
     let diff = TextDiff::from_lines(old, new);
     let mut added = 0usize;
@@ -1064,6 +1502,18 @@ mod tests {
         let colon_reply = "```jinrai-file:test.md\n# Main Heading\n```\n";
         let prop2 = extract_file_proposal(colon_reply, None).unwrap();
         assert_eq!(prop2.rel_path, "test.md");
+
+        // Stripping proposal blocks preserves concise editorial notes without dumping full file content
+        let mixed = "Tightened two sentences and fixed the typo.\n\n````jinrai-file path=\"notes.md\"\n# Notes\nClean text.\n````\n\nOptional: consider a stronger closing line.";
+        let notes = strip_file_proposal_blocks(mixed, Some("notes.md"), true);
+        assert!(notes.contains("Tightened two sentences"));
+        assert!(notes.contains("stronger closing line"));
+        assert!(!notes.contains("Clean text."));
+        assert!(!notes.contains("jinrai-file"));
+
+        let fallback_md = "Fixed one typo.\n\n```markdown\n# Notes\nClean fallback.\n```\n";
+        let fallback_notes = strip_file_proposal_blocks(fallback_md, Some("notes.md"), true);
+        assert_eq!(fallback_notes, "Fixed one typo.");
         assert_eq!(prop2.new_content, "# Main Heading\n");
 
         let md_fallback = "Updated the heading:\n\n```markdown\n# Main Heading\nBody\n```\n";
@@ -1178,5 +1628,46 @@ mod tests {
         let list_after = list_file_backups(dir.path(), "notes/plan.md").unwrap();
         assert_eq!(list_after.len(), 3);
         assert_eq!(list_after[0].source, BackupSource::Restore);
+    }
+
+    #[test]
+    fn editorial_redline_word_level_coalescing_and_lossless_cherry_pick() {
+        let old = "The storm rolled in very quickly, turning an old harbor dark.\n\nKeep this second line.";
+        let new = "The storm rolled in fast, turning the old harbor dark.\n\nKeep this second line.";
+        let mut rl = EditorialRedline::build(Some("chapter1.md".into()), old, new);
+
+        assert_eq!(rl.change_count, 2);
+        assert_eq!(rl.pending_count(), 2);
+        assert_eq!(rl.materialize(), old);
+
+        // Coalesced phrase replacement ("very quickly" -> "fast") and clean word swap ("an" -> "the")
+        let (o0, n0, d0) = rl.get_change(0).unwrap();
+        assert_eq!(o0, "very quickly");
+        assert_eq!(n0, "fast");
+        assert_eq!(d0, RedlineDecision::Pending);
+
+        let (o1, n1, _) = rl.get_change(1).unwrap();
+        assert_eq!(o1, "an");
+        assert_eq!(n1, "the");
+
+        // Cherry-pick change #1 ("an" -> "the") while rejecting change #0 ("very quickly")
+        assert!(rl.set_decision(0, RedlineDecision::Rejected));
+        assert!(rl.set_decision(1, RedlineDecision::Accepted));
+        assert_eq!(rl.pending_count(), 0);
+        assert_eq!(rl.accepted_count(), 1);
+        assert_eq!(
+            rl.materialize(),
+            "The storm rolled in very quickly, turning the old harbor dark.\n\nKeep this second line."
+        );
+
+        // Accepting all reproduces `new` losslessly
+        let mut rl_all = EditorialRedline::build(None, old, new);
+        rl_all.accept_all_pending();
+        assert_eq!(rl_all.materialize(), new);
+
+        // Identical inputs yield 0 changes
+        let rl_same = EditorialRedline::build(None, old, old);
+        assert_eq!(rl_same.change_count, 0);
+        assert_eq!(rl_same.materialize(), old);
     }
 }
