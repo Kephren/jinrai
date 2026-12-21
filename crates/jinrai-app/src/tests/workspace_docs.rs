@@ -444,6 +444,12 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             (before_x - 480.0).abs() < 2.0 && (before_w - 960.0).abs() < 2.0,
             "Zen column should be centered at 960px on 1920px display: {col_before:?}"
         );
+        let doc_center = window.find("jinrai-zen-doc-center").bounds();
+        let doc_mid_x: f32 = (doc_center.origin.x + doc_center.size.width * 0.5).into();
+        assert!(
+            (doc_mid_x - 960.0).abs() < 4.0,
+            "Zen file dropdown should be centered above writing space: {doc_center:?}"
+        );
         window.press("ctrl-i", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);

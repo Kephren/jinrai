@@ -3183,20 +3183,37 @@ impl JinraiApp {
                     .px_4()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .gap_3()
                     .bg(secondary.opacity(0.45))
                     .border_b_1()
                     .border_color(border.opacity(0.5))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("jinrai-zen-stats")
+                                    .test_support()
+                                    .text_base()
+                                    .text_color(fg.opacity(0.72))
+                                    .truncate()
+                                    .child(stats_str),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-zen-doc-center")
+                            .test_support()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .min_w_0()
                             .child(if has_ws_files {
                                 div()
-                                    .w(px(260.))
+                                    .w(px(280.))
                                     .child(self.render_picker_trigger(
                                         PickerKind::WorkspaceDoc,
                                         "zen-doc-select",
@@ -3245,18 +3262,12 @@ impl JinraiApp {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .id("jinrai-zen-stats")
-                                    .test_support()
-                                    .pr_1()
-                                    .text_base()
-                                    .text_color(fg.opacity(0.72))
-                                    .child(stats_str),
-                            )
                             .child(ai_btn)
                             .child(lexicon_btn)
                             .child(preview_btn)
