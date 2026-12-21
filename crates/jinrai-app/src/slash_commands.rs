@@ -26,7 +26,7 @@ impl JinraiApp {
         let mut force_ws_write = false;
         let mut auto_render_after_draw = false;
         let mut auto_render_mood_strip = false;
-        let draw_render_overrides = RenderOverrides::default();
+        let mut draw_render_overrides = RenderOverrides::default();
         let mut extra_system_prompt: Option<String> = None;
         let mut web_search_query: Option<String> = None;
         let mut lock_online_off_for_turn = false;
@@ -154,8 +154,9 @@ impl JinraiApp {
                         return None;
                     }
                     auto_render_after_draw = true;
+                    draw_render_overrides = parse_render_overrides(&arg, &self.comfy.workflows);
                     lock_online_off_for_turn = true;
-                    extra_system_prompt = Some(build_draw_system_prompt().to_string());
+                    extra_system_prompt = Some(self.build_live_draw_system_prompt());
                     reply_turn_kind = TurnKind::DrawPrompt;
                     *prompt = arg;
                 }

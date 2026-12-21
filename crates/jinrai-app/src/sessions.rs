@@ -798,17 +798,18 @@ impl JinraiApp {
             return;
         }
         if let Some(turn_id) = url.strip_prefix("jinrai://render-card/") {
-            let card_opt = self
+            let cards = self
                 .turns
                 .iter()
                 .find(|t| t.id == turn_id)
-                .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
-            if let Some(card) = card_opt {
+                .map(|t| extract_structured_prompt_cards(&t.content, &self.comfy.workflows))
+                .unwrap_or_default();
+            if !cards.is_empty() {
                 if self.llm.busy {
                     self.status_text = SharedString::from("Busy — stop current run before rendering");
                     cx.notify();
                 } else {
-                    self.render_in_comfy(card, RenderOverrides::default(), None, cx);
+                    self.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
                 }
             }
             return;

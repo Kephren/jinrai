@@ -165,6 +165,8 @@ pub struct PatchedWorkflowMeta {
     pub clean_cache: Option<bool>,
 }
 
+pub const MAX_AUTO_RENDER_IMAGES: usize = 4;
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderOverrides {
     pub megapixels: Option<f64>,
@@ -172,7 +174,69 @@ pub struct RenderOverrides {
     pub batch_count: Option<u8>,
     pub seed: Option<u64>,
     pub workflow: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
+    pub negative_prompt: Option<String>,
     pub leftover_text: String,
+}
+
+impl RenderOverrides {
+    /// Overlays `self` (higher priority, e.g. explicit user flags) on top of `base`
+    /// (e.g. LLM structured prompt-card directives).
+    pub fn merge_over(&self, base: &RenderOverrides) -> RenderOverrides {
+        RenderOverrides {
+            megapixels: self.megapixels.or(base.megapixels),
+            aspect_ratio: self
+                .aspect_ratio
+                .clone()
+                .or_else(|| base.aspect_ratio.clone()),
+            batch_count: self.batch_count.or(base.batch_count),
+            seed: self.seed.or(base.seed),
+            workflow: self.workflow.clone().or_else(|| base.workflow.clone()),
+            steps: self.steps.or(base.steps),
+            cfg: self.cfg.or(base.cfg),
+            sampler_name: self
+                .sampler_name
+                .clone()
+                .or_else(|| base.sampler_name.clone()),
+            scheduler: self.scheduler.clone().or_else(|| base.scheduler.clone()),
+            negative_prompt: self
+                .negative_prompt
+                .clone()
+                .or_else(|| base.negative_prompt.clone()),
+            leftover_text: if !self.leftover_text.is_empty() {
+                self.leftover_text.clone()
+            } else {
+                base.leftover_text.clone()
+            },
+        }
+    }
+}
+
+/// A single parsed ```prompt card with clean visual caption text and optional
+/// ComfyUI render directives (`workflow`, `aspect_ratio`, `megapixels`, `count`, etc.).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedPromptCard {
+    pub prompt: String,
+    pub overrides: RenderOverrides,
+}
+
+/// Live runtime snapshot of the user's ComfyUI capabilities injected into `/draw`
+/// and natural-language render prompts so the LLM can make informed workflow,
+/// resolution, aspect-ratio, and multi-image decisions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ComfyDrawContext {
+    pub active_workflow: Option<String>,
+    pub available_workflows: Vec<String>,
+    pub default_aspect_ratio: Option<String>,
+    pub default_megapixels: Option<f32>,
+    pub max_mp: f32,
+    pub default_batch_count: u8,
+    pub default_steps: Option<u32>,
+    pub default_cfg: Option<f32>,
+    pub valid_aspect_ratios: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -937,12 +1001,16 @@ pub fn parse_render_overrides(
     static MP_RE: OnceLock<Regex> = OnceLock::new();
     static BATCH_RE: OnceLock<Regex> = OnceLock::new();
     static SEED_RE: OnceLock<Regex> = OnceLock::new();
+    static STEPS_RE: OnceLock<Regex> = OnceLock::new();
+    static CFG_RE: OnceLock<Regex> = OnceLock::new();
     static AR_RE: OnceLock<Regex> = OnceLock::new();
 
     let mp_re = MP_RE.get_or_init(|| Regex::new(r"^(\d+(?:\.\d+)?)mp$").unwrap());
     let batch_re =
         BATCH_RE.get_or_init(|| Regex::new(r"^(?:x([1-4])|([1-4])x|batch[=:]?([1-4]))$").unwrap());
     let seed_re = SEED_RE.get_or_init(|| Regex::new(r"^seed[=:](\d+)$").unwrap());
+    let steps_re = STEPS_RE.get_or_init(|| Regex::new(r"^steps[=:](\d+)$").unwrap());
+    let cfg_re = CFG_RE.get_or_init(|| Regex::new(r"^cfg[=:](\d+(?:\.\d+)?)$").unwrap());
     let ar_re = AR_RE.get_or_init(|| Regex::new(r"^\d+[:/]\d+$").unwrap());
 
     const AR_WORDS: &[&str] = &[
@@ -988,6 +1056,19 @@ pub fn parse_render_overrides(
             out.seed = Some(v);
             continue;
         }
+        if let Some(c) = steps_re.captures(&low)
+            && let Ok(v) = c[1].parse::<u32>()
+        {
+            out.steps = Some(v.clamp(1, 100));
+            continue;
+        }
+        if let Some(c) = cfg_re.captures(&low)
+            && let Ok(v) = c[1].parse::<f64>()
+            && v.is_finite()
+        {
+            out.cfg = Some(v.clamp(0.5, 25.0));
+            continue;
+        }
         if ar_re.is_match(&low) || AR_WORDS.contains(&low.as_str()) {
             out.aspect_ratio = Some(low);
             continue;
@@ -1013,10 +1094,284 @@ pub fn parse_render_overrides(
     out
 }
 
+fn is_known_prompt_card_directive_key(key: &str) -> bool {
+    matches!(
+        key,
+        "workflow"
+            | "wf"
+            | "aspect_ratio"
+            | "aspect"
+            | "ratio"
+            | "ar"
+            | "megapixels"
+            | "megapixel"
+            | "mp"
+            | "count"
+            | "batch"
+            | "batch_count"
+            | "images"
+            | "variations"
+            | "seed"
+            | "steps"
+            | "cfg"
+            | "guidance"
+            | "sampler"
+            | "sampler_name"
+            | "scheduler"
+            | "negative"
+            | "negative_prompt"
+    )
+}
+
+fn parse_directive_kv_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (raw_k, raw_v) = trimmed.split_once(':')?;
+    let k = raw_k
+        .trim()
+        .trim_matches(|c: char| matches!(c, '*' | '_' | '`' | '-' | '•'))
+        .trim()
+        .to_lowercase()
+        .replace(['-', ' '], "_");
+    if k.is_empty() || !k.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        return None;
+    }
+    let v = raw_v
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '`'))
+        .trim()
+        .to_string();
+    Some((k, v))
+}
+
+fn apply_prompt_card_directive(
+    overrides: &mut RenderOverrides,
+    key: &str,
+    val: &str,
+    workflows: &[ComfyWorkflowSummary],
+) {
+    let clean = val.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let low = clean.to_lowercase();
+    if matches!(low.as_str(), "default" | "auto" | "none" | "null" | "random") {
+        return;
+    }
+    match key {
+        "workflow" | "wf" => {
+            if workflows.is_empty() {
+                overrides.workflow = Some(clean.to_string());
+            } else if let Some(wf) = resolve_comfy_workflow(workflows, clean) {
+                overrides.workflow = Some(wf.stem);
+            }
+        }
+        "aspect_ratio" | "aspect" | "ratio" | "ar" => {
+            // Accept `16:9`, `16:9 (Widescreen)`, `3/2`, or named words (`portrait`, `square`, ...).
+            let short = clean
+                .split('(')
+                .next()
+                .unwrap_or(clean)
+                .trim()
+                .to_lowercase();
+            let valid_ar_word = matches!(
+                short.as_str(),
+                "square"
+                    | "widescreen"
+                    | "landscape"
+                    | "wide"
+                    | "vertical"
+                    | "tall"
+                    | "portrait"
+                    | "standard"
+                    | "classic"
+                    | "photo"
+                    | "ultrawide"
+                    | "cinema"
+            );
+            let is_ratio = short
+                .split_once(':')
+                .or_else(|| short.split_once('/'))
+                .is_some_and(|(a, b)| {
+                    a.trim().parse::<u32>().is_ok() && b.trim().parse::<u32>().is_ok()
+                });
+            if is_ratio || valid_ar_word {
+                overrides.aspect_ratio = Some(short.replace('/', ":"));
+            }
+        }
+        "megapixels" | "megapixel" | "mp" => {
+            let num_part: String = low
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(v) = num_part.parse::<f64>()
+                && v.is_finite()
+                && v >= 0.1
+            {
+                overrides.megapixels = Some(v.clamp(0.1, 32.0));
+            }
+        }
+        "count" | "batch" | "batch_count" | "images" | "variations" => {
+            let stripped = low.trim_start_matches('x');
+            let digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<u8>()
+                && v >= 1
+            {
+                overrides.batch_count = Some(v.clamp(1, MAX_AUTO_RENDER_IMAGES as u8));
+            }
+        }
+        "seed" => {
+            if let Ok(v) = low.parse::<u64>() {
+                overrides.seed = Some(v);
+            }
+        }
+        "steps" => {
+            let digits: String = low.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<u32>()
+                && v >= 1
+            {
+                overrides.steps = Some(v.clamp(1, 100));
+            }
+        }
+        "cfg" | "guidance" => {
+            let num_part: String = low
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(v) = num_part.parse::<f64>()
+                && v.is_finite()
+            {
+                overrides.cfg = Some(v.clamp(0.5, 25.0));
+            }
+        }
+        "sampler" | "sampler_name" => {
+            overrides.sampler_name = Some(clean.to_string());
+        }
+        "scheduler" => {
+            overrides.scheduler = Some(clean.to_string());
+        }
+        "negative" | "negative_prompt" => {
+            overrides.negative_prompt = Some(clean.to_string());
+        }
+        _ => {}
+    }
+}
+
+fn parse_prompt_card_block(
+    raw_lines: &[&str],
+    workflows: &[ComfyWorkflowSummary],
+) -> Option<ParsedPromptCard> {
+    let mut start = 0usize;
+    while start < raw_lines.len() && raw_lines[start].trim().is_empty() {
+        start += 1;
+    }
+    let lines = &raw_lines[start..];
+    if lines.is_empty() {
+        return None;
+    }
+
+    let mut overrides = RenderOverrides::default();
+    let body_start: usize;
+
+    // Form 1: YAML frontmatter `---\nkey: val\n---\ncaption`
+    if lines[0].trim() == "---" {
+        if let Some(close_rel) = lines[1..]
+            .iter()
+            .take(16)
+            .position(|l| l.trim() == "---")
+        {
+            let close_idx = 1 + close_rel;
+            let header = &lines[1..close_idx];
+            let parsed_pairs: Vec<(String, String)> = header
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .filter_map(|l| parse_directive_kv_line(l))
+                .collect();
+            let non_empty_count = header.iter().filter(|l| !l.trim().is_empty()).count();
+            if non_empty_count > 0 && parsed_pairs.len() == non_empty_count {
+                for (k, v) in parsed_pairs {
+                    apply_prompt_card_directive(&mut overrides, &k, &v, workflows);
+                }
+                body_start = close_idx + 1;
+            } else {
+                body_start = 0;
+            }
+        } else {
+            body_start = 0;
+        }
+    } else if let Some(sep_idx) = lines
+        .iter()
+        .take(16)
+        .position(|l| l.trim() == "---")
+    {
+        // Form 2: Canonical `key: val\n---\ncaption`
+        let header = &lines[..sep_idx];
+        let non_empty: Vec<&str> = header
+            .iter()
+            .copied()
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let parsed_pairs: Vec<(String, String)> = non_empty
+            .iter()
+            .filter_map(|l| parse_directive_kv_line(l))
+            .collect();
+        let has_known_key = parsed_pairs
+            .iter()
+            .any(|(k, _)| is_known_prompt_card_directive_key(k));
+        if !non_empty.is_empty() && parsed_pairs.len() == non_empty.len() && has_known_key {
+            for (k, v) in parsed_pairs {
+                apply_prompt_card_directive(&mut overrides, &k, &v, workflows);
+            }
+            body_start = sep_idx + 1;
+        } else {
+            body_start = 0;
+        }
+    } else {
+        // Form 3: Leading strict directive lines without `---` separator
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            let trimmed = lines[idx].trim();
+            if trimmed.is_empty() {
+                if idx > 0 {
+                    idx += 1;
+                    break;
+                }
+                idx += 1;
+                continue;
+            }
+            if let Some((k, v)) = parse_directive_kv_line(trimmed)
+                && is_known_prompt_card_directive_key(&k)
+            {
+                apply_prompt_card_directive(&mut overrides, &k, &v, workflows);
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        body_start = idx;
+    }
+
+    let body_raw = lines[body_start..].join("\n");
+    let prompt = crate::output_normalizer::clean_extracted_prompt_card(&body_raw);
+    if prompt.is_empty() {
+        return None;
+    }
+    Some(ParsedPromptCard { prompt, overrides })
+}
+
 /// Extracts explicit fenced image-prompt cards (```` ```prompt ````, ```` ```image ````,
-/// ```` ```comfy ````, etc.). Never guesses from ordinary prose labels like `**Prompt:** > ...`
-/// or generic `text`/`md` code blocks so normal Q&A replies never bleed into render actions.
-pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
+/// ```` ```comfy ````, etc.) along with any optional structured ComfyUI render directives
+/// (`workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `sampler`,
+/// `scheduler`, `negative`) placed in a header before `---`.
+///
+/// Header directives are always stripped from `ParsedPromptCard::prompt` so metadata never
+/// bleeds into ComfyUI captions. Never guesses from ordinary prose labels or generic code blocks.
+pub fn extract_structured_prompt_cards(
+    markdown: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> Vec<ParsedPromptCard> {
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     let fence_re = FENCE_RE.get_or_init(|| {
         Regex::new(
@@ -1052,9 +1407,8 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
             if i < n {
                 i += 1;
             }
-            let text = crate::output_normalizer::clean_extracted_prompt_card(&body.join("\n"));
-            if !text.is_empty() {
-                cards.push(text);
+            if let Some(card) = parse_prompt_card_block(&body, workflows) {
+                cards.push(card);
             }
             continue;
         }
@@ -1062,6 +1416,15 @@ pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
     }
 
     cards
+}
+
+/// Extracts clean caption strings from explicit fenced image-prompt cards
+/// (stripping any optional structured render directive headers).
+pub fn extract_prompt_cards(markdown: &str) -> Vec<String> {
+    extract_structured_prompt_cards(markdown, &[])
+        .into_iter()
+        .map(|c| c.prompt)
+        .collect()
 }
 
 pub fn extract_latest_prompt_card(turns: &[TurnRecord]) -> Option<String> {
@@ -1077,11 +1440,86 @@ pub fn extract_latest_prompt_card(turns: &[TurnRecord]) -> Option<String> {
     None
 }
 
+/// Builds a live, meta-aware `/draw` system prompt containing the user's currently active
+/// ComfyUI workflow, available workflow slugs, resolution/aspect defaults, and multi-render
+/// directive contract.
+pub fn build_draw_system_prompt_with_context(ctx: &ComfyDrawContext) -> String {
+    let active_wf = ctx
+        .active_workflow
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("default");
+    let avail_wfs = if ctx.available_workflows.is_empty() {
+        active_wf.to_string()
+    } else {
+        ctx.available_workflows.join(", ")
+    };
+    let ar_default = ctx
+        .default_aspect_ratio
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("workflow default");
+    let mp_default = ctx
+        .default_megapixels
+        .map(|v| format!("{v:.1}mp"))
+        .unwrap_or_else(|| "workflow default".to_string());
+    let max_mp = if ctx.max_mp > 0.0 {
+        ctx.max_mp
+    } else {
+        DEFAULT_COMFY_MAX_MP as f32
+    };
+    let batch_default = ctx.default_batch_count.clamp(1, MAX_AUTO_RENDER_IMAGES as u8);
+    let mut extras = String::new();
+    if let Some(steps) = ctx.default_steps {
+        extras.push_str(&format!(", steps={steps}"));
+    }
+    if let Some(cfg) = ctx.default_cfg {
+        extras.push_str(&format!(", cfg={cfg:.1}"));
+    }
+
+    let short_ars: Vec<String> = ctx
+        .valid_aspect_ratios
+        .iter()
+        .take(10)
+        .map(|ar| ar.split('(').next().unwrap_or(ar).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let ar_list = if short_ars.is_empty() {
+        "1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9".to_string()
+    } else {
+        short_ars.join(", ")
+    };
+
+    format!(
+        "You are crafting ready-to-render ComfyUI image prompt card(s) inside Jinrai.\n\
+         Live ComfyUI state:\n\
+         - Active workflow: {active_wf} | Available workflows: {avail_wfs}\n\
+         - Defaults: aspect_ratio={ar_default}, megapixels={mp_default} (max {max_mp:.1}mp), count={batch_default}{extras}\n\
+         - Supported aspect ratios: {ar_list}\n\n\
+         Rules:\n\
+         1. Translate the request into pure visual scene(s) (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text.\n\
+         2. Jinrai AUTOMATICALLY queues and renders EVERY fenced ```prompt block you return (up to {MAX_AUTO_RENDER_IMAGES} total images across all blocks):\n\
+            - If the user asks for N distinct images/scenes (e.g. \"2 images of the sky\"), output N separate ```prompt blocks.\n\
+            - If the user asks for N variations of the same scene (e.g. \"3 variations of a fox\"), output 1 ```prompt block with `count: N`.\n\
+         3. Optional render overrides: ONLY when the user specifies a workflow, aspect ratio, megapixels, count, seed, steps, cfg, or negative prompt different from defaults, put `key: value` lines at the top of the ```prompt block followed by `---`, then the single-paragraph natural-language caption. Valid keys: `workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`. Omit the header when defaults are fine.\n\
+         4. Inside each caption body: concise, vivid, single-paragraph natural prose—no bullet lists, no Markdown headings, no field labels, no negative-prompt boilerplate.\n\n\
+         Example with overrides:\n\
+         ```prompt\n\
+         workflow: {active_wf}\n\
+         aspect_ratio: 16:9\n\
+         megapixels: 1.5\n\
+         count: 1\n\
+         ---\n\
+         A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
+         ```"
+    )
+}
+
 pub fn build_draw_system_prompt() -> &'static str {
-    "You are crafting a single ready-to-render image generation prompt for the user's ComfyUI server. \
+    "You are crafting ready-to-render image generation prompt card(s) for the user's ComfyUI server. \
      Translate the user's request into a pure visual scene (photograph, painting, or artwork)—NEVER an infographic, diagram, chart, poster, or labeled illustration, and NEVER include embedded text, lettering, captions, facts, or watermarks unless the user explicitly asks for visible text. \
-     Write a concise, vivid, single-paragraph natural-language caption inside a single fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
-     Jinrai will automatically render the ```prompt block right after your reply.\n\n\
+     Write a concise, vivid, single-paragraph natural-language caption inside a fenced ```prompt code block—no bullet lists, no Markdown headings, no field labels, no camera-jargon spam, and no negative-prompt boilerplate unless explicitly asked. \
+     Jinrai will automatically queue and render all ```prompt blocks right after your reply (up to 4 total images).\n\n\
      Example format:\n\
      ```prompt\n\
      A weathered red lighthouse perched on basalt sea cliffs at blue hour, warm lantern beam cutting through sea mist, crisp cinematic editorial photography.\n\
@@ -1172,6 +1610,27 @@ pub fn sanitize_draw_render_prompt(llm_reply: &str) -> Option<String> {
         return None;
     }
     Some(plain)
+}
+
+/// Extracts all safe, ready-to-render prompt cards (with parsed ComfyUI directives)
+/// from an LLM `/draw` reply. Prefers explicit fenced ```prompt blocks; falls back to
+/// a single safe plain-prose prompt only when the reply passes `sanitize_draw_render_prompt`.
+pub fn sanitize_draw_render_cards(
+    llm_reply: &str,
+    workflows: &[ComfyWorkflowSummary],
+) -> Vec<ParsedPromptCard> {
+    let structured = extract_structured_prompt_cards(llm_reply, workflows);
+    if !structured.is_empty() {
+        return structured;
+    }
+    sanitize_draw_render_prompt(llm_reply)
+        .map(|prompt| {
+            vec![ParsedPromptCard {
+                prompt,
+                overrides: RenderOverrides::default(),
+            }]
+        })
+        .unwrap_or_default()
 }
 
 pub fn build_prompt_draft_system_prompt() -> &'static str {
@@ -2240,8 +2699,9 @@ impl ComfyClient {
             if idx > 0 {
                 item_opts.seed = None;
             }
-            // Sequential CacheCleaner optimization: keep models hot in VRAM for items 1..N-1, flush on final item N
-            item_opts.clean_cache = Some(idx + 1 == count);
+            // Sequential CacheCleaner optimization: keep models hot in VRAM for items 1..N-1,
+            // flush on final item N unless the caller explicitly deferred cache eviction (`Some(false)`).
+            item_opts.clean_cache = Some(base_opts.clean_cache.unwrap_or(true) && (idx + 1 == count));
 
             let (patched, meta) = patch_workflow_json(&workflow_json, &item_opts)?;
             let batch_index = idx + 1;
@@ -2857,5 +3317,124 @@ mod tests {
         assert!(remote.is_remote());
         assert_eq!(remote.request_timeout(6, 180), Duration::from_secs(180));
         assert_eq!(remote.request_timeout(15, 180), Duration::from_secs(180));
+    }
+
+    #[test]
+    fn structured_prompt_cards_parse_directives_strip_metadata_and_preserve_plain_cards() {
+        let wfs = vec![
+            ComfyWorkflowSummary {
+                stem: "moss-quality".to_string(),
+                file_name: "moss-quality.json".to_string(),
+                path: PathBuf::from("/tmp/moss-quality.json"),
+                info: WorkflowInfo::default(),
+            },
+            ComfyWorkflowSummary {
+                stem: "qwen-turbo".to_string(),
+                file_name: "qwen-turbo.json".to_string(),
+                path: PathBuf::from("/tmp/qwen-turbo.json"),
+                info: WorkflowInfo::default(),
+            },
+        ];
+
+        // 1. Multi-card reply (canonical `key: val\n---\ncaption` + YAML frontmatter + plain card)
+        let reply = r#"Here are two distinct sky scenes:
+
+```prompt
+workflow: moss-quality
+aspect_ratio: 16:9 (Widescreen)
+megapixels: 1.5mp
+count: 2
+steps: 24
+cfg: 4.5
+seed: 777
+negative: blurry, watermark
+---
+A dramatic wide-angle photograph of a towering storm front with indigo clouds and a single jagged bolt of white lightning.
+```
+
+```prompt
+---
+workflow: qwen-turbo
+ar: 1:1
+mp: 2
+---
+A serene golden-hour sunset with fiery vermillion horizon and glowing wispy clouds.
+```
+
+```prompt
+A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
+```"#;
+
+        let cards = sanitize_draw_render_cards(reply, &wfs);
+        assert_eq!(cards.len(), 3);
+
+        assert_eq!(cards[0].overrides.workflow.as_deref(), Some("moss-quality"));
+        assert_eq!(cards[0].overrides.aspect_ratio.as_deref(), Some("16:9"));
+        assert_eq!(cards[0].overrides.megapixels, Some(1.5));
+        assert_eq!(cards[0].overrides.batch_count, Some(2));
+        assert_eq!(cards[0].overrides.steps, Some(24));
+        assert_eq!(cards[0].overrides.cfg, Some(4.5));
+        assert_eq!(cards[0].overrides.seed, Some(777));
+        assert_eq!(
+            cards[0].overrides.negative_prompt.as_deref(),
+            Some("blurry, watermark")
+        );
+        assert!(cards[0].prompt.starts_with("A dramatic wide-angle photograph"));
+        assert!(!cards[0].prompt.contains("moss-quality"));
+        assert!(!cards[0].prompt.contains("megapixels"));
+
+        assert_eq!(cards[1].overrides.workflow.as_deref(), Some("qwen-turbo"));
+        assert_eq!(cards[1].overrides.aspect_ratio.as_deref(), Some("1:1"));
+        assert_eq!(cards[1].overrides.megapixels, Some(2.0));
+        assert!(cards[1].prompt.starts_with("A serene golden-hour sunset"));
+        assert!(!cards[1].prompt.contains("qwen-turbo"));
+
+        assert_eq!(cards[2].overrides, RenderOverrides::default());
+        assert!(cards[2].prompt.starts_with("A misty alpine meadow"));
+
+        // Plain `extract_prompt_cards` also strips all directive headers cleanly.
+        let plain_cards = extract_prompt_cards(reply);
+        assert_eq!(plain_cards.len(), 3);
+        assert!(!plain_cards[0].contains("workflow:"));
+        assert!(!plain_cards[1].contains("qwen-turbo"));
+
+        // 2. Leading directives without `---` separator + unknown workflow fallback (still stripped!)
+        let no_sep = "```prompt\nworkflow: nonexistent-model\ncount: 9\nmegapixels: 1.2\n\nA sunlit glass greenhouse filled with ferns.\n```";
+        let parsed = extract_structured_prompt_cards(no_sep, &wfs);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].overrides.workflow, None);
+        assert_eq!(parsed[0].overrides.batch_count, Some(MAX_AUTO_RENDER_IMAGES as u8));
+        assert_eq!(parsed[0].overrides.megapixels, Some(1.2));
+        assert_eq!(
+            parsed[0].prompt,
+            "A sunlit glass greenhouse filled with ferns."
+        );
+
+        // 3. Explicit user overrides win over card directives via `merge_over`.
+        let user_ov = parse_render_overrides("2mp portrait steps=12 cfg=3.5", &wfs);
+        let merged = user_ov.merge_over(&cards[0].overrides);
+        assert_eq!(merged.megapixels, Some(2.0));
+        assert_eq!(merged.aspect_ratio.as_deref(), Some("portrait"));
+        assert_eq!(merged.steps, Some(12));
+        assert_eq!(merged.cfg, Some(3.5));
+        assert_eq!(merged.workflow.as_deref(), Some("moss-quality"));
+        assert_eq!(merged.batch_count, Some(2));
+
+        // 4. Live manifest builder reflects active/available workflows and bounds.
+        let manifest = build_draw_system_prompt_with_context(&ComfyDrawContext {
+            active_workflow: Some("qwen-turbo".to_string()),
+            available_workflows: vec!["moss-quality".to_string(), "qwen-turbo".to_string()],
+            default_aspect_ratio: Some("3:2 (Photo)".to_string()),
+            default_megapixels: Some(2.0),
+            max_mp: 4.0,
+            default_batch_count: 1,
+            default_steps: Some(8),
+            default_cfg: Some(1.0),
+            valid_aspect_ratios: vec!["1:1 (Square)".to_string(), "16:9 (Widescreen)".to_string()],
+        });
+        assert!(manifest.contains("Active workflow: qwen-turbo"));
+        assert!(manifest.contains("Available workflows: moss-quality, qwen-turbo"));
+        assert!(manifest.contains("max 4.0mp"));
+        assert!(manifest.contains("up to 4 total images"));
     }
 }

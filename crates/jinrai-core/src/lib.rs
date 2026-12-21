@@ -30,16 +30,17 @@ pub mod workspace_index;
 
 pub use comfy::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
-    ComfyPatchOptions, ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary, DEFAULT_COMFY_MAX_MP,
-    DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, PatchedWorkflowMeta, RenderOverrides,
-    RenderedImage, WorkflowDefaults, WorkflowInfo, build_draw_system_prompt,
+    ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary,
+    DEFAULT_COMFY_MAX_MP, DEFAULT_COMFY_THUMB_PX, DEFAULT_COMFY_URL, MAX_AUTO_RENDER_IMAGES,
+    ParsedPromptCard, PatchedWorkflowMeta, RenderOverrides, RenderedImage, WorkflowDefaults,
+    WorkflowInfo, build_draw_system_prompt, build_draw_system_prompt_with_context,
     build_prompt_draft_system_prompt, compute_dims_from_mp_and_ar, default_comfy_workflows_dir,
     detect_natural_render_intent, expand_tilde_path, extract_latest_prompt_card,
-    extract_prompt_cards,
-    format_comfy_error_payload, format_rendered_images_markdown, inspect_comfy_workflow,
-    list_comfy_workflows, parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
-    resolve_aspect_ratio_choice, resolve_comfy_workflow, sanitize_draw_render_prompt,
-    strip_markdown_to_plain_text,
+    extract_prompt_cards, extract_structured_prompt_cards, format_comfy_error_payload,
+    format_rendered_images_markdown, inspect_comfy_workflow, list_comfy_workflows,
+    parse_image_prompt_update, parse_render_overrides, patch_workflow_json,
+    resolve_aspect_ratio_choice, resolve_comfy_workflow, sanitize_draw_render_cards,
+    sanitize_draw_render_prompt, strip_markdown_to_plain_text,
 };
 pub use config::{
     ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
