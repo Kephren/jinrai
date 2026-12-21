@@ -1177,7 +1177,7 @@ impl JinraiApp {
                 zen_mode: false,
                 zen_preview_open: false,
                 zen_auto_opened_doc: false,
-                zen_companion_width: 440.0,
+                zen_companion_width: 560.0,
             },
             results: ResultsState {
                 markdown_formatted,
