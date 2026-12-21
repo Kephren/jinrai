@@ -1366,40 +1366,50 @@ impl JinraiApp {
                                             }));
                                         btn
                                     })
-                                    .child(
-                                        Button::new(SharedString::from(format!("deck-set-a-{idx}")))
-                                            .ghost()
-                                            .large()
-                                            .h(px(24.))
-                                            .px_1()
-                                            .label("A")
-                                            .tooltip("Assign as Compare slot A")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_deck_compare_slot(
-                                                    false,
-                                                    item_path_a.clone(),
-                                                    false,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!("deck-set-b-{idx}")))
-                                            .ghost()
-                                            .large()
-                                            .h(px(24.))
-                                            .px_1()
-                                            .label("B")
-                                            .tooltip("Assign as Compare slot B & open Compare")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_deck_compare_slot(
-                                                    true,
-                                                    item_path_b.clone(),
-                                                    true,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
+                                    .child({
+                                        let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
+                                        let btn = Button::new(SharedString::from(format!(
+                                            "deck-set-a-{idx}"
+                                        )))
+                                        .outline()
+                                        .xsmall()
+                                        .compact()
+                                        .w_5()
+                                        .p_0()
+                                        .child(div().text_base().line_height(px(16.)).child("a"))
+                                        .tooltip("Assign as Compare slot A")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_deck_compare_slot(
+                                                false,
+                                                item_path_a.clone(),
+                                                false,
+                                                cx,
+                                            );
+                                        }));
+                                        if is_a { btn.primary() } else { btn }
+                                    })
+                                    .child({
+                                        let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
+                                        let btn = Button::new(SharedString::from(format!(
+                                            "deck-set-b-{idx}"
+                                        )))
+                                        .outline()
+                                        .xsmall()
+                                        .compact()
+                                        .w_5()
+                                        .p_0()
+                                        .child(div().text_base().line_height(px(16.)).child("b"))
+                                        .tooltip("Assign as Compare slot B & open Compare")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_deck_compare_slot(
+                                                true,
+                                                item_path_b.clone(),
+                                                true,
+                                                cx,
+                                            );
+                                        }));
+                                        if is_b { btn.primary() } else { btn }
+                                    })
                                     .child(
                                         Button::new(SharedString::from(format!("deck-trash-{idx}")))
                                             .outline()
@@ -1571,10 +1581,11 @@ impl JinraiApp {
                                     let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
                                     let btn = Button::new("deck-inspect-set-a")
                                         .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("A")
+                                        .xsmall()
+                                        .compact()
+                                        .w_5()
+                                        .p_0()
+                                        .child(div().text_base().line_height(px(16.)).child("a"))
                                         .tooltip("Assign this render as A/B Compare slot A")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
@@ -1589,17 +1600,19 @@ impl JinraiApp {
                                 .child(
                                     div()
                                         .text_base()
-                                        .text_color(muted_fg.opacity(0.55))
+                                        .line_height(px(16.))
+                                        .text_color(muted_fg.opacity(0.45))
                                         .child("|"),
                                 )
                                 .child({
                                     let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
                                     let btn = Button::new("deck-inspect-set-b")
                                         .outline()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .label("B")
+                                        .xsmall()
+                                        .compact()
+                                        .w_5()
+                                        .p_0()
+                                        .child(div().text_base().line_height(px(16.)).child("b"))
                                         .tooltip("Assign this render as A/B Compare slot B and open Compare")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
