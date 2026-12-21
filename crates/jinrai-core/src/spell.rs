@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
+use harper_core::spell::{Dictionary as HarperDictionary, FstDictionary, suggest_correct_spelling_str};
 
 /// Built-in tech / AI / Jinrai terms that should never be flagged as misspellings or grammar errors.
 pub const TECH_WHITELIST: &[&str] = &[
@@ -716,28 +717,48 @@ impl JinraiSpellChecker {
     }
 
     pub fn suggest(&self, word: &str, limit: usize) -> Vec<String> {
-        let Some(dict) = &self.dict else {
-            return Vec::new();
-        };
-        let mut raw = Vec::new();
-        dict.suggest(word, &mut raw);
         let low = word.to_lowercase();
-        let mut ranked: Vec<(u8, usize, usize, usize, String)> = raw
+        let curated = FstDictionary::curated();
+
+        let mut raw: Vec<String> = Vec::new();
+        if let Some(dict) = &self.dict {
+            dict.suggest(word, &mut raw);
+            // Sentence-start Titlecase words like "Hella" make Hunspell bias heavily toward
+            // obscure capitalized proper nouns (Hellas, Heller, Bella, Della) and miss common
+            // lowercase words like "hello". Always merge lowercase Hunspell suggestions too.
+            if low != word {
+                let mut lower_raw = Vec::new();
+                dict.suggest(&low, &mut lower_raw);
+                raw.extend(lower_raw);
+            }
+        }
+        // Merge Harper's curated frequency/phonetic/contraction suggestions (e.g., "Hella" -> "hello",
+        // "didnt" -> "didn't", "youre" -> "you're") so common English words are never buried or missed.
+        raw.extend(suggest_correct_spelling_str(&low, 48, 2, &*curated));
+
+        let low_first = low.chars().next();
+        let mut ranked: Vec<(u8, usize, u8, u8, usize, usize, String)> = raw
             .into_iter()
             .enumerate()
             .map(|(orig_idx, s)| {
                 let s_low = s.to_lowercase();
                 let split_penalty = u8::from(s.contains(' ') || s.contains('-'));
                 let dl = damerau_levenshtein(&low, &s_low);
+                let first_miss = u8::from(s_low.chars().next() != low_first);
+                let rarity_tier = match curated.get_word_metadata_str(&s_low) {
+                    Some(meta) if meta.common && !meta.is_proper_noun() => 0,
+                    Some(meta) if !meta.is_proper_noun() => 1,
+                    _ => 2,
+                };
                 let len_diff = low.chars().count().abs_diff(s_low.chars().count());
-                (split_penalty, dl, len_diff, orig_idx, s)
+                (split_penalty, dl, first_miss, rarity_tier, len_diff, orig_idx, s)
             })
             .collect();
-        ranked.sort_by_key(|(sp, dl, ld, idx, _)| (*sp, *dl, *ld, *idx));
+        ranked.sort_by_key(|(sp, dl, fm, rt, ld, idx, _)| (*sp, *dl, *fm, *rt, *ld, *idx));
         let mut seen = HashSet::new();
         ranked
             .into_iter()
-            .filter_map(|(_, _, _, _, s)| {
+            .filter_map(|(_, _, _, _, _, _, s)| {
                 let matched = match_prefix_case(word, &s);
                 if seen.insert(matched.to_lowercase()) {
                     Some(matched)
@@ -852,6 +873,25 @@ mod tests {
                 teh_suggs.first().map(String::as_str),
                 Some("the"),
                 "expected 'the' #1 for 'teh': {teh_suggs:?}"
+            );
+            // Sentence-start Titlecase typos MUST prioritize everyday common words over obscure proper nouns!
+            let hella_suggs = checker.suggest("Hella", 6);
+            assert_eq!(
+                hella_suggs.first().map(String::as_str),
+                Some("Hello"),
+                "expected 'Hello' #1 for sentence-start 'Hella' (not Hellas/Heller/Bella): {hella_suggs:?}"
+            );
+            assert_eq!(
+                checker.suggest("hella", 6).first().map(String::as_str),
+                Some("hello")
+            );
+            assert_eq!(
+                checker.suggest("Didnt", 6).first().map(String::as_str),
+                Some("Didn't")
+            );
+            assert_eq!(
+                checker.suggest("Definitly", 6).first().map(String::as_str),
+                Some("Definitely")
             );
 
             checker.learn("teh").unwrap();
