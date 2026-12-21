@@ -508,10 +508,32 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(theme.colors.button_primary.l < 0.85);
         // Verify muted_foreground is bright enough so 0.5-opacity Fish ghost text is legible
         assert!(theme.colors.muted_foreground.l > 0.55);
-        // Verify PopupMenu tokens and Editor DiagnosticPopover status colors follow the active
-        // Jinr.ai / Omarchy theme (never gpui-component's hardcoded `#0059D1` cobalt-blue default!)
+        // Verify full ThemeConfig + Theme::update consistency across ALL button variants,
+        // PopupMenu tokens, and Editor DiagnosticPopover status colors (zero token drift!)
         assert_eq!(theme.tokens.popover.color, theme.colors.popover);
         assert_eq!(theme.tokens.accent.color, theme.colors.accent);
+        assert_eq!(theme.tokens.primary.color, theme.colors.primary);
+        assert_eq!(theme.tokens.button_primary.color, theme.colors.button_primary);
+        assert_eq!(theme.tokens.button_secondary.color, theme.colors.button_secondary);
+        assert_eq!(theme.tokens.button_danger.color, theme.colors.button_danger);
+        assert_eq!(theme.tokens.button_danger_hover.color, theme.colors.button_danger_hover);
+        assert_eq!(theme.tokens.button_danger_active.color, theme.colors.button_danger_active);
+        // Danger buttons use subtle translucent tint (20% -> 30% hover -> 40% active) with crisp
+        // danger foreground icon/text—never opaque solid red-on-red!
+        assert!(
+            theme.colors.button_danger.a < 0.35,
+            "button_danger should be a subtle translucent tint, got alpha {}",
+            theme.colors.button_danger.a
+        );
+        assert!(theme.colors.button_danger_hover.a > theme.colors.button_danger.a);
+        assert!(theme.colors.button_danger_active.a > theme.colors.button_danger_hover.a);
+        assert_eq!(theme.colors.button_danger_foreground, theme.colors.danger);
+        // Primary & default/outline buttons have distinct normal -> hover -> active states
+        assert_ne!(theme.colors.button_primary, theme.colors.button_primary_hover);
+        assert_ne!(theme.colors.button_primary_hover, theme.colors.button_primary_active);
+        assert_ne!(theme.colors.button, theme.colors.button_hover);
+        assert_ne!(theme.colors.button_hover, theme.colors.button_active);
+        // Editor DiagnosticPopover uses active theme panel/fg (never gpui-component's `#0059D1` blue!)
         assert_eq!(
             theme.highlight_theme.style.status.info_background(cx),
             theme.colors.secondary
