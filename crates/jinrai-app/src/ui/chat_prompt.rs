@@ -2949,11 +2949,11 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::Columns2))
-                .tooltip("Toggle on-demand Markdown preview snapshot (Alt+D)")
+                .tooltip("Toggle Reference & Preview pane (Alt+D • Alt+Shift+P picks ref)")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.layout.zen_preview_open = !this.layout.zen_preview_open;
                     if this.layout.zen_preview_open {
-                        this.snapshot_zen_preview_from_editor(cx);
+                        this.refresh_active_zen_reference(cx);
                     } else {
                         cx.notify();
                     }
@@ -2964,6 +2964,19 @@ impl JinraiApp {
                 btn
             }
         };
+
+        let theme_btn = Button::new("zen-theme-btn")
+            .outline()
+            .xsmall()
+            .icon(Icon::new(if self.layout.dark_mode {
+                IconName::Sun
+            } else {
+                IconName::Moon
+            }))
+            .tooltip("Toggle Dark / Light theme (Ctrl+Shift+L)")
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_theme_mode(window, cx);
+            }));
 
         let lexicon_btn = {
             let btn = Button::new("zen-lexicon-btn")
@@ -2982,7 +2995,7 @@ impl JinraiApp {
                 .outline()
                 .xsmall()
                 .icon(Icon::new(IconName::Sparkles))
-                .tooltip("Toggle docked AI Writing Companion & Creative tools (Ctrl+I)")
+                .tooltip("Toggle docked AI Writing Companion & Creative tools (Alt+I • macOS: Cmd+Opt+I)")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_ai_drawer(window, cx);
                 }));
@@ -3011,6 +3024,7 @@ impl JinraiApp {
         // - Right slot (`flex_1().min_w_0()`) holds the AI Companion / Web / Spark (`Ctrl+I`) flush-left
         //   against the page (zero dead gray gap between them).
         let comp_w = self.layout.zen_companion_width.clamp(280.0, 820.0);
+        let ref_w = self.layout.zen_ref_width.clamp(280.0, 820.0);
 
         let writing_column = div()
             .id("jinrai-zen-column")
@@ -3041,70 +3055,54 @@ impl JinraiApp {
                 .justify_end();
 
             if self.layout.zen_preview_open {
-                let thumbs_dir = self.thumbs_dir.clone();
-                let thumb_px = self.config.comfyui.thumb_px;
-                let weak_for_copy = cx.weak_entity();
-                let weak_for_link = cx.weak_entity();
-                let tv = TextView::new(&self.doc.md_state)
-                    .style(compact_markdown_table_style(doc_px, Some(doc_px)))
-                    .image_source(move |uri| {
-                        resolve_markdown_image_source(uri, &thumbs_dir, thumb_px)
-                    })
-                    .code_block_actions(move |block, _, cx| {
-                        build_code_block_action_bar(
-                            weak_for_copy.clone(),
-                            block.lang(),
-                            block.code(),
-                            cx,
-                        )
-                    })
-                    .on_link_click(move |url, _, window, cx| {
-                        if let Some(app) = weak_for_link.upgrade() {
-                            let url_s = url.to_string();
-                            app.update(cx, |this, cx| {
-                                this.handle_markdown_link_click(&url_s, window, cx);
-                            });
-                        }
-                    })
-                    .selectable(true)
-                    .scrollable(true)
-                    .size_full();
-                let mut preview_wrap = div()
-                    .id("jinrai-zen-preview")
-                    .test_support()
-                    .relative()
-                    .w_full()
-                    .max_w(px(560.))
-                    .min_w_0()
+                let ref_drag_handle = div()
+                    .id("zen-reference-resize")
+                    .w(px(6.))
                     .h_full()
-                    .px_5()
-                    .py_5()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(border.opacity(0.6))
-                    .text_size(px(doc_px));
-                if let Some(fam) = doc_font_override {
-                    preview_wrap = preview_wrap.font_family(fam);
-                }
-                left_slot = left_slot.child(
-                    preview_wrap.child(tv).child(
+                    .flex_shrink_0()
+                    .cursor_col_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(border.opacity(0.2))
+                    .hover(|s| s.bg(primary.opacity(0.35)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            if ev.click_count >= 2 {
+                                this.layout.zen_ref_width = 560.0;
+                                this.layout.active_resize = None;
+                                cx.notify();
+                                return;
+                            }
+                            this.layout.active_resize = Some((
+                                ResizeKind::ZenReference,
+                                ev.position,
+                                this.layout.zen_ref_width,
+                            ));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(
                         div()
-                            .absolute()
-                            .top_2()
-                            .right_3()
-                            .rounded_md()
-                            .bg(bg.opacity(0.85))
-                            .child(
-                                Button::new("zen-preview-refresh-btn")
-                                    .outline()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::RefreshCw))
-                                    .tooltip("Refresh preview snapshot from editor (Ctrl+S also refreshes)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.snapshot_zen_preview_from_editor(cx);
-                                    })),
-                            ),
-                    ),
+                            .w(px(2.))
+                            .h(px(28.))
+                            .rounded_full()
+                            .bg(muted_fg.opacity(0.35)),
+                    );
+
+                left_slot = left_slot.child(ref_drag_handle).child(
+                    div()
+                        .flex_1()
+                        .max_w(px(ref_w))
+                        .min_w_0()
+                        .h_full()
+                        .child(self.render_zen_reference_pane(
+                            doc_px,
+                            doc_font_override.clone(),
+                            cx,
+                        )),
                 );
             }
 
@@ -3282,6 +3280,8 @@ impl JinraiApp {
                             .child(ai_btn)
                             .child(lexicon_btn)
                             .child(preview_btn)
+                            .child(theme_btn)
+                            .child(div().w(px(1.)).h(px(18.)).bg(border.opacity(0.6)))
                             .child(
                                 Button::new("zen-exit-btn")
                                     .outline()
@@ -3621,6 +3621,305 @@ impl JinraiApp {
             )
     }
 
+    /// Left Zen Reference & Preview Pane (`Alt+D` • `Alt+Shift+P`):
+    /// Shows either an on-demand Preview snapshot of the active Working Document (`zen_ref_active == None`)
+    /// or one or more pinned read-only Reference Documents from the Workspace or disk, keeping each
+    /// tab's scroll position independent and letting you pin/unpin individual references for the AI Assistant.
+    fn render_zen_reference_pane(
+        &self,
+        doc_px: f32,
+        doc_font_override: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let bg = theme.background;
+        let secondary = theme.secondary;
+        let border = theme.border;
+        let muted_fg = theme.muted_foreground;
+
+        let active_ref_idx = self
+            .workspace
+            .zen_ref_active
+            .filter(|&i| i < self.workspace.zen_ref_tabs.len());
+        let active_ref = active_ref_idx.and_then(|i| self.workspace.zen_ref_tabs.get(i));
+        let has_ref_tabs = !self.workspace.zen_ref_tabs.is_empty();
+
+        let header = div()
+            .h(px(36.))
+            .px_2p5()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1p5()
+            .bg(secondary.opacity(0.4))
+            .border_b_1()
+            .border_color(border.opacity(0.6))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.render_picker_trigger(
+                        PickerKind::ZenReferenceDoc,
+                        "zen-ref-doc-select",
+                        "Preview (Current)",
+                        false,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when_some(active_ref_idx, |row, idx| {
+                        let tab = &self.workspace.zen_ref_tabs[idx];
+                        let pinned = tab.include_in_ai;
+                        let is_ws = tab.source.workspace_rel().is_some();
+                        let pin_btn = {
+                            let btn = Button::new("zen-ref-pin-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(if pinned {
+                                    IconName::Pin
+                                } else {
+                                    IconName::PinOff
+                                }))
+                                .tooltip(if pinned {
+                                    "Pinned to AI Assistant as read-only reference — click to unpin"
+                                } else {
+                                    "Not sent to AI Assistant — click to pin as read-only reference"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_zen_reference_ai_pin(idx, cx);
+                                }));
+                            if pinned { btn.primary() } else { btn }
+                        };
+                        row.child(pin_btn).when(is_ws, |r| {
+                            r.child(
+                                Button::new("zen-ref-swap-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::ArrowLeftRight))
+                                    .tooltip(
+                                        "Swap Reference ↔ Working document (edit in center canvas)",
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.swap_active_zen_reference_to_working(window, cx);
+                                    })),
+                            )
+                        })
+                    })
+                    .child(
+                        Button::new("zen-ref-open-ext-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .tooltip("Open external read-only reference file from disk")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_external_zen_reference(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-preview-refresh-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .tooltip(if active_ref.is_some() {
+                                "Reload reference document from disk"
+                            } else {
+                                "Refresh preview snapshot from editor (Ctrl+S also refreshes)"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_active_zen_reference(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("zen-ref-close-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Close Reference & Preview pane (Alt+D)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.layout.zen_preview_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        let tab_strip = if has_ref_tabs {
+            let preview_tab_btn = {
+                let btn = Button::new("zen-ref-tab-preview")
+                    .large()
+                    .h(px(26.))
+                    .px_2()
+                    .label("Preview")
+                    .tooltip("Preview snapshot of current Working document")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_zen_reference_tab(None, cx);
+                    }));
+                if active_ref_idx.is_none() {
+                    btn.primary()
+                } else {
+                    btn.ghost()
+                }
+            };
+
+            let mut strip = div()
+                .id("jinrai-zen-ref-tabs")
+                .test_support()
+                .flex_shrink_0()
+                .px_2()
+                .py_1()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .bg(secondary.opacity(0.25))
+                .border_b_1()
+                .border_color(border.opacity(0.5))
+                .child(preview_tab_btn);
+
+            for (idx, tab) in self.workspace.zen_ref_tabs.iter().enumerate() {
+                let is_active = active_ref_idx == Some(idx);
+                let label = if tab.include_in_ai {
+                    format!("• {}", tab.source.short_label())
+                } else {
+                    tab.source.short_label()
+                };
+                let tip = format!(
+                    "{} (read-only reference — {})",
+                    tab.source.display_path(),
+                    if tab.include_in_ai {
+                        "pinned to AI"
+                    } else {
+                        "visual only"
+                    }
+                );
+                let tab_btn = {
+                    let btn = Button::new(("zen-ref-tab", idx))
+                        .large()
+                        .h(px(26.))
+                        .px_2()
+                        .label(label)
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_zen_reference_tab(Some(idx), cx);
+                        }));
+                    if is_active { btn.primary() } else { btn.ghost() }
+                };
+                let close_btn = Button::new(("zen-ref-tab-close", idx))
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip("Close reference tab")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_zen_reference_tab(idx, cx);
+                    }));
+                strip = strip.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(tab_btn)
+                        .child(close_btn),
+                );
+            }
+
+            strip = strip.child(
+                Button::new("zen-ref-tab-add-btn")
+                    .outline()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Plus))
+                    .tooltip("Add Reference document (Alt+Shift+P)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_picker(PickerKind::ZenReferenceDoc, window, cx);
+                    })),
+            );
+            Some(strip)
+        } else {
+            None
+        };
+
+        let md_entity = active_ref
+            .map(|t| &t.md_state)
+            .unwrap_or(&self.doc.md_state);
+        let thumbs_dir = self.thumbs_dir.clone();
+        let thumb_px = self.config.comfyui.thumb_px;
+        let weak_for_copy = cx.weak_entity();
+        let weak_for_link = cx.weak_entity();
+        let tv = TextView::new(md_entity)
+            .style(compact_markdown_table_style(doc_px, Some(doc_px)))
+            .image_source(move |uri| resolve_markdown_image_source(uri, &thumbs_dir, thumb_px))
+            .code_block_actions(move |block, _, cx| {
+                build_code_block_action_bar(
+                    weak_for_copy.clone(),
+                    block.lang(),
+                    block.code(),
+                    cx,
+                )
+            })
+            .on_link_click(move |url, _, window, cx| {
+                if let Some(app) = weak_for_link.upgrade() {
+                    let url_s = url.to_string();
+                    app.update(cx, |this, cx| {
+                        this.handle_markdown_link_click(&url_s, window, cx);
+                    });
+                }
+            })
+            .selectable(true)
+            .scrollable(true)
+            .size_full();
+
+        let mut content_wrap = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px_5()
+            .py_4()
+            .text_size(px(doc_px));
+        if let Some(fam) = doc_font_override {
+            content_wrap = content_wrap.font_family(fam);
+        }
+
+        div()
+            .id("jinrai-zen-preview")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(bg)
+            .border_l_1()
+            .border_r_1()
+            .border_color(border.opacity(0.6))
+            .child(header)
+            .when_some(tab_strip, |el, s| el.child(s))
+            .when_some(active_ref, |el, tab| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(border.opacity(0.35))
+                        .bg(secondary.opacity(0.18))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(muted_fg)
+                                .truncate()
+                                .child(format!("Read-only reference: {}", tab.source.display_path())),
+                        ),
+                )
+            })
+            .child(content_wrap.child(tv))
+    }
+
     /// Docked right-side Zen Writing Companion (`Ctrl+I` in Zen Mode):
     /// Tab 1 (`Assistant`): Multi-turn LLM conversation + Results + Insert/Replace/Copy + quick actions.
     /// Tab 2 (`Web`): 2D radial Word-Web constellation seeded from the word under cursor.
@@ -3689,7 +3988,7 @@ impl JinraiApp {
                         "zen-comp-tab-assistant",
                         "Assistant",
                         ZenCompanionTab::Assistant,
-                        "LLM Writing Assistant & Results (Ctrl+I)",
+                        "LLM Writing Assistant & Results (Alt+I • macOS: Cmd+Opt+I)",
                     ))
                     .child(tab_pill(
                         "zen-comp-tab-web",
@@ -3729,7 +4028,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::X))
-                            .tooltip("Close Companion pane (Ctrl+I while focused here)")
+                            .tooltip("Close Companion pane (Alt+I while focused here)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.ai_drawer.open = false;
                                 this.ai_drawer.slash_matches.clear();
@@ -4087,6 +4386,52 @@ impl JinraiApp {
                             .into_any_element()
                     });
 
+                let working_rel = self
+                    .workspace
+                    .editing_file
+                    .as_deref()
+                    .or(self.workspace.active_doc.as_deref());
+                let pinned_ref_names: Vec<String> = self
+                    .workspace
+                    .zen_ref_tabs
+                    .iter()
+                    .filter(|t| {
+                        t.include_in_ai
+                            && !t.raw_text.trim().is_empty()
+                            && !(working_rel.is_some() && t.source.workspace_rel() == working_rel)
+                    })
+                    .map(|t| t.source.short_label())
+                    .collect();
+                let pinned_refs_strip = if !pinned_ref_names.is_empty() {
+                    let summary = format!("AI Refs (read-only): {}", pinned_ref_names.join(", "));
+                    Some(
+                        div()
+                            .id("zen-comp-refs-strip")
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_2p5()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(border.opacity(0.4))
+                            .bg(secondary.opacity(0.2))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(Icon::new(IconName::Pin).size_3p5().text_color(primary))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child(summary),
+                            ),
+                    )
+                } else {
+                    None
+                };
+
                 div()
                     .flex_1()
                     .min_h_0()
@@ -4095,6 +4440,7 @@ impl JinraiApp {
                     .flex_col()
                     .child(results_area)
                     .children(reply_actions)
+                    .children(pinned_refs_strip)
                     .child(quick_row)
                     .children(slash_list)
                     .child(prompt_bar)

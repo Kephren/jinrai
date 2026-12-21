@@ -320,7 +320,7 @@ impl JinraiApp {
         });
         window.focus(&self.doc.table_editor_focus, cx);
         self.status_text = SharedString::from(format!(
-            "Table Editor: {rel} ({coord}) — Arrows/Tab/hjkl move • Enter/i edit • Ctrl+V paste delimited • Ctrl+I AI/Cmd • Ctrl+Enter save"
+            "Table Editor: {rel} ({coord}) — Arrows/Tab/hjkl move • Enter/i edit • Ctrl+V paste delimited • Alt+I AI/Cmd • Ctrl+Enter save"
         ));
         cx.notify();
     }

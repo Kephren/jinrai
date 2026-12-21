@@ -2785,7 +2785,7 @@ impl JinraiApp {
             }
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
             self.status_text = SharedString::from(
-                "Zen Mode — Ctrl+I AI Drawer • Ctrl+S Save • Alt+D Preview • Ctrl+Shift+Z Exit",
+                "Zen Mode — Alt+I AI Companion • Ctrl+S Save • Alt+D Reference/Preview • Ctrl+Shift+Z Exit",
             );
         } else {
             self.ai_drawer.open = false;

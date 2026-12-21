@@ -947,8 +947,8 @@ impl JinraiApp {
                             .large().h(px(28.)).px_2()
                             .outline()
                             .icon(Icon::new(IconName::Sparkles))
-                            .label("AI (Ctrl+I)")
-                            .tooltip("Open Command & AI Popup while keeping your table grid open (Ctrl+I)")
+                            .label("AI (Alt+I)")
+                            .tooltip("Open Command & AI Popup while keeping your table grid open (Alt+I • macOS: Cmd+Opt+I)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_ai_drawer(window, cx);
                             })),

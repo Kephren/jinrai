@@ -1113,8 +1113,8 @@ fn phase14_prompt_table_editor_delimited_paste_ctrl_i_and_results_tables(
             Some(54000.0)
         );
 
-        // 5. Upgraded Ctrl+I Command & AI Popup while Table Editor stays open!
-        window.press("ctrl-i", cx);
+        // 5. Upgraded Alt+I Command & AI Popup while Table Editor stays open!
+        window.press(if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" }, cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
         assert_eq!(app_entity.read(cx).ai_drawer.mode, AiDrawerMode::Session);

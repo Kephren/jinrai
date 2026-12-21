@@ -1094,8 +1094,42 @@ pub(crate) fn apply_omarchy_palette(
     let status_json = serde_json::Value::Object(status_map);
 
     Theme::update(cx, |theme| {
-        if let Ok(cfg) = serde_json::from_value::<gpui_kit::component::ThemeConfig>(cfg_obj) {
-            theme.apply_config(&std::rc::Rc::new(cfg));
+        if let Ok(mut cfg) = serde_json::from_value::<gpui_kit::component::ThemeConfig>(cfg_obj) {
+            // Always start from the canonical dark/light syntax HighlightTheme for `mode` so
+            // toggling Dark -> Light -> Dark NEVER leaves `highlight_theme` stuck on the opposite
+            // mode's `editor_background` (e.g., white `#ffffff` editor in Dark mode!).
+            let mut ht = if palette.is_dark {
+                (*gpui_kit::component::highlighter::HighlightTheme::default_dark()).clone()
+            } else {
+                (*gpui_kit::component::highlighter::HighlightTheme::default_light()).clone()
+            };
+            if let Ok(status_colors) =
+                serde_json::from_value::<gpui_kit::component::highlighter::StatusColors>(status_json)
+            {
+                ht.style.status = status_colors;
+            }
+            // Apply base palette colors first so `theme.colors` holds parsed Hsla values for this
+            // palette, then sync all editor chrome colors into BOTH `cfg.highlight` and
+            // `theme.highlight_theme` so `dark_theme`/`light_theme` snapshots stay self-contained.
+            cfg.highlight = Some(ht.style.clone());
+            theme.apply_config(&std::rc::Rc::new(cfg.clone()));
+
+            ht.name = palette.name.clone();
+            ht.appearance = mode;
+            ht.style.editor_background = Some(theme.colors.background);
+            ht.style.editor_foreground = Some(theme.colors.foreground);
+            ht.style.editor_gutter_background = Some(theme.colors.background);
+            ht.style.editor_active_line = Some(theme.colors.secondary.opacity(0.45));
+            ht.style.editor_line_number = Some(theme.colors.muted_foreground.opacity(0.5));
+            ht.style.editor_active_line_number = Some(theme.colors.foreground.opacity(0.85));
+            cfg.highlight = Some(ht.style.clone());
+            let cfg_rc = std::rc::Rc::new(cfg);
+            if mode.is_dark() {
+                theme.dark_theme = cfg_rc;
+            } else {
+                theme.light_theme = cfg_rc;
+            }
+            theme.highlight_theme = Arc::new(ht);
         }
         theme.font_size = px(ui_px);
         theme.mono_font_size = px(prompt_px);
@@ -1104,15 +1138,6 @@ pub(crate) fn apply_omarchy_palette(
         }
         if let Some(fam) = resolved_mono {
             theme.mono_font_family = SharedString::from(fam);
-        }
-        // Keep syntax colors for dark/light mode intact while overriding `highlight_theme.style.status`
-        // so Editor `DiagnosticPopover` tooltips render in the active palette (never `#0059D1` blue).
-        if let Ok(status_colors) =
-            serde_json::from_value::<gpui_kit::component::highlighter::StatusColors>(status_json)
-        {
-            let mut ht = (*theme.highlight_theme).clone();
-            ht.style.status = status_colors;
-            theme.highlight_theme = Arc::new(ht);
         }
     });
 }

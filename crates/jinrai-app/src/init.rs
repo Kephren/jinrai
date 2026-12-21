@@ -117,6 +117,7 @@ impl JinraiApp {
             PickerKind::ComfyAuthMode,
             PickerKind::Model,
             PickerKind::WorkspaceDoc,
+            PickerKind::ZenReferenceDoc,
             PickerKind::ComfyWorkflow,
             PickerKind::ComfyAspect,
             PickerKind::ComfySampler,
@@ -1178,6 +1179,7 @@ impl JinraiApp {
                 zen_preview_open: false,
                 zen_auto_opened_doc: false,
                 zen_companion_width: 560.0,
+                zen_ref_width: 560.0,
             },
             results: ResultsState {
                 markdown_formatted,
@@ -1438,6 +1440,8 @@ impl JinraiApp {
                 disk_conflict_file: None,
                 zen_redline: None,
                 zen_redline_focus: cx.focus_handle(),
+                zen_ref_tabs: Vec::new(),
+                zen_ref_active: None,
             },
             doc: DocViewState {
                 title: SharedString::from("shortcuts.md"),

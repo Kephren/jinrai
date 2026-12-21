@@ -33,7 +33,6 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
             "Focus, Zoom & App  (Ctrl)",
             &[
                 ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
-                ("Ctrl + I", "Toggle AI Companion (docked in Zen; floating drawer in Normal)"),
                 ("Ctrl + S", "Save active file or snippet in place (:w)"),
                 ("Ctrl + =", "Zoom font in"),
                 ("Ctrl + -", "Zoom font out"),
@@ -96,6 +95,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + K", "Open Skills Manager modal"),
                 ("Alt + G", "Open ComfyUI Settings modal"),
                 ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
+                ("Alt + I", "Toggle AI Companion / Drawer (macOS: Cmd+Opt+I)"),
                 ("Alt + Shift + V", "Toggle Prompt Vim mode ON / OFF"),
                 ("Alt + Shift + S", "Toggle live Hunspell Spellcheck ON / OFF"),
                 ("Alt + Shift + G", "Toggle quiet local Grammar check ON / OFF"),
@@ -110,6 +110,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Word-Web • Spark)"),
                 ("Alt + W", "Open Workspace Manager modal"),
                 ("Ctrl + P", "Open Workspace file switcher"),
+                ("Alt + Shift + P", "Pick Zen Reference document (side-by-side read-only)"),
                 ("Alt + E", "Edit active Workspace file or open Prompt Table Editor"),
                 ("Alt + Shift + E", "Yank focused snippet (MD section, Table row/col/cell, or key/value)"),
                 ("Alt + ← / →", "Dataspace Breadth: prev/next sibling (File, Sheet, Slide, Page, Section, Key)"),
@@ -298,6 +299,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-]", NextDeckView, None),
         KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
         KeyBinding::new("ctrl-p", OpenWorkspaceFiles, None),
+        KeyBinding::new("alt-shift-p", OpenZenReferencePicker, None),
         KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
         KeyBinding::new("alt-shift-e", EditActiveStructuredSnippet, None),
         KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
@@ -341,7 +343,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("f1", CycleHelp, None),
         KeyBinding::new("ctrl-shift-z", ToggleZenMode, None),
         KeyBinding::new("f11", ToggleZenMode, None),
-        KeyBinding::new("ctrl-i", ToggleAiDrawer, None),
         KeyBinding::new("ctrl-s", SaveWorkspaceDoc, None),
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
@@ -359,6 +360,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt->", InsertFullDataspacePath, None),
         KeyBinding::new("alt-shift-up", MoveSessionUp, None),
         KeyBinding::new("alt-shift-down", MoveSessionDown, None),
+        KeyBinding::new("alt-i", ToggleAiDrawer, None),
     ]);
 
     // Native macOS Command (⌘) keybindings alongside Ctrl+ so Mac users get expected ⌘ shortcuts
@@ -411,7 +413,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-0", ZoomReset, None),
         KeyBinding::new("cmd-/", ShowShortcuts, None),
         KeyBinding::new("cmd-shift-z", ToggleZenMode, None),
-        KeyBinding::new("cmd-i", ToggleAiDrawer, None),
+        KeyBinding::new("cmd-alt-i", ToggleAiDrawer, None),
         KeyBinding::new("cmd-s", SaveWorkspaceDoc, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);

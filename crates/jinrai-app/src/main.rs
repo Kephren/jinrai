@@ -237,6 +237,7 @@ gpui_kit::actions!(
         ShowShortcuts,
         CycleHelp,
         ToggleZenMode,
+        OpenZenReferencePicker,
         ToggleAiDrawer,
         SaveWorkspaceDoc,
         ApplyGrammarFix0,
@@ -461,6 +462,10 @@ impl Render for JinraiApp {
                         let dx: f32 = (cur.x - start_pos.x).into();
                         this.layout.zen_companion_width = (start_size + dx).clamp(280.0, 820.0);
                     }
+                    ResizeKind::ZenReference => {
+                        let dx: f32 = (start_pos.x - cur.x).into();
+                        this.layout.zen_ref_width = (start_size + dx).clamp(280.0, 820.0);
+                    }
                 }
                 cx.notify();
             }))
@@ -679,7 +684,7 @@ impl Render for JinraiApp {
                 if this.layout.zen_mode {
                     this.layout.zen_preview_open = !this.layout.zen_preview_open;
                     if this.layout.zen_preview_open {
-                        this.snapshot_zen_preview_from_editor(cx);
+                        this.refresh_active_zen_reference(cx);
                     } else {
                         cx.notify();
                     }
@@ -960,6 +965,12 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
                 this.toggle_zen_mode(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenZenReferencePicker, window, cx| {
+                if !this.has_blocking_modal_overlay() && this.layout.zen_mode {
+                    this.layout.zen_preview_open = true;
+                    this.open_picker(PickerKind::ZenReferenceDoc, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleAiDrawer, window, cx| {
                 this.toggle_ai_drawer(window, cx);
             }))
@@ -1108,7 +1119,10 @@ impl Render for JinraiApp {
                         .inset_0()
                         .map(|d| match kind {
                             ResizeKind::Prompt => d.cursor_row_resize(),
-                            ResizeKind::Sidebar | ResizeKind::Doc | ResizeKind::ZenCompanion => {
+                            ResizeKind::Sidebar
+                            | ResizeKind::Doc
+                            | ResizeKind::ZenCompanion
+                            | ResizeKind::ZenReference => {
                                 d.cursor_col_resize()
                             }
                         }),

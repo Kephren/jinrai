@@ -2207,6 +2207,17 @@ impl JinraiApp {
             PickerKind::WorkspaceDoc => {
                 SharedString::from(self.workspace.active_doc.clone().unwrap_or_default())
             }
+            PickerKind::ZenReferenceDoc => {
+                if let Some(tab) = self
+                    .workspace
+                    .zen_ref_active
+                    .and_then(|i| self.workspace.zen_ref_tabs.get(i))
+                {
+                    SharedString::from(tab.source.short_label())
+                } else {
+                    SharedString::from("Preview (Current)")
+                }
+            }
             PickerKind::ComfyWorkflow => {
                 SharedString::from(self.comfy.active_workflow.clone().unwrap_or_default())
             }
@@ -2612,6 +2623,45 @@ impl JinraiApp {
                     .position(|n| n.as_ref().trim_end_matches(" ●") == cur)
                     .unwrap_or(0);
                 (items, idx)
+            }
+            PickerKind::ZenReferenceDoc => {
+                let mut items: Vec<SharedString> = vec![SharedString::from("Preview (Current)")];
+                for f in &self.workspace.files {
+                    let is_open = self
+                        .workspace
+                        .zen_ref_tabs
+                        .iter()
+                        .any(|t| t.source.workspace_rel() == Some(f.rel.as_str()));
+                    if is_open {
+                        items.push(SharedString::from(format!("{} •", f.rel)));
+                    } else {
+                        items.push(SharedString::from(f.rel.clone()));
+                    }
+                }
+                for tab in &self.workspace.zen_ref_tabs {
+                    if let ZenRefSource::External(ref p) = tab.source {
+                        items.push(SharedString::from(format!("ext: {}", p.display())));
+                    }
+                }
+                items.push(SharedString::from("+ Open external file…"));
+                let active_idx = match self
+                    .workspace
+                    .zen_ref_active
+                    .and_then(|i| self.workspace.zen_ref_tabs.get(i))
+                {
+                    None => 0,
+                    Some(tab) => match &tab.source {
+                        ZenRefSource::Workspace(rel) => items
+                            .iter()
+                            .position(|s| s.as_ref().trim_end_matches(" •") == rel.as_str())
+                            .unwrap_or(0),
+                        ZenRefSource::External(p) => {
+                            let target = format!("ext: {}", p.display());
+                            items.iter().position(|s| s.as_ref() == target).unwrap_or(0)
+                        }
+                    },
+                };
+                (items, active_idx)
             }
             PickerKind::ComfyWorkflow => {
                 let items: Vec<SharedString> = self
@@ -3398,6 +3448,22 @@ impl JinraiApp {
                     self.restore_stashed_draft(&clean, window, cx);
                 } else {
                     self.open_workspace_doc(&clean, Some(window), cx);
+                }
+            }
+            PickerKind::ZenReferenceDoc => {
+                let sel = chosen.as_ref();
+                if sel == "Preview (Current)" {
+                    self.select_zen_reference_tab(None, cx);
+                } else if sel == "+ Open external file…" {
+                    self.browse_external_zen_reference(window, cx);
+                } else if let Some(ext_path) = sel.strip_prefix("ext: ") {
+                    self.open_zen_reference_doc(
+                        ZenRefSource::External(PathBuf::from(ext_path)),
+                        cx,
+                    );
+                } else {
+                    let clean = sel.trim_end_matches(" •").to_string();
+                    self.open_zen_reference_doc(ZenRefSource::Workspace(clean), cx);
                 }
             }
             PickerKind::ComfyWorkflow => {
@@ -5033,6 +5099,348 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn load_zen_reference_content(
+        &self,
+        source: &ZenRefSource,
+    ) -> anyhow::Result<(String, String)> {
+        let (abs_path, rel_label) = match source {
+            ZenRefSource::Workspace(rel) => {
+                let root = self
+                    .workspace
+                    .dir
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("No workspace attached"))?;
+                resolve_workspace_path(root, rel, true)?
+            }
+            ZenRefSource::External(path) => {
+                if !path.is_file() {
+                    anyhow::bail!("Reference file not found: {}", path.display());
+                }
+                (path.clone(), path.display().to_string())
+            }
+        };
+
+        if is_table_path(&abs_path) {
+            let wb = load_workbook_file(&abs_path, &rel_label, None)?;
+            let mut md = format!("### {}\n\n", source.short_label());
+            let mut plain = String::new();
+            if let Some(sheet) = wb.sheets.first() {
+                let cols = sheet.columns.len().min(12);
+                if cols > 0 {
+                    md.push('|');
+                    for col in sheet.columns.iter().take(cols) {
+                        let name = col.header.replace('|', "\\|");
+                        md.push_str(&format!(" {name} |"));
+                    }
+                    md.push('\n');
+                    md.push('|');
+                    for _ in 0..cols {
+                        md.push_str(" --- |");
+                    }
+                    md.push('\n');
+                    for row in sheet.rows.iter().take(60) {
+                        md.push('|');
+                        for ci in 0..cols {
+                            let val = row
+                                .get(ci)
+                                .map(|c| c.display().replace('|', "\\|").replace('\n', " "))
+                                .unwrap_or_default();
+                            md.push_str(&format!(" {val} |"));
+                        }
+                        md.push('\n');
+                    }
+                    if sheet.rows.len() > 60 {
+                        md.push_str(&format!(
+                            "\n*Showing 60 of {} rows from sheet `{}`.*\n",
+                            sheet.rows.len(),
+                            sheet.name
+                        ));
+                    }
+                    plain = md.clone();
+                } else {
+                    md.push_str("*Empty table.*\n");
+                }
+            } else {
+                md.push_str("*No sheets found.*\n");
+            }
+            return Ok((md, plain));
+        }
+
+        if is_pdf_path(&abs_path) {
+            let pdf = load_pdf_file(&abs_path, &rel_label)?;
+            let mut md = String::new();
+            for page in pdf.pages.iter().take(40) {
+                md.push_str(&format!("### Page {}\n\n{}\n\n", page.page_num, page.text.trim()));
+            }
+            if pdf.pages.len() > 40 {
+                md.push_str(&format!(
+                    "*Showing first 40 of {} pages.*\n",
+                    pdf.pages.len()
+                ));
+            }
+            if md.trim().is_empty() {
+                md = "*No extractable text in PDF.*".to_string();
+            }
+            let plain = md.clone();
+            return Ok((md, plain));
+        }
+
+        if is_html_path(&abs_path) {
+            let html = load_html_file(&abs_path, &rel_label)?;
+            let md = if html.full_markdown.trim().is_empty() {
+                "*Empty HTML document.*".to_string()
+            } else {
+                html.full_markdown
+            };
+            let plain = md.clone();
+            return Ok((md, plain));
+        }
+
+        if is_deck_path(&abs_path) {
+            let deck = load_deck_file(&abs_path, &rel_label)?;
+            let mut md = String::new();
+            for slide in &deck.slides {
+                let heading = if slide.title.trim().is_empty() {
+                    format!("Slide {}", slide.slide_num)
+                } else {
+                    format!("Slide {}: {}", slide.slide_num, slide.title.trim())
+                };
+                md.push_str(&format!("### {heading}\n\n{}\n\n", slide.plain_text.trim()));
+                if !slide.notes.trim().is_empty() {
+                    md.push_str(&format!("> **Notes:** {}\n\n", slide.notes.trim()));
+                }
+            }
+            if md.trim().is_empty() {
+                md = "*Empty slide deck.*".to_string();
+            }
+            let plain = md.clone();
+            return Ok((md, plain));
+        }
+
+        let raw = std::fs::read_to_string(&abs_path)?;
+        let ext = abs_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let md = if raw.trim().is_empty() {
+            "*Empty reference file.*".to_string()
+        } else if matches!(ext.as_str(), "md" | "markdown" | "txt" | "org" | "rst" | "") {
+            raw.clone()
+        } else {
+            format!("```{ext}\n{raw}\n```")
+        };
+        Ok((md, raw))
+    }
+
+    pub(crate) fn open_zen_reference_doc(&mut self, source: ZenRefSource, cx: &mut Context<Self>) {
+        match self.load_zen_reference_content(&source) {
+            Ok((md, raw_text)) => {
+                if let Some(existing_idx) = self
+                    .workspace
+                    .zen_ref_tabs
+                    .iter()
+                    .position(|t| t.source == source)
+                {
+                    let md_state = self.workspace.zen_ref_tabs[existing_idx].md_state.clone();
+                    md_state.update(cx, |st, cx| st.set_text(&md, cx));
+                    self.workspace.zen_ref_tabs[existing_idx].raw_text = raw_text;
+                    self.workspace.zen_ref_active = Some(existing_idx);
+                } else {
+                    let md_state = cx.new(|cx| TextViewState::markdown(&md, cx));
+                    self.workspace.zen_ref_tabs.push(ZenReferenceTab {
+                        source: source.clone(),
+                        md_state,
+                        raw_text,
+                        include_in_ai: true,
+                    });
+                    self.workspace.zen_ref_active = Some(self.workspace.zen_ref_tabs.len() - 1);
+                }
+                self.layout.zen_preview_open = true;
+                self.status_text = SharedString::from(format!(
+                    "Reference: {} (read-only)",
+                    source.short_label()
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text =
+                    SharedString::from(format!("Could not open reference: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn select_zen_reference_tab(&mut self, tab: Option<usize>, cx: &mut Context<Self>) {
+        match tab {
+            None => {
+                self.workspace.zen_ref_active = None;
+                self.layout.zen_preview_open = true;
+                self.snapshot_zen_preview_from_editor(cx);
+            }
+            Some(idx) if idx < self.workspace.zen_ref_tabs.len() => {
+                self.workspace.zen_ref_active = Some(idx);
+                self.layout.zen_preview_open = true;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn close_zen_reference_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx >= self.workspace.zen_ref_tabs.len() {
+            return;
+        }
+        self.workspace.zen_ref_tabs.remove(idx);
+        self.workspace.zen_ref_active = match self.workspace.zen_ref_active {
+            None => None,
+            Some(active) if active == idx => {
+                if self.workspace.zen_ref_tabs.is_empty() {
+                    self.snapshot_zen_preview_from_editor(cx);
+                    None
+                } else {
+                    Some(idx.min(self.workspace.zen_ref_tabs.len() - 1))
+                }
+            }
+            Some(active) if active > idx => Some(active - 1),
+            Some(active) => Some(active),
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_zen_reference_ai_pin(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self.workspace.zen_ref_tabs.get_mut(idx) {
+            tab.include_in_ai = !tab.include_in_ai;
+            let state = if tab.include_in_ai {
+                "pinned to AI Assistant (read-only)"
+            } else {
+                "unpinned from AI Assistant"
+            };
+            self.status_text =
+                SharedString::from(format!("Reference `{}` {state}", tab.source.short_label()));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refresh_active_zen_reference(&mut self, cx: &mut Context<Self>) {
+        if let Some(idx) = self.workspace.zen_ref_active
+            && let Some(source) = self.workspace.zen_ref_tabs.get(idx).map(|t| t.source.clone())
+        {
+            self.open_zen_reference_doc(source, cx);
+        } else {
+            self.snapshot_zen_preview_from_editor(cx);
+        }
+    }
+
+    pub(crate) fn swap_active_zen_reference_to_working(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self.workspace.zen_ref_active else {
+            return;
+        };
+        let Some(ref_rel) = self
+            .workspace
+            .zen_ref_tabs
+            .get(idx)
+            .and_then(|t| t.source.workspace_rel().map(str::to_string))
+        else {
+            return;
+        };
+        let prev_working = self
+            .workspace
+            .editing_file
+            .clone()
+            .or_else(|| self.workspace.active_doc.clone());
+
+        if self.workspace.draft_stash.contains_key(&ref_rel) {
+            self.restore_stashed_draft(&ref_rel, window, cx);
+        } else {
+            self.open_workspace_doc(&ref_rel, Some(window), cx);
+        }
+
+        if let Some(prev) = prev_working
+            && prev != ref_rel
+        {
+            self.open_zen_reference_doc(ZenRefSource::Workspace(prev), cx);
+        }
+        self.status_text = SharedString::from(format!("Working document: {ref_rel}"));
+        cx.notify();
+    }
+
+    pub(crate) fn browse_external_zen_reference(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(SharedString::from("Open Read-Only Reference Document")),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(chosen) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |app, _window, cx| {
+                    app.open_zen_reference_doc(ZenRefSource::External(chosen), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn build_zen_reference_ai_context(
+        &self,
+        active_working_rel: Option<&str>,
+    ) -> Option<String> {
+        if !self.layout.zen_mode {
+            return None;
+        }
+        const MAX_PER_DOC_CHARS: usize = 16_000;
+        const MAX_TOTAL_CHARS: usize = 32_000;
+        let working_label = active_working_rel.unwrap_or("Zen Scratchpad");
+        let mut sections = Vec::new();
+        let mut used_chars = 0usize;
+
+        for tab in &self.workspace.zen_ref_tabs {
+            if !tab.include_in_ai || tab.raw_text.trim().is_empty() {
+                continue;
+            }
+            if active_working_rel.is_some() && tab.source.workspace_rel() == active_working_rel {
+                continue;
+            }
+            let remaining = MAX_TOTAL_CHARS.saturating_sub(used_chars);
+            if remaining < 200 {
+                break;
+            }
+            let budget = remaining.min(MAX_PER_DOC_CHARS);
+            let mut body: String = tab.raw_text.chars().take(budget).collect();
+            if tab.raw_text.chars().count() > budget {
+                body.push_str("\n…[truncated for context budget]");
+            }
+            used_chars += body.len();
+            sections.push(format!(
+                "### Reference: `{}`\n\n{}",
+                tab.source.display_path(),
+                body
+            ));
+        }
+
+        if sections.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "## READ-ONLY REFERENCE DOCUMENTS (background only — DO NOT edit)\n\
+             The user is actively writing the WORKING DOCUMENT (`{working_label}`). \
+             The document(s) below are open side-by-side strictly as read-only reference material (outline, notes, facts, continuity). \
+             Never propose `jinrai-file` blocks or edits for reference documents; any edits must target ONLY `{working_label}`.\n\n{}",
+            sections.join("\n\n---\n\n")
+        ))
+    }
+
     pub(crate) fn clear_ai_drawer_history(&mut self, cx: &mut Context<Self>) {
         self.ai_drawer.history.clear();
         self.ai_drawer.pending_prompt = None;
@@ -5837,6 +6245,11 @@ impl JinraiApp {
                 "The user currently has the following passage selected in their draft:\n\n> {}",
                 excerpt.replace('\n', "\n> ")
             ));
+        }
+
+        // In Zen Mode, inject any pinned read-only Reference Documents distinctly from the Working Document.
+        if let Some(ref_ctx) = self.build_zen_reference_ai_context(active_rel.as_deref()) {
+            sys_parts.push(ref_ctx);
         }
 
         msgs.push(ChatMessage {

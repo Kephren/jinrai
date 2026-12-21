@@ -730,8 +730,30 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
 
         window.click("toggle-theme", cx);
         assert!(!app_entity.read(cx).layout.dark_mode);
+        {
+            let th = cx.theme();
+            assert!(!th.highlight_theme.appearance.is_dark());
+            let ed_bg = th.highlight_theme.style.editor_background.unwrap();
+            assert_eq!(ed_bg, th.colors.background);
+            assert!(
+                ed_bg.l > 0.65,
+                "Light mode editor background must be light, got l={}",
+                ed_bg.l
+            );
+        }
         window.click("toggle-theme", cx);
         assert!(app_entity.read(cx).layout.dark_mode);
+        {
+            let th = cx.theme();
+            assert!(th.highlight_theme.appearance.is_dark());
+            let ed_bg = th.highlight_theme.style.editor_background.unwrap();
+            assert_eq!(ed_bg, th.colors.background);
+            assert!(
+                ed_bg.l < 0.35,
+                "Dark mode editor background after Dark->Light->Dark must be dark (never stuck white), got l={}",
+                ed_bg.l
+            );
+        }
 
         // 4. Direct action buttons left of Send appear when Diffusion / Online are enabled
         app_entity.update(cx, |app, cx| {

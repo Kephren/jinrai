@@ -389,8 +389,8 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         let on_disk = std::fs::read_to_string(ws_dir.join("chapters/01-opening.md")).unwrap();
         assert!(on_disk.contains("beside the lantern post in the gale"));
 
-        // 4. Ctrl+I opens docked right-side AI Companion; /radar runs zero-token check right in pane
-        window.press("ctrl-i", cx);
+        // 4. Alt+I opens docked right-side AI Companion; /radar runs zero-token check right in pane
+        window.press(if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" }, cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
         assert!(window.find("jinrai-ai-drawer-panel").visible());
@@ -450,8 +450,8 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             "Zen file dropdown should be centered above writing space: {doc_center:?}"
         );
 
-        // Open Companion (Ctrl+I) -> 0.0px shift & flush-left in right slot!
-        window.press("ctrl-i", cx);
+        // Open Companion (Alt+I) -> 0.0px shift & flush-left in right slot!
+        window.press(if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" }, cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
         let col_with_comp = window.find("jinrai-zen-column").bounds();
@@ -2194,7 +2194,7 @@ fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestA
                 app_entity.read(cx).workspace.editing_file.as_deref(),
                 Some("notes.md")
             );
-            window.press("ctrl-i", cx);
+            window.press(if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" }, cx);
             window.render_frame(cx);
             assert!(app_entity.read(cx).ai_drawer.open);
             let b = window.find("jinrai-zen-column").bounds();
@@ -2381,6 +2381,379 @@ fn zen_proofread_real_diffs_anti_hallucination_noop_and_yolo_sync(cx: &mut TestA
             "Companion must keep editorial notes in YOLO mode: {}",
             app.ai_drawer.reply_raw
         );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn zen_theme_button_and_working_vs_reference_docs_with_ai_context(cx: &mut TestAppContext) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_url = format!("http://{addr}");
+    let captured_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = captured_requests.clone();
+
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut req_buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut content_len: Option<usize> = None;
+            let mut header_end: Option<usize> = None;
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        req_buf.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none()
+                            && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&req_buf[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':')
+                                    && k.trim().eq_ignore_ascii_case("content-length")
+                                {
+                                    content_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                        if let (Some(he), Some(cl)) = (header_end, content_len)
+                            && req_buf.len() >= he + cl
+                        {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let body_str = if let Some(he) = header_end {
+                String::from_utf8_lossy(&req_buf[he..]).to_string()
+            } else {
+                String::from_utf8_lossy(&req_buf).to_string()
+            };
+            cap_clone.lock().unwrap().push(body_str);
+
+            let chunk1 = "{\"model\":\"mock-llm\",\"message\":{\"role\":\"assistant\",\"content\":\"Checked continuity cleanly.\"},\"done\":false}";
+            let chunk2 = "{\"model\":\"mock-llm\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"prompt_eval_count\":20,\"eval_count\":10}";
+            let payload = format!("{chunk1}\n{chunk2}\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-zen-ref-docs-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    let ext_dir = tmp_dir.join("external");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+
+    let chapter_text = "# Chapter 1\nThe lantern flickered over the harbor.\n";
+    let outline_text = "# Story Outline\nSECRET_OUTLINE_FACT: Mara carries a brass astrolabe.\n";
+    let external_text = "# Field Notes\nEXTERNAL_ARCHIVE_NOTE: Tide turns at 04:15 sharp.\n";
+    std::fs::write(ws_dir.join("chapter1.md"), chapter_text).unwrap();
+    std::fs::write(ws_dir.join("outline.md"), outline_text).unwrap();
+    let ext_file = ext_dir.join("field-notes.md");
+    std::fs::write(&ext_file, external_text).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.ollama.default_url = mock_url.clone();
+    if let Some(p) = cfg
+        .providers
+        .llm
+        .iter_mut()
+        .find(|p| p.id == cfg.providers.default_llm_id)
+    {
+        p.base_url = mock_url.clone();
+    }
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let sess = store
+        .create_session("ZenRefs", &mock_url, "mock-llm")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &sess.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("chapter1.md"),
+        )
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity_opt: Option<Entity<JinraiApp>> = None;
+
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.selected_model = "mock-llm".to_string();
+            app
+        });
+        app_entity_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity_opt.unwrap();
+
+    let wait_drawer_idle = |cx: &mut TestAppContext| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            let busy = cx.read(|cx| app_entity.read(cx).ai_drawer.busy);
+            if !busy {
+                break;
+            }
+        }
+    };
+
+    // 1. Enter Zen Mode, verify single-icon Theme button in Zen bar toggles theme cleanly with 0px CLS
+    let center_x_before = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            window.press("ctrl-shift-z", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).layout.zen_mode);
+            assert_eq!(
+                app_entity.read(cx).workspace.editing_file.as_deref(),
+                Some("chapter1.md")
+            );
+            let center_x = window.find("jinrai-zen-column").bounds().origin.x;
+            assert!(window.find("zen-theme-btn").visible());
+            let dark_before = app_entity.read(cx).layout.dark_mode;
+            window.click("zen-theme-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).layout.dark_mode,
+                !dark_before,
+                "Clicking Zen theme icon button must toggle dark/light mode"
+            );
+            {
+                let th = cx.theme();
+                let ed_bg = th.highlight_theme.style.editor_background.unwrap();
+                assert_eq!(ed_bg, th.colors.background);
+                assert_eq!(th.highlight_theme.appearance.is_dark(), !dark_before);
+            }
+            window.click("zen-theme-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).layout.dark_mode, dark_before);
+            {
+                let th = cx.theme();
+                let ed_bg = th.highlight_theme.style.editor_background.unwrap();
+                assert_eq!(ed_bg, th.colors.background);
+                assert_eq!(th.highlight_theme.appearance.is_dark(), dark_before);
+                if dark_before {
+                    assert!(
+                        ed_bg.l < 0.35,
+                        "Zen dark mode editor background must stay dark after toggling back from Light, got l={}",
+                        ed_bg.l
+                    );
+                }
+            }
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+                chapter_text,
+                "Theme toggle must not mutate editor draft"
+            );
+            center_x
+        })
+        .unwrap();
+
+    // 2. Open Reference picker via real Alt+Shift+P shortcut, filter & pick `outline.md` via keyboard!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.press("alt-shift-p", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.zen_preview_open);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ZenReferenceDoc)
+        );
+        // Items are: [0] Preview (Current), [1] chapter1.md, [2] outline.md, [3] + Open external file…
+        // Navigate via real arrow keys + Enter through ActivePopover::Picker (must NOT leak to editor!).
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+
+        let app = app_entity.read(cx);
+        assert_eq!(app.overlays.active_picker, None);
+        assert_eq!(
+            app.workspace.editing_file.as_deref(),
+            Some("chapter1.md"),
+            "Picking a Reference doc must NOT replace the center Working Document"
+        );
+        assert_eq!(
+            app.prompt.input.read(cx).value().as_str(),
+            chapter_text,
+            "Picker keys must not bleed into center editor"
+        );
+        assert_eq!(app.workspace.zen_ref_tabs.len(), 1);
+        assert_eq!(app.workspace.zen_ref_active, Some(0));
+        assert!(app.workspace.zen_ref_tabs[0].include_in_ai);
+        assert!(window.find("jinrai-zen-ref-tabs").visible());
+
+        // Zero-CLS check with left Reference pane open!
+        let x_with_ref = window.find("jinrai-zen-column").bounds().origin.x;
+        assert!(
+            (x_with_ref - center_x_before).abs() <= px(1.0),
+            "Opening Zen Reference pane must keep center column at 0px CLS ({center_x_before:?} vs {x_with_ref:?})"
+        );
+
+        // Open an external read-only reference file too (coexists as tab 1)
+        app_entity.update(cx, |app, cx| {
+            app.open_zen_reference_doc(ZenRefSource::External(ext_file.clone()), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_tabs.len(), 2);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_active, Some(1));
+
+        // Flip to Preview tab via real click, then back to outline.md tab
+        window.click("zen-ref-tab-preview", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_active, None);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_tabs.len(), 2);
+
+        window.click(("zen-ref-tab", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_active, Some(0));
+
+        // Open right AI Companion (`Alt+I`) with left Reference pane ALSO open -> still 0px CLS!
+        window.press(if cfg!(target_os = "macos") { "cmd-alt-i" } else { "alt-i" }, cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).ai_drawer.open);
+        assert!(window.find("zen-comp-refs-strip").visible());
+        let x_with_both = window.find("jinrai-zen-column").bounds().origin.x;
+        assert!(
+            (x_with_both - center_x_before).abs() <= px(1.0),
+            "Center writing column must stay at 0px CLS with BOTH Reference & AI panes open ({center_x_before:?} vs {x_with_both:?})"
+        );
+
+        // Send a question in AI Companion -> verify both pinned reference docs are injected as READ-ONLY
+        app_entity.update(cx, |app, cx| {
+            app.run_ai_drawer_command(
+                "Check continuity with my outline and field notes.".to_string(),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // 3. Verify request #1 included BOTH pinned reference docs cleanly tagged as READ-ONLY, then unpin outline.md!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        {
+            let reqs = captured_requests.lock().unwrap();
+            assert_eq!(reqs.len(), 1);
+            assert!(reqs[0].contains("READ-ONLY REFERENCE DOCUMENTS"));
+            assert!(reqs[0].contains("SECRET_OUTLINE_FACT"));
+            assert!(reqs[0].contains("EXTERNAL_ARCHIVE_NOTE"));
+            assert!(reqs[0].contains("chapter1.md"));
+        }
+
+        // Unpin outline.md via real click on `zen-ref-pin-btn`
+        window.click("zen-ref-pin-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).workspace.zen_ref_tabs[0].include_in_ai);
+
+        // Send request #2 -> outline.md must be excluded while still-pinned external doc remains!
+        app_entity.update(cx, |app, cx| {
+            app.run_ai_drawer_command("Check the tide timing.".to_string(), window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    wait_drawer_idle(cx);
+
+    // 4. Verify request #2 respected unpin, then test lossless Swap Reference <-> Working + Tab Close!
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        {
+            let reqs = captured_requests.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(
+                !reqs[1].contains("SECRET_OUTLINE_FACT"),
+                "Unpinned reference doc must NOT be sent to AI Assistant"
+            );
+            assert!(
+                reqs[1].contains("EXTERNAL_ARCHIVE_NOTE"),
+                "Still-pinned external reference doc must remain in AI context"
+            );
+        }
+
+        // Mutate Working Document (unsaved) and click Swap on `outline.md` -> lossless swap!
+        let unsaved_ch1 = "# Chapter 1\nUnsaved line in progress.\n";
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(unsaved_ch1, window, cx);
+            });
+        });
+        window.render_frame(cx);
+        window.click("zen-ref-swap-btn", cx);
+        window.render_frame(cx);
+
+        let app = app_entity.read(cx);
+        assert_eq!(
+            app.workspace.editing_file.as_deref(),
+            Some("outline.md"),
+            "Swap must promote workspace reference doc into center Working Document"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("chapter1.md")).unwrap(),
+            unsaved_ch1,
+            "Previous working doc's edits in Zen mode must be preserved cleanly on Swap"
+        );
+        let ch1_ref = app
+            .workspace
+            .zen_ref_tabs
+            .iter()
+            .find(|t| t.source.workspace_rel() == Some("chapter1.md"))
+            .expect("Previous working doc must be opened as a Reference tab after Swap");
+        assert!(
+            ch1_ref.raw_text.contains("Unsaved line in progress."),
+            "Swapped reference tab must reflect the latest saved draft text"
+        );
+
+        // Close a reference tab via real click on close icon
+        let count_before = app.workspace.zen_ref_tabs.len();
+        window.click(("zen-ref-tab-close", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).workspace.zen_ref_tabs.len(), count_before - 1);
     })
     .unwrap();
 

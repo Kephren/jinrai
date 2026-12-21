@@ -6,6 +6,54 @@ pub(crate) enum ResizeKind {
     Prompt,
     Doc,
     ZenCompanion,
+    ZenReference,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ZenRefSource {
+    /// File inside the attached Workspace (relative path).
+    Workspace(String),
+    /// External read-only file anywhere on disk (absolute path).
+    External(PathBuf),
+}
+
+impl ZenRefSource {
+    pub(crate) fn short_label(&self) -> String {
+        match self {
+            Self::Workspace(rel) => std::path::Path::new(rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(rel.as_str())
+                .to_string(),
+            Self::External(path) => path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| path.display().to_string()),
+        }
+    }
+
+    pub(crate) fn display_path(&self) -> String {
+        match self {
+            Self::Workspace(rel) => rel.clone(),
+            Self::External(path) => path.display().to_string(),
+        }
+    }
+
+    pub(crate) fn workspace_rel(&self) -> Option<&str> {
+        match self {
+            Self::Workspace(rel) => Some(rel.as_str()),
+            Self::External(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ZenReferenceTab {
+    pub(crate) source: ZenRefSource,
+    pub(crate) md_state: Entity<TextViewState>,
+    pub(crate) raw_text: String,
+    pub(crate) include_in_ai: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +311,7 @@ pub(crate) enum PickerKind {
     ComfyAddPreset,
     ComfyAuthMode,
     WorkspaceDoc,
+    ZenReferenceDoc,
     ComfyWorkflow,
     ComfyAspect,
     ComfySampler,
@@ -330,6 +379,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "Filter ComfyUI auth method…",
             Self::Model => "Filter models…",
             Self::WorkspaceDoc => "Filter workspace files…",
+            Self::ZenReferenceDoc => "Filter reference docs (Preview, Workspace, External)…",
             Self::ComfyWorkflow => "Filter ComfyUI workflows…",
             Self::ComfyAspect => "Filter aspect ratios…",
             Self::ComfySampler => "Filter samplers…",
@@ -368,6 +418,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "ComfyUI Authentication",
             Self::Model => "Models",
             Self::WorkspaceDoc => "Workspace Files",
+            Self::ZenReferenceDoc => "Reference Document",
             Self::ComfyWorkflow => "ComfyUI Workflow",
             Self::ComfyAspect => "Aspect Ratio",
             Self::ComfySampler => "Sampler",
@@ -406,6 +457,7 @@ impl PickerKind {
             Self::ComfyAuthMode => 240.0,
             Self::Model => 320.0,
             Self::WorkspaceDoc => 300.0,
+            Self::ZenReferenceDoc => 320.0,
             Self::ComfyWorkflow | Self::ComfyAspect => 320.0,
             Self::ComfySampler | Self::ComfyScheduler => 240.0,
             Self::UiFont | Self::MonoFont | Self::DocFont => 320.0,
@@ -438,6 +490,7 @@ impl PickerKind {
             Self::ComfyAuthMode => "Select authentication method for this ComfyUI server",
             Self::Model => "Select active LLM model (Alt+M • F5 refreshes list)",
             Self::WorkspaceDoc => "Switch active Workspace file (Ctrl+P • Alt+←/→ cycles files)",
+            Self::ZenReferenceDoc => "Pick read-only Reference document or current Preview (Alt+Shift+P)",
             Self::ComfyWorkflow => "Select ComfyUI workflow JSON template",
             Self::ComfyAspect => "Select output image aspect ratio",
             Self::ComfySampler => "Select diffusion sampler override (Auto uses workflow default)",
@@ -505,6 +558,7 @@ pub(crate) struct LayoutState {
     pub(crate) zen_preview_open: bool,
     pub(crate) zen_auto_opened_doc: bool,
     pub(crate) zen_companion_width: f32,
+    pub(crate) zen_ref_width: f32,
 }
 
 pub(crate) struct ResultsState {
@@ -792,6 +846,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) disk_conflict_file: Option<String>,
     pub(crate) zen_redline: Option<ZenRedlineState>,
     pub(crate) zen_redline_focus: FocusHandle,
+    pub(crate) zen_ref_tabs: Vec<ZenReferenceTab>,
+    pub(crate) zen_ref_active: Option<usize>,
 }
 
 pub(crate) struct DocViewState {
