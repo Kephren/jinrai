@@ -989,7 +989,6 @@ pub(crate) fn apply_omarchy_palette(
     let resolved_ui = resolve_installed_font(ui_font, &installed_fonts);
     let resolved_mono = resolve_installed_font(mono_font, &installed_fonts);
 
-    let theme = Theme::global_mut(cx);
     let ui_px = ui_font_size.clamp(10.0, 28.0);
     let prompt_px = prompt_font_size.clamp(10.0, 28.0);
     // gpui_component::Root sets `window.set_rem_size(theme.font_size)` on every frame, so
@@ -997,89 +996,128 @@ pub(crate) fn apply_omarchy_palette(
     if let Some(win) = window {
         win.set_rem_size(px(ui_px));
     }
-    theme.font_size = px(ui_px);
-    // Prompt / Editor / Code / Diffs use the exact independent Prompt font size (no shrink).
-    theme.mono_font_size = px(prompt_px);
-    if let Some(fam) = resolved_ui {
-        theme.font_family = SharedString::from(fam);
-    }
-    if let Some(fam) = resolved_mono {
-        theme.mono_font_family = SharedString::from(fam);
-    }
 
-    if let Some(bg) = hex_to_hsla(&palette.background) {
-        theme.colors.background = bg;
-        theme.colors.popover = bg;
-    }
-    if let Some(panel) = hex_to_hsla(&palette.panel) {
-        theme.colors.sidebar = panel;
-        theme.colors.title_bar = panel;
-        theme.colors.secondary = panel;
-        theme.colors.button_secondary = panel;
-    }
-    if let Some(surface) = hex_to_hsla(&palette.surface) {
-        theme.colors.muted = surface;
-        theme.colors.accent = surface;
-        theme.colors.list_hover = surface;
-        theme.colors.secondary_hover = surface;
-        theme.colors.button_secondary_hover = surface;
-    }
-    if let Some(border) = hex_to_hsla(&palette.border) {
-        theme.colors.border = border;
-        theme.colors.sidebar_border = border;
-        theme.colors.input = border;
-    }
-    if let Some(fg) = hex_to_hsla(&palette.foreground) {
-        theme.colors.foreground = fg;
-        theme.colors.popover_foreground = fg;
-        theme.colors.sidebar_foreground = fg;
-        theme.colors.secondary_foreground = fg;
-        theme.colors.accent_foreground = fg;
-        theme.colors.button_foreground = fg;
-        theme.colors.button_secondary_foreground = fg;
-    }
-    if let Some(accent) = hex_to_hsla(&palette.accent) {
-        let on_accent = if relative_luminance(&palette.accent) > 0.34 {
-            hex_to_hsla("#18181b").unwrap()
-        } else {
-            hex_to_hsla("#fafafa").unwrap()
-        };
-        let accent_hover = accent.opacity(0.88);
-        let accent_active = accent.opacity(0.76);
-        theme.colors.primary = accent;
-        theme.colors.primary_hover = accent_hover;
-        theme.colors.primary_active = accent_active;
-        theme.colors.primary_foreground = on_accent;
-        theme.colors.button_primary = accent;
-        theme.colors.button_primary_hover = accent_hover;
-        theme.colors.button_primary_active = accent_active;
-        theme.colors.button_primary_foreground = on_accent;
-        theme.colors.sidebar_primary = accent;
-        theme.colors.sidebar_primary_foreground = on_accent;
-        theme.colors.progress_bar = accent;
-        theme.colors.ring = accent;
-        theme.colors.link = accent;
-        theme.colors.link_hover = accent_hover;
-        theme.colors.caret = accent;
-    }
-    if let Some(sel) = hex_to_hsla(&palette.selection) {
-        theme.colors.selection = sel.opacity(0.45);
-        theme.colors.list_active = sel.opacity(0.35);
-    }
-    // Keep muted_foreground clearly legible so 0.5-opacity Fish inline ghost text is bright & crisp!
-    if let Some(muted) = hex_to_hsla(&palette.muted) {
-        theme.colors.muted_foreground = muted;
-    }
-    if let Some(success) = hex_to_hsla(&palette.success) {
-        theme.colors.success = success;
-    }
-    if let Some(warning) = hex_to_hsla(&palette.warning) {
-        theme.colors.warning = warning;
-    }
-    if let Some(danger) = hex_to_hsla(&palette.danger) {
-        theme.colors.danger = danger;
-        theme.colors.button_danger = danger;
-    }
+    // Use `Theme::update` (NOT `Theme::global_mut`) so `theme.tokens.*` (used by PopupMenu /
+    // right-click context menus, scrollbars, and input search popovers) ALWAYS stay in sync
+    // with `theme.colors.*` and never fall back to gpui-component's hardcoded defaults!
+    Theme::update(cx, |theme| {
+        theme.font_size = px(ui_px);
+        // Prompt / Editor / Code / Diffs use the exact independent Prompt font size (no shrink).
+        theme.mono_font_size = px(prompt_px);
+        if let Some(fam) = resolved_ui {
+            theme.font_family = SharedString::from(fam);
+        }
+        if let Some(fam) = resolved_mono {
+            theme.mono_font_family = SharedString::from(fam);
+        }
+
+        if let Some(bg) = hex_to_hsla(&palette.background) {
+            theme.colors.background = bg;
+            theme.colors.popover = bg;
+        }
+        if let Some(panel) = hex_to_hsla(&palette.panel) {
+            theme.colors.sidebar = panel;
+            theme.colors.title_bar = panel;
+            theme.colors.secondary = panel;
+            theme.colors.button_secondary = panel;
+        }
+        if let Some(surface) = hex_to_hsla(&palette.surface) {
+            theme.colors.muted = surface;
+            theme.colors.accent = surface;
+            theme.colors.list_hover = surface;
+            theme.colors.secondary_hover = surface;
+            theme.colors.button_secondary_hover = surface;
+        }
+        if let Some(border) = hex_to_hsla(&palette.border) {
+            theme.colors.border = border;
+            theme.colors.sidebar_border = border;
+            theme.colors.input = border;
+        }
+        if let Some(fg) = hex_to_hsla(&palette.foreground) {
+            theme.colors.foreground = fg;
+            theme.colors.popover_foreground = fg;
+            theme.colors.sidebar_foreground = fg;
+            theme.colors.secondary_foreground = fg;
+            theme.colors.accent_foreground = fg;
+            theme.colors.button_foreground = fg;
+            theme.colors.button_secondary_foreground = fg;
+        }
+        if let Some(accent) = hex_to_hsla(&palette.accent) {
+            let on_accent = if relative_luminance(&palette.accent) > 0.34 {
+                hex_to_hsla("#18181b").unwrap()
+            } else {
+                hex_to_hsla("#fafafa").unwrap()
+            };
+            let accent_hover = accent.opacity(0.88);
+            let accent_active = accent.opacity(0.76);
+            theme.colors.primary = accent;
+            theme.colors.primary_hover = accent_hover;
+            theme.colors.primary_active = accent_active;
+            theme.colors.primary_foreground = on_accent;
+            theme.colors.button_primary = accent;
+            theme.colors.button_primary_hover = accent_hover;
+            theme.colors.button_primary_active = accent_active;
+            theme.colors.button_primary_foreground = on_accent;
+            theme.colors.sidebar_primary = accent;
+            theme.colors.sidebar_primary_foreground = on_accent;
+            theme.colors.progress_bar = accent;
+            theme.colors.ring = accent;
+            theme.colors.link = accent;
+            theme.colors.link_hover = accent_hover;
+            theme.colors.caret = accent;
+            theme.colors.blue = accent;
+            theme.colors.cyan = accent;
+        }
+        if let Some(sel) = hex_to_hsla(&palette.selection) {
+            theme.colors.selection = sel.opacity(0.45);
+            theme.colors.list_active = sel.opacity(0.35);
+        }
+        // Keep muted_foreground clearly legible so 0.5-opacity Fish inline ghost text is bright & crisp!
+        if let Some(muted) = hex_to_hsla(&palette.muted) {
+            theme.colors.muted_foreground = muted;
+        }
+        if let Some(success) = hex_to_hsla(&palette.success) {
+            theme.colors.success = success;
+            theme.colors.green = success;
+        }
+        if let Some(warning) = hex_to_hsla(&palette.warning) {
+            theme.colors.warning = warning;
+            theme.colors.yellow = warning;
+        }
+        if let Some(danger) = hex_to_hsla(&palette.danger) {
+            theme.colors.danger = danger;
+            theme.colors.button_danger = danger;
+            theme.colors.red = danger;
+        }
+
+        // Override `highlight_theme.style.status` so GPUI Editor's built-in `DiagnosticPopover`
+        // (grammar/style hover tooltips) renders in the active Jinr.ai / Omarchy theme palette
+        // instead of gpui-component's hardcoded `#0059D1` cobalt-blue / `#250c4b` purple defaults!
+        let status_json = serde_json::json!({
+            "error": palette.foreground,
+            "error.background": palette.panel,
+            "error.border": palette.danger,
+            "warning": palette.foreground,
+            "warning.background": palette.panel,
+            "warning.border": palette.warning,
+            "info": palette.foreground,
+            "info.background": palette.panel,
+            "info.border": palette.border,
+            "hint": palette.foreground,
+            "hint.background": palette.panel,
+            "hint.border": palette.border,
+            "success": palette.foreground,
+            "success.background": palette.panel,
+            "success.border": palette.success,
+        });
+        if let Ok(status_colors) =
+            serde_json::from_value::<gpui_kit::component::highlighter::StatusColors>(status_json)
+        {
+            let mut ht = (*theme.highlight_theme).clone();
+            ht.style.status = status_colors;
+            theme.highlight_theme = Arc::new(ht);
+        }
+    });
 }
 
 

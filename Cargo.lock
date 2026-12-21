@@ -5801,6 +5801,7 @@ dependencies = [
  "jinrai-core",
  "lsp-types",
  "regex",
+ "serde_json",
  "tokio",
  "zip 9.10.0",
 ]

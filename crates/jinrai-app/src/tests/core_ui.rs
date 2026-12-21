@@ -508,6 +508,22 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(theme.colors.button_primary.l < 0.85);
         // Verify muted_foreground is bright enough so 0.5-opacity Fish ghost text is legible
         assert!(theme.colors.muted_foreground.l > 0.55);
+        // Verify PopupMenu tokens and Editor DiagnosticPopover status colors follow the active
+        // Jinr.ai / Omarchy theme (never gpui-component's hardcoded `#0059D1` cobalt-blue default!)
+        assert_eq!(theme.tokens.popover.color, theme.colors.popover);
+        assert_eq!(theme.tokens.accent.color, theme.colors.accent);
+        assert_eq!(
+            theme.highlight_theme.style.status.info_background(cx),
+            theme.colors.secondary
+        );
+        assert_eq!(
+            theme.highlight_theme.style.status.info(cx),
+            theme.colors.foreground
+        );
+        assert_eq!(
+            theme.highlight_theme.style.status.warning_background(cx),
+            theme.colors.secondary
+        );
         bind_keys(cx);
     });
 
