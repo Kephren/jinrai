@@ -328,7 +328,7 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
 
     let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
     let mut app_entity: Option<Entity<JinraiApp>> = None;
-    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+    let window_handle = cx.open_window(size(px(1920.), px(900.)), |window, cx| {
         let view = cx.new(|cx| {
             JinraiApp::new(
                 rt.clone(),
@@ -428,23 +428,40 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         assert!(!app_entity.read(cx).ai_drawer.open);
         assert!(app_entity.read(cx).layout.zen_mode);
 
-        // 4b. Zero-CLS Geometry Check: opening & closing the docked Companion (Ctrl+I)
-        //     must NEVER teleport the Zen writing column's left edge!
-        //     (On 1440px+ monitors, width is also 0.0px shift; on 1280px window, origin.x stays fixed.)
+        // 4b. Centered Wide Column + Zero-CLS + Zero-Gap Geometry Check:
+        //     On a 1920px display:
+        //     - Alone: `jinrai-zen-column` is centered (~480px from left, 960px wide).
+        //     - Open Companion (Ctrl+I): `jinrai-zen-column` stays at the EXACT same x & width
+        //       (0.0px CLS, 0 line re-wraps!) AND the Assistant panel docks FLUSH against its right
+        //       edge (only the 6px drag handle between them — zero dead gray canyon!).
         window.press("alt-d", cx); // close preview so we measure clean Zen -> Companion transition
         window.render_frame(cx);
         assert!(!app_entity.read(cx).layout.zen_preview_open);
         let col_before = window.find("jinrai-zen-column").bounds();
+        let before_x: f32 = col_before.origin.x.into();
+        let before_w: f32 = col_before.size.width.into();
+        assert!(
+            (before_x - 480.0).abs() < 2.0 && (before_w - 960.0).abs() < 2.0,
+            "Zen column should be centered at 960px on 1920px display: {col_before:?}"
+        );
         window.press("ctrl-i", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
         let col_with_comp = window.find("jinrai-zen-column").bounds();
+        let comp_bounds = window.find("jinrai-ai-drawer-panel").bounds();
         let dx_origin: f32 = (col_before.origin.x - col_with_comp.origin.x).into();
+        let dw_width: f32 = (col_before.size.width - col_with_comp.size.width).into();
         assert!(
-            dx_origin.abs() < 1.0,
-            "opening Zen Companion must NOT shift the writing column's left edge (CLS!): before={:?} after={:?}",
+            dx_origin.abs() < 1.0 && dw_width.abs() < 1.0,
+            "opening Zen Companion must have 0.0px CLS on wide display: before={:?} after={:?}",
             col_before,
             col_with_comp
+        );
+        let col_right: f32 = (col_with_comp.origin.x + col_with_comp.size.width).into();
+        let comp_left: f32 = comp_bounds.origin.x.into();
+        assert!(
+            (comp_left - col_right).abs() <= 8.0,
+            "Companion must dock flush next to writing column (no dead gray gap!): col_right={col_right} comp_left={comp_left}"
         );
 
         // Return focus to writing editor while keeping docked Companion open (the exact case that
