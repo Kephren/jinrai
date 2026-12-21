@@ -1973,6 +1973,7 @@ impl JinraiApp {
             mut web_search_query,
             mut lock_online_off_for_turn,
             guide_footer,
+            mut reply_turn_kind,
         }) = self.try_dispatch_slash_or_direct(&mut prompt, clear_main_prompt, window, cx) else {
             return;
         };
@@ -2061,6 +2062,7 @@ impl JinraiApp {
             draw_render_overrides = parse_render_overrides(&prompt, &self.comfy.workflows);
             lock_online_off_for_turn = true;
             extra_system_prompt = Some(build_draw_system_prompt().to_string());
+            reply_turn_kind = TurnKind::DrawPrompt;
         }
         let mut messages: Vec<ChatMessage> = Vec::with_capacity(self.turns.len() + 4);
         if let Some((skill_msg, _tok)) = build_effective_skill_system_message(
@@ -2556,12 +2558,13 @@ impl JinraiApp {
                             let mut saved_turn_id: Option<String> = None;
                             if !content.is_empty() || !thinking.is_empty() {
                                 if let Some(ref uid) = splice_tid {
-                                    let _ = app.store.replace_assistant_reply_for_user_turn(
+                                    let _ = app.store.replace_assistant_reply_for_user_turn_with_kind(
                                         &session_id,
                                         uid,
                                         &content,
                                         &thinking,
                                         &model,
+                                        reply_turn_kind,
                                     );
                                     app.turns = app
                                         .store
@@ -2574,12 +2577,13 @@ impl JinraiApp {
                                     {
                                         saved_turn_id = Some(asst.id.clone());
                                     }
-                                } else if let Ok(turn) = app.store.append_turn(
+                                } else if let Ok(turn) = app.store.append_turn_with_kind(
                                     &session_id,
                                     "assistant",
                                     &content,
                                     &thinking,
                                     &model,
+                                    reply_turn_kind,
                                 ) {
                                     saved_turn_id = Some(turn.id.clone());
                                     app.turns.push(turn);

@@ -158,7 +158,7 @@ pub use skills::{
 pub use spell::{JinraiSpellChecker, default_personal_dictionary_path};
 pub use storage::{
     CollageCard, CollageCardKind, JinraiStore, ModelSamplingProfile, SearchHit, SessionRecord,
-    TurnRecord, parse_search_snippet,
+    TurnKind, TurnRecord, parse_search_snippet,
 };
 pub use stream_guard::{
     DEFAULT_MAX_THINKING_TOKENS, GuardStatus, GuardTripReason, ModelFamilyHint, StreamGuard,

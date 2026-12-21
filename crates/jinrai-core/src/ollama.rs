@@ -483,6 +483,7 @@ mod tests {
             content: "Plan our Rust migration".into(),
             thinking: String::new(),
             model: String::new(),
+            kind: crate::TurnKind::Chat,
             created_at: String::new(),
         }]);
         assert_eq!(msgs.len(), 2);
