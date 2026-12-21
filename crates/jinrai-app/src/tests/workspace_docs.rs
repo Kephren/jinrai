@@ -428,21 +428,20 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         assert!(!app_entity.read(cx).ai_drawer.open);
         assert!(app_entity.read(cx).layout.zen_mode);
 
-        // 4b. Centered Wide Column + Zero-CLS + Zero-Gap Geometry Check:
-        //     On a 1920px display:
-        //     - Alone: `jinrai-zen-column` is centered (~480px from left, 960px wide).
-        //     - Open Companion (Ctrl+I): `jinrai-zen-column` stays at the EXACT same x & width
-        //       (0.0px CLS, 0 line re-wraps!) AND the Assistant panel docks FLUSH against its right
-        //       edge (only the 6px drag handle between them — zero dead gray canyon!).
-        window.press("alt-d", cx); // close preview so we measure clean Zen -> Companion transition
+        // 4b. Strictly Zero-CLS 1:2:1 Symmetric Grid Check (Companion, Preview, AND Both!):
+        //     `jinrai-zen-column` MUST stay at the exact same x & width (0.0px shift!) whether
+        //     alone, with Companion (Ctrl+I), with Preview (Alt+D), or with BOTH open — AND
+        //     both side panes must sit FLUSH against the writing column (0.0px dead gray gap!).
+        window.press("alt-d", cx); // close preview so we measure clean Zen -> Companion -> Both
         window.render_frame(cx);
         assert!(!app_entity.read(cx).layout.zen_preview_open);
         let col_before = window.find("jinrai-zen-column").bounds();
         let before_x: f32 = col_before.origin.x.into();
         let before_w: f32 = col_before.size.width.into();
+        let before_mid_x = before_x + before_w * 0.5;
         assert!(
-            (before_x - 480.0).abs() < 2.0 && (before_w - 960.0).abs() < 2.0,
-            "Zen column should be centered at 960px on 1920px display: {col_before:?}"
+            (before_mid_x - 960.0).abs() < 1.0 && before_w >= 950.0,
+            "Zen column should be dead-centered at ~50% on 1920px display: {col_before:?}"
         );
         let doc_center = window.find("jinrai-zen-doc-center").bounds();
         let doc_mid_x: f32 = (doc_center.origin.x + doc_center.size.width * 0.5).into();
@@ -450,6 +449,8 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
             (doc_mid_x - 960.0).abs() < 4.0,
             "Zen file dropdown should be centered above writing space: {doc_center:?}"
         );
+
+        // Open Companion (Ctrl+I) -> 0.0px shift & flush-left in right slot!
         window.press("ctrl-i", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).ai_drawer.open);
@@ -458,17 +459,40 @@ fn zen_mode_preview_split_ai_drawer_radar_diff_and_save(cx: &mut TestAppContext)
         let dx_origin: f32 = (col_before.origin.x - col_with_comp.origin.x).into();
         let dw_width: f32 = (col_before.size.width - col_with_comp.size.width).into();
         assert!(
-            dx_origin.abs() < 1.0 && dw_width.abs() < 1.0,
-            "opening Zen Companion must have 0.0px CLS on wide display: before={:?} after={:?}",
+            dx_origin.abs() < 0.5 && dw_width.abs() < 0.5,
+            "opening Zen Companion must have 0.0px CLS: before={:?} after={:?}",
             col_before,
             col_with_comp
         );
         let col_right: f32 = (col_with_comp.origin.x + col_with_comp.size.width).into();
         let comp_left: f32 = comp_bounds.origin.x.into();
         assert!(
-            (comp_left - col_right).abs() <= 8.0,
-            "Companion must dock flush next to writing column (no dead gray gap!): col_right={col_right} comp_left={comp_left}"
+            (comp_left - col_right).abs() <= 1.0,
+            "Companion must dock flush against writing column right edge: col_right={col_right} comp_left={comp_left}"
         );
+
+        // ALSO open Preview (Alt+D) simultaneously -> STILL 0.0px shift & flush-right in left slot!
+        window.press("alt-d", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.zen_preview_open);
+        let col_with_both = window.find("jinrai-zen-column").bounds();
+        let prev_bounds = window.find("jinrai-zen-preview").bounds();
+        let dx_both: f32 = (col_before.origin.x - col_with_both.origin.x).into();
+        let dw_both: f32 = (col_before.size.width - col_with_both.size.width).into();
+        assert!(
+            dx_both.abs() < 0.5 && dw_both.abs() < 0.5,
+            "opening Preview alongside Companion must STILL have 0.0px CLS: before={:?} after={:?}",
+            col_before,
+            col_with_both
+        );
+        let prev_right: f32 = (prev_bounds.origin.x + prev_bounds.size.width).into();
+        let col_left: f32 = col_with_both.origin.x.into();
+        assert!(
+            (col_left - prev_right).abs() <= 1.0,
+            "Preview must dock flush against writing column left edge: prev_right={prev_right} col_left={col_left}"
+        );
+        window.press("alt-d", cx); // close Preview back down
+        window.render_frame(cx);
 
         // Return focus to writing editor while keeping docked Companion open (the exact case that
         // previously caused MoveDown/MoveUp/Enter to bleed into the document!)

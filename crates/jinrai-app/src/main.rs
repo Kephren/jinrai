@@ -455,8 +455,8 @@ impl Render for JinraiApp {
                         this.layout.prompt_height = (start_size + dy).clamp(120.0, 560.0);
                     }
                     ResizeKind::ZenCompanion => {
-                        let dx: f32 = (start_pos.x - cur.x).into();
-                        this.layout.zen_companion_width = (start_size + dx).clamp(300.0, 760.0);
+                        let dx: f32 = (cur.x - start_pos.x).into();
+                        this.layout.zen_companion_width = (start_size + dx).clamp(280.0, 820.0);
                     }
                 }
                 cx.notify();
