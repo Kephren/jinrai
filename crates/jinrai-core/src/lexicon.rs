@@ -161,6 +161,442 @@ pub struct WordWebSpoke {
     pub leaves: Vec<WordWebLeaf>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionedWordWebLeaf {
+    pub word: String,
+    pub via: String,
+    pub gloss: Option<String>,
+    pub texture_match: bool,
+    pub flat_idx: usize,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionedWordWebSpoke {
+    pub word: String,
+    pub gloss: Option<String>,
+    pub texture_match: bool,
+    pub flat_idx: usize,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub leaves: Vec<PositionedWordWebLeaf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WordWebLayout {
+    pub seed_x: f32,
+    pub seed_y: f32,
+    pub seed_w: f32,
+    pub seed_h: f32,
+    pub rx1: f32,
+    pub ry1: f32,
+    pub rx2: f32,
+    pub ry2: f32,
+    pub spokes: Vec<PositionedWordWebSpoke>,
+}
+
+/// Computes an overlap-free, corner-balanced 2D constellation layout for `constellation` inside
+/// `canvas_w × canvas_h` at `ui_font_px`:
+/// 1. Font-aware pill sizing (real pill width + height matching rendered UI font).
+/// 2. Superellipse (squircle) initial seeding + alternating outer radial stagger so diagonal
+///    spokes naturally expand into the 4 spacious corners of a rectangular Deck.
+/// 3. Deterministic iterative AABB overlap relaxation with pinned center seed, outward leaf
+///    ordering, and automatic leaf-count step-down only when the viewport is genuinely tiny.
+pub fn layout_word_web_constellation(
+    constellation: &WordWebConstellation,
+    canvas_w: f32,
+    canvas_h: f32,
+    ui_font_px: f32,
+) -> WordWebLayout {
+    let cw = canvas_w.max(220.0);
+    let ch = canvas_h.max(160.0);
+    let font_px = ui_font_px.clamp(11.0, 22.0);
+    let char_w = (font_px * 0.62).max(7.2);
+
+    let est_w = |w: &str, pad: f32, min_w: f32, max_frac: f32| -> f32 {
+        let chars = w.chars().count().min(20) as f32;
+        let cap = (cw * max_frac).clamp(96.0, 210.0);
+        (chars * char_w + pad).clamp(min_w, cap)
+    };
+
+    let seed_h = (font_px * 1.95).clamp(30.0, 44.0);
+    let spoke_h = (font_px * 1.80).clamp(27.0, 40.0);
+    let leaf_h = (font_px * 1.72).clamp(25.0, 38.0);
+    let seed_w = est_w(&constellation.seed, 34.0, 74.0, 0.34);
+
+    let start_max_leaves: usize = if cw < 480.0 || ch < 260.0 { 2 } else { 3 };
+
+    let mut chosen: Option<WordWebLayout> = None;
+    for max_leaves in (1..=start_max_leaves).rev() {
+        let (layout, had_overlap) = solve_constellation_pass(
+            constellation,
+            cw,
+            ch,
+            seed_w,
+            seed_h,
+            spoke_h,
+            leaf_h,
+            &est_w,
+            max_leaves,
+        );
+        chosen = Some(layout);
+        if !had_overlap {
+            break;
+        }
+    }
+    chosen.unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solve_constellation_pass<F>(
+    constellation: &WordWebConstellation,
+    cw: f32,
+    ch: f32,
+    seed_w: f32,
+    seed_h: f32,
+    spoke_h: f32,
+    leaf_h: f32,
+    est_w: &F,
+    max_leaves_per_spoke: usize,
+) -> (WordWebLayout, bool)
+where
+    F: Fn(&str, f32, f32, f32) -> f32,
+{
+    use std::f32::consts::PI;
+
+    let cx = cw * 0.5;
+    let cy = ch * 0.5;
+    let edge_pad = 10.0f32;
+
+    // Inner & outer radii scale cleanly to use the whole rectangular Deck canvas
+    let min_rx1 = (seed_w * 0.5 + 56.0).min(cw * 0.30);
+    let min_ry1 = (seed_h * 0.5 + 36.0).min(ch * 0.30);
+    let rx1 = (cw * 0.22).clamp(min_rx1, (cw * 0.28).max(min_rx1));
+    let ry1 = (ch * 0.24).clamp(min_ry1, (ch * 0.30).max(min_ry1));
+    let rx2 = (cw * 0.435).max(rx1 + 54.0).min(cw * 0.465);
+    let ry2 = (ch * 0.435).max(ry1 + 42.0).min(ch * 0.465);
+
+    // Superellipse (squircle, p = 2.6) expands diagonals naturally into the 4 spacious corners
+    let squircle = |theta: f32, rx: f32, ry: f32| -> (f32, f32) {
+        let c = theta.cos();
+        let s = theta.sin();
+        let exp = 2.0 / 2.6f32;
+        (
+            cx + c.signum() * c.abs().powf(exp) * rx,
+            cy + s.signum() * s.abs().powf(exp) * ry,
+        )
+    };
+
+    #[derive(Clone)]
+    struct NodeBox {
+        x: f32,
+        y: f32,
+        tx: f32,
+        ty: f32,
+        w: f32,
+        h: f32,
+        is_seed: bool,
+        parent_idx: Option<usize>,
+    }
+
+    let clamp_box = |x: f32, y: f32, w: f32, h: f32| -> (f32, f32) {
+        let hx = w * 0.5 + edge_pad;
+        let hy = h * 0.5 + edge_pad;
+        (
+            x.clamp(hx, (cw - hx).max(hx)),
+            y.clamp(hy, (ch - hy).max(hy)),
+        )
+    };
+
+    let mut boxes: Vec<NodeBox> = Vec::new();
+    // Index 0: pinned center seed
+    boxes.push(NodeBox {
+        x: cx,
+        y: cy,
+        tx: cx,
+        ty: cy,
+        w: seed_w,
+        h: seed_h,
+        is_seed: true,
+        parent_idx: None,
+    });
+
+    let n_spokes = constellation.spokes.len().max(1);
+    // For 6 spokes, starting at 0 rad puts 2 horizontal spokes (Right/Left) and 4 diagonal spokes
+    // aiming cleanly into the 4 spacious corners of the canvas!
+    let base_angle = if n_spokes == 6 { 0.0 } else { -PI / 2.0 };
+
+    // Track mapping from boxes -> (spoke_idx, optional leaf_idx, flat_idx)
+    struct SpokeBuild {
+        box_idx: usize,
+        flat_idx: usize,
+        leaf_builds: Vec<(usize, usize, usize)>, // (leaf_src_idx, box_idx, flat_idx)
+    }
+    let mut spoke_builds: Vec<SpokeBuild> = Vec::with_capacity(n_spokes);
+    let mut flat_cursor = 0usize;
+
+    for (i, spoke) in constellation.spokes.iter().enumerate() {
+        let spoke_flat = flat_cursor;
+        flat_cursor += 1;
+        let angle = base_angle + (i as f32) * (2.0 * PI / (n_spokes as f32));
+        let sw = est_w(&spoke.word, 26.0, 58.0, 0.28);
+        let (sx0, sy0) = squircle(angle, rx1, ry1);
+        let (sx, sy) = clamp_box(sx0, sy0, sw, spoke_h);
+        let spoke_box_idx = boxes.len();
+        boxes.push(NodeBox {
+            x: sx,
+            y: sy,
+            tx: sx,
+            ty: sy,
+            w: sw,
+            h: spoke_h,
+            is_seed: false,
+            parent_idx: Some(0),
+        });
+
+        let shown = spoke.leaves.len().min(max_leaves_per_spoke);
+        let mut leaf_builds = Vec::with_capacity(shown);
+        for (j, leaf) in spoke.leaves.iter().enumerate() {
+            let leaf_flat = flat_cursor;
+            flat_cursor += 1;
+            if j >= shown {
+                continue;
+            }
+            let (d_angle, rad_scale) = match shown {
+                1 => (0.0f32, 1.0f32),
+                2 => {
+                    let s = if j == 0 { -0.27 } else { 0.27 };
+                    let r = if j == 0 { 0.96 } else { 1.02 };
+                    (s, r)
+                }
+                _ => {
+                    // Alternating radial stagger breaks horizontal/vertical alignment collisions
+                    let offsets = [(-0.36f32, 0.91f32), (0.0f32, 1.04f32), (0.36f32, 0.91f32)];
+                    offsets[j.min(2)]
+                }
+            };
+            let l_angle = angle + d_angle;
+            let lw = est_w(&leaf.word, 22.0, 52.0, 0.26);
+            let (lx0, ly0) = squircle(l_angle, rx2 * rad_scale, ry2 * rad_scale);
+            let (lx, ly) = clamp_box(lx0, ly0, lw, leaf_h);
+            let leaf_box_idx = boxes.len();
+            boxes.push(NodeBox {
+                x: lx,
+                y: ly,
+                tx: lx,
+                ty: ly,
+                w: lw,
+                h: leaf_h,
+                is_seed: false,
+                parent_idx: Some(spoke_box_idx),
+            });
+            leaf_builds.push((j, leaf_box_idx, leaf_flat));
+        }
+
+        spoke_builds.push(SpokeBuild {
+            box_idx: spoke_box_idx,
+            flat_idx: spoke_flat,
+            leaf_builds,
+        });
+    }
+
+    let relax = |boxes: &mut Vec<NodeBox>, iters: usize, gap_x: f32, gap_y: f32, use_springs: bool| {
+        let len = boxes.len();
+        for it in 0..iters {
+            // Soft anchor spring in early iterations keeps clusters legible & untangled
+            if use_springs && it < (iters * 3 / 4) {
+                let fade = 1.0 - (it as f32) / ((iters * 3 / 4) as f32);
+                let k = 0.055 * fade;
+                for b in boxes.iter_mut().skip(1) {
+                    b.x += (b.tx - b.x) * k;
+                    b.y += (b.ty - b.y) * k;
+                }
+            }
+
+            // Pairwise exact AABB overlap push-apart
+            for i in 0..len {
+                for j in (i + 1)..len {
+                    let dx = boxes[j].x - boxes[i].x;
+                    let dy = boxes[j].y - boxes[i].y;
+                    let min_dx = (boxes[i].w + boxes[j].w) * 0.5 + gap_x;
+                    let min_dy = (boxes[i].h + boxes[j].h) * 0.5 + gap_y;
+                    let ox = min_dx - dx.abs();
+                    let oy = min_dy - dy.abs();
+                    if ox > 0.0 && oy > 0.0 {
+                        let (wi, wj) = if boxes[i].is_seed {
+                            (0.0f32, 1.0f32)
+                        } else if boxes[i].parent_idx == Some(0) && boxes[j].parent_idx != Some(0) {
+                            // Spokes have stronger inertia than outer leaves
+                            (0.25, 0.75)
+                        } else if boxes[j].parent_idx == Some(0) && boxes[i].parent_idx != Some(0) {
+                            (0.75, 0.25)
+                        } else {
+                            (0.5, 0.5)
+                        };
+
+                        // Prefer vertical separation slightly because word pills are much wider than tall
+                        let push_y = oy <= ox * 1.15;
+                        if push_y {
+                            let sy = if dy.abs() > 0.01 {
+                                dy.signum()
+                            } else if (i + j) % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let step = oy * 0.58;
+                            boxes[i].y -= sy * step * wi;
+                            boxes[j].y += sy * step * wj;
+                            // Tiny horizontal nudge avoids vertical stacking deadlocks near top/bottom wall
+                            let sx = if dx.abs() > 0.01 {
+                                dx.signum()
+                            } else if i % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let nudge = (ox * 0.12).min(4.0);
+                            boxes[i].x -= sx * nudge * wi;
+                            boxes[j].x += sx * nudge * wj;
+                        } else {
+                            let sx = if dx.abs() > 0.01 {
+                                dx.signum()
+                            } else if (i + j) % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let step = ox * 0.58;
+                            boxes[i].x -= sx * step * wi;
+                            boxes[j].x += sx * step * wj;
+                            let sy = if dy.abs() > 0.01 {
+                                dy.signum()
+                            } else if j % 2 == 0 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                            let nudge = (oy * 0.12).min(3.0);
+                            boxes[i].y -= sy * nudge * wi;
+                            boxes[j].y += sy * nudge * wj;
+                        }
+                    }
+                }
+            }
+
+            // Keep outer leaves slightly outside their parent spoke radially when room allows
+            if use_springs && it < (iters / 2) {
+                for k in 1..len {
+                    if let Some(pidx) = boxes[k].parent_idx
+                        && pidx > 0
+                    {
+                        let px = boxes[pidx].x - cx;
+                        let py = boxes[pidx].y - cy;
+                        let p_dist = (px * px + py * py).sqrt();
+                        let lx = boxes[k].x - cx;
+                        let ly = boxes[k].y - cy;
+                        let l_dist = (lx * lx + ly * ly).sqrt();
+                        let min_out = p_dist + 20.0;
+                        if l_dist < min_out && l_dist > 1.0 {
+                            let push = (min_out - l_dist) * 0.25;
+                            boxes[k].x += (lx / l_dist) * push;
+                            boxes[k].y += (ly / l_dist) * push;
+                        }
+                    }
+                }
+            }
+
+            // Clamp every non-seed box cleanly inside canvas bounds
+            for b in boxes.iter_mut().skip(1) {
+                let (nx, ny) = clamp_box(b.x, b.y, b.w, b.h);
+                b.x = nx;
+                b.y = ny;
+            }
+        }
+    };
+
+    // Pass 1: generous breathing room with soft structure springs
+    relax(&mut boxes, 80, 10.0, 8.0, true);
+
+    let has_overlap = |boxes: &[NodeBox], tol: f32| -> bool {
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                let ox = (boxes[i].w + boxes[j].w) * 0.5 - (boxes[j].x - boxes[i].x).abs();
+                let oy = (boxes[i].h + boxes[j].h) * 0.5 - (boxes[j].y - boxes[i].y).abs();
+                if ox > tol && oy > tol {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    // Pass 2: if anything is still touching on a tighter viewport, run pure separation pass
+    if has_overlap(&boxes, 0.5) {
+        relax(&mut boxes, 60, 6.0, 5.0, false);
+    }
+    let still_overlaps = has_overlap(&boxes, 0.5);
+
+    let spokes = spoke_builds
+        .into_iter()
+        .enumerate()
+        .map(|(si, sb)| {
+            let src = &constellation.spokes[si];
+            let sbox = &boxes[sb.box_idx];
+            let leaves = sb
+                .leaf_builds
+                .into_iter()
+                .map(|(li, lbox_idx, flat_idx)| {
+                    let lsrc = &src.leaves[li];
+                    let lbox = &boxes[lbox_idx];
+                    PositionedWordWebLeaf {
+                        word: lsrc.word.clone(),
+                        via: src.word.clone(),
+                        gloss: lsrc.gloss_hint.clone(),
+                        texture_match: lsrc.texture_match,
+                        flat_idx,
+                        x: lbox.x,
+                        y: lbox.y,
+                        w: lbox.w,
+                        h: lbox.h,
+                    }
+                })
+                .collect();
+            PositionedWordWebSpoke {
+                word: src.word.clone(),
+                gloss: src.gloss_hint.clone(),
+                texture_match: src.texture_match,
+                flat_idx: sb.flat_idx,
+                x: sbox.x,
+                y: sbox.y,
+                w: sbox.w,
+                h: sbox.h,
+                leaves,
+            }
+        })
+        .collect();
+
+    (
+        WordWebLayout {
+            seed_x: cx,
+            seed_y: cy,
+            seed_w,
+            seed_h,
+            rx1,
+            ry1,
+            rx2,
+            ry2,
+            spokes,
+        },
+        still_overlaps,
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WordWebConstellation {
     pub seed: String,
@@ -2689,5 +3125,102 @@ mod tests {
         let words0: Vec<&str> = c0.spokes.iter().map(|s| s.word.as_str()).collect();
         let words1: Vec<&str> = c1.spokes.iter().map(|s| s.word.as_str()).collect();
         assert_ne!(words0, words1, "shuffle seed should re-sample constellation spokes");
+    }
+
+    #[test]
+    fn word_web_layout_prevents_overlaps_across_viewports_and_long_words() {
+        let mk_leaf = |w: &str| WordWebLeaf {
+            word: w.to_string(),
+            gloss_hint: None,
+            texture_match: false,
+        };
+        let constellation = WordWebConstellation {
+            seed: "luminescence".to_string(),
+            seed_gloss: Some("soft cool glow".to_string()),
+            spokes: vec![
+                WordWebSpoke {
+                    word: "phosphorescence".to_string(),
+                    gloss_hint: None,
+                    texture_match: true,
+                    leaves: vec![mk_leaf("bioluminescent"), mk_leaf("shimmering"), mk_leaf("radiance")],
+                },
+                WordWebSpoke {
+                    word: "incandescent".to_string(),
+                    gloss_hint: None,
+                    texture_match: false,
+                    leaves: vec![mk_leaf("glowing"), mk_leaf("effulgence"), mk_leaf("gleaming")],
+                },
+                WordWebSpoke {
+                    word: "iridescence".to_string(),
+                    gloss_hint: None,
+                    texture_match: false,
+                    leaves: vec![mk_leaf("opalescent"), mk_leaf("prismatic"), mk_leaf("nacreous")],
+                },
+                WordWebSpoke {
+                    word: "twilight".to_string(),
+                    gloss_hint: None,
+                    texture_match: true,
+                    leaves: vec![mk_leaf("crepuscular"), mk_leaf("eventide"), mk_leaf("gloaming")],
+                },
+                WordWebSpoke {
+                    word: "lantern".to_string(),
+                    gloss_hint: None,
+                    texture_match: false,
+                    leaves: vec![mk_leaf("beacon"), mk_leaf("candelabra"), mk_leaf("wick")],
+                },
+                WordWebSpoke {
+                    word: "gossamer".to_string(),
+                    gloss_hint: None,
+                    texture_match: false,
+                    leaves: vec![mk_leaf("diaphanous"), mk_leaf("translucent"), mk_leaf("filigree")],
+                },
+            ],
+        };
+
+        for (w, h, font_px) in [
+            (460.0, 280.0, 14.0),
+            (640.0, 420.0, 14.0),
+            (840.0, 540.0, 15.0),
+            (1080.0, 680.0, 16.0),
+        ] {
+            let layout = layout_word_web_constellation(&constellation, w, h, font_px);
+            let mut rects: Vec<(&str, f32, f32, f32, f32)> = vec![(
+                constellation.seed.as_str(),
+                layout.seed_x,
+                layout.seed_y,
+                layout.seed_w,
+                layout.seed_h,
+            )];
+            for sp in &layout.spokes {
+                rects.push((sp.word.as_str(), sp.x, sp.y, sp.w, sp.h));
+                for lf in &sp.leaves {
+                    rects.push((lf.word.as_str(), lf.x, lf.y, lf.w, lf.h));
+                }
+            }
+            // 1. Every node strictly inside canvas bounds
+            for &(name, x, y, pw, ph) in &rects {
+                assert!(
+                    x - pw * 0.5 >= 0.0 && x + pw * 0.5 <= w + 0.5,
+                    "node {name:?} out of X bounds on {w}x{h}: x={x} pw={pw}"
+                );
+                assert!(
+                    y - ph * 0.5 >= 0.0 && y + ph * 0.5 <= h + 0.5,
+                    "node {name:?} out of Y bounds on {w}x{h}: y={y} ph={ph}"
+                );
+            }
+            // 2. ZERO AABB overlaps between any pair of nodes
+            for i in 0..rects.len() {
+                for j in (i + 1)..rects.len() {
+                    let (n1, x1, y1, w1, h1) = rects[i];
+                    let (n2, x2, y2, w2, h2) = rects[j];
+                    let ox = (w1 + w2) * 0.5 - (x2 - x1).abs();
+                    let oy = (h1 + h2) * 0.5 - (y2 - y1).abs();
+                    assert!(
+                        !(ox > 0.5 && oy > 0.5),
+                        "overlap on {w}x{h}@{font_px}px between {n1:?} and {n2:?}: ox={ox:.1} oy={oy:.1}"
+                    );
+                }
+            }
+        }
     }
 }

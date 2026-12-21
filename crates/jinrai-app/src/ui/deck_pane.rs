@@ -2822,15 +2822,16 @@ impl JinraiApp {
         } else {
             (self.layout.doc_width - 24.0).clamp(360.0, 960.0)
         };
-        let canvas_h = if meas_h > 120.0 { meas_h } else { 280.0 };
+        let canvas_h = if meas_h > 120.0 { meas_h } else { 320.0 };
+        let ui_px: f32 = cx.theme().font_size.into();
 
-        let cx_p = canvas_w * 0.5;
-        let cy_p = canvas_h * 0.5;
-        let rx1 = (canvas_w * 0.225).clamp(84.0, 220.0);
-        let ry1 = (canvas_h * 0.245).clamp(52.0, 125.0);
-        let rx2 = (canvas_w * 0.425).clamp(155.0, canvas_w * 0.44);
-        let ry2 = (canvas_h * 0.435).clamp(88.0, canvas_h * 0.44);
-        let max_leaves_per_spoke = if canvas_w < 540.0 { 2 } else { 3 };
+        let layout = layout_word_web_constellation(&constellation, canvas_w, canvas_h, ui_px);
+        let cx_p = layout.seed_x;
+        let cy_p = layout.seed_y;
+        let rx1 = layout.rx1;
+        let ry1 = layout.ry1;
+        let rx2 = layout.rx2;
+        let ry2 = layout.ry2;
 
         let selected_word = self
             .lexicon
@@ -2840,17 +2841,6 @@ impl JinraiApp {
         let hovered_word = self.lexicon.web_hover_word.as_ref().map(|(w, _, _)| w.clone());
         let focus_word = hovered_word.clone().or_else(|| selected_word.clone());
 
-        let est_pill_w = |w: &str, extra: f32| -> f32 {
-            let chars = w.chars().count().min(18) as f32;
-            (chars * 7.8 + extra).clamp(52.0, 152.0)
-        };
-        let clamp_xy = |x: f32, y: f32, pw: f32| -> (f32, f32) {
-            let half = pw * 0.5 + 4.0;
-            let cx_clamped = x.clamp(half, (canvas_w - half).max(half));
-            let cy_clamped = y.clamp(16.0, (canvas_h - 16.0).max(16.0));
-            (cx_clamped, cy_clamped)
-        };
-
         struct SpokePos {
             word: String,
             gloss: Option<String>,
@@ -2859,6 +2849,7 @@ impl JinraiApp {
             x: f32,
             y: f32,
             w: f32,
+            h: f32,
             highlighted: bool,
             leaves: Vec<LeafPos>,
         }
@@ -2871,82 +2862,57 @@ impl JinraiApp {
             x: f32,
             y: f32,
             w: f32,
+            h: f32,
             highlighted: bool,
         }
 
-        let n_spokes = constellation.spokes.len().max(1);
-        let mut positioned_spokes: Vec<SpokePos> = Vec::with_capacity(n_spokes);
-        let mut flat_cursor = 0usize;
-
-        for (i, spoke) in constellation.spokes.iter().enumerate() {
-            let spoke_flat_idx = flat_cursor;
-            flat_cursor += 1;
-            let angle = -PI / 2.0
-                + (i as f32) * (2.0 * PI / (n_spokes as f32))
-                + if n_spokes == 6 { PI / 6.0 } else { 0.0 };
-            let sw = est_pill_w(&spoke.word, 22.0);
-            let (sx, sy) = clamp_xy(cx_p + rx1 * angle.cos(), cy_p + ry1 * angle.sin(), sw);
-
-            let shown_leaves = spoke.leaves.len().min(max_leaves_per_spoke);
-            let mut leaves_pos = Vec::with_capacity(shown_leaves);
-            let mut any_leaf_focused = false;
-
-            for (j, leaf) in spoke.leaves.iter().enumerate() {
-                let leaf_flat_idx = flat_cursor;
-                flat_cursor += 1;
-                if j >= shown_leaves {
-                    continue;
+        let positioned_spokes: Vec<SpokePos> = layout
+            .spokes
+            .into_iter()
+            .map(|sp| {
+                let mut any_leaf_focused = false;
+                let leaves: Vec<LeafPos> = sp
+                    .leaves
+                    .into_iter()
+                    .map(|lf| {
+                        let leaf_hi = focus_word
+                            .as_deref()
+                            .is_some_and(|fw| fw.eq_ignore_ascii_case(&lf.word));
+                        if leaf_hi {
+                            any_leaf_focused = true;
+                        }
+                        LeafPos {
+                            word: lf.word,
+                            via: lf.via,
+                            gloss: lf.gloss,
+                            texture_match: lf.texture_match,
+                            flat_idx: lf.flat_idx,
+                            x: lf.x,
+                            y: lf.y,
+                            w: lf.w,
+                            h: lf.h,
+                            highlighted: leaf_hi,
+                        }
+                    })
+                    .collect();
+                let spoke_hi = any_leaf_focused
+                    || focus_word
+                        .as_deref()
+                        .is_some_and(|fw| fw.eq_ignore_ascii_case(&sp.word));
+                SpokePos {
+                    word: sp.word,
+                    gloss: sp.gloss,
+                    texture_match: sp.texture_match,
+                    flat_idx: sp.flat_idx,
+                    x: sp.x,
+                    y: sp.y,
+                    w: sp.w,
+                    h: sp.h,
+                    highlighted: spoke_hi,
+                    leaves,
                 }
-                let spread = match shown_leaves {
-                    0 | 1 => 0.0,
-                    2 => 0.28,
-                    _ => 0.44,
-                };
-                let step = if shown_leaves <= 1 {
-                    0.0
-                } else {
-                    spread / ((shown_leaves - 1) as f32)
-                };
-                let l_angle = angle + ((j as f32) - (shown_leaves as f32 - 1.0) * 0.5) * step;
-                let lw = est_pill_w(&leaf.word, 18.0);
-                let (lx, ly) =
-                    clamp_xy(cx_p + rx2 * l_angle.cos(), cy_p + ry2 * l_angle.sin(), lw);
-                let leaf_hi = focus_word
-                    .as_deref()
-                    .is_some_and(|fw| fw.eq_ignore_ascii_case(&leaf.word));
-                if leaf_hi {
-                    any_leaf_focused = true;
-                }
-                leaves_pos.push(LeafPos {
-                    word: leaf.word.clone(),
-                    via: spoke.word.clone(),
-                    gloss: leaf.gloss_hint.clone(),
-                    texture_match: leaf.texture_match,
-                    flat_idx: leaf_flat_idx,
-                    x: lx,
-                    y: ly,
-                    w: lw,
-                    highlighted: leaf_hi,
-                });
-            }
-
-            let spoke_hi = any_leaf_focused
-                || focus_word
-                    .as_deref()
-                    .is_some_and(|fw| fw.eq_ignore_ascii_case(&spoke.word));
-
-            positioned_spokes.push(SpokePos {
-                word: spoke.word.clone(),
-                gloss: spoke.gloss_hint.clone(),
-                texture_match: spoke.texture_match,
-                flat_idx: spoke_flat_idx,
-                x: sx,
-                y: sy,
-                w: sw,
-                highlighted: spoke_hi,
-                leaves: leaves_pos,
-            });
-        }
+            })
+            .collect();
 
         let edges: Vec<(f32, f32, f32, f32, bool, bool)> = {
             let mut v = Vec::new();
@@ -3019,11 +2985,15 @@ impl JinraiApp {
             .border_1()
             .border_color(border_col.opacity(0.45))
             .overflow_hidden()
-            .on_prepaint(move |bounds, _window, _cx| {
+            .on_prepaint(move |bounds, window, _cx| {
                 let w: f32 = bounds.size.width.into();
                 let h: f32 = bounds.size.height.into();
                 if w > 10.0 && h > 10.0 {
+                    let (pw, ph) = vp_cell.get();
                     vp_cell.set((w, h));
+                    if (w - pw).abs() > 2.0 || (h - ph).abs() > 2.0 {
+                        window.refresh();
+                    }
                 }
             })
             .child(div().absolute().inset_0().child(edge_layer));
@@ -3043,10 +3013,10 @@ impl JinraiApp {
                         .test_support()
                         .absolute()
                         .left(px(lf.x - lf.w * 0.5))
-                        .top(px(lf.y - 13.0))
+                        .top(px(lf.y - lf.h * 0.5))
                         .w(px(lf.w))
+                        .h(px(lf.h))
                         .px_1p5()
-                        .py_0p5()
                         .rounded_full()
                         .bg(if is_sel || lf.highlighted {
                             primary.opacity(0.20)
@@ -3119,10 +3089,10 @@ impl JinraiApp {
                     .test_support()
                     .absolute()
                     .left(px(sp.x - sp.w * 0.5))
-                    .top(px(sp.y - 14.0))
+                    .top(px(sp.y - sp.h * 0.5))
                     .w(px(sp.w))
+                    .h(px(sp.h))
                     .px_2()
-                    .py_0p5()
                     .rounded_full()
                     .bg(if is_sel || sp.highlighted {
                         primary.opacity(0.24)
@@ -3178,7 +3148,8 @@ impl JinraiApp {
         }
 
         // Center seed node
-        let seed_w = est_pill_w(&seed_word, 28.0);
+        let seed_w = layout.seed_w;
+        let seed_h = layout.seed_h;
         let seed_insert = seed_word.clone();
         let seed_gloss = constellation.seed_gloss.clone();
         field = field.child(
@@ -3187,10 +3158,10 @@ impl JinraiApp {
                 .test_support()
                 .absolute()
                 .left(px(cx_p - seed_w * 0.5))
-                .top(px(cy_p - 15.0))
+                .top(px(cy_p - seed_h * 0.5))
                 .w(px(seed_w))
+                .h(px(seed_h))
                 .px_2p5()
-                .py_0p5()
                 .rounded_full()
                 .bg(primary.opacity(0.20))
                 .border_2()
