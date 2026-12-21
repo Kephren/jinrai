@@ -1062,7 +1062,7 @@ impl JinraiApp {
                                                 .flex_shrink_0()
                                                 .tooltip(|window, cx| {
                                                     gpui_kit::component::tooltip::Tooltip::new(
-                                                        "Filter renders by scope: Session • Starred • All • Trash",
+                                                        "Filter renders by scope: Session • Favorites • All • Trash",
                                                     )
                                                     .build(window, cx)
                                                 })

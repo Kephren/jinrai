@@ -31,7 +31,7 @@ impl DeckScope {
     pub fn label(self) -> &'static str {
         match self {
             Self::Session => "Session",
-            Self::Starred => "Starred",
+            Self::Starred => "Favorites",
             Self::All => "All",
             Self::Trash => "Trash",
         }
