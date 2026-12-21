@@ -1556,13 +1556,14 @@ impl JinraiApp {
                                             this.toggle_deck_star_by_key(&rel_key, cx);
                                         })),
                                 )
-                                .child(
-                                    Button::new("deck-inspect-set-a")
+                                .child({
+                                    let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
+                                    let btn = Button::new("deck-inspect-set-a")
                                         .outline()
                                         .large()
                                         .h(px(28.))
                                         .px_2()
-                                        .label("Set A")
+                                        .label("A")
                                         .tooltip("Assign this render as A/B Compare slot A")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
@@ -1571,15 +1572,23 @@ impl JinraiApp {
                                                 false,
                                                 cx,
                                             );
-                                        })),
-                                )
+                                        }));
+                                    if is_a { btn.primary() } else { btn }
+                                })
                                 .child(
-                                    Button::new("deck-inspect-set-b")
+                                    div()
+                                        .text_base()
+                                        .text_color(muted_fg.opacity(0.55))
+                                        .child("|"),
+                                )
+                                .child({
+                                    let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
+                                    let btn = Button::new("deck-inspect-set-b")
                                         .outline()
                                         .large()
                                         .h(px(28.))
                                         .px_2()
-                                        .label("Set B")
+                                        .label("B")
                                         .tooltip("Assign this render as A/B Compare slot B and open Compare")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_deck_compare_slot(
@@ -1588,8 +1597,9 @@ impl JinraiApp {
                                                 true,
                                                 cx,
                                             );
-                                        })),
-                                )
+                                        }));
+                                    if is_b { btn.primary() } else { btn }
+                                })
                                 .child(
                                     Button::new("deck-inspect-pull")
                                         .outline()
@@ -1605,10 +1615,8 @@ impl JinraiApp {
                                     r.child(
                                         Button::new("deck-inspect-board")
                                             .outline()
-                                            .large()
-                                            .h(px(28.))
-                                            .px_2()
-                                            .label("+ Board")
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::BookmarkPlus))
                                             .tooltip("Pin render & prompt into moodboard.md")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.add_deck_item_to_moodboard(
@@ -1621,13 +1629,10 @@ impl JinraiApp {
                                 })
                                 .child(
                                     Button::new("deck-inspect-rerender")
-                                        .primary()
-                                        .large()
-                                        .h(px(28.))
-                                        .px_2()
+                                        .outline()
+                                        .xsmall()
                                         .icon(Icon::new(IconName::Paintbrush))
-                                        .label("Re-render")
-                                        .tooltip("Re-render this prompt in ComfyUI with a fresh seed")
+                                        .tooltip("Generate a new render from this prompt with a fresh seed (keeps original)")
                                         .disabled(self.llm.busy || self.comfy.progress.is_some())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.rerender_deck_item(
