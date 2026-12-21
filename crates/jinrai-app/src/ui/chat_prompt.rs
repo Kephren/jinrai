@@ -3003,35 +3003,41 @@ impl JinraiApp {
             }
         };
 
-        // Zero-CLS writing column: always anchored cleanly from the left with generous 920px measure,
-        // so opening or closing the right-side Companion (Ctrl+I) or Preview (Alt+D) never teleports
-        // text horizontally or re-wraps lines on standard/wide displays.
-        let writing_canvas = div()
-            .id("jinrai-zen-canvas")
+        // Centered wide writing column (960px) with flush right-side docking:
+        // - Left spacer (`flex_1`, min 16px) + Center writing column (`w(960px)`, shrinks smoothly on narrow windows)
+        //   + Right slot (`flex_1`, min_w = active side panes).
+        // - Alone: writing column is cleanly centered with generous 960px measure.
+        // - Companion (Ctrl+I) / Preview (Alt+D) open: docks FLUSH against the right edge of the writing column
+        //   (ZERO dead gray gap between them) AND on 1920px+ displays keeps the writing column at the exact
+        //   same x & width (0.0px CLS, zero line re-wraps)!
+        let comp_w = self.layout.zen_companion_width.clamp(300.0, 760.0);
+        let preview_w: f32 = if self.ai_drawer.open { 400.0 } else { 520.0 };
+        let right_min_w: f32 = match (self.layout.zen_preview_open, self.ai_drawer.open) {
+            (false, false) => 16.0,
+            (true, false) => preview_w,
+            (false, true) => comp_w + 6.0,
+            (true, true) => preview_w + comp_w + 6.0,
+        };
+
+        let writing_column = div()
+            .id("jinrai-zen-column")
             .test_support()
-            .flex_1()
-            .min_w_0()
+            .w(px(960.))
+            .flex_shrink(1.0)
+            .min_w(px(360.))
             .h_full()
-            .px_8()
-            .py_6()
-            .child(
-                div()
-                    .id("jinrai-zen-column")
-                    .test_support()
-                    .w_full()
-                    .max_w(px(920.))
-                    .h_full()
-                    .child(zen_editor_wrap),
-            );
+            .px_3()
+            .py_5()
+            .child(zen_editor_wrap);
 
         let stage = {
-            let mut row = div()
+            let mut right_slot = div()
                 .flex_1()
-                .min_h_0()
-                .w_full()
+                .min_w(px(right_min_w))
+                .h_full()
                 .flex()
                 .flex_row()
-                .child(writing_canvas);
+                .justify_start();
 
             if self.layout.zen_preview_open {
                 let thumbs_dir = self.thumbs_dir.clone();
@@ -3066,18 +3072,20 @@ impl JinraiApp {
                     .id("jinrai-zen-preview")
                     .test_support()
                     .relative()
-                    .flex_1()
-                    .min_w_0()
+                    .w(px(preview_w))
+                    .flex_shrink(1.0)
+                    .min_w(px(280.))
                     .h_full()
                     .px_6()
                     .py_5()
                     .border_l_1()
+                    .border_r_1()
                     .border_color(border.opacity(0.6))
                     .text_size(px(doc_px));
                 if let Some(fam) = doc_font_override {
                     preview_wrap = preview_wrap.font_family(fam);
                 }
-                row = row.child(
+                right_slot = right_slot.child(
                     preview_wrap.child(tv).child(
                         div()
                             .absolute()
@@ -3100,7 +3108,6 @@ impl JinraiApp {
             }
 
             if self.ai_drawer.open {
-                let comp_w = self.layout.zen_companion_width.clamp(300.0, 760.0);
                 let drag_handle = div()
                     .id("zen-companion-resize")
                     .w(px(6.))
@@ -3137,7 +3144,7 @@ impl JinraiApp {
                             .rounded_full()
                             .bg(muted_fg.opacity(0.35)),
                     );
-                row = row
+                right_slot = right_slot
                     .child(drag_handle)
                     .child(
                         div()
@@ -3148,7 +3155,18 @@ impl JinraiApp {
                     );
             }
 
-            row.into_any_element()
+            div()
+                .id("jinrai-zen-canvas")
+                .test_support()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_row()
+                .child(div().flex_1().min_w(px(16.)).h_full())
+                .child(writing_column)
+                .child(right_slot)
+                .into_any_element()
         };
 
         div()
@@ -4070,6 +4088,7 @@ impl JinraiApp {
             .flex_col()
             .bg(bg)
             .border_l_1()
+            .border_r_1()
             .border_color(border.opacity(0.6))
             .child(header)
             .child(body)
