@@ -330,17 +330,24 @@ impl JinraiApp {
         for t in &self.turns {
             if t.role == "user" {
                 entry_num += 1;
-                if t.id == turn_id {
-                    let preview: String = t
-                        .content
+            }
+            if t.id == turn_id {
+                let display_num = entry_num.max(1);
+                let preview: String = if t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI") {
+                    format!(
+                        "{} image",
+                        if t.model.is_empty() { "ComfyUI" } else { t.model.as_str() }
+                    )
+                } else {
+                    t.content
                         .replace('\n', " ")
                         .chars()
                         .take(96)
-                        .collect();
-                    self.overlays.pending_delete_turn = Some((t.id.clone(), entry_num, preview));
-                    cx.notify();
-                    return;
-                }
+                        .collect()
+                };
+                self.overlays.pending_delete_turn = Some((t.id.clone(), display_num, preview));
+                cx.notify();
+                return;
             }
         }
     }
@@ -367,6 +374,7 @@ impl JinraiApp {
                     .store
                     .list_turns(&self.active_session_id)
                     .unwrap_or_default();
+                self.llm.last_prompt_tokens = None;
                 self.reload_session_prompt_intelligence();
                 self.sync_results_views(Some(window), cx);
                 self.status_text = SharedString::from(format!(
@@ -2664,6 +2672,13 @@ impl JinraiApp {
                 }
                 if !is_spark_turn {
                     actions.push(format!("[⑂ Fork](jinrai://fork-turn/{})", t.id));
+                }
+                let is_standalone_turn = idx == 0 || self.turns[idx - 1].role != "user";
+                if t.kind == TurnKind::ComfyRender || is_standalone_turn {
+                    actions.push(format!("[✕ Delete](jinrai://delete-turn/{})", t.id));
+                }
+                if t.kind == TurnKind::ComfyRender {
+                    actions.push("*(excluded from LLM context)*".to_string());
                 }
                 if actions.is_empty() {
                     md.push_str(&format!("`[{mlabel}]`\n\n"));

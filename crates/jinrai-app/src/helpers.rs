@@ -1053,10 +1053,11 @@ pub(crate) fn apply_omarchy_palette(
 }
 
 
-/// Builds the LLM chat message history from persisted turns while strictly excluding
-/// `role == "error"` failure notes AND the failed `user` prompt right before an error note
-/// (unless we are explicitly retrying that specific `stop_at_user_turn_id` in place).
-/// Guarantees failed calls consume zero LLM context tokens.
+/// Builds the LLM chat message history from persisted turns while strictly excluding:
+/// - `role == "error"` failure notes and the failed `user` prompt right before them
+/// - `TurnKind::ComfyRender` image turns (and direct `/comfy` prompts whose only reply is a
+///   ComfyUI render) so rendered images stay in session history & Deck without polluting LLM context.
+/// Guarantees excluded items consume zero LLM context tokens.
 pub(crate) fn build_llm_context_messages(
     turns: &[TurnRecord],
     stop_at_user_turn_id: Option<&str>,
@@ -1064,12 +1065,17 @@ pub(crate) fn build_llm_context_messages(
     let mut out = Vec::with_capacity(turns.len());
     for (idx, t) in turns.iter().enumerate() {
         let is_target_retry = stop_at_user_turn_id == Some(t.id.as_str());
-        if t.role == "error" {
+        let is_comfy = t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI");
+        if t.role == "error" || is_comfy {
             continue;
         }
         if t.role == "user"
             && !is_target_retry
-            && turns.get(idx + 1).is_some_and(|next| next.role == "error")
+            && turns.get(idx + 1).is_some_and(|next| {
+                next.role == "error"
+                    || next.kind == TurnKind::ComfyRender
+                    || next.model.starts_with("ComfyUI")
+            })
         {
             continue;
         }
@@ -1082,6 +1088,16 @@ pub(crate) fn build_llm_context_messages(
         }
     }
     out
+}
+
+/// Estimates LLM context tokens from the exact turns included in `build_llm_context_messages`
+/// (excluding error notes and ComfyUI image turns).
+pub(crate) fn estimate_llm_context_tokens(turns: &[TurnRecord]) -> u64 {
+    let chars: usize = build_llm_context_messages(turns, None)
+        .iter()
+        .map(|m| m.content.len())
+        .sum();
+    (chars / 4) as u64
 }
 
 

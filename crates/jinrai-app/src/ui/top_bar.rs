@@ -766,7 +766,7 @@ impl JinraiApp {
 
         let est_tokens = self
             .llm.last_prompt_tokens
-            .unwrap_or_else(|| (self.results.cached_transcript_raw.len() / 4) as u64);
+            .unwrap_or_else(|| estimate_llm_context_tokens(&self.turns));
         let effective_ctx = self.llm.ctx_override.or(self.llm.running_model_ctx);
         let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as f32;
         let fill_ratio = effective_ctx
