@@ -401,7 +401,17 @@ fn build_hunspell_vocab(
             }
         }
     } else {
-        // Fallback plain wordlists when system Hunspell isn't installed
+        // Always-available embedded English dictionary (Harper's curated FST) so macOS,
+        // Windows, and minimal Linux builds have full offline prefix autocomplete with zero
+        // external Hunspell `.dic`/`.aff` files required.
+        let curated = FstDictionary::curated();
+        for chars in curated.words_iter() {
+            if chars.len() >= 2 && chars.iter().all(|c| c.is_ascii_alphabetic()) {
+                let s: String = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
+                words.insert(s);
+            }
+        }
+        // Optional OS plain wordlists merged when present
         for fallback in ["/usr/share/dict/words", "/usr/share/dict/cracklib-small"] {
             if let Ok(content) = std::fs::read_to_string(fallback) {
                 for line in content.lines() {
@@ -549,6 +559,12 @@ impl JinraiSpellChecker {
     }
 
     pub fn has_dictionary(&self) -> bool {
+        // Embedded `FstDictionary::curated()` guarantees spellcheck is always available
+        // on macOS, Windows, and Linux even when system Hunspell `.aff`/`.dic` files are absent.
+        true
+    }
+
+    pub fn uses_hunspell(&self) -> bool {
         self.dict.is_some()
     }
 
@@ -571,7 +587,7 @@ impl JinraiSpellChecker {
     /// the local grammar engine can still detect surrounding grammar errors even when a word
     /// in the same phrase or clause is misspelled.
     pub fn spell_hints(&self, text: &str, max_words: usize) -> Vec<(Range<usize>, String)> {
-        if self.dict.is_none() || max_words == 0 {
+        if max_words == 0 {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -616,20 +632,30 @@ impl JinraiSpellChecker {
     }
 
     pub fn is_word_correct(&self, word: &str) -> bool {
-        let low = word.to_lowercase();
+        let normalized_buf;
+        let w = if word.contains('’') {
+            normalized_buf = word.replace('’', "'");
+            normalized_buf.as_str()
+        } else {
+            word
+        };
+        let low = w.to_lowercase();
         if self.whitelist.contains(low.as_str()) || self.personal.contains(&low) {
             return true;
         }
         match &self.dict {
-            Some(d) => d.check(word) || d.check(&low),
-            None => true,
+            Some(d) => d.check(w) || d.check(&low),
+            None => {
+                let curated = FstDictionary::curated();
+                curated.contains_word_str(w) || curated.contains_word_str(&low)
+            }
         }
     }
 
     /// Returns UTF-8 byte ranges of misspelled words in `text`, in ascending order.
     /// Skips URLs, file paths, slash commands, numbers, ALL_CAPS acronyms, and camelCase identifiers.
     pub fn check_text(&self, text: &str) -> Vec<Range<usize>> {
-        if self.dict.is_none() || text.trim().is_empty() {
+        if text.trim().is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -904,6 +930,53 @@ mod tests {
                     .contains("teh")
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn embedded_fallback_dictionary_works_without_hunspell_files() {
+        let dir = std::env::temp_dir().join(format!("jinrai_spell_fb_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let personal_path = dir.join("dictionary.txt");
+
+        // Simulates macOS / Windows where no system Hunspell `.aff`/`.dic` exists on disk.
+        let mut checker = JinraiSpellChecker::from_parts(None, Some(personal_path));
+        assert!(checker.has_dictionary());
+        assert!(!checker.uses_hunspell());
+        assert!(
+            checker.vocab_len() > 50_000,
+            "expected embedded curated vocab > 50k words, got {}",
+            checker.vocab_len()
+        );
+
+        let sample = "This is a test of the speling engine with jinrai.";
+        let bad = checker.check_text(sample);
+        let bad_words: Vec<&str> = bad.iter().map(|r| &sample[r.clone()]).collect();
+        assert_eq!(bad_words, vec!["speling"]);
+
+        let clause = "He didnt went to school.";
+        let hints = checker.spell_hints(clause, 4);
+        assert!(
+            hints.iter().any(|(r, s)| &clause[r.clone()] == "didnt" && s.eq_ignore_ascii_case("didn't")),
+            "expected spell hint for 'didnt' -> 'didn't', got {hints:?}"
+        );
+
+        let hella = checker.suggest("Hella", 5);
+        assert!(
+            hella.iter().any(|s| s == "Hello"),
+            "expected 'Hello' for 'Hella', got {hella:?}"
+        );
+
+        let wonder = checker.complete_prefix("wonderfu", 6);
+        assert!(
+            wonder.iter().any(|w| w == "wonderful"),
+            "expected 'wonderful' in fallback completions, got {wonder:?}"
+        );
+
+        assert!(!checker.is_word_correct("quuxblarg"));
+        checker.learn("quuxblarg").unwrap();
+        assert!(checker.is_word_correct("quuxblarg"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

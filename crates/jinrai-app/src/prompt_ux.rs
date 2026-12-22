@@ -1136,16 +1136,16 @@ impl JinraiApp {
         });
         self.sync_editor_underlines(cx);
         self.persist_config();
-        let has_dict = self
+        let uses_hunspell = self
             .prompt.spell_checker
             .lock()
-            .map(|c| c.has_dictionary())
+            .map(|c| c.uses_hunspell())
             .unwrap_or(false);
         self.status_text = SharedString::from(if self.prompt.spell_enabled {
-            if has_dict {
-                "Spellcheck ON (Alt+Shift+S • Hunspell + ~/.config/jinrai/dictionary.txt)"
+            if uses_hunspell {
+                "Spellcheck ON (Alt+Shift+S • Hunspell + personal dictionary)"
             } else {
-                "Spellcheck ON (Alt+Shift+S • no system en_US.dic found — personal dictionary active)"
+                "Spellcheck ON (Alt+Shift+S • Built-in English dictionary + personal dictionary)"
             }
         } else {
             "Spellcheck OFF (Alt+Shift+S to re-enable)"

@@ -1698,6 +1698,10 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             .lock()
             .map(|c| c.has_dictionary())
             .unwrap_or(false);
+        assert!(
+            has_dict,
+            "spellchecker must always have a dictionary via Hunspell or embedded curated FST"
+        );
         let painted = window.painted_underlines();
         let warn_painted = painted
             .iter()
@@ -1707,57 +1711,68 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             warn_painted >= 2,
             "expected >=2 painted amber grammar underlines alongside misspelling, got {warn_painted}"
         );
-        if has_dict {
-            let red_painted = painted
+        let red_painted = painted
+            .iter()
+            .filter(|u| u.color == cx.theme().danger)
+            .count();
+        assert!(
+            red_painted >= 1,
+            "expected >=1 painted red spelling underline alongside grammar, got {red_painted}"
+        );
+
+        // Also verify macOS/Windows fallback (no Hunspell `.aff`/`.dic` on disk) paints real red underlines!
+        app_entity.update(cx, |app, cx| {
+            *app.prompt.spell_checker.lock().unwrap() =
+                JinraiSpellChecker::from_parts(None, None);
+            app.sync_editor_underlines(cx);
+        });
+        window.render_frame(cx);
+        let fb_painted = window.painted_underlines();
+        assert!(
+            fb_painted.iter().any(|u| u.color == cx.theme().danger),
+            "expected red spelling underlines even without system Hunspell files (macOS/Windows fallback)"
+        );
+
+        // Misspelled word inside a grammar clause (`He didnt went to school.`) must paint BOTH
+        // red spelling (`didnt`) AND amber grammar (`went` -> `go`) simultaneously!
+        let clause = "He didnt went to school.";
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(clause.to_string(), clause.len(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        let clause_painted = window.painted_underlines();
+        assert!(
+            clause_painted.iter().any(|u| u.color == cx.theme().danger),
+            "expected red spelling underline for 'didnt'"
+        );
+        assert!(
+            clause_painted.iter().any(|u| u.color == cx.theme().warning),
+            "expected amber grammar underline for 'went' even when 'didnt' is misspelled"
+        );
+
+        // Alt+Shift+S toggles Spellcheck OFF (removes red underlines while keeping amber grammar!)
+        window.press("alt-shift-s", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).prompt.spell_enabled);
+        let spell_off_painted = window.painted_underlines();
+        assert!(
+            spell_off_painted
                 .iter()
-                .filter(|u| u.color == cx.theme().danger)
-                .count();
-            assert!(
-                red_painted >= 1,
-                "expected >=1 painted red spelling underline alongside grammar, got {red_painted}"
-            );
-
-            // Misspelled word inside a grammar clause (`He didnt went to school.`) must paint BOTH
-            // red spelling (`didnt`) AND amber grammar (`went` -> `go`) simultaneously!
-            let clause = "He didnt went to school.";
-            app_entity.update(cx, |app, cx| {
-                app.set_prompt_text_at(clause.to_string(), clause.len(), true, window, cx);
-                app.on_prompt_changed(cx);
-            });
-            window.render_frame(cx);
-            let clause_painted = window.painted_underlines();
-            assert!(
-                clause_painted.iter().any(|u| u.color == cx.theme().danger),
-                "expected red spelling underline for 'didnt'"
-            );
-            assert!(
-                clause_painted.iter().any(|u| u.color == cx.theme().warning),
-                "expected amber grammar underline for 'went' even when 'didnt' is misspelled"
-            );
-
-            // Alt+Shift+S toggles Spellcheck OFF (removes red underlines while keeping amber grammar!)
-            window.press("alt-shift-s", cx);
-            window.render_frame(cx);
-            assert!(!app_entity.read(cx).prompt.spell_enabled);
-            let spell_off_painted = window.painted_underlines();
-            assert!(
-                spell_off_painted
-                    .iter()
-                    .all(|u| u.color != cx.theme().danger),
-                "expected Alt+Shift+S OFF to clear red spelling underlines"
-            );
-            // Alt+Shift+S toggles Spellcheck back ON (restores red underlines!)
-            window.press("alt-shift-s", cx);
-            window.render_frame(cx);
-            assert!(app_entity.read(cx).prompt.spell_enabled);
-            let spell_on_painted = window.painted_underlines();
-            assert!(
-                spell_on_painted
-                    .iter()
-                    .any(|u| u.color == cx.theme().danger),
-                "expected Alt+Shift+S ON to restore red spelling underlines"
-            );
-        }
+                .all(|u| u.color != cx.theme().danger),
+            "expected Alt+Shift+S OFF to clear red spelling underlines"
+        );
+        // Alt+Shift+S toggles Spellcheck back ON (restores red underlines!)
+        window.press("alt-shift-s", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.spell_enabled);
+        let spell_on_painted = window.painted_underlines();
+        assert!(
+            spell_on_painted
+                .iter()
+                .any(|u| u.color == cx.theme().danger),
+            "expected Alt+Shift+S ON to restore red spelling underlines"
+        );
 
         // Alt+Shift+V toggles Vim mode ON / OFF directly
         let vim_before = app_entity.read(cx).prompt.vim_enabled;
