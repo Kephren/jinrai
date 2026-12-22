@@ -142,6 +142,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev zstd libarchive-tools
 
+      - name: Run Core Tests (jinrai-core)
+        run: cargo test -p jinrai-core --locked
+
       - name: Build & Package Linux (.run, .deb, .pkg.tar.zst, .tar.gz)
         if: matrix.kind == 'linux'
         run: |
