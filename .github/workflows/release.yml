@@ -28,9 +28,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   test-core:
     name: Core Tests (Linux / macOS / Windows)
+    if: "!startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +48,7 @@ jobs:
 
   check-macos-app:
     name: macOS GUI Compile Check (Metal / GPUI)
+    if: "!startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -109,19 +115,15 @@ jobs:
         include:
           - label: linux-x86_64
             os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
             kind: linux
-          - label: macos-arm64
+          - label: macos
             os: macos-latest
-            target: aarch64-apple-darwin
-            kind: macos
-          - label: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
             kind: macos
           - label: windows-x86_64
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
             kind: windows
     runs-on: ${{ matrix.os }}
     env:
@@ -132,7 +134,7 @@ jobs:
           ref: ${{ needs.resolve-release.outputs.checkout_ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Install Linux GUI build dependencies
         if: matrix.kind == 'linux'
@@ -143,15 +145,16 @@ jobs:
       - name: Build & Package Linux (.run, .deb, .pkg.tar.zst, .tar.gz)
         if: matrix.kind == 'linux'
         run: |
-          cargo build --release --locked --target "${{ matrix.target }}" -p jinrai-app --bin jinrai
+          cargo build --release --locked --target "${{ matrix.targets }}" -p jinrai-app --bin jinrai
           chmod +x packaging/linux/package-linux.sh
-          ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "target/${{ matrix.target }}/release/jinrai" x86_64
+          ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "target/${{ matrix.targets }}/release/jinrai" x86_64
 
-      - name: Build & Package macOS (.dmg, .tar.gz)
+      - name: Build & Package macOS arm64 + x86_64 (.dmg, .tar.gz)
         if: matrix.kind == 'macos'
         run: |
           chmod +x packaging/macos/bundle-macos.sh
-          ./packaging/macos/bundle-macos.sh --target "${{ matrix.target }}" --tag "${{ needs.resolve-release.outputs.release_tag }}"
+          ./packaging/macos/bundle-macos.sh --target aarch64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
+          ./packaging/macos/bundle-macos.sh --target x86_64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
 
       - name: Build & Package Windows (.msi, .zip)
         if: matrix.kind == 'windows'
@@ -159,7 +162,7 @@ jobs:
         run: |
           $tag = "${{ needs.resolve-release.outputs.release_tag }}"
           $ver = "${{ needs.resolve-release.outputs.semver }}"
-          $target = "${{ matrix.target }}"
+          $target = "${{ matrix.targets }}"
           cargo build --release --locked --target $target -p jinrai-app --bin jinrai
           New-Item -ItemType Directory -Force -Path target\release\bundle | Out-Null
 
