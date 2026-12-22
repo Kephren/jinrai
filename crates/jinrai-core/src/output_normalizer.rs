@@ -132,7 +132,7 @@ fn find_think_open_tag(lower: &str) -> Option<(usize, usize, &'static str)> {
 
 /// Extracts `<think>...</think>`, `<thought>...</thought>`, `<thinking>...</thinking>`, and
 /// `<|thought|>...<|/thought|>` blocks (including unclosed trailing blocks) outside fenced code.
-fn extract_inline_think_blocks(input: &str) -> (String, String) {
+pub fn extract_inline_think_blocks(input: &str) -> (String, String) {
     let lower_all = input.to_ascii_lowercase();
     if !lower_all.contains("<think") && !lower_all.contains("<thought") && !lower_all.contains("<|thought") {
         return (input.to_string(), String::new());

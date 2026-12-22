@@ -686,15 +686,22 @@ impl JinraiApp {
         subs.push(cx.observe(&results_md_images, |this, _, cx| {
             if this.results.autoscroll {
                 this.results.scroll.scroll_to_bottom();
-                cx.notify();
             }
+            // Always notify parent view when async >4KB Markdown parsing commits,
+            // even when scrolled up (`autoscroll == false`), so Brief / [+ Thinking]
+            // toggles immediately repaint newly parsed blocks!
+            cx.notify();
         }));
         subs.push(cx.observe(&results_md_links, |this, _, cx| {
             if this.results.autoscroll {
                 this.results.scroll.scroll_to_bottom();
-                cx.notify();
             }
+            cx.notify();
         }));
+        subs.push(cx.observe(&doc_md_state, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&ai_drawer_md_state, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&history_diff_state, |_, _, cx| cx.notify()));
+        subs.push(cx.observe(&lexicon_ai_note_md, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(
             &comfy_url_input,
             window,

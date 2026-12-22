@@ -469,10 +469,12 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         );
 
         // While actively processing in Brief mode, show looping spinner + elapsed seconds (not word count!)
+        // — including when models stream inline `<think>...</think>` inside content!
         app_entity.update(cx, |app, cx| {
             app.results.brief_mode = true;
             app.llm.busy = true;
             app.llm.streaming_thinking = "Evaluating options deeply".into();
+            app.llm.streaming_content = "<think>hidden inline reasoning</think>Visible answer".into();
             app.llm.thinking_started_at = Some(Instant::now() - Duration::from_millis(2400));
             app.llm.thinking_tick = 1;
             app.sync_results_views(Some(window), cx);
@@ -480,6 +482,8 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let live_md = app_entity.read(cx).results.cached_transcript_raw.clone();
         assert!(live_md.contains("`[/]` *Thinking — 2s*"), "live_md={live_md}");
+        assert!(!live_md.contains("hidden inline reasoning"));
+        assert!(live_md.contains("Visible answer"));
         assert!(!live_md.contains("*Thinking… (3 words)*"));
 
         // Top-bar Skills button opens Skills Manager modal cleanly
@@ -487,9 +491,129 @@ fn collapsible_thinking_and_code_block_copy(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(app_entity.read(cx).overlays.skills_modal_open);
         assert!(window.find("jinrai-skills-panel").visible());
+        window.click("skills-btn", cx);
+        window.render_frame(cx);
 
         // Compact button is disabled when fewer than 6 messages exist
         assert!(app_entity.read(cx).turns.len() < 6);
+    })
+    .unwrap();
+
+    // Real Brief switch + label + shortcut on a >5KB transcript while scrolled up (`autoscroll = false`):
+    // async >4KB Markdown parse MUST notify JinraiApp so expanded thinking repaints immediately!
+    let big_thinking = format!("LONG_TRACE_MARKER {}", "reasoning step detail ".repeat(260));
+    let notify_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let notify_clone = notify_count.clone();
+    let _obs = cx.update(|cx| {
+        cx.observe(&app_entity, move |_, _| {
+            notify_clone.set(notify_clone.get() + 1);
+        })
+    });
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.llm.busy = false;
+            app.llm.streaming_thinking.clear();
+            app.llm.streaming_content.clear();
+            let sid = app.active_session_id.clone();
+            let t = app
+                .store
+                .append_turn(
+                    &sid,
+                    "assistant",
+                    "Final concise reply.",
+                    &big_thinking,
+                    "gemma4:latest",
+                )
+                .unwrap();
+            app.turns.push(t);
+            app.results.brief_mode = true;
+            app.results.thinking_overrides.clear();
+            app.results.autoscroll = false;
+            app.sync_results_views(Some(window), cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 1. Uncheck real Brief switch -> must expand thinking AND notify JinraiApp when async >4KB parse finishes!
+    let notifies_after_click = cx
+        .update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).results.brief_mode);
+            assert!(
+                !app_entity
+                    .read(cx)
+                    .results
+                    .cached_transcript_raw
+                    .contains("LONG_TRACE_MARKER")
+            );
+            window.click("toggle-brief", cx);
+            notify_count.get()
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).results.brief_mode,
+            "Clicking toggle-brief must uncheck Brief"
+        );
+        assert!(
+            app_entity
+                .read(cx)
+                .results
+                .cached_transcript_raw
+                .contains("LONG_TRACE_MARKER"),
+            "Unchecking Brief must expand completed thinking traces"
+        );
+        assert!(
+            notify_count.get() > notifies_after_click,
+            "Async >4KB Markdown parse must notify JinraiApp even when autoscroll == false!"
+        );
+
+        // 2. Click real Brief label -> collapses back to Brief ON
+        window.click("toggle-brief-label", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).results.brief_mode);
+        assert!(
+            !app_entity
+                .read(cx)
+                .results
+                .cached_transcript_raw
+                .contains("LONG_TRACE_MARKER")
+        );
+
+        // 3. Real keyboard shortcut (Ctrl+Shift+H / Cmd+Shift+H) -> expands back!
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-h"
+            } else {
+                "ctrl-shift-h"
+            },
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).results.brief_mode);
+        assert!(
+            app_entity
+                .read(cx)
+                .results
+                .cached_transcript_raw
+                .contains("LONG_TRACE_MARKER")
+        );
     })
     .unwrap();
 

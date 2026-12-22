@@ -121,7 +121,7 @@ pub use online::{
 };
 pub use output_normalizer::{
     NormalizedAssistantOutput, build_validator_repair_prompt, clean_extracted_prompt_card,
-    extract_best_snippet, normalize_assistant_output,
+    extract_best_snippet, extract_inline_think_blocks, normalize_assistant_output,
 };
 pub use prompt_engine::{
     CompletionItem, PredictiveContext, SLASH_COMMANDS, SlashCommandSpec, SuggestionSource,

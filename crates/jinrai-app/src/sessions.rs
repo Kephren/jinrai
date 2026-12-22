@@ -2474,6 +2474,40 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn format_live_streaming_assistant(&self, mlabel: &str) -> String {
+        let mut out = format!("`[{mlabel}]` *(streaming…)*\n\n");
+        let (clean_content, inline_think) =
+            extract_inline_think_blocks(&self.llm.streaming_content);
+        let combined_think = match (
+            self.llm.streaming_thinking.trim(),
+            inline_think.trim(),
+        ) {
+            ("", "") => String::new(),
+            (a, "") => a.to_string(),
+            ("", b) => b.to_string(),
+            (a, b) if a == b || a.contains(b) => a.to_string(),
+            (a, b) => format!("{a}\n\n{b}"),
+        };
+        if !combined_think.is_empty()
+            || (self.llm.thinking_enabled && clean_content.trim().is_empty())
+        {
+            if self.results.brief_mode || combined_think.is_empty() {
+                out.push_str(&self.format_streaming_thinking_banner());
+            } else {
+                let secs = self
+                    .llm.thinking_finished_elapsed
+                    .or_else(|| self.llm.thinking_started_at.map(|t| t.elapsed()))
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                out.push_str(&format!("> **Thinking** *({secs}s)*: "));
+                out.push_str(&combined_think.replace('\n', "\n> "));
+                out.push_str("\n\n");
+            }
+        }
+        out.push_str(&clean_content);
+        out
+    }
+
     pub(crate) fn build_transcript_markdown(&self) -> String {
         if self.turns.is_empty()
             && !self.llm.busy
@@ -2517,24 +2551,7 @@ impl JinraiApp {
                     } else {
                         self.llm.selected_model.as_str()
                     };
-                    md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
-                    if !self.llm.streaming_thinking.trim().is_empty()
-                        || (self.llm.thinking_enabled && self.llm.streaming_content.is_empty())
-                    {
-                        if self.results.brief_mode || self.llm.streaming_thinking.trim().is_empty() {
-                            md.push_str(&self.format_streaming_thinking_banner());
-                        } else {
-                            let secs = self
-                                .llm.thinking_finished_elapsed
-                                .or_else(|| self.llm.thinking_started_at.map(|t| t.elapsed()))
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            md.push_str(&format!("> **Thinking** *({secs}s)*: "));
-                            md.push_str(&self.llm.streaming_thinking.trim().replace('\n', "\n> "));
-                            md.push_str("\n\n");
-                        }
-                    }
-                    md.push_str(&self.llm.streaming_content);
+                    md.push_str(&self.format_live_streaming_assistant(mlabel));
                     md.push_str("\n\n---\n\n");
                     // Skip the old paired assistant/error reply while streaming its replacement in place
                     if idx + 1 < self.turns.len()
@@ -2832,24 +2849,7 @@ impl JinraiApp {
             } else {
                 self.llm.selected_model.as_str()
             };
-            md.push_str(&format!("`[{mlabel}]` *(streaming…)*\n\n"));
-            if !self.llm.streaming_thinking.trim().is_empty()
-                || (self.llm.thinking_enabled && self.llm.streaming_content.is_empty())
-            {
-                if self.results.brief_mode || self.llm.streaming_thinking.trim().is_empty() {
-                    md.push_str(&self.format_streaming_thinking_banner());
-                } else {
-                    let secs = self
-                        .llm.thinking_finished_elapsed
-                        .or_else(|| self.llm.thinking_started_at.map(|t| t.elapsed()))
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    md.push_str(&format!("> **Thinking** *({secs}s)*: "));
-                    md.push_str(&self.llm.streaming_thinking.trim().replace('\n', "\n> "));
-                    md.push_str("\n\n");
-                }
-            }
-            md.push_str(&self.llm.streaming_content);
+            md.push_str(&self.format_live_streaming_assistant(mlabel));
             md.push('\n');
         }
         md

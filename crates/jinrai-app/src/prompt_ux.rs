@@ -5248,6 +5248,7 @@ impl JinraiApp {
                     self.workspace.zen_ref_active = Some(existing_idx);
                 } else {
                     let md_state = cx.new(|cx| TextViewState::markdown(&md, cx));
+                    cx.observe(&md_state, |_, _, cx| cx.notify()).detach();
                     self.workspace.zen_ref_tabs.push(ZenReferenceTab {
                         source: source.clone(),
                         md_state,
