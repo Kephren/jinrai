@@ -29,13 +29,18 @@ on:
         type: boolean
         required: false
         default: false
+      linux_hosted_fallback:
+        description: "Fallback to GitHub ubuntu-latest instead of self-hosted Linux runner (jupiter)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('release-{0}', github.run_id) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   test-core:
@@ -44,7 +49,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -57,13 +62,13 @@ jobs:
   check-macos-app:
     name: macOS GUI Compile Check (Metal / GPUI)
     if: "github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-check-arm64
+          key: macos-check
       - run: cargo check -p jinrai-app --bin jinrai --locked
 
   resolve-release:
@@ -125,22 +130,38 @@ jobs:
       matrix:
         include:
           - label: linux-x86_64
-            os: ubuntu-latest
+            runs_on: ${{ inputs.linux_hosted_fallback == true && '["ubuntu-latest"]' || '["self-hosted", "linux", "x64", "jinrai"]' }}
+            cache_os: ubuntu-latest
+            is_hosted: ${{ inputs.linux_hosted_fallback == true }}
             targets: x86_64-unknown-linux-gnu
             kind: linux
           - label: macos
-            os: macos-15
+            runs_on: '["macos-15-intel"]'
+            cache_os: macos-15-intel
+            is_hosted: true
             targets: aarch64-apple-darwin
             kind: macos
           - label: windows-x86_64
-            os: windows-latest
+            runs_on: '["windows-latest"]'
+            cache_os: windows-latest
+            is_hosted: true
             targets: x86_64-pc-windows-msvc
             kind: windows
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(matrix.runs_on) }}
     env:
       JINRAI_RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
       CARGO_INCREMENTAL: "0"
     steps:
+      - name: Configure self-hosted Linux Rust PATH and persistent target cache
+        if: matrix.kind == 'linux' && matrix.is_hosted == false
+        shell: bash
+        run: |
+          if [[ -d "$HOME/.cargo/bin" ]]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          mkdir -p "$HOME/.cache/jinrai-ci-target"
+          echo "CARGO_TARGET_DIR=$HOME/.cache/jinrai-ci-target" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-release.outputs.checkout_ref }}
@@ -151,12 +172,13 @@ jobs:
         if: matrix.kind == 'macos' && inputs.macos_intel == true
         run: rustup target add x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
+        if: matrix.is_hosted == true
         with:
-          key: release-${{ matrix.label }}-${{ matrix.os }}
+          key: release-${{ matrix.label }}
           cache-on-failure: true
 
-      - name: Install Linux GUI build dependencies
-        if: matrix.kind == 'linux'
+      - name: Install Linux GUI build dependencies (hosted runner only)
+        if: matrix.kind == 'linux' && matrix.is_hosted == true
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev zstd libarchive-tools
@@ -169,8 +191,9 @@ jobs:
         if: matrix.kind == 'linux'
         run: |
           cargo build --release --locked --target "${{ matrix.targets }}" -p jinrai-app --bin jinrai
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
           chmod +x packaging/linux/package-linux.sh
-          ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "target/${{ matrix.targets }}/release/jinrai" x86_64
+          ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "${TARGET_DIR}/${{ matrix.targets }}/release/jinrai" x86_64
 
       - name: Build & Package macOS (.dmg, .tar.gz)
         if: matrix.kind == 'macos'

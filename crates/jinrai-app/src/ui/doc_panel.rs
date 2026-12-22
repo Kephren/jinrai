@@ -2503,6 +2503,21 @@ impl JinraiApp {
                                         })),
                                 )
                             })
+                            .when(!has_active_ws_doc && self.doc.title.as_ref() == "No document open", |row| {
+                                let btn = Button::new("doc-select-workspace-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .tooltip("Select a Workspace (Alt+W)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_workspace_panel(cx);
+                                    }));
+                                row.child(if self.workspace.panel_open {
+                                    btn.primary()
+                                } else {
+                                    btn
+                                })
+                            })
                             .when(!self.layout.collage_mode, |row| {
                                 row.child(
                                     Button::new("close-doc")

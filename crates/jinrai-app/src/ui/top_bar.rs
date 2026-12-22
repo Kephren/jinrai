@@ -1404,7 +1404,13 @@ impl JinraiApp {
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(cx.listener(|this, _, window, cx| {
-                this.insert_focused_dataspace_path(true, window, cx);
+                if this.workspace.active_doc.is_none()
+                    && this.doc.title.as_ref() == "No document open"
+                {
+                    this.toggle_workspace_panel(cx);
+                } else {
+                    this.insert_focused_dataspace_path(true, window, cx);
+                }
             }))
             .child(
                 div()

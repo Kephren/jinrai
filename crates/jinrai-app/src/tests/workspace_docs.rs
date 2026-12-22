@@ -2892,12 +2892,35 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // Open `brief.docx` in Document Column
+        // When no document is open ("No document open"), verify symbol button to select a workspace appears & works!
         app_entity.update(cx, |app, cx| {
+            app.layout.doc_col_open = true;
+            app.detach_workspace(window, cx);
+            app.layout.doc_col_open = true;
+        });
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.title.as_ref(), "No document open");
+        assert!(
+            window.find("doc-select-workspace-btn").visible(),
+            "Symbol button to select a workspace must be visible when 'No document open'"
+        );
+        window.click("doc-select-workspace-btn", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).workspace.panel_open,
+            "Clicking doc-select-workspace-btn must open the Workspace panel"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.workspace.panel_open = false;
+            app.workspace.dir = Some(ws_dir.clone());
             app.refresh_workspace_files();
             app.open_workspace_doc("brief.docx", Some(window), cx);
         });
         window.render_frame(cx);
+        assert!(
+            window.try_find("doc-select-workspace-btn").is_none(),
+            "doc-select-workspace-btn must hide once a workspace document is open"
+        );
 
         assert!(window.find("jinrai-word-viewer").visible());
         {
