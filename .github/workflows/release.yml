@@ -24,6 +24,11 @@ on:
         description: "Optional explicit X.Y.Z (overrides bump selector when set)"
         required: false
         default: ""
+      macos_intel:
+        description: "Also build Intel macOS (x86_64) alongside Apple Silicon (arm64)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -39,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
+        os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -51,14 +56,14 @@ jobs:
 
   check-macos-app:
     name: macOS GUI Compile Check (Metal / GPUI)
-    if: "!startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
-    runs-on: macos-15-intel
+    if: "github.event_name != 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/') && !startsWith(github.event.head_commit.message, 'Release jinrai-v')"
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-check
+          key: macos-check-arm64
       - run: cargo check -p jinrai-app --bin jinrai --locked
 
   resolve-release:
@@ -113,8 +118,8 @@ jobs:
 
   build-release:
     name: Release Build (${{ matrix.label }})
-    needs: [resolve-release]
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    needs: [resolve-release, test-core]
+    if: "always() && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && needs.resolve-release.result == 'success' && (needs.test-core.result == 'success' || needs.test-core.result == 'skipped')"
     strategy:
       fail-fast: false
       matrix:
@@ -124,8 +129,8 @@ jobs:
             targets: x86_64-unknown-linux-gnu
             kind: linux
           - label: macos
-            os: macos-15-intel
-            targets: aarch64-apple-darwin, x86_64-apple-darwin
+            os: macos-15
+            targets: aarch64-apple-darwin
             kind: macos
           - label: windows-x86_64
             os: windows-latest
@@ -134,6 +139,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       JINRAI_RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -141,9 +147,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets }}
+      - name: Add Intel macOS target (optional)
+        if: matrix.kind == 'macos' && inputs.macos_intel == true
+        run: rustup target add x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.label }}
+          key: release-${{ matrix.label }}-${{ matrix.os }}
           cache-on-failure: true
 
       - name: Install Linux GUI build dependencies
@@ -152,8 +161,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev zstd libarchive-tools
 
-      - name: Run Core Tests (jinrai-core)
-        run: cargo test -p jinrai-core --locked
+      - name: Run Core Tests (tag push only — workflow_dispatch already verified via test-core)
+        if: startsWith(github.ref, 'refs/tags/')
+        run: cargo test --release -p jinrai-core --locked
 
       - name: Build & Package Linux (.run, .deb, .pkg.tar.zst, .tar.gz)
         if: matrix.kind == 'linux'
@@ -162,12 +172,14 @@ jobs:
           chmod +x packaging/linux/package-linux.sh
           ./packaging/linux/package-linux.sh "${{ needs.resolve-release.outputs.release_tag }}" "target/${{ matrix.targets }}/release/jinrai" x86_64
 
-      - name: Build & Package macOS arm64 + x86_64 (.dmg, .tar.gz)
+      - name: Build & Package macOS (.dmg, .tar.gz)
         if: matrix.kind == 'macos'
         run: |
           chmod +x packaging/macos/bundle-macos.sh
           ./packaging/macos/bundle-macos.sh --target aarch64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
-          ./packaging/macos/bundle-macos.sh --target x86_64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
+          if [[ "${{ inputs.macos_intel }}" == "true" ]]; then
+            ./packaging/macos/bundle-macos.sh --target x86_64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
+          fi
 
       - name: Build & Package Windows (.msi, .zip)
         if: matrix.kind == 'windows'

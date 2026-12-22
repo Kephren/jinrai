@@ -62,13 +62,38 @@ impl JinraiApp {
             if let Some(html) = self.doc.active_html.as_ref() {
                 return html.raw_html.clone();
             }
+            if let Some(word) = self.doc.active_word.as_ref() {
+                return word.view_markdown(
+                    self.doc.active_word_section,
+                    self.doc.active_word_show_comments,
+                );
+            }
             if let Some(pdf) = self.doc.active_pdf.as_ref() {
                 return pdf
                     .page(self.doc.active_pdf_page)
                     .map(|p| p.text.clone())
                     .unwrap_or_default();
             }
-            if let Some(deck) = self.doc.active_deck.as_ref() {
+            if let Some(word) = self.doc.active_word.as_ref()
+            && self.workspace.pending_approvals.is_empty()
+        {
+            let mut parts = vec![
+                word.kind.label().to_string(),
+                format!("{} sections", word.sections.len()),
+                format!("{} words", word.total_words),
+            ];
+            if !word.comments.is_empty() {
+                parts.push(format!("{} comments", word.comments.len()));
+            }
+            let tracked = word.tracked_insertions + word.tracked_deletions;
+            if tracked > 0 {
+                parts.push(format!("{tracked} tracked edits"));
+            }
+            parts.push("Read-Only".to_string());
+            parts.push(format!("{:.1} ms", word.parse_ms));
+            return parts.join(" • ");
+        }
+        if let Some(deck) = self.doc.active_deck.as_ref() {
                 return deck.slide_plain_text(self.doc.active_deck_slide, self.doc.active_deck_show_notes);
             }
         }
@@ -82,6 +107,7 @@ impl JinraiApp {
             && self.doc.active_structured.is_none()
             && self.doc.active_pdf.is_none()
             && self.doc.active_html.is_none()
+            && self.doc.active_word.is_none()
             && self.doc.active_deck.is_none();
         let md_content = if is_plain_markdown
             && let Some(sec) = self
@@ -1379,6 +1405,8 @@ impl JinraiApp {
             Some("PDF".to_string())
         } else if self.doc.active_html.is_some() {
             Some("HTML".to_string())
+        } else if let Some(word) = self.doc.active_word.as_ref() {
+            Some(word.kind.label().to_string())
         } else if self.doc.active_deck.is_some() {
             Some("Slide Deck".to_string())
         } else if self.workspace.active_doc.is_some() {
@@ -2928,6 +2956,25 @@ impl JinraiApp {
                 html.total_words,
                 html.parse_ms
             );
+        }
+        if let Some(word) = self.doc.active_word.as_ref()
+            && self.workspace.pending_approvals.is_empty()
+        {
+            let mut parts = vec![
+                word.kind.label().to_string(),
+                format!("{} sections", word.sections.len()),
+                format!("{} words", word.total_words),
+            ];
+            if !word.comments.is_empty() {
+                parts.push(format!("{} comments", word.comments.len()));
+            }
+            let tracked = word.tracked_insertions + word.tracked_deletions;
+            if tracked > 0 {
+                parts.push(format!("{tracked} tracked edits"));
+            }
+            parts.push("Read-Only".to_string());
+            parts.push(format!("{:.1} ms", word.parse_ms));
+            return parts.join(" • ");
         }
         if let Some(deck) = self.doc.active_deck.as_ref()
             && self.workspace.pending_approvals.is_empty()

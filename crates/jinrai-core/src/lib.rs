@@ -71,7 +71,7 @@ pub use error_ux::{
 pub use export::{
     ExportDocument, ExportFormat, ExportOutcome, ExportPreset, ExportRequest,
     export_workspace_document, load_single_file_as_export_markdown, parse_export_args,
-    prepare_workspace_export, render_export_html, render_export_pdf,
+    prepare_workspace_export, render_export_docx, render_export_html, render_export_pdf,
 };
 pub use gallery::{
     DECK_TRASH_DIR_NAME, DeckItem, DeckMetaDiffEntry, DeckScope, MatrixAxis, MatrixRunSpec,
@@ -148,10 +148,12 @@ pub use providers::{
 };
 pub use reader::{
     DeckBullet, DeckKind, DeckSlide, DeckTable, HtmlSection, LoadedDeckDoc, LoadedHtmlDoc,
-    LoadedPdfDoc, PdfPage, ReadOnlyDocKind, build_deck_context_for_llm, build_html_context_for_llm,
-    build_pdf_context_for_llm, decode_html_entities, has_pdftoppm, is_deck_path, is_html_path,
-    is_odp_path, is_pdf_path, is_pptx_path, is_readonly_doc_path, load_deck_file, load_html_file,
-    load_pdf_file, parse_html_document, render_pdf_page_image, resolve_deck_prompt_slides,
+    LoadedPdfDoc, LoadedWordDoc, PdfPage, ReadOnlyDocKind, WordComment, WordDocKind, WordSection,
+    build_deck_context_for_llm, build_html_context_for_llm, build_pdf_context_for_llm,
+    build_word_doc_context_for_llm, decode_html_entities, has_pdftoppm, is_deck_path,
+    is_docx_path, is_html_path, is_odp_path, is_odt_path, is_pdf_path, is_pptx_path,
+    is_readonly_doc_path, is_word_doc_path, load_deck_file, load_html_file, load_pdf_file,
+    load_word_doc_file, parse_html_document, render_pdf_page_image, resolve_deck_prompt_slides,
     resolve_pdf_prompt_pages,
 };
 pub use skills::{

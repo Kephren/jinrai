@@ -12,7 +12,10 @@ use crate::diagrams::{
     DiagramPalette, rasterize_svg_to_png_bytes, render_chart_fence_to_svg, render_mermaid_to_svg,
 };
 use crate::manuscript::analyze_manuscript;
-use crate::reader::{is_deck_path, is_html_path, load_deck_file, load_html_file};
+use crate::reader::{
+    is_deck_path, is_html_path, is_word_doc_path, load_deck_file, load_html_file,
+    load_word_doc_file,
+};
 use crate::structured::{StructuredFormat, analyze_structured_doc};
 use crate::tables::{LoadedWorkbook, is_table_path, load_workbook_file};
 use crate::workspace::{
@@ -23,6 +26,7 @@ use crate::workspace::{
 pub enum ExportFormat {
     Html,
     Pdf,
+    Docx,
 }
 
 impl ExportFormat {
@@ -30,6 +34,7 @@ impl ExportFormat {
         match self {
             Self::Html => "html",
             Self::Pdf => "pdf",
+            Self::Docx => "docx",
         }
     }
 
@@ -37,6 +42,7 @@ impl ExportFormat {
         match self {
             Self::Html => "HTML",
             Self::Pdf => "PDF",
+            Self::Docx => "Word (.docx)",
         }
     }
 }
@@ -351,7 +357,7 @@ pub fn prepare_workspace_export(
 }
 
 /// Converts any supported Workspace document (`.md`, `.txt`, `.csv`, `.tsv`, `.xlsx`,
-/// `.json`, `.yaml`, `.toml`, `.xml`, `.html`, `.pptx`, `.odp`) into clean exportable Markdown.
+/// `.json`, `.yaml`, `.toml`, `.xml`, `.html`, `.pptx`, `.odp`, `.docx`, `.odt`) into clean exportable Markdown.
 pub fn load_single_file_as_export_markdown(workspace_dir: &Path, rel: &str) -> Result<String> {
     let path = Path::new(rel);
     if is_table_path(path) {
@@ -368,6 +374,11 @@ pub fn load_single_file_as_export_markdown(workspace_dir: &Path, rel: &str) -> R
         let (canon, norm_rel) = resolve_workspace_path(workspace_dir, rel, true)?;
         let deck = load_deck_file(&canon, &norm_rel)?;
         return Ok(deck.full_markdown(true));
+    }
+    if is_word_doc_path(path) {
+        let (canon, norm_rel) = resolve_workspace_path(workspace_dir, rel, true)?;
+        let doc = load_word_doc_file(&canon, &norm_rel)?;
+        return Ok(doc.full_markdown);
     }
     let (norm_rel, raw) = read_workspace_file(workspace_dir, rel)?;
     if let Some(fmt) = StructuredFormat::from_path(Path::new(&norm_rel)) {
@@ -505,6 +516,11 @@ pub fn export_workspace_document(
             (html.into_bytes(), 1)
         }
         ExportFormat::Pdf => render_export_pdf(&doc, Some(workspace_dir))?,
+        ExportFormat::Docx => {
+            let bytes = render_export_docx(&doc)?;
+            let est_pages = (doc.word_count.div_ceil(320)).max(1);
+            (bytes, est_pages)
+        }
     };
 
     if let Some(parent) = target.parent() {
@@ -2547,6 +2563,531 @@ fn pdf_winansi_literal(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Pure-Rust OOXML (.docx) Exporter (Zero Heavy Dependencies)
+// ---------------------------------------------------------------------------
+
+/// Renders an [`ExportDocument`] into a clean, standards-compliant Microsoft Word (`.docx`) archive
+/// supporting headings, bold/italic/bold-italic/inline-code/hyperlinks, bullet and numbered lists,
+/// blockquotes, shaded monospace code blocks, styled GFM tables, horizontal rules, page breaks,
+/// and Clean / Business / Manuscript typography presets.
+pub fn render_export_docx(doc: &ExportDocument) -> Result<Vec<u8>> {
+    use std::io::Cursor;
+    use zip::CompressionMethod;
+    use zip::write::SimpleFileOptions;
+
+    let blocks = parse_markdown_blocks(&doc.markdown);
+    let mut hyperlinks: Vec<(String, String)> = Vec::new();
+    let mut next_link_id = 3usize; // rId1 = styles.xml, rId2 = numbering.xml
+
+    let mut register_link = |url: &str| -> String {
+        if let Some((rid, _)) = hyperlinks.iter().find(|(_, u)| u == url) {
+            return rid.clone();
+        }
+        let rid = format!("rId{next_link_id}");
+        next_link_id += 1;
+        hyperlinks.push((rid.clone(), url.to_string()));
+        rid
+    };
+
+    let mut body = String::with_capacity(doc.markdown.len() * 3 + 2048);
+
+    // Business preset opens with a crisp title header block; Manuscript/Clean rely on document headings
+    // (or prepend Title if the markdown has no leading H1).
+    let starts_with_h1 = matches!(blocks.first(), Some(ExportBlock::Heading { level: 1, .. }));
+    if doc.preset == ExportPreset::Business {
+        body.push_str(&docx_styled_para(
+            "Title",
+            &[InlineSpan::Text(doc.title.clone())],
+            &mut register_link,
+        ));
+        if !doc.subtitle.trim().is_empty() {
+            body.push_str(&docx_styled_para(
+                "Subtitle",
+                &[InlineSpan::Text(format!("{} • {}", doc.subtitle, doc.date_label))],
+                &mut register_link,
+            ));
+        }
+        body.push_str(DOCX_HR_XML);
+    } else if !starts_with_h1 && !doc.title.trim().is_empty() {
+        body.push_str(&docx_styled_para(
+            "Title",
+            &[InlineSpan::Text(doc.title.clone())],
+            &mut register_link,
+        ));
+    }
+
+    for block in &blocks {
+        match block {
+            ExportBlock::Heading { level, text, .. } => {
+                let lvl = (*level).clamp(1, 6);
+                let style = format!("Heading{lvl}");
+                body.push_str(&docx_styled_para(
+                    &style,
+                    &parse_inlines(text),
+                    &mut register_link,
+                ));
+            }
+            ExportBlock::Paragraph(spans) => {
+                let style = if doc.preset == ExportPreset::Manuscript {
+                    "ManuscriptBody"
+                } else {
+                    "Normal"
+                };
+                body.push_str(&docx_styled_para(style, spans, &mut register_link));
+            }
+            ExportBlock::BulletList(items) => {
+                for item in items {
+                    body.push_str(&docx_list_para(1, item, &mut register_link));
+                }
+            }
+            ExportBlock::OrderedList { items, .. } => {
+                for item in items {
+                    body.push_str(&docx_list_para(2, item, &mut register_link));
+                }
+            }
+            ExportBlock::Blockquote(paras) => {
+                for spans in paras {
+                    body.push_str(&docx_styled_para("Quote", spans, &mut register_link));
+                }
+            }
+            ExportBlock::CodeBlock { lang, code } => {
+                if !lang.trim().is_empty() {
+                    body.push_str(&format!(
+                        "<w:p><w:pPr><w:pStyle w:val=\"CodeBlock\"/><w:spacing w:before=\"120\" w:after=\"0\"/></w:pPr>\
+                         <w:r><w:rPr><w:b/><w:color w:val=\"5A6475\"/><w:sz w:val=\"16\"/></w:rPr>\
+                         <w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        escape_xml(lang.trim())
+                    ));
+                }
+                let lines: Vec<&str> = code.lines().collect();
+                body.push_str("<w:p><w:pPr><w:pStyle w:val=\"CodeBlock\"/></w:pPr>");
+                for (idx, line) in lines.iter().enumerate() {
+                    if idx > 0 {
+                        body.push_str("<w:r><w:br/></w:r>");
+                    }
+                    body.push_str(&format!(
+                        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                        escape_xml(line)
+                    ));
+                }
+                body.push_str("</w:p>");
+            }
+            ExportBlock::Table {
+                headers,
+                alignments,
+                rows,
+            } => {
+                body.push_str(&docx_table_xml(headers, alignments, rows, &mut register_link));
+            }
+            ExportBlock::Image { alt, src } => {
+                let caption = if alt.trim().is_empty() {
+                    format!("[Figure: {src}]")
+                } else {
+                    format!("[Figure: {alt} ({src})]")
+                };
+                body.push_str(&docx_styled_para(
+                    "Subtitle",
+                    &[InlineSpan::Italic(caption)],
+                    &mut register_link,
+                ));
+            }
+            ExportBlock::Rule => {
+                body.push_str(DOCX_HR_XML);
+            }
+            ExportBlock::PageBreak => {
+                body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+            }
+        }
+    }
+
+    let document_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" \
+                     xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
+         <w:body>{body}\
+         <w:sectPr>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+         </w:sectPr>\
+         </w:body></w:document>"
+    );
+
+    let mut rels_xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+         <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\
+         <Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
+    );
+    for (rid, url) in &hyperlinks {
+        rels_xml.push_str(&format!(
+            "<Relationship Id=\"{rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
+            escape_xml(url)
+        ));
+    }
+    rels_xml.push_str("</Relationships>");
+
+    let styles_xml = docx_styles_xml(doc.preset);
+    let core_xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" \
+                            xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\
+           <dc:title>{}</dc:title>\
+           <dc:creator>Jinr.ai</dc:creator>\
+         </cp:coreProperties>",
+        escape_xml(&doc.title)
+    );
+
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        let entries: [(&str, &str); 7] = [
+            ("[Content_Types].xml", DOCX_CONTENT_TYPES_XML),
+            ("_rels/.rels", DOCX_ROOT_RELS_XML),
+            ("docProps/core.xml", &core_xml),
+            ("word/_rels/document.xml.rels", &rels_xml),
+            ("word/styles.xml", &styles_xml),
+            ("word/numbering.xml", DOCX_NUMBERING_XML),
+            ("word/document.xml", &document_xml),
+        ];
+        for (name, xml) in entries {
+            zip.start_file(name, opts)
+                .with_context(|| format!("failed to add {name} to docx archive"))?;
+            zip.write_all(xml.as_bytes())?;
+        }
+        zip.finish()?;
+    }
+
+    Ok(cursor.into_inner())
+}
+
+const DOCX_HR_XML: &str = "<w:p><w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"4\" w:color=\"CBD5E1\"/></w:pBdr><w:spacing w:before=\"120\" w:after=\"160\"/></w:pPr></w:p>";
+
+const DOCX_CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+</Types>"#;
+
+const DOCX_ROOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+</Relationships>"#;
+
+const DOCX_NUMBERING_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="bullet"/>
+      <w:lvlText w:val="•"/>
+      <w:lvlJc w:val="left"/>
+      <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>
+    </w:lvl>
+  </w:abstractNum>
+  <w:abstractNum w:abstractNumId="1">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="decimal"/>
+      <w:lvlText w:val="%1."/>
+      <w:lvlJc w:val="left"/>
+      <w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+  <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+</w:numbering>"#;
+
+fn docx_styles_xml(preset: ExportPreset) -> String {
+    let (body_font, body_sz, line_spacing, accent_hex) = match preset {
+        ExportPreset::Manuscript => ("Georgia", 24, 480, "2B2B2B"), // 12pt double-spaced
+        ExportPreset::Business => ("Calibri", 22, 276, "1E3A5F"),   // 11pt crisp corporate navy
+        ExportPreset::Clean => ("Calibri", 22, 276, "1F2937"),      // 11pt modern slate
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="{body_font}" w:hAnsi="{body_font}" w:cs="{body_font}"/>
+        <w:sz w:val="{body_sz}"/>
+        <w:szCs w:val="{body_sz}"/>
+        <w:color w:val="1F2937"/>
+      </w:rPr>
+    </w:rPrDefault>
+    <w:pPrDefault>
+      <w:pPr>
+        <w:spacing w:after="140" w:line="{line_spacing}" w:lineRule="auto"/>
+      </w:pPr>
+    </w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+    <w:name w:val="Normal"/>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="ManuscriptBody">
+    <w:name w:val="Manuscript Body"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr>
+      <w:ind w:firstLine="720"/>
+      <w:spacing w:after="0" w:line="480" w:lineRule="auto"/>
+    </w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Title">
+    <w:name w:val="Title"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:spacing w:before="120" w:after="120"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="{accent_hex}"/><w:sz w:val="44"/><w:szCs w:val="44"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Subtitle">
+    <w:name w:val="Subtitle"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:spacing w:before="0" w:after="180"/></w:pPr>
+    <w:rPr><w:color w:val="64748B"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="320" w:after="120"/><w:outlineLvl w:val="0"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="{accent_hex}"/><w:sz w:val="36"/><w:szCs w:val="36"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="260" w:after="100"/><w:outlineLvl w:val="1"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="{accent_hex}"/><w:sz w:val="30"/><w:szCs w:val="30"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading3">
+    <w:name w:val="heading 3"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="220" w:after="80"/><w:outlineLvl w:val="2"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="334155"/><w:sz w:val="26"/><w:szCs w:val="26"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading4">
+    <w:name w:val="heading 4"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="180" w:after="60"/><w:outlineLvl w:val="3"/></w:pPr>
+    <w:rPr><w:b/><w:i/><w:color w:val="334155"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading5">
+    <w:name w:val="heading 5"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="140" w:after="60"/><w:outlineLvl w:val="4"/></w:pPr>
+    <w:rPr><w:b/><w:color w:val="475569"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading6">
+    <w:name w:val="heading 6"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext/><w:spacing w:before="120" w:after="40"/><w:outlineLvl w:val="5"/></w:pPr>
+    <w:rPr><w:i/><w:color w:val="475569"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Quote">
+    <w:name w:val="Quote"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr>
+      <w:pBdr><w:left w:val="single" w:sz="18" w:space="12" w:color="94A3B8"/></w:pBdr>
+      <w:ind w:left="540" w:right="360"/>
+      <w:spacing w:before="100" w:after="120"/>
+    </w:pPr>
+    <w:rPr><w:i/><w:color w:val="475569"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="CodeBlock">
+    <w:name w:val="Code Block"/>
+    <w:basedOn w:val="Normal"/>
+    <w:pPr>
+      <w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/>
+      <w:ind w:left="240" w:right="240"/>
+      <w:spacing w:before="80" w:after="140" w:line="240" w:lineRule="auto"/>
+    </w:pPr>
+    <w:rPr>
+      <w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>
+      <w:sz w:val="19"/><w:szCs w:val="19"/>
+      <w:color w:val="0F172A"/>
+    </w:rPr>
+  </w:style>
+</w:styles>"#
+    )
+}
+
+fn docx_styled_para<F: FnMut(&str) -> String>(
+    style: &str,
+    spans: &[InlineSpan],
+    register_link: &mut F,
+) -> String {
+    let mut out = format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>");
+    docx_append_runs(&mut out, spans, register_link);
+    out.push_str("</w:p>");
+    out
+}
+
+fn docx_list_para<F: FnMut(&str) -> String>(
+    num_id: u32,
+    spans: &[InlineSpan],
+    register_link: &mut F,
+) -> String {
+    let mut out = format!(
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"{num_id}\"/></w:numPr>\
+         <w:spacing w:after=\"80\"/></w:pPr>"
+    );
+    docx_append_runs(&mut out, spans, register_link);
+    out.push_str("</w:p>");
+    out
+}
+
+fn docx_append_runs<F: FnMut(&str) -> String>(
+    out: &mut String,
+    spans: &[InlineSpan],
+    register_link: &mut F,
+) {
+    for span in spans {
+        match span {
+            InlineSpan::Text(t) => {
+                if !t.is_empty() {
+                    out.push_str(&format!(
+                        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                        escape_xml(t)
+                    ));
+                }
+            }
+            InlineSpan::Bold(t) => {
+                out.push_str(&format!(
+                    "<w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    escape_xml(t)
+                ));
+            }
+            InlineSpan::Italic(t) => {
+                out.push_str(&format!(
+                    "<w:r><w:rPr><w:i/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    escape_xml(t)
+                ));
+            }
+            InlineSpan::BoldItalic(t) => {
+                out.push_str(&format!(
+                    "<w:r><w:rPr><w:b/><w:i/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    escape_xml(t)
+                ));
+            }
+            InlineSpan::Code(t) => {
+                out.push_str(&format!(
+                    "<w:r><w:rPr><w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>\
+                     <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/>\
+                     <w:sz w:val=\"20\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                    escape_xml(t)
+                ));
+            }
+            InlineSpan::Link { label, url } => {
+                let text = if label.is_empty() { url } else { label };
+                if url.starts_with("http://")
+                    || url.starts_with("https://")
+                    || url.starts_with("mailto:")
+                {
+                    let rid = register_link(url);
+                    out.push_str(&format!(
+                        "<w:hyperlink r:id=\"{rid}\"><w:r><w:rPr><w:color w:val=\"2563EB\"/><w:u w:val=\"single\"/></w:rPr>\
+                         <w:t xml:space=\"preserve\">{}</w:t></w:r></w:hyperlink>",
+                        escape_xml(text)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
+                        escape_xml(text)
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn docx_table_xml<F: FnMut(&str) -> String>(
+    headers: &[String],
+    alignments: &[TableAlign],
+    rows: &[Vec<String>],
+    register_link: &mut F,
+) -> String {
+    let col_count = headers.len().max(1);
+    let col_w = 9360 / col_count; // 6.5 inches (9360 dxa) evenly distributed
+    let mut out = String::from(
+        "<w:tbl><w:tblPr>\
+         <w:tblW w:w=\"9360\" w:type=\"dxa\"/>\
+         <w:tblBorders>\
+           <w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+           <w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+           <w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+           <w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"CBD5E1\"/>\
+           <w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"E2E8F0\"/>\
+           <w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"E2E8F0\"/>\
+         </w:tblBorders>\
+         <w:tblCellMar>\
+           <w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/>\
+           <w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/>\
+         </w:tblCellMar>\
+         </w:tblPr>",
+    );
+
+    let align_str = |ci: usize| match alignments.get(ci).copied().unwrap_or(TableAlign::Left) {
+        TableAlign::Left => "left",
+        TableAlign::Center => "center",
+        TableAlign::Right => "right",
+    };
+
+    // Header row
+    out.push_str("<w:tr><w:trPr><w:tblHeader/></w:trPr>");
+    for (ci, cell) in headers.iter().enumerate() {
+        out.push_str(&format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"{col_w}\" w:type=\"dxa\"/>\
+             <w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F1F5F9\"/></w:tcPr>\
+             <w:p><w:pPr><w:jc w:val=\"{}\"/><w:spacing w:after=\"0\"/></w:pPr>\
+             <w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p></w:tc>",
+            align_str(ci),
+            escape_xml(cell)
+        ));
+    }
+    out.push_str("</w:tr>");
+
+    // Data rows
+    for row in rows {
+        out.push_str("<w:tr>");
+        for ci in 0..col_count {
+            let cell = row.get(ci).map(String::as_str).unwrap_or("");
+            let spans = parse_inlines(cell);
+            out.push_str(&format!(
+                "<w:tc><w:tcPr><w:tcW w:w=\"{col_w}\" w:type=\"dxa\"/></w:tcPr>\
+                 <w:p><w:pPr><w:jc w:val=\"{}\"/><w:spacing w:after=\"0\"/></w:pPr>",
+                align_str(ci)
+            ));
+            docx_append_runs(&mut out, &spans, register_link);
+            out.push_str("</w:p></w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl><w:p><w:pPr><w:spacing w:after=\"100\"/></w:pPr></w:p>");
+    out
+}
+
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 // General Utility Helpers
 // ---------------------------------------------------------------------------
 
@@ -2825,5 +3366,58 @@ mod tests {
         .unwrap();
         let parsed = load_pdf_file(&dir.path().join(&p_out.output_rel), &p_out.output_rel).unwrap();
         assert!(parsed.pages.iter().any(|p| p.text.contains("88,500")));
+    }
+
+    #[test]
+    fn exports_markdown_to_styled_docx_and_roundtrips_via_reader() {
+        let dir = tempdir().unwrap();
+        let md = "\
+# Project Roadmap
+
+Executive summary with **bold**, *italic*, `inline_code`, and [Jinr.ai](https://jinr.ai).
+
+## Milestones
+
+- Build pure-Rust DOCX reader
+- Add ODT support
+
+## Metrics
+
+| Quarter | Target |
+| --- | ---: |
+| Q1 | 95% |
+| Q2 | 99% |
+
+> Ship clean, zero-dependency documents.
+
+```rust
+fn hello() {}
+```
+";
+        std::fs::write(dir.path().join("roadmap.md"), md).unwrap();
+
+        let req = parse_export_args("business out/roadmap.docx", ExportFormat::Docx);
+        let outcome =
+            export_workspace_document(dir.path(), Some("roadmap.md"), &req, ExportFormat::Docx)
+                .unwrap();
+        assert_eq!(outcome.output_rel, "out/roadmap.docx");
+        assert_eq!(outcome.format, ExportFormat::Docx);
+        assert_eq!(outcome.preset, ExportPreset::Business);
+        assert!(outcome.bytes > 800);
+
+        let parsed = crate::reader::load_word_doc_file(
+            &dir.path().join("out/roadmap.docx"),
+            "out/roadmap.docx",
+        )
+        .unwrap();
+        assert_eq!(parsed.kind, crate::reader::WordDocKind::Docx);
+        assert_eq!(parsed.title, "Project Roadmap");
+        assert!(parsed.sections.iter().any(|s| s.title == "Milestones"));
+        assert!(parsed.sections.iter().any(|s| s.title == "Metrics"));
+        assert!(parsed.full_markdown.contains("**bold**"));
+        assert!(parsed.full_markdown.contains("*italic*"));
+        assert!(parsed.full_markdown.contains("[Jinr.ai](https://jinr.ai)"));
+        assert!(parsed.full_markdown.contains("| **Quarter** | **Target** |"));
+        assert!(parsed.full_markdown.contains("| Q2 | 99% |"));
     }
 }

@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 
 pub const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "markdown", "txt", "rst", "org", "log", "json", "yaml", "yml", "toml", "csv", "tsv",
-    "xlsx", "xls", "ods", "ini", "conf", "xml", "pdf", "html", "htm", "pptx", "odp",
+    "xlsx", "xls", "ods", "ini", "conf", "xml", "pdf", "html", "htm", "pptx", "odp", "docx",
+    "odt",
 ];
 
 pub const MAX_WORKSPACE_FILE_BYTES: u64 = 1_048_576; // 1 MiB for text docs

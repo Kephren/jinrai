@@ -2760,4 +2760,274 @@ fn zen_theme_button_and_working_vs_reference_docs_with_ai_context(cx: &mut TestA
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
+    cx: &mut TestAppContext,
+) {
+    cx.background_executor.allow_parking();
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    use std::io::Write as _;
+    use zip::write::SimpleFileOptions;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-test-phase26-word-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("workspace");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // 1. Create a real `.docx` fixture with headings, formatting, table, comment & tracked changes
+    {
+        let f = std::fs::File::create(ws_dir.join("brief.docx")).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        z.start_file("docProps/core.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:title>Launch Brief</dc:title>
+              <dc:creator>Ada</dc:creator>
+            </cp:coreProperties>"#,
+        )
+        .unwrap();
+        z.start_file("word/document.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Executive Summary</w:t></w:r></w:p>
+                <w:p>
+                  <w:r><w:t xml:space="preserve">Status: </w:t></w:r>
+                  <w:del><w:r><w:delText>OBSOLETE_DELETED_TEXT</w:delText></w:r></w:del>
+                  <w:ins><w:r><w:rPr><w:b/></w:rPr><w:t>APPROVED_INSERTION</w:t></w:r></w:ins>
+                </w:p>
+                <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Budget</w:t></w:r></w:p>
+                <w:tbl>
+                  <w:tr><w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Cost</w:t></w:r></w:p></w:tc></w:tr>
+                  <w:tr><w:tc><w:p><w:r><w:t>Cloud</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$4,200</w:t></w:r></w:p></w:tc></w:tr>
+                </w:tbl>
+              </w:body>
+            </w:document>"#,
+        )
+        .unwrap();
+        z.start_file("word/comments.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:comment w:id="0" w:author="Grace" w:date="2026-12-22T10:00:00Z">
+                <w:p><w:r><w:t>REVIEWER_COMMENT_MARKER</w:t></w:r></w:p>
+              </w:comment>
+            </w:comments>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+
+    // 2. Create a real `.odt` fixture with heading, annotation, and tracked deletion
+    {
+        let f = std::fs::File::create(ws_dir.join("notes.odt")).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = SimpleFileOptions::default();
+        z.start_file("content.xml", opts).unwrap();
+        z.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+              xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+              xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <office:body><office:text>
+                <text:tracked-changes><text:changed-region text:id="c1"><text:deletion><text:p>ODT_DELETED_SECRET</text:p></text:deletion></text:changed-region></text:tracked-changes>
+                <text:h text:outline-level="1">Field Notes</text:h>
+                <text:p>ODT_VISIBLE_BODY<office:annotation><dc:creator>Linus</dc:creator><text:p>ODT_NOTE_MARKER</text:p></office:annotation></text:p>
+              </office:text></office:body>
+            </office:document-content>"#,
+        )
+        .unwrap();
+        z.finish().unwrap();
+    }
+
+    // 3. Create a Markdown draft to test Export to `.docx` and Zen Mode Reference Pane
+    let draft_md = "# Quarterly Report\n\nIntro with **bold** and *italic*.\n\n## Findings\n\n- Revenue up 30%\n- Latency down 40%\n";
+    std::fs::write(ws_dir.join("draft.md"), draft_md).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&tmp_dir.join("jinrai.db")).unwrap();
+    let sess = store
+        .create_session("Phase26Word", "http://127.0.0.1:11434", "mock-llm")
+        .unwrap();
+    store
+        .update_session_workspace(
+            &sess.id,
+            Some(&ws_dir.to_string_lossy()),
+            true,
+            Some("draft.md"),
+        )
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity_opt: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity_opt = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity_opt.unwrap();
+    let orig_docx_bytes = std::fs::read(ws_dir.join("brief.docx")).unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Open `brief.docx` in Document Column
+        app_entity.update(cx, |app, cx| {
+            app.refresh_workspace_files();
+            app.open_workspace_doc("brief.docx", Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        assert!(window.find("jinrai-word-viewer").visible());
+        {
+            let app = app_entity.read(cx);
+            let word = app.doc.active_word.as_ref().expect("brief.docx must be loaded");
+            assert_eq!(word.kind, jinrai_core::WordDocKind::Docx);
+            assert_eq!(word.sections.len(), 2);
+            assert_eq!(word.comments.len(), 1);
+            assert!(app.doc.content.contains("APPROVED_INSERTION"));
+            assert!(!app.doc.content.contains("OBSOLETE_DELETED_TEXT"));
+            assert!(app.doc.content.contains("REVIEWER_COMMENT_MARKER"));
+            assert!(app.doc.content.contains("$4,200"));
+        }
+
+        // Real click on Comments toggle hides comments, second click restores them
+        window.click("word-comments-toggle-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).doc.active_word_show_comments);
+        assert!(!app_entity.read(cx).doc.content.contains("REVIEWER_COMMENT_MARKER"));
+
+        window.click("word-comments-toggle-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).doc.active_word_show_comments);
+        assert!(app_entity.read(cx).doc.content.contains("REVIEWER_COMMENT_MARKER"));
+
+        // Real click on WordSection picker -> Arrow Down + Enter navigates cleanly without leaking to Prompt
+        window.click("word-section-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::WordSection)
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
+        assert_eq!(app_entity.read(cx).doc.active_word_section, Some(1));
+        assert!(app_entity.read(cx).prompt.input.read(cx).value().is_empty());
+        assert!(window.find("word-show-all-btn").visible());
+
+        // Real click on Show All sections returns to full doc
+        window.click("word-show-all-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).doc.active_word_section, None);
+
+        // Real click on 1-click "Edit as .md copy" creates `brief.md` without modifying `brief.docx`
+        window.click("word-edit-md-copy-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("brief.md")
+        );
+        assert!(app_entity.read(cx).doc.active_word.is_none());
+        let md_copy = std::fs::read_to_string(ws_dir.join("brief.md")).unwrap();
+        assert!(md_copy.contains("APPROVED_INSERTION"));
+        assert!(!md_copy.contains("OBSOLETE_DELETED_TEXT"));
+        assert_eq!(
+            std::fs::read(ws_dir.join("brief.docx")).unwrap(),
+            orig_docx_bytes,
+            "Original .docx must remain completely untouched"
+        );
+
+        // Open `notes.odt` -> verifies pure-Rust ODT viewer + annotations + tracked deletion filtering
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("notes.odt", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-word-viewer").visible());
+        {
+            let app = app_entity.read(cx);
+            let word = app.doc.active_word.as_ref().expect("notes.odt must be loaded");
+            assert_eq!(word.kind, jinrai_core::WordDocKind::Odt);
+            assert!(app.doc.content.contains("ODT_VISIBLE_BODY"));
+            assert!(app.doc.content.contains("ODT_NOTE_MARKER"));
+            assert!(!app.doc.content.contains("ODT_DELETED_SECRET"));
+        }
+
+        // Open `draft.md`, verify ExportDoc picker lists Word (.docx), and export via `/export docx`
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("draft.md", Some(window), cx);
+            let (exp_items, _) = app.picker_items_and_current(PickerKind::ExportDoc);
+            assert!(
+                exp_items.iter().any(|s| s.as_ref().starts_with("Word (.docx)")),
+                "Export picker must include Word (.docx) options"
+            );
+            let res = app.run_unified_export_command("docx business out/draft.docx", Some(window), cx);
+            assert!(res.is_ok(), "DOCX export must succeed: {res:?}");
+        });
+        window.render_frame(cx);
+        assert!(ws_dir.join("out/draft.docx").is_file());
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("out/draft.docx")
+        );
+        assert!(window.find("jinrai-word-viewer").visible());
+        assert!(app_entity.read(cx).doc.content.contains("Revenue up 30%"));
+
+        // Enter Zen Mode on `draft.md`, open `brief.docx` as Reference tab, verify AI context & read-only Swap guard!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("draft.md", Some(window), cx);
+            app.toggle_zen_mode(window, cx);
+            app.open_zen_reference_doc(ZenRefSource::Workspace("brief.docx".to_string()), cx);
+        });
+        window.render_frame(cx);
+        {
+            let app = app_entity.read(cx);
+            assert!(app.layout.zen_mode);
+            let ai_ctx = app
+                .build_zen_reference_ai_context(Some("draft.md"))
+                .expect("Pinned .docx reference must supply read-only AI context");
+            assert!(ai_ctx.contains("APPROVED_INSERTION"));
+            assert!(ai_ctx.contains("REVIEWER_COMMENT_MARKER"));
+            assert!(!ai_ctx.contains("OBSOLETE_DELETED_TEXT"));
+        }
+        // Negative invariant: swapping a read-only `.docx` Reference tab must NOT overwrite working `draft.md`
+        window.click("zen-ref-swap-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.editing_file.as_deref(),
+            Some("draft.md"),
+            "Read-only .docx reference must never clobber center Working Document on Swap"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+
 

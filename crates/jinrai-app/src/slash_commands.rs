@@ -404,6 +404,7 @@ impl JinraiApp {
                                         || !self.doc.active_md_sections.is_empty()
                                         || self.doc.active_pdf.is_some()
                                         || self.doc.active_html.is_some()
+                                        || self.doc.active_word.is_some()
                                         || self.doc.active_deck.is_some()))
                             {
                                 self.navigate_to_dataspace_address(&arg, true, Some(window), cx);

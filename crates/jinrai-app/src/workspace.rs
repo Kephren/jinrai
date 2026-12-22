@@ -304,6 +304,8 @@ impl JinraiApp {
         self.doc.active_pdf_page_image = None;
         self.doc.active_html = None;
         self.doc.active_html_section = None;
+        self.doc.active_word = None;
+        self.doc.active_word_section = None;
         self.doc.active_deck = None;
         self.doc.active_deck_slide = 0;
         self.doc.active_deck_loading = false;
@@ -472,6 +474,10 @@ impl JinraiApp {
             self.load_html_workspace_doc(rel, false, window, cx);
             return;
         }
+        if is_word_doc_path(std::path::Path::new(rel)) {
+            self.load_word_workspace_doc(rel, false, window, cx);
+            return;
+        }
         if is_deck_path(std::path::Path::new(rel)) {
             self.load_deck_workspace_doc(rel, false, window, cx);
             return;
@@ -484,6 +490,8 @@ impl JinraiApp {
             self.doc.active_pdf_page_image = None;
             self.doc.active_html = None;
             self.doc.active_html_section = None;
+            self.doc.active_word = None;
+            self.doc.active_word_section = None;
             self.doc.active_deck = None;
             self.doc.active_deck_loading = false;
             self.refresh_active_structured_from_doc(&norm_rel, &content);
@@ -517,6 +525,10 @@ impl JinraiApp {
             self.load_html_workspace_doc(rel, true, window, cx);
             return;
         }
+        if is_word_doc_path(std::path::Path::new(rel)) {
+            self.load_word_workspace_doc(rel, true, window, cx);
+            return;
+        }
         if is_deck_path(std::path::Path::new(rel)) {
             self.load_deck_workspace_doc(rel, true, window, cx);
             return;
@@ -540,6 +552,8 @@ impl JinraiApp {
                 self.doc.active_pdf_page_image = None;
                 self.doc.active_html = None;
                 self.doc.active_html_section = None;
+                self.doc.active_word = None;
+                self.doc.active_word_section = None;
                 self.doc.active_deck = None;
                 self.doc.active_deck_loading = false;
                 let switching_doc =
@@ -1084,10 +1098,14 @@ impl JinraiApp {
             return;
         }
 
-        // 3. Read-Only PDF, HTML & Slide Deck guard
-        if self.doc.active_pdf.is_some() || self.doc.active_html.is_some() || self.doc.active_deck.is_some() {
+        // 3. Read-Only PDF, HTML, Word/ODT & Slide Deck guard
+        if self.doc.active_pdf.is_some()
+            || self.doc.active_html.is_some()
+            || self.doc.active_word.is_some()
+            || self.doc.active_deck.is_some()
+        {
             self.status_text = SharedString::from(
-                "PDF, HTML & Slide Deck files are read-only — use `/go` to navigate, or ask AI to extract into a new .md/.csv",
+                "PDF, HTML, Word/ODT & Slide Deck files are read-only — use `/go` to navigate, or click Edit as .md copy",
             );
             cx.notify();
             return;

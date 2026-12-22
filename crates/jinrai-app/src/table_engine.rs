@@ -31,6 +31,8 @@ impl JinraiApp {
         self.doc.active_pdf_page_image = None;
         self.doc.active_html = None;
         self.doc.active_html_section = None;
+        self.doc.active_word = None;
+        self.doc.active_word_section = None;
         self.doc.active_deck = None;
         self.doc.active_deck_loading = false;
         self.workspace.active_doc = Some(norm_rel.clone());

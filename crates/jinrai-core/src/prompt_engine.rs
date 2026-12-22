@@ -169,7 +169,7 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         cmd: "/export",
-        description: "Export active doc or project (`all`) to PDF, HTML, or MD (/export <pdf|html|md> [preset] [out])",
+        description: "Export active doc or project (`all`) to DOCX, PDF, HTML, or MD (/export <docx|pdf|html|md> [preset] [out])",
         needs_arg: true,
     },
     SlashCommandSpec {

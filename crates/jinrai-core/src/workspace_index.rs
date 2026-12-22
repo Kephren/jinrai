@@ -9,7 +9,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::reader::{
-    is_deck_path, is_html_path, is_pdf_path, load_deck_file, load_html_file, load_pdf_file,
+    is_deck_path, is_html_path, is_pdf_path, is_word_doc_path, load_deck_file, load_html_file,
+    load_pdf_file, load_word_doc_file,
 };
 use crate::structured::{StructuredFormat, analyze_structured_doc, index_markdown_sections, is_structured_path};
 use crate::tables::{
@@ -270,7 +271,7 @@ pub fn diff_workspace_stamps(
 }
 
 /// Extracts Dataspace-addressed FTS5 chunks from any supported workspace file
-/// (`.md`, `.csv`, `.xlsx`, `.ods`, `.json`, `.yaml`, `.toml`, `.xml`, `.pdf`, `.html`, `.pptx`, `.odp`, `.txt`).
+/// (`.md`, `.csv`, `.xlsx`, `.ods`, `.json`, `.yaml`, `.toml`, `.xml`, `.pdf`, `.html`, `.pptx`, `.odp`, `.docx`, `.odt`, `.txt`).
 pub fn extract_file_chunks(root: &Path, rel: &str) -> Result<Vec<WorkspaceChunk>> {
     let (abs, norm_rel) = resolve_workspace_path(root, rel, true)?;
     let path = Path::new(&norm_rel);
@@ -419,6 +420,49 @@ pub fn extract_file_chunks(root: &Path, rel: &str) -> Result<Vec<WorkspaceChunk>
             est_tokens: estimate_tokens(&body),
             body,
         }]);
+    }
+
+    if is_word_doc_path(path) {
+        let doc = load_word_doc_file(&abs, &norm_rel)?;
+        let mut chunks = Vec::new();
+        if !doc.sections.is_empty() {
+            for sec in &doc.sections {
+                let body = sec.markdown.trim().to_string();
+                if body.is_empty() {
+                    continue;
+                }
+                chunks.push(WorkspaceChunk {
+                    rel_path: norm_rel.clone(),
+                    node_addr: sec.title.clone(),
+                    title: sec.title.clone(),
+                    est_tokens: estimate_tokens(&body),
+                    body,
+                });
+            }
+        }
+        if chunks.is_empty() {
+            let body = doc.full_markdown.trim().to_string();
+            if !body.is_empty() {
+                chunks.push(WorkspaceChunk {
+                    rel_path: norm_rel.clone(),
+                    node_addr: String::new(),
+                    title: doc.title.clone(),
+                    est_tokens: estimate_tokens(&body),
+                    body,
+                });
+            }
+        }
+        let comments_md = doc.comments_markdown();
+        if !comments_md.trim().is_empty() {
+            chunks.push(WorkspaceChunk {
+                rel_path: norm_rel.clone(),
+                node_addr: "comments".to_string(),
+                title: format!("Comments ({})", doc.comments.len()),
+                est_tokens: estimate_tokens(&comments_md),
+                body: comments_md,
+            });
+        }
+        return Ok(chunks);
     }
 
     // Text-based files (Markdown, Structured JSON/YAML/TOML/XML, plain text)
@@ -695,6 +739,38 @@ pub fn resolve_workspace_pin(root: &Path, pin: &WorkspacePin) -> ResolvedPin {
             }
         } else {
             html.full_markdown
+        };
+        let content = truncate_utf8_bytes(&raw_text, MAX_PIN_BYTES);
+        return ResolvedPin {
+            pin: pin.clone(),
+            est_tokens: estimate_tokens(&content),
+            content,
+            missing: false,
+            error: None,
+        };
+    }
+
+    // 4b. Word / OpenDocument (.docx/.odt)
+    if is_word_doc_path(path) {
+        let doc = match load_word_doc_file(&abs, &norm_rel) {
+            Ok(d) => d,
+            Err(e) => return missing_err(format!("Document load failed: {e}")),
+        };
+        let raw_text = if let Some(node) = node_opt {
+            if node.eq_ignore_ascii_case("comments") {
+                let cm = doc.comments_markdown();
+                if cm.trim().is_empty() {
+                    "No comments in document.".to_string()
+                } else {
+                    cm
+                }
+            } else if let Some(idx) = doc.find_section_by_query(node) {
+                doc.view_markdown(Some(idx), false)
+            } else {
+                return missing_err(format!("Document section `{node}` not found in {norm_rel}"));
+            }
+        } else {
+            doc.view_markdown(None, true)
         };
         let content = truncate_utf8_bytes(&raw_text, MAX_PIN_BYTES);
         return ResolvedPin {

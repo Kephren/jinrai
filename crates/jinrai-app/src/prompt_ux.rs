@@ -2360,6 +2360,23 @@ impl JinraiApp {
                     .unwrap_or_else(|| "Sections…".to_string());
                 SharedString::from(lbl)
             }
+            PickerKind::WordSection => {
+                let lbl = self
+                    .doc.active_word
+                    .as_ref()
+                    .map(|doc| {
+                        if let Some(sec) = self
+                            .doc.active_word_section
+                            .and_then(|i| doc.sections.get(i))
+                        {
+                            sec.breadcrumb_label()
+                        } else {
+                            format!("All sections ({})", doc.sections.len())
+                        }
+                    })
+                    .unwrap_or_else(|| "Sections…".to_string());
+                SharedString::from(lbl)
+            }
             PickerKind::DeckSlide => {
                 let lbl = self
                     .doc.active_deck
@@ -2995,6 +3012,27 @@ impl JinraiApp {
                     (Vec::new(), 0)
                 }
             }
+            PickerKind::WordSection => {
+                if let Some(doc) = self.doc.active_word.as_ref() {
+                    let mut items = vec![SharedString::from(format!(
+                        "All sections ({})",
+                        doc.sections.len()
+                    ))];
+                    items.extend(
+                        doc.sections
+                            .iter()
+                            .map(|s| SharedString::from(s.breadcrumb_label())),
+                    );
+                    let idx = self
+                        .doc.active_word_section
+                        .map(|i| i + 1)
+                        .unwrap_or(0)
+                        .min(items.len().saturating_sub(1));
+                    (items, idx)
+                } else {
+                    (Vec::new(), 0)
+                }
+            }
             PickerKind::DeckSlide => {
                 if let Some(doc) = self.doc.active_deck.as_ref() {
                     let total = doc.slide_count();
@@ -3044,6 +3082,10 @@ impl JinraiApp {
                     }
                 }
                 items.extend([
+                    SharedString::from("Word (.docx) — Active doc (Auto preset)"),
+                    SharedString::from("Word (.docx) — Business Plan"),
+                    SharedString::from("Word (.docx) — Manuscript (Submission Serif)"),
+                    SharedString::from("Word (.docx) — Clean Report"),
                     SharedString::from("PDF — Active doc (Auto preset)"),
                     SharedString::from("PDF — Business Plan (Cover + TOC)"),
                     SharedString::from("PDF — Manuscript (Submission Serif)"),
@@ -3051,6 +3093,7 @@ impl JinraiApp {
                     SharedString::from("HTML — Active doc (Standalone)"),
                     SharedString::from("HTML — Business Plan (Cover + TOC)"),
                     SharedString::from("HTML — Manuscript (Serif)"),
+                    SharedString::from("Word (.docx) — Compile entire project (all)"),
                     SharedString::from("PDF — Compile entire project (all)"),
                     SharedString::from("HTML — Compile entire project (all)"),
                 ]);
@@ -3653,6 +3696,20 @@ impl JinraiApp {
                     }
                 }
             }
+            PickerKind::WordSection => {
+                if let Some(doc) = self.doc.active_word.as_ref() {
+                    if chosen.as_ref().starts_with("All sections") {
+                        self.select_word_section(None, Some(window), cx);
+                    } else if let Some(idx) = doc
+                        .sections
+                        .iter()
+                        .position(|s| s.breadcrumb_label() == chosen.as_ref())
+                        .or_else(|| doc.find_section_by_query(chosen.as_ref()))
+                    {
+                        self.select_word_section(Some(idx), Some(window), cx);
+                    }
+                }
+            }
             PickerKind::DeckSlide => {
                 if let Some(doc) = self.doc.active_deck.as_ref() {
                     let total = doc.slide_count();
@@ -3696,6 +3753,10 @@ impl JinraiApp {
                     self.export_active_table_quick(false, cx);
                 } else {
                     let (fmt, arg) = match chosen.as_ref() {
+                        "Word (.docx) — Active doc (Auto preset)" => (ExportFormat::Docx, ""),
+                        "Word (.docx) — Business Plan" => (ExportFormat::Docx, "business"),
+                        "Word (.docx) — Manuscript (Submission Serif)" => (ExportFormat::Docx, "manuscript"),
+                        "Word (.docx) — Clean Report" => (ExportFormat::Docx, "clean"),
                         "PDF — Active doc (Auto preset)" => (ExportFormat::Pdf, ""),
                         "PDF — Business Plan (Cover + TOC)" => (ExportFormat::Pdf, "business"),
                         "PDF — Manuscript (Submission Serif)" => (ExportFormat::Pdf, "manuscript"),
@@ -3703,6 +3764,7 @@ impl JinraiApp {
                         "HTML — Active doc (Standalone)" => (ExportFormat::Html, ""),
                         "HTML — Business Plan (Cover + TOC)" => (ExportFormat::Html, "business"),
                         "HTML — Manuscript (Serif)" => (ExportFormat::Html, "manuscript"),
+                        "Word (.docx) — Compile entire project (all)" => (ExportFormat::Docx, "all"),
                         "PDF — Compile entire project (all)" => (ExportFormat::Pdf, "all"),
                         "HTML — Compile entire project (all)" => (ExportFormat::Html, "all"),
                         _ => (ExportFormat::Pdf, ""),
@@ -5196,6 +5258,18 @@ impl JinraiApp {
             return Ok((md, plain));
         }
 
+        if is_word_doc_path(&abs_path) {
+            let word = load_word_doc_file(&abs_path, &rel_label)?;
+            let rendered = word.view_markdown(None, true);
+            let md = if rendered.trim().is_empty() {
+                "*Empty Word / OpenDocument file.*".to_string()
+            } else {
+                rendered
+            };
+            let plain = md.clone();
+            return Ok((md, plain));
+        }
+
         if is_deck_path(&abs_path) {
             let deck = load_deck_file(&abs_path, &rel_label)?;
             let mut md = String::new();
@@ -5349,6 +5423,13 @@ impl JinraiApp {
         else {
             return;
         };
+        if is_readonly_doc_path(std::path::Path::new(&ref_rel)) {
+            self.status_text = SharedString::from(format!(
+                "Read-only file `{ref_rel}` stays in Reference — open in Document view and click Edit as .md copy"
+            ));
+            cx.notify();
+            return;
+        }
         let prev_working = self
             .workspace
             .editing_file
@@ -6188,6 +6269,24 @@ impl JinraiApp {
                         .filter(|h| h.rel_path == *rel)
                         .and_then(|_| self.doc.active_html_section);
                     sys_parts.push(build_html_context_for_llm(&html, &raw_cmd, sec_idx));
+                } else if is_word_doc_path(std::path::Path::new(rel))
+                    && let Some(word) = self
+                        .doc.active_word
+                        .as_ref()
+                        .filter(|w| w.rel_path == *rel)
+                        .cloned()
+                        .or_else(|| {
+                            resolve_workspace_path(root, rel, true)
+                                .ok()
+                                .and_then(|(p, r)| load_word_doc_file(&p, &r).ok())
+                        })
+                {
+                    let sec_idx = self
+                        .doc.active_word
+                        .as_ref()
+                        .filter(|w| w.rel_path == *rel)
+                        .and_then(|_| self.doc.active_word_section);
+                    sys_parts.push(build_word_doc_context_for_llm(&word, &raw_cmd, sec_idx));
                 } else if is_deck_path(std::path::Path::new(rel))
                     && let Some(deck) = self
                         .doc.active_deck

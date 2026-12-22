@@ -23,6 +23,8 @@ pub enum ReadOnlyDocKind {
     Html,
     Pptx,
     Odp,
+    Docx,
+    Odt,
 }
 
 impl ReadOnlyDocKind {
@@ -33,6 +35,8 @@ impl ReadOnlyDocKind {
             "html" | "htm" => Some(Self::Html),
             "pptx" => Some(Self::Pptx),
             "odp" => Some(Self::Odp),
+            "docx" => Some(Self::Docx),
+            "odt" => Some(Self::Odt),
             _ => None,
         }
     }
@@ -43,6 +47,8 @@ impl ReadOnlyDocKind {
             Self::Html => "HTML",
             Self::Pptx => "PPTX",
             Self::Odp => "ODP",
+            Self::Docx => "DOCX",
+            Self::Odt => "ODT",
         }
     }
 }
@@ -67,6 +73,21 @@ pub fn is_deck_path(path: &Path) -> bool {
     matches!(
         ReadOnlyDocKind::from_path(path),
         Some(ReadOnlyDocKind::Pptx | ReadOnlyDocKind::Odp)
+    )
+}
+
+pub fn is_docx_path(path: &Path) -> bool {
+    ReadOnlyDocKind::from_path(path) == Some(ReadOnlyDocKind::Docx)
+}
+
+pub fn is_odt_path(path: &Path) -> bool {
+    ReadOnlyDocKind::from_path(path) == Some(ReadOnlyDocKind::Odt)
+}
+
+pub fn is_word_doc_path(path: &Path) -> bool {
+    matches!(
+        ReadOnlyDocKind::from_path(path),
+        Some(ReadOnlyDocKind::Docx | ReadOnlyDocKind::Odt)
     )
 }
 
@@ -2762,6 +2783,1401 @@ pub fn build_deck_context_for_llm(
     ctx
 }
 
+// ---------------------------------------------------------------------------
+// Phase 26: Word / OpenDocument Engine — Pure-Rust ZIP + XML (.docx & .odt)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WordDocKind {
+    Docx,
+    Odt,
+}
+
+impl WordDocKind {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        match ext.as_str() {
+            "docx" => Some(Self::Docx),
+            "odt" => Some(Self::Odt),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Docx => "DOCX",
+            Self::Odt => "ODT",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WordSection {
+    pub index: usize,
+    pub level: u8,
+    pub title: String,
+    pub slug: String,
+    pub markdown: String,
+    pub plain_text: String,
+    pub word_count: usize,
+}
+
+impl WordSection {
+    pub fn breadcrumb_label(&self) -> String {
+        format!("§{} {}", self.index + 1, self.title)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WordComment {
+    pub id: String,
+    pub author: String,
+    pub date: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoadedWordDoc {
+    pub rel_path: String,
+    pub kind: WordDocKind,
+    pub title: String,
+    pub author: Option<String>,
+    pub full_markdown: String,
+    pub plain_text: String,
+    pub sections: Vec<WordSection>,
+    pub comments: Vec<WordComment>,
+    pub tracked_insertions: usize,
+    pub tracked_deletions: usize,
+    pub total_words: usize,
+    pub total_bytes: u64,
+    pub parse_ms: f32,
+}
+
+impl LoadedWordDoc {
+    pub fn comments_markdown(&self) -> String {
+        if self.comments.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("---\n\n### Comments ({})\n\n", self.comments.len());
+        for (i, c) in self.comments.iter().enumerate() {
+            let who = if c.author.trim().is_empty() {
+                "Reviewer"
+            } else {
+                c.author.trim()
+            };
+            let date_part = c
+                .date
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(" *({})*", d.get(..10).unwrap_or(d)))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- **#{}. {}**{}: {}\n",
+                i + 1,
+                who,
+                date_part,
+                c.text.trim().replace('\n', " ")
+            ));
+        }
+        out
+    }
+
+    pub fn view_markdown(&self, section_idx: Option<usize>, show_comments: bool) -> String {
+        let mut out = match section_idx.and_then(|i| self.sections.get(i)) {
+            Some(sec) => sec.markdown.clone(),
+            None => self.full_markdown.clone(),
+        };
+        if show_comments && section_idx.is_none() && !self.comments.is_empty() {
+            if !out.trim().is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&self.comments_markdown());
+        }
+        out
+    }
+
+    pub fn find_section_by_query(&self, query: &str) -> Option<usize> {
+        let q = query
+            .trim()
+            .trim_start_matches('#')
+            .trim_start_matches('§')
+            .to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        if let Ok(num) = q.parse::<usize>()
+            && num >= 1
+            && num <= self.sections.len()
+        {
+            return Some(num - 1);
+        }
+        if let Some(i) = self
+            .sections
+            .iter()
+            .position(|s| s.slug == q || s.title.to_ascii_lowercase() == q)
+        {
+            return Some(i);
+        }
+        self.sections
+            .iter()
+            .position(|s| s.title.to_ascii_lowercase().contains(&q) || s.slug.contains(&q))
+    }
+}
+
+/// Loads a `.docx` (OOXML Word) or `.odt` (OpenDocument Text) document purely in Rust
+/// using `zip` + `quick-xml`, extracting headings, inline styles, lists, hyperlinks, tables,
+/// comments/annotations, and cleanly resolving tracked changes (`<w:ins>` kept, `<w:del>` skipped).
+pub fn load_word_doc_file(path: &Path, rel_path: &str) -> Result<LoadedWordDoc> {
+    let started = Instant::now();
+    let kind = WordDocKind::from_path(path)
+        .ok_or_else(|| anyhow!("Unsupported word document format: {}", path.display()))?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("Unable to stat document {}", path.display()))?;
+    let total_bytes = meta.len();
+    if total_bytes > MAX_PDF_FILE_BYTES {
+        return Err(anyhow!(
+            "Document exceeds {} MB read-only limit ({:.1} MB)",
+            MAX_PDF_FILE_BYTES / (1024 * 1024),
+            total_bytes as f64 / (1024.0 * 1024.0)
+        ));
+    }
+    let file = File::open(path)
+        .with_context(|| format!("Unable to open document {}", path.display()))?;
+    let mut archive = ZipArchive::new(file)
+        .with_context(|| format!("Invalid {} ZIP archive: {}", kind.label(), path.display()))?;
+
+    let parsed = match kind {
+        WordDocKind::Docx => parse_docx_archive(&mut archive)?,
+        WordDocKind::Odt => parse_odt_archive(&mut archive)?,
+    };
+
+    let full_markdown = parsed.markdown.trim().to_string();
+    let sections = split_word_markdown_sections(&full_markdown);
+    let plain_text = strip_md_light(&full_markdown);
+    let total_words = plain_text.split_whitespace().count();
+    let title = parsed
+        .title
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| sections.first().map(|s| s.title.clone()))
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel_path)
+                .to_string()
+        });
+
+    Ok(LoadedWordDoc {
+        rel_path: rel_path.to_string(),
+        kind,
+        title,
+        author: parsed.author.filter(|a| !a.trim().is_empty()),
+        full_markdown,
+        plain_text,
+        sections,
+        comments: parsed.comments,
+        tracked_insertions: parsed.tracked_insertions,
+        tracked_deletions: parsed.tracked_deletions,
+        total_words,
+        total_bytes,
+        parse_ms: started.elapsed().as_secs_f32() * 1000.0,
+    })
+}
+
+struct ParsedWordArchive {
+    title: Option<String>,
+    author: Option<String>,
+    markdown: String,
+    comments: Vec<WordComment>,
+    tracked_insertions: usize,
+    tracked_deletions: usize,
+}
+
+fn split_word_markdown_sections(full_md: &str) -> Vec<WordSection> {
+    let mut markers: Vec<(u8, String, usize)> = Vec::new();
+    let mut in_fence = false;
+    let mut offset = 0usize;
+    for line in full_md.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        } else if !in_fence && trimmed.starts_with('#') {
+            let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+            if (1..=6).contains(&hashes) {
+                let rest = trimmed[hashes..].trim();
+                if !rest.is_empty() && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+                    let clean_title = strip_md_light(rest).trim().to_string();
+                    markers.push((hashes as u8, clean_title, offset));
+                }
+            }
+        }
+        offset += line.len();
+    }
+
+    let mut sections = Vec::with_capacity(markers.len());
+    for (idx, (level, title, start)) in markers.iter().enumerate() {
+        let end = markers
+            .get(idx + 1)
+            .map(|(_, _, next_start)| *next_start)
+            .unwrap_or(full_md.len());
+        let sec_md = full_md[*start..end.max(*start)].trim().to_string();
+        let plain = strip_md_light(&sec_md);
+        let wc = plain.split_whitespace().count();
+        sections.push(WordSection {
+            index: idx,
+            level: *level,
+            slug: slugify(title),
+            title: title.clone(),
+            markdown: sec_md,
+            plain_text: plain,
+            word_count: wc,
+        });
+    }
+    sections
+}
+
+fn format_inline_styled(
+    raw: &str,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    mono: bool,
+) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let lead_len = raw.len() - raw.trim_start().len();
+    let trail_len = raw.len() - raw.trim_end().len();
+    let lead = &raw[..lead_len];
+    let core = raw.trim();
+    let trail = if trail_len > 0 && lead_len + core.len() <= raw.len() {
+        &raw[raw.len() - trail_len..]
+    } else {
+        ""
+    };
+    if core.is_empty() {
+        return raw.to_string();
+    }
+    let mut styled = core.to_string();
+    if mono && !styled.contains('`') {
+        styled = format!("`{styled}`");
+    } else {
+        if bold && italic {
+            styled = format!("***{styled}***");
+        } else if bold {
+            styled = format!("**{styled}**");
+        } else if italic {
+            styled = format!("*{styled}*");
+        }
+        if strike {
+            styled = format!("~~{styled}~~");
+        }
+    }
+    format!("{lead}{styled}{trail}")
+}
+
+fn format_gfm_table(rows: &[Vec<String>]) -> String {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if cols == 0 || rows.is_empty() {
+        return String::new();
+    }
+    let esc = |s: &str| collapse_inline_ws(s).replace('|', "\\|");
+    let mut out = String::new();
+    out.push('|');
+    for c in 0..cols {
+        let cell = rows[0].get(c).map(|s| esc(s)).unwrap_or_default();
+        out.push_str(&format!(" {cell} |"));
+    }
+    out.push('\n');
+    out.push('|');
+    for _ in 0..cols {
+        out.push_str(" --- |");
+    }
+    out.push('\n');
+    for row in rows.iter().skip(1) {
+        out.push('|');
+        for c in 0..cols {
+            let cell = row.get(c).map(|s| esc(s)).unwrap_or_default();
+            out.push_str(&format!(" {cell} |"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn parse_docx_numbering(xml: &str) -> HashMap<(String, usize), bool> {
+    // Maps (numId, ilvl) -> is_ordered (true for decimal/roman/letter, false for bullet)
+    let mut abstract_levels: HashMap<(String, usize), bool> = HashMap::new();
+    let mut num_to_abstract: HashMap<String, String> = HashMap::new();
+
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut cur_abstract: Option<String> = None;
+    let mut cur_ilvl: Option<usize> = None;
+    let mut cur_num: Option<String> = None;
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(ref e)) | Ok(XmlEvent::Empty(ref e)) => {
+                let is_empty = matches!(
+                    reader.buffer_position(),
+                    _ if false
+                );
+                let _ = is_empty;
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                match lname.as_str() {
+                    "abstractNum" => {
+                        cur_abstract = xml_attr_by_local(e, "abstractNumId");
+                    }
+                    "lvl" => {
+                        cur_ilvl = xml_attr_by_local(e, "ilvl").and_then(|v| v.parse().ok());
+                    }
+                    "numFmt" => {
+                        if let (Some(abs_id), Some(lvl)) = (&cur_abstract, cur_ilvl)
+                            && let Some(val) = xml_attr_by_local(e, "val")
+                        {
+                            let ordered = !val.eq_ignore_ascii_case("bullet")
+                                && !val.eq_ignore_ascii_case("none");
+                            abstract_levels.insert((abs_id.clone(), lvl), ordered);
+                        }
+                    }
+                    "num" => {
+                        cur_num = xml_attr_by_local(e, "numId");
+                    }
+                    "abstractNumId" => {
+                        if let (Some(num_id), Some(val)) =
+                            (&cur_num, xml_attr_by_local(e, "val"))
+                        {
+                            num_to_abstract.insert(num_id.clone(), val);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::End(ref e)) => {
+                let qn = e.name();
+                let lname = xml_local_name(qn.as_ref());
+                match lname {
+                    "abstractNum" => cur_abstract = None,
+                    "lvl" => cur_ilvl = None,
+                    "num" => cur_num = None,
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let mut out = HashMap::new();
+    for (num_id, abs_id) in num_to_abstract {
+        for ((a, lvl), ordered) in &abstract_levels {
+            if a == &abs_id {
+                out.insert((num_id.clone(), *lvl), *ordered);
+            }
+        }
+    }
+    out
+}
+
+fn parse_docx_comments(xml: &str) -> Vec<WordComment> {
+    let mut reader = XmlReader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    let mut cur: Option<WordComment> = None;
+    let mut in_text = false;
+    let mut para_buf = String::new();
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(ref e)) => {
+                let qn = e.name();
+                let lname = xml_local_name(qn.as_ref());
+                match lname {
+                    "comment" => {
+                        cur = Some(WordComment {
+                            id: xml_attr_by_local(e, "id").unwrap_or_default(),
+                            author: xml_attr_by_local(e, "author").unwrap_or_default(),
+                            date: xml_attr_by_local(e, "date"),
+                            text: String::new(),
+                        });
+                        para_buf.clear();
+                    }
+                    "t" if cur.is_some() => in_text = true,
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Text(ref t)) if in_text => {
+                para_buf.push_str(&decode_html_entities(t.as_ref()));
+            }
+            Ok(XmlEvent::GeneralRef(ref r)) if in_text => {
+                para_buf.push_str(&decode_html_entities(&format!("&{};", r.as_ref())));
+            }
+            Ok(XmlEvent::End(ref e)) => {
+                let qn = e.name();
+                let lname = xml_local_name(qn.as_ref());
+                match lname {
+                    "t" => in_text = false,
+                    "p" => {
+                        if let Some(ref mut c) = cur {
+                            let line = para_buf.trim();
+                            if !line.is_empty() {
+                                if !c.text.is_empty() {
+                                    c.text.push('\n');
+                                }
+                                c.text.push_str(line);
+                            }
+                            para_buf.clear();
+                        }
+                    }
+                    "comment" => {
+                        if let Some(c) = cur.take()
+                            && !c.text.trim().is_empty()
+                        {
+                            out.push(c);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    out
+}
+
+fn heading_level_from_docx_style(style: &str) -> Option<u8> {
+    let low = style.trim().to_ascii_lowercase();
+    if low == "title" {
+        return Some(1);
+    }
+    if low == "subtitle" {
+        return Some(2);
+    }
+    for prefix in ["heading", "heading ", "titre", "überschrift"] {
+        if let Some(rest) = low.strip_prefix(prefix)
+            && let Ok(n) = rest.trim().parse::<u8>()
+            && (1..=6).contains(&n)
+        {
+            return Some(n);
+        }
+    }
+    None
+}
+
+fn is_mono_font_name(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    low.contains("mono")
+        || low.contains("courier")
+        || low.contains("consolas")
+        || low.contains("menlo")
+        || low.contains("fira code")
+        || low.contains("jetbrains")
+        || low.contains("source code")
+}
+
+fn parse_docx_archive(archive: &mut ZipArchive<File>) -> Result<ParsedWordArchive> {
+    let (title, author) = read_zip_entry_string(archive, "docProps/core.xml")
+        .map(|xml| parse_dublin_core_meta(&xml))
+        .unwrap_or((None, None));
+
+    let hyperlinks: HashMap<String, String> =
+        read_zip_entry_string(archive, "word/_rels/document.xml.rels")
+            .map(|xml| {
+                parse_ooxml_rels(&xml)
+                    .into_iter()
+                    .filter(|r| r.rel_type.ends_with("/hyperlink"))
+                    .map(|r| (r.id, r.target))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+    let numbering = read_zip_entry_string(archive, "word/numbering.xml")
+        .map(|xml| parse_docx_numbering(&xml))
+        .unwrap_or_default();
+
+    let comments = read_zip_entry_string(archive, "word/comments.xml")
+        .map(|xml| parse_docx_comments(&xml))
+        .unwrap_or_default();
+
+    let doc_xml = read_zip_entry_string(archive, "word/document.xml")
+        .ok_or_else(|| anyhow!("DOCX archive is missing word/document.xml"))?;
+
+    let mut reader = XmlReader::from_str(&doc_xml);
+    let mut buf = Vec::new();
+
+    let mut md = String::new();
+    let mut tracked_insertions = 0usize;
+    let mut tracked_deletions = 0usize;
+    let mut del_depth = 0usize;
+
+    // Table state (supports top-level tables cleanly)
+    let mut tbl_depth = 0usize;
+    let mut tbl_rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut cur_cell = String::new();
+
+    // Paragraph state
+    let mut in_p = false;
+    let mut in_ppr = false;
+    let mut in_numpr = false;
+    let mut p_heading: Option<u8> = None;
+    let mut p_num_id: Option<String> = None;
+    let mut p_ilvl: usize = 0;
+    let mut p_is_quote = false;
+    let mut p_buf = String::new();
+    let mut prev_was_list = false;
+
+    // Hyperlink state
+    let mut link_url: Option<String> = None;
+    let mut link_buf = String::new();
+
+    // Run state
+    let mut in_r = false;
+    let mut in_rpr = false;
+    let mut r_bold = false;
+    let mut r_italic = false;
+    let mut r_strike = false;
+    let mut r_mono = false;
+    let mut in_t = false;
+    let mut r_buf = String::new();
+
+    let flush_run = |r_buf: &mut String,
+                     bold: bool,
+                     italic: bool,
+                     strike: bool,
+                     mono: bool,
+                     link_url: &Option<String>,
+                     link_buf: &mut String,
+                     p_buf: &mut String| {
+        if r_buf.is_empty() {
+            return;
+        }
+        let formatted = format_inline_styled(r_buf, bold, italic, strike, mono);
+        if link_url.is_some() {
+            link_buf.push_str(&formatted);
+        } else {
+            p_buf.push_str(&formatted);
+        }
+        r_buf.clear();
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(ref e)) => {
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                match lname.as_str() {
+                    "del" => {
+                        del_depth += 1;
+                        tracked_deletions += 1;
+                    }
+                    "ins" => {
+                        if del_depth == 0 {
+                            tracked_insertions += 1;
+                        }
+                    }
+                    _ if del_depth > 0 => {}
+                    "tbl" => {
+                        tbl_depth += 1;
+                        if tbl_depth == 1 {
+                            tbl_rows.clear();
+                        }
+                    }
+                    "tr" if tbl_depth == 1 => {
+                        cur_row.clear();
+                    }
+                    "tc" if tbl_depth == 1 => {
+                        cur_cell.clear();
+                    }
+                    "p" => {
+                        in_p = true;
+                        p_heading = None;
+                        p_num_id = None;
+                        p_ilvl = 0;
+                        p_is_quote = false;
+                        p_buf.clear();
+                    }
+                    "pPr" if in_p => in_ppr = true,
+                    "numPr" if in_ppr => in_numpr = true,
+                    "hyperlink" if in_p => {
+                        let url = xml_attr_by_local(e, "id")
+                            .and_then(|rid| hyperlinks.get(&rid).cloned());
+                        link_url = url;
+                        link_buf.clear();
+                    }
+                    "r" if in_p => {
+                        in_r = true;
+                        r_bold = false;
+                        r_italic = false;
+                        r_strike = false;
+                        r_mono = false;
+                        r_buf.clear();
+                    }
+                    "rPr" if in_r => in_rpr = true,
+                    "t" if in_r => in_t = true,
+                    "b" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_bold = true;
+                        }
+                    }
+                    "i" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_italic = true;
+                        }
+                    }
+                    "strike" | "dstrike" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_strike = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(ref e)) => {
+                if del_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                match lname.as_str() {
+                    "pStyle" if in_ppr => {
+                        if let Some(val) = xml_attr_by_local(e, "val") {
+                            if let Some(lvl) = heading_level_from_docx_style(&val) {
+                                p_heading = Some(lvl);
+                            } else if val.to_ascii_lowercase().contains("quote") {
+                                p_is_quote = true;
+                            }
+                        }
+                    }
+                    "outlineLvl" if in_ppr && p_heading.is_none() => {
+                        if let Some(v) = xml_attr_by_local(e, "val").and_then(|s| s.parse::<u8>().ok())
+                            && v <= 5
+                        {
+                            p_heading = Some(v + 1);
+                        }
+                    }
+                    "ilvl" if in_numpr => {
+                        if let Some(v) = xml_attr_by_local(e, "val").and_then(|s| s.parse::<usize>().ok()) {
+                            p_ilvl = v.min(5);
+                        }
+                    }
+                    "numId" if in_numpr => {
+                        if let Some(v) = xml_attr_by_local(e, "val")
+                            && v != "0"
+                        {
+                            p_num_id = Some(v);
+                        }
+                    }
+                    "b" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_bold = true;
+                        }
+                    }
+                    "i" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_italic = true;
+                        }
+                    }
+                    "strike" | "dstrike" if in_rpr => {
+                        let off = xml_attr_by_local(e, "val")
+                            .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+                        if !off {
+                            r_strike = true;
+                        }
+                    }
+                    "rFonts" if in_rpr => {
+                        if xml_attr_by_local(e, "ascii")
+                            .or_else(|| xml_attr_by_local(e, "hAnsi"))
+                            .is_some_and(|f| is_mono_font_name(&f))
+                        {
+                            r_mono = true;
+                        }
+                    }
+                    "tab" if in_r => r_buf.push(' '),
+                    "br" if in_r => {
+                        if xml_attr_by_local(e, "type").as_deref() == Some("page") {
+                            flush_run(
+                                &mut r_buf,
+                                r_bold,
+                                r_italic,
+                                r_strike,
+                                r_mono,
+                                &link_url,
+                                &mut link_buf,
+                                &mut p_buf,
+                            );
+                            p_buf.push('\n');
+                        } else {
+                            r_buf.push('\n');
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Text(ref t)) if in_t && del_depth == 0 => {
+                r_buf.push_str(&decode_html_entities(t.as_ref()));
+            }
+            Ok(XmlEvent::GeneralRef(ref r)) if in_t && del_depth == 0 => {
+                r_buf.push_str(&decode_html_entities(&format!("&{};", r.as_ref())));
+            }
+            Ok(XmlEvent::End(ref e)) => {
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                match lname.as_str() {
+                    "del" => {
+                        del_depth = del_depth.saturating_sub(1);
+                    }
+                    _ if del_depth > 0 => {}
+                    "t" => in_t = false,
+                    "rPr" => in_rpr = false,
+                    "r" if in_r => {
+                        flush_run(
+                            &mut r_buf,
+                            r_bold,
+                            r_italic,
+                            r_strike,
+                            r_mono,
+                            &link_url,
+                            &mut link_buf,
+                            &mut p_buf,
+                        );
+                        in_r = false;
+                    }
+                    "hyperlink" => {
+                        if let Some(url) = link_url.take() {
+                            let label = link_buf.trim();
+                            if !label.is_empty() {
+                                p_buf.push_str(&format!("[{label}]({url})"));
+                            }
+                        } else if !link_buf.is_empty() {
+                            p_buf.push_str(&link_buf);
+                        }
+                        link_buf.clear();
+                    }
+                    "numPr" => in_numpr = false,
+                    "pPr" => in_ppr = false,
+                    "p" if in_p => {
+                        in_p = false;
+                        let line = p_buf.trim();
+                        if tbl_depth >= 1 {
+                            if !line.is_empty() {
+                                if !cur_cell.is_empty() {
+                                    cur_cell.push(' ');
+                                }
+                                cur_cell.push_str(line);
+                            }
+                        } else if !line.is_empty() {
+                            if let Some(lvl) = p_heading {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                let hashes = "#".repeat(lvl as usize);
+                                let clean_h = line.replace('\n', " ");
+                                md.push_str(&format!("{hashes} {clean_h}"));
+                                prev_was_list = false;
+                            } else if let Some(ref nid) = p_num_id {
+                                let ordered = numbering
+                                    .get(&(nid.clone(), p_ilvl))
+                                    .copied()
+                                    .unwrap_or(false);
+                                let indent = "  ".repeat(p_ilvl);
+                                let marker = if ordered { "1. " } else { "- " };
+                                if !md.is_empty() {
+                                    if prev_was_list {
+                                        md.push('\n');
+                                    } else {
+                                        md.push_str("\n\n");
+                                    }
+                                }
+                                md.push_str(&format!("{indent}{marker}{}", line.replace('\n', " ")));
+                                prev_was_list = true;
+                            } else if p_is_quote {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str("> ");
+                                md.push_str(&line.replace('\n', "\n> "));
+                                prev_was_list = false;
+                            } else {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str(line);
+                                prev_was_list = false;
+                            }
+                        }
+                        p_buf.clear();
+                    }
+                    "tc" if tbl_depth == 1 => {
+                        cur_row.push(cur_cell.trim().to_string());
+                        cur_cell.clear();
+                    }
+                    "tr" if tbl_depth == 1 => {
+                        if !cur_row.is_empty() {
+                            tbl_rows.push(std::mem::take(&mut cur_row));
+                        }
+                    }
+                    "tbl" => {
+                        if tbl_depth == 1 && !tbl_rows.is_empty() {
+                            let tbl_md = format_gfm_table(&tbl_rows);
+                            if !tbl_md.is_empty() {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str(tbl_md.trim_end());
+                                prev_was_list = false;
+                            }
+                            tbl_rows.clear();
+                        }
+                        tbl_depth = tbl_depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(ParsedWordArchive {
+        title,
+        author,
+        markdown: md,
+        comments,
+        tracked_insertions,
+        tracked_deletions,
+    })
+}
+
+#[derive(Default, Clone, Copy)]
+struct OdtTextStyle {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    mono: bool,
+}
+
+fn parse_odt_archive(archive: &mut ZipArchive<File>) -> Result<ParsedWordArchive> {
+    let (title, author) = read_zip_entry_string(archive, "meta.xml")
+        .map(|xml| parse_dublin_core_meta(&xml))
+        .unwrap_or((None, None));
+
+    let content_xml = read_zip_entry_string(archive, "content.xml")
+        .ok_or_else(|| anyhow!("ODT archive is missing content.xml"))?;
+
+    // Pass 1: collect automatic text styles (bold/italic/strike/mono)
+    let mut styles: HashMap<String, OdtTextStyle> = HashMap::new();
+    {
+        let mut r = XmlReader::from_str(&content_xml);
+        let mut b = Vec::new();
+        let mut cur_style: Option<String> = None;
+        loop {
+            match r.read_event_into(&mut b) {
+                Ok(XmlEvent::Start(ref e)) | Ok(XmlEvent::Empty(ref e)) => {
+                    let qn = e.name();
+                    let lname = xml_local_name(qn.as_ref());
+                    if lname == "style" {
+                        cur_style = xml_attr_by_local(e, "name");
+                    } else if lname == "text-properties"
+                        && let Some(ref sname) = cur_style
+                    {
+                        let entry = styles.entry(sname.clone()).or_default();
+                        if xml_attr_by_local(e, "font-weight")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("bold") || v == "700")
+                        {
+                            entry.bold = true;
+                        }
+                        if xml_attr_by_local(e, "font-style")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("italic") || v.eq_ignore_ascii_case("oblique"))
+                        {
+                            entry.italic = true;
+                        }
+                        if xml_attr_by_local(e, "text-line-through-style")
+                            .is_some_and(|v| !v.eq_ignore_ascii_case("none"))
+                        {
+                            entry.strike = true;
+                        }
+                        if xml_attr_by_local(e, "font-name")
+                            .or_else(|| xml_attr_by_local(e, "font-family"))
+                            .is_some_and(|f| is_mono_font_name(&f))
+                        {
+                            entry.mono = true;
+                        }
+                    }
+                }
+                Ok(XmlEvent::End(ref e)) => {
+                    if xml_local_name(e.name().as_ref()) == "style" {
+                        cur_style = None;
+                    }
+                }
+                Ok(XmlEvent::Eof) | Err(_) => break,
+                _ => {}
+            }
+            b.clear();
+        }
+    }
+
+    // Pass 2: walk `<office:text>` body
+    let mut reader = XmlReader::from_str(&content_xml);
+    let mut buf = Vec::new();
+    let mut md = String::new();
+    let mut comments: Vec<WordComment> = Vec::new();
+    let mut tracked_insertions = 0usize;
+    let mut tracked_deletions = 0usize;
+
+    let mut in_body_text = false;
+    let mut tracked_header_depth = 0usize;
+    let mut in_annotation = false;
+    let mut ann_author = String::new();
+    let mut ann_date = String::new();
+    let mut ann_text = String::new();
+    let mut ann_field: Option<&'static str> = None;
+
+    let mut tbl_depth = 0usize;
+    let mut tbl_rows: Vec<Vec<String>> = Vec::new();
+    let mut cur_row: Vec<String> = Vec::new();
+    let mut cur_cell = String::new();
+
+    let mut list_depth = 0usize;
+    let mut prev_was_list = false;
+
+    let mut in_para = false;
+    let mut para_heading: Option<u8> = None;
+    let mut para_buf = String::new();
+    let mut span_stack: Vec<OdtTextStyle> = Vec::new();
+    let mut link_href: Option<String> = None;
+    let mut link_buf = String::new();
+
+    let push_styled_text = |text: &str,
+                            span_stack: &[OdtTextStyle],
+                            link_href: &Option<String>,
+                            link_buf: &mut String,
+                            para_buf: &mut String| {
+        if text.is_empty() {
+            return;
+        }
+        let mut st = OdtTextStyle::default();
+        for s in span_stack {
+            st.bold |= s.bold;
+            st.italic |= s.italic;
+            st.strike |= s.strike;
+            st.mono |= s.mono;
+        }
+        let formatted = format_inline_styled(text, st.bold, st.italic, st.strike, st.mono);
+        if link_href.is_some() {
+            link_buf.push_str(&formatted);
+        } else {
+            para_buf.push_str(&formatted);
+        }
+    };
+
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(XmlEvent::Start(ref e)) => {
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                if lname == "text" && !in_body_text {
+                    // `<office:text>`
+                    if e.name().as_ref().starts_with("office:") || !in_body_text {
+                        in_body_text = true;
+                    }
+                    buf.clear();
+                    continue;
+                }
+                if !in_body_text {
+                    buf.clear();
+                    continue;
+                }
+                if tracked_header_depth > 0 {
+                    if lname == "deletion" {
+                        tracked_deletions += 1;
+                    } else if lname == "insertion" {
+                        tracked_insertions += 1;
+                    }
+                    tracked_header_depth += 1;
+                    buf.clear();
+                    continue;
+                }
+                if in_annotation {
+                    match lname.as_str() {
+                        "creator" => ann_field = Some("creator"),
+                        "date" => ann_field = Some("date"),
+                        "p" => ann_field = Some("p"),
+                        _ => {}
+                    }
+                    buf.clear();
+                    continue;
+                }
+                match lname.as_str() {
+                    "tracked-changes" => {
+                        tracked_header_depth = 1;
+                    }
+                    "annotation" => {
+                        in_annotation = true;
+                        ann_author.clear();
+                        ann_date.clear();
+                        ann_text.clear();
+                        ann_field = None;
+                    }
+                    "table" => {
+                        tbl_depth += 1;
+                        if tbl_depth == 1 {
+                            tbl_rows.clear();
+                        }
+                    }
+                    "table-row" if tbl_depth == 1 => cur_row.clear(),
+                    "table-cell" if tbl_depth == 1 => cur_cell.clear(),
+                    "list" => list_depth += 1,
+                    "h" => {
+                        in_para = true;
+                        para_heading = xml_attr_by_local(e, "outline-level")
+                            .and_then(|v| v.parse::<u8>().ok())
+                            .map(|n| n.clamp(1, 6))
+                            .or(Some(1));
+                        para_buf.clear();
+                        span_stack.clear();
+                    }
+                    "p" => {
+                        in_para = true;
+                        para_heading = None;
+                        para_buf.clear();
+                        span_stack.clear();
+                    }
+                    "span" if in_para => {
+                        let st = xml_attr_by_local(e, "style-name")
+                            .and_then(|n| styles.get(&n).copied())
+                            .unwrap_or_default();
+                        span_stack.push(st);
+                    }
+                    "a" if in_para => {
+                        link_href = xml_attr_by_local(e, "href");
+                        link_buf.clear();
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(ref e)) => {
+                if !in_body_text || tracked_header_depth > 0 || in_annotation {
+                    buf.clear();
+                    continue;
+                }
+                let qn = e.name();
+                let lname = xml_local_name(qn.as_ref());
+                if in_para {
+                    match lname {
+                        "s" => {
+                            let count = xml_attr_by_local(e, "c")
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .unwrap_or(1)
+                                .min(32);
+                            let spaces = " ".repeat(count);
+                            push_styled_text(
+                                &spaces,
+                                &span_stack,
+                                &link_href,
+                                &mut link_buf,
+                                &mut para_buf,
+                            );
+                        }
+                        "tab" => push_styled_text(
+                            " ",
+                            &span_stack,
+                            &link_href,
+                            &mut link_buf,
+                            &mut para_buf,
+                        ),
+                        "line-break" => push_styled_text(
+                            "\n",
+                            &span_stack,
+                            &link_href,
+                            &mut link_buf,
+                            &mut para_buf,
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(XmlEvent::Text(ref t)) => {
+                if !in_body_text || tracked_header_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                let s = decode_html_entities(t.as_ref());
+                if in_annotation {
+                    match ann_field {
+                        Some("creator") => ann_author.push_str(&s),
+                        Some("date") => ann_date.push_str(&s),
+                        Some("p") => ann_text.push_str(&s),
+                        _ => {}
+                    }
+                } else if in_para {
+                    push_styled_text(&s, &span_stack, &link_href, &mut link_buf, &mut para_buf);
+                }
+            }
+            Ok(XmlEvent::GeneralRef(ref r)) => {
+                if !in_body_text || tracked_header_depth > 0 {
+                    buf.clear();
+                    continue;
+                }
+                let s = decode_html_entities(&format!("&{};", r.as_ref()));
+                if in_annotation {
+                    match ann_field {
+                        Some("creator") => ann_author.push_str(&s),
+                        Some("date") => ann_date.push_str(&s),
+                        Some("p") => ann_text.push_str(&s),
+                        _ => {}
+                    }
+                } else if in_para {
+                    push_styled_text(&s, &span_stack, &link_href, &mut link_buf, &mut para_buf);
+                }
+            }
+            Ok(XmlEvent::End(ref e)) => {
+                let lname = xml_local_name(e.name().as_ref()).to_string();
+                if tracked_header_depth > 0 {
+                    tracked_header_depth = tracked_header_depth.saturating_sub(1);
+                    buf.clear();
+                    continue;
+                }
+                if in_annotation {
+                    match lname.as_str() {
+                        "creator" | "date" => ann_field = None,
+                        "p" => {
+                            if !ann_text.ends_with('\n') && !ann_text.is_empty() {
+                                ann_text.push('\n');
+                            }
+                            ann_field = None;
+                        }
+                        "annotation" => {
+                            in_annotation = false;
+                            let body = ann_text.trim().to_string();
+                            if !body.is_empty() {
+                                comments.push(WordComment {
+                                    id: (comments.len() + 1).to_string(),
+                                    author: ann_author.trim().to_string(),
+                                    date: if ann_date.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(ann_date.trim().to_string())
+                                    },
+                                    text: body,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                    buf.clear();
+                    continue;
+                }
+                if !in_body_text {
+                    buf.clear();
+                    continue;
+                }
+                match lname.as_str() {
+                    "span" if in_para => {
+                        span_stack.pop();
+                    }
+                    "a" if in_para => {
+                        if let Some(href) = link_href.take() {
+                            let label = link_buf.trim();
+                            if !label.is_empty() {
+                                para_buf.push_str(&format!("[{label}]({href})"));
+                            }
+                        } else if !link_buf.is_empty() {
+                            para_buf.push_str(&link_buf);
+                        }
+                        link_buf.clear();
+                    }
+                    "h" | "p" if in_para => {
+                        in_para = false;
+                        let line = para_buf.trim();
+                        if tbl_depth >= 1 {
+                            if !line.is_empty() {
+                                if !cur_cell.is_empty() {
+                                    cur_cell.push(' ');
+                                }
+                                cur_cell.push_str(line);
+                            }
+                        } else if !line.is_empty() {
+                            if let Some(lvl) = para_heading {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str(&format!(
+                                    "{} {}",
+                                    "#".repeat(lvl as usize),
+                                    line.replace('\n', " ")
+                                ));
+                                prev_was_list = false;
+                            } else if list_depth > 0 {
+                                let indent = "  ".repeat(list_depth.saturating_sub(1).min(5));
+                                if !md.is_empty() {
+                                    if prev_was_list {
+                                        md.push('\n');
+                                    } else {
+                                        md.push_str("\n\n");
+                                    }
+                                }
+                                md.push_str(&format!("{indent}- {}", line.replace('\n', " ")));
+                                prev_was_list = true;
+                            } else {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str(line);
+                                prev_was_list = false;
+                            }
+                        }
+                        para_buf.clear();
+                        span_stack.clear();
+                    }
+                    "list" => list_depth = list_depth.saturating_sub(1),
+                    "table-cell" if tbl_depth == 1 => {
+                        cur_row.push(cur_cell.trim().to_string());
+                        cur_cell.clear();
+                    }
+                    "table-row" if tbl_depth == 1 => {
+                        if !cur_row.is_empty() {
+                            tbl_rows.push(std::mem::take(&mut cur_row));
+                        }
+                    }
+                    "table" => {
+                        if tbl_depth == 1 && !tbl_rows.is_empty() {
+                            let tbl_md = format_gfm_table(&tbl_rows);
+                            if !tbl_md.is_empty() {
+                                if !md.is_empty() {
+                                    md.push_str("\n\n");
+                                }
+                                md.push_str(tbl_md.trim_end());
+                                prev_was_list = false;
+                            }
+                            tbl_rows.clear();
+                        }
+                        tbl_depth = tbl_depth.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    Ok(ParsedWordArchive {
+        title,
+        author,
+        markdown: md,
+        comments,
+        tracked_insertions,
+        tracked_deletions,
+    })
+}
+
+/// Builds a strictly budgeted, section-indexed LLM context for a read-only `.docx` / `.odt` document.
+pub fn build_word_doc_context_for_llm(
+    doc: &LoadedWordDoc,
+    prompt: &str,
+    focused_section: Option<usize>,
+) -> String {
+    let mut out = format!(
+        "Active read-only {} document: `{}`\nTitle: {}\n",
+        doc.kind.label(),
+        doc.rel_path,
+        doc.title
+    );
+    if let Some(ref author) = doc.author {
+        out.push_str(&format!("Author: {author}\n"));
+    }
+    out.push_str(&format!(
+        "Stats: {} sections • {} words • {} comments\n",
+        doc.sections.len(),
+        doc.total_words,
+        doc.comments.len()
+    ));
+    if doc.tracked_insertions > 0 || doc.tracked_deletions > 0 {
+        out.push_str(&format!(
+            "Tracked changes resolved cleanly: {} insertion(s) kept, {} deletion(s) omitted.\n",
+            doc.tracked_insertions, doc.tracked_deletions
+        ));
+    }
+    out.push_str("Note: This Word/ODT file is read-only. Do NOT emit `jinrai-file` blocks targeting it directly.\n");
+
+    if !doc.sections.is_empty() {
+        out.push_str("\nSection Outline:\n");
+        for sec in doc.sections.iter().take(24) {
+            out.push_str(&format!("- §{} {}\n", sec.index + 1, sec.title));
+        }
+    }
+
+    if let Some(sec) = focused_section.and_then(|i| doc.sections.get(i)) {
+        out.push_str(&format!(
+            "\nFocused Section (§{} {}):\n{}\n",
+            sec.index + 1,
+            sec.title,
+            truncate_chars(&sec.markdown, 14_000)
+        ));
+    } else {
+        let keywords = prompt_keywords(prompt);
+        if !keywords.is_empty() && doc.sections.len() > 2 && doc.full_markdown.len() > 14_000 {
+            let mut scored: Vec<(usize, usize)> = doc
+                .sections
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let hay = format!("{} {}", s.title, s.plain_text).to_ascii_lowercase();
+                    let hits = keywords.iter().filter(|k| hay.contains(k.as_str())).count();
+                    (hits, i)
+                })
+                .filter(|(hits, _)| *hits > 0)
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            if !scored.is_empty() {
+                out.push_str("\nRelevant Sections:\n");
+                let mut budget = 14_000usize;
+                for (_, idx) in scored.into_iter().take(4) {
+                    if budget < 300 {
+                        break;
+                    }
+                    let sec = &doc.sections[idx];
+                    let chunk = truncate_chars(&sec.markdown, budget.min(5_000));
+                    budget = budget.saturating_sub(chunk.len());
+                    out.push_str(&format!("\n{chunk}\n"));
+                }
+            } else {
+                out.push_str(&format!(
+                    "\nDocument Content:\n{}\n",
+                    truncate_chars(&doc.full_markdown, 14_000)
+                ));
+            }
+        } else {
+            out.push_str(&format!(
+                "\nDocument Content:\n{}\n",
+                truncate_chars(&doc.full_markdown, 14_000)
+            ));
+        }
+    }
+
+    if !doc.comments.is_empty() {
+        out.push_str(&format!(
+            "\n{}\n",
+            truncate_chars(&doc.comments_markdown(), 2_500)
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3008,5 +4424,118 @@ mod tests {
         assert!(handout.contains("<!-- pagebreak -->"));
         assert!(handout.contains("Remind board of permit timeline."));
         assert!(handout.contains("| Roaster | $64,000 |"));
+    }
+
+    #[test]
+    fn loads_docx_headings_formatting_lists_tables_links_comments_and_tracked_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let docx_path = dir.path().join("proposal.docx");
+        write_zip_entries(
+            &docx_path,
+            &[
+                (
+                    "docProps/core.xml",
+                    r#"<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Q4 Editorial Proposal</dc:title><dc:creator>Ada Lovelace</dc:creator></cp:coreProperties>"#,
+                ),
+                (
+                    "word/_rels/document.xml.rels",
+                    r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://jinr.ai" TargetMode="External"/></Relationships>"#,
+                ),
+                (
+                    "word/numbering.xml",
+                    r#"<?xml version="1.0"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum><w:num w:numId="10"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="20"><w:abstractNumId w:val="2"/></w:num></w:numbering>"#,
+                ),
+                (
+                    "word/comments.xml",
+                    r#"<?xml version="1.0"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" w:author="Grace Hopper" w:date="2026-12-20T10:00:00Z"><w:p><w:r><w:t>Tighten the Q4 timeline section.</w:t></w:r></w:p></w:comment></w:comments>"#,
+                ),
+                (
+                    "word/document.xml",
+                    r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>
+  <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Executive Summary</w:t></w:r></w:p>
+  <w:p><w:r><w:t xml:space="preserve">We are launching </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Jinr.ai</w:t></w:r><w:r><w:t xml:space="preserve"> with </w:t></w:r><w:del w:id="1" w:author="Editor"><w:r><w:delText>deprecated</w:delText></w:r></w:del><w:ins w:id="2" w:author="Editor"><w:r><w:t>native</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> docs at </w:t></w:r><w:hyperlink r:id="rId5"><w:r><w:t>our site</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="10"/></w:numPr></w:pPr><w:r><w:t>Fast local search</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="20"/></w:numPr></w:pPr><w:r><w:t>Step one</w:t></w:r></w:p>
+  <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Budget Table</w:t></w:r></w:p>
+  <w:tbl>
+    <w:tr><w:tc><w:p><w:r><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:p><w:r><w:t>Printing</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$4,200</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>
+</w:body></w:document>"#,
+                ),
+            ],
+        );
+
+        let doc = load_word_doc_file(&docx_path, "proposal.docx").unwrap();
+        assert_eq!(doc.kind, WordDocKind::Docx);
+        assert_eq!(doc.title, "Q4 Editorial Proposal");
+        assert_eq!(doc.author.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(doc.sections.len(), 2);
+        assert_eq!(doc.sections[0].title, "Executive Summary");
+        assert_eq!(doc.sections[1].title, "Budget Table");
+        assert_eq!(doc.tracked_insertions, 1);
+        assert_eq!(doc.tracked_deletions, 1);
+        assert!(doc.full_markdown.contains("**Jinr.ai**"));
+        assert!(doc.full_markdown.contains("native"));
+        assert!(!doc.full_markdown.contains("deprecated"));
+        assert!(doc.full_markdown.contains("[our site](https://jinr.ai)"));
+        assert!(doc.full_markdown.contains("- Fast local search"));
+        assert!(doc.full_markdown.contains("1. Step one"));
+        assert!(doc.full_markdown.contains("| Printing | $4,200 |"));
+        assert_eq!(doc.comments.len(), 1);
+        assert_eq!(doc.comments[0].author, "Grace Hopper");
+        assert!(doc.view_markdown(None, true).contains("Tighten the Q4 timeline section."));
+        assert!(!doc.view_markdown(None, false).contains("Tighten the Q4 timeline section."));
+        assert_eq!(doc.find_section_by_query("budget"), Some(1));
+        let ctx = build_word_doc_context_for_llm(&doc, "check budget", Some(1));
+        assert!(ctx.contains("Budget Table"));
+        assert!(ctx.contains("$4,200"));
+        assert!(ctx.contains("Grace Hopper"));
+    }
+
+    #[test]
+    fn loads_odt_headings_formatting_lists_tables_annotations_and_tracked_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let odt_path = dir.path().join("handbook.odt");
+        write_zip_entries(
+            &odt_path,
+            &[
+                (
+                    "meta.xml",
+                    r#"<?xml version="1.0"?><office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><office:meta><dc:title>Field Handbook</dc:title><dc:creator>Editorial Team</dc:creator></office:meta></office:document-meta>"#,
+                ),
+                (
+                    "content.xml",
+                    r#"<?xml version="1.0"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <office:automatic-styles>
+    <style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+    <style:style style:name="T2" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
+  </office:automatic-styles>
+  <office:body><office:text>
+    <text:tracked-changes><text:changed-region text:id="ct1"><text:deletion><text:p>Deleted secret line</text:p></text:deletion></text:changed-region></text:tracked-changes>
+    <text:h text:outline-level="1">Overview</text:h>
+    <text:p>Read the <text:span text:style-name="T1">core</text:span> <text:span text:style-name="T2">guide</text:span> at <text:a xlink:href="https://example.org">Docs</text:a>.<office:annotation><dc:creator>Reviewer</dc:creator><dc:date>2026-12-21</dc:date><text:p>Double check link.</text:p></office:annotation></text:p>
+    <text:list><text:list-item><text:p>First item</text:p></text:list-item></text:list>
+    <table:table><table:table-row><table:table-cell><text:p>Key</text:p></table:table-cell><table:table-cell><text:p>Val</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>Mode</text:p></table:table-cell><table:table-cell><text:p>Zen</text:p></table:table-cell></table:table-row></table:table>
+  </office:text></office:body>
+</office:document-content>"#,
+                ),
+            ],
+        );
+
+        let doc = load_word_doc_file(&odt_path, "handbook.odt").unwrap();
+        assert_eq!(doc.kind, WordDocKind::Odt);
+        assert_eq!(doc.title, "Field Handbook");
+        assert_eq!(doc.author.as_deref(), Some("Editorial Team"));
+        assert_eq!(doc.sections.len(), 1);
+        assert_eq!(doc.tracked_deletions, 1);
+        assert!(!doc.full_markdown.contains("Deleted secret line"));
+        assert!(doc.full_markdown.contains("**core**"));
+        assert!(doc.full_markdown.contains("*guide*"));
+        assert!(doc.full_markdown.contains("[Docs](https://example.org)"));
+        assert!(doc.full_markdown.contains("- First item"));
+        assert!(doc.full_markdown.contains("| Mode | Zen |"));
+        assert_eq!(doc.comments.len(), 1);
+        assert_eq!(doc.comments[0].text, "Double check link.");
     }
 }

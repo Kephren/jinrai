@@ -1143,6 +1143,7 @@ impl JinraiApp {
             self.workspace.dir.is_some() && self.workspace.active_doc.is_some();
         let is_readonly = self.doc.active_pdf.is_some()
             || self.doc.active_html.is_some()
+            || self.doc.active_word.is_some()
             || self.doc.active_deck.is_some();
         let no_approvals = self.workspace.pending_approvals.is_empty();
 

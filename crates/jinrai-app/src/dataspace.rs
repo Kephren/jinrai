@@ -396,8 +396,12 @@ impl JinraiApp {
             return false;
         }
 
-        // 3. Read-Only PDF, HTML & Slide Decks (unified with `/page`)
-        if self.doc.active_pdf.is_some() || self.doc.active_html.is_some() || self.doc.active_deck.is_some() {
+        // 3. Read-Only PDF, HTML, Word/ODT & Slide Decks (unified with `/page`)
+        if self.doc.active_pdf.is_some()
+            || self.doc.active_html.is_some()
+            || self.doc.active_word.is_some()
+            || self.doc.active_deck.is_some()
+        {
             self.jump_to_page_or_section(q, None, cx);
             return true;
         }
@@ -606,6 +610,8 @@ impl JinraiApp {
         self.doc.active_md_section = None;
         self.doc.active_html = None;
         self.doc.active_html_section = None;
+        self.doc.active_word = None;
+        self.doc.active_word_section = None;
         self.doc.active_deck = None;
         self.doc.active_deck_loading = false;
         self.workspace.editing_file = None;
@@ -816,6 +822,8 @@ impl JinraiApp {
                 self.doc.active_pdf = None;
                 self.doc.active_pdf_loading = false;
                 self.doc.active_pdf_page_image = None;
+                self.doc.active_word = None;
+                self.doc.active_word_section = None;
                 self.doc.active_deck = None;
                 self.doc.active_deck_loading = false;
                 self.workspace.editing_file = None;
@@ -881,6 +889,194 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn load_word_workspace_doc(
+        &mut self,
+        rel: &str,
+        open_column: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.dir.clone() else {
+            return;
+        };
+        let (canon, norm_rel) = match resolve_workspace_path(&root, rel, true) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Cannot open '{rel}': {err}"));
+                cx.notify();
+                return;
+            }
+        };
+        match load_word_doc_file(&canon, &norm_rel) {
+            Ok(doc) => {
+                self.doc.active_table = None;
+                self.doc.active_table_selected_row = None;
+                self.doc.active_table_loading = false;
+                self.doc.active_structured = None;
+                self.doc.active_structured_node = None;
+                self.doc.active_md_sections.clear();
+                self.doc.active_md_section = None;
+                self.doc.active_pdf = None;
+                self.doc.active_pdf_loading = false;
+                self.doc.active_pdf_page_image = None;
+                self.doc.active_html = None;
+                self.doc.active_html_section = None;
+                self.doc.active_deck = None;
+                self.doc.active_deck_loading = false;
+                self.workspace.editing_file = None;
+                self.workspace.editing_snippet = None;
+                self.workspace.active_doc = Some(norm_rel.clone());
+                self.doc.title = SharedString::from(norm_rel.clone());
+                if open_column && !self.layout.zen_mode {
+                    self.layout.doc_col_open = true;
+                }
+                self.clear_pending_ws_approvals();
+                self.doc.active_word_section = None;
+                let md = doc.view_markdown(None, self.doc.active_word_show_comments);
+                let secs = doc.sections.len();
+                let words = doc.total_words;
+                let comments = doc.comments.len();
+                let ms = doc.parse_ms;
+                let kind_lbl = doc.kind.label();
+                self.doc.active_word = Some(doc);
+                self.doc.content = SharedString::from(md);
+                self.persist_active_workspace();
+                self.sync_doc_views(window, cx);
+                self.reset_doc_md_scroll(cx);
+                self.refresh_predictive_sources();
+                if self.workspace.editing_file.is_none() {
+                    self.on_prompt_changed(cx);
+                }
+                let comments_part = if comments > 0 {
+                    format!(" • {comments} comments")
+                } else {
+                    String::new()
+                };
+                self.status_text = SharedString::from(format!(
+                    "Opened {norm_rel} ({kind_lbl} • {secs} sections • {words} words{comments_part} • {ms:.1} ms • Read-Only)"
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Document load failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+
+    pub(crate) fn select_word_section(
+        &mut self,
+        section_idx: Option<usize>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc.active_word.as_ref() else {
+            return;
+        };
+        let valid_idx = section_idx.filter(|&i| i < doc.sections.len());
+        let md = doc.view_markdown(valid_idx, self.doc.active_word_show_comments);
+        let label = valid_idx
+            .and_then(|i| doc.sections.get(i))
+            .map(|s| format!("Section: {}", s.title))
+            .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
+        let changed = self.doc.active_word_section != valid_idx;
+        self.doc.active_word_section = valid_idx;
+        self.doc.content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        if changed {
+            self.reset_doc_md_scroll(cx);
+        }
+        self.refresh_predictive_sources();
+        self.status_text = SharedString::from(label);
+        cx.notify();
+    }
+
+
+    pub(crate) fn toggle_word_comments(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.doc.active_word.as_ref() else {
+            return;
+        };
+        self.doc.active_word_show_comments = !self.doc.active_word_show_comments;
+        let md = doc.view_markdown(
+            self.doc.active_word_section,
+            self.doc.active_word_show_comments,
+        );
+        let count = doc.comments.len();
+        self.doc.content = SharedString::from(md);
+        self.sync_doc_views(window, cx);
+        self.status_text = SharedString::from(if self.doc.active_word_show_comments {
+            format!("Showing {count} document comment(s)")
+        } else {
+            "Document comments hidden".to_string()
+        });
+        cx.notify();
+    }
+
+
+    /// 1-click non-destructive conversion: creates `<stem>.md` (or `<stem>-copy.md` if `<stem>.md`
+    /// already exists) from the active `.docx`/`.odt` document and opens it for editing without
+    /// modifying the original file.
+    pub(crate) fn edit_word_doc_as_markdown_copy(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let root = self.workspace.dir.clone()?;
+        let doc = self.doc.active_word.as_ref()?;
+        let orig_rel = doc.rel_path.clone();
+        let body = doc.full_markdown.clone();
+
+        let orig_path = std::path::Path::new(&orig_rel);
+        let parent = orig_path.parent().filter(|p| !p.as_os_str().is_empty());
+        let stem = orig_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("document");
+
+        let make_rel = |name: String| -> String {
+            match parent {
+                Some(p) => format!("{}/{name}", p.to_string_lossy().replace('\\', "/")),
+                None => name,
+            }
+        };
+
+        let mut candidate = make_rel(format!("{stem}.md"));
+        if resolve_workspace_path(&root, &candidate, true).is_ok() {
+            candidate = make_rel(format!("{stem}-copy.md"));
+            let mut n = 2usize;
+            while resolve_workspace_path(&root, &candidate, true).is_ok() {
+                candidate = make_rel(format!("{stem}-copy-{n}.md"));
+                n += 1;
+            }
+        }
+
+        match write_workspace_file_with_source(&root, &candidate, &body, false, BackupSource::ManualEdit) {
+            Ok((norm_rel, _)) => {
+                self.refresh_workspace_files();
+                self.refresh_predictive_sources();
+                self.open_workspace_doc(&norm_rel, window, cx);
+                self.status_text = SharedString::from(format!(
+                    "Created editable Markdown copy: {norm_rel} (original {orig_rel} untouched)"
+                ));
+                cx.notify();
+                Some(norm_rel)
+            }
+            Err(err) => {
+                self.status_text =
+                    SharedString::from(format!("Failed to create Markdown copy: {err}"));
+                cx.notify();
+                None
+            }
+        }
+    }
+
+
     pub(crate) fn jump_to_page_or_section(
         &mut self,
         raw_arg: &str,
@@ -933,6 +1129,22 @@ impl JinraiApp {
                 self.status_text = SharedString::from(format!(
                     "No HTML section matching '{q}' (use `/page all` or 1..{})",
                     html.sections.len()
+                ));
+                cx.notify();
+            }
+            return;
+        }
+        if let Some(word) = self.doc.active_word.as_ref() {
+            if q.eq_ignore_ascii_case("all") || q == "0" {
+                self.select_word_section(None, window, cx);
+                return;
+            }
+            if let Some(idx) = word.find_section_by_query(q) {
+                self.select_word_section(Some(idx), window, cx);
+            } else {
+                self.status_text = SharedString::from(format!(
+                    "No document section matching '{q}' (use `/go all` or 1..{})",
+                    word.sections.len()
                 ));
                 cx.notify();
             }
@@ -999,6 +1211,8 @@ impl JinraiApp {
         self.doc.active_pdf_page_image = None;
         self.doc.active_html = None;
         self.doc.active_html_section = None;
+        self.doc.active_word = None;
+        self.doc.active_word_section = None;
         self.workspace.editing_file = None;
         self.workspace.editing_snippet = None;
         self.workspace.active_doc = Some(norm_rel.clone());
@@ -1198,7 +1412,10 @@ impl JinraiApp {
                 addr.to_structured_query(doc.format == StructuredFormat::Xml)
             } else if self.doc.active_pdf.is_some() || self.doc.active_deck.is_some() {
                 addr.to_page_or_slide_query()
-            } else if self.doc.active_html.is_some() || !self.doc.active_md_sections.is_empty() {
+            } else if self.doc.active_html.is_some()
+                || self.doc.active_word.is_some()
+                || !self.doc.active_md_sections.is_empty()
+            {
                 addr.to_section_query()
             } else {
                 q.to_string()
@@ -1216,6 +1433,7 @@ impl JinraiApp {
         // 3. Jump Document Column to the exact target
         let jumped = if self.doc.active_pdf.is_some()
             || self.doc.active_html.is_some()
+            || self.doc.active_word.is_some()
             || self.doc.active_deck.is_some()
         {
             self.jump_to_page_or_section(&effective_q, window.as_deref_mut(), cx);
@@ -1233,7 +1451,7 @@ impl JinraiApp {
     }
 
 
-    /// Unified `/export <pdf|html|md> [preset] [target] [out]` command (Phase 15).
+    /// Unified `/export <docx|pdf|html|md> [preset] [target] [out]` command (Phase 15 & Phase 26).
     pub(crate) fn run_unified_export_command(
         &mut self,
         raw_arg: &str,
@@ -1246,6 +1464,7 @@ impl JinraiApp {
         let rest = parts.next().unwrap_or("").trim();
 
         match head.as_str() {
+            "docx" | "word" => self.run_workspace_export(ExportFormat::Docx, rest, window, cx),
             "pdf" => self.run_workspace_export(ExportFormat::Pdf, rest, window, cx),
             "html" | "htm" => self.run_workspace_export(ExportFormat::Html, rest, window, cx),
             "md" | "markdown" | "" => {
@@ -1272,6 +1491,9 @@ impl JinraiApp {
                     }
                 }
             }
+            other if other.ends_with(".docx") => {
+                self.run_workspace_export(ExportFormat::Docx, trimmed, window, cx)
+            }
             other if other.ends_with(".pdf") => {
                 self.run_workspace_export(ExportFormat::Pdf, trimmed, window, cx)
             }
@@ -1279,7 +1501,7 @@ impl JinraiApp {
                 self.run_workspace_export(ExportFormat::Html, trimmed, window, cx)
             }
             _ => {
-                let msg = "Usage: /export <pdf | html | md> [clean|business|manuscript|all] [out]".to_string();
+                let msg = "Usage: /export <docx | pdf | html | md> [clean|business|manuscript|all] [out]".to_string();
                 self.status_text = SharedString::from(msg.clone());
                 cx.notify();
                 Err(msg)
@@ -1417,6 +1639,19 @@ impl JinraiApp {
                     Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
                 };
                 self.select_html_section(Some(next), Some(window), cx);
+            }
+            return;
+        }
+
+        // 4b. Word / OpenDocument (.docx/.odt): Prev / Next section
+        if let Some(word) = self.doc.active_word.as_ref() {
+            let total = word.sections.len();
+            if total > 0 {
+                let next = match self.doc.active_word_section {
+                    None => if delta >= 0 { 0 } else { total - 1 },
+                    Some(cur) => (cur as i32 + delta).rem_euclid(total as i32) as usize,
+                };
+                self.select_word_section(Some(next), Some(window), cx);
             }
             return;
         }
@@ -1638,6 +1873,9 @@ impl JinraiApp {
             } else if self.doc.active_html_section.is_some() {
                 self.select_html_section(None, Some(window), cx);
                 self.workspace.dataspace_depth = 0;
+            } else if self.doc.active_word_section.is_some() {
+                self.select_word_section(None, Some(window), cx);
+                self.workspace.dataspace_depth = 0;
             } else {
                 self.workspace.dataspace_depth = 0;
                 let fname = self
@@ -1655,6 +1893,8 @@ impl JinraiApp {
                 self.select_md_section(Some(0), Some(window), cx);
             } else if self.doc.active_html.is_some() && self.doc.active_html_section.is_none() {
                 self.select_html_section(Some(0), Some(window), cx);
+            } else if self.doc.active_word.is_some() && self.doc.active_word_section.is_none() {
+                self.select_word_section(Some(0), Some(window), cx);
             } else if let Some(deck) = self.doc.active_deck.as_ref() {
                 self.status_text = SharedString::from(format!(
                     "Depth 1 (Slides): {}::slide[{}] — Alt+←/→ steps slides",
@@ -1745,6 +1985,10 @@ impl JinraiApp {
         } else if let Some(html) = self.doc.active_html.as_ref() {
             self.doc.active_html_section
                 .and_then(|i| html.sections.get(i))
+                .map(|s| format!("section[{}]", s.slug))
+        } else if let Some(word) = self.doc.active_word.as_ref() {
+            self.doc.active_word_section
+                .and_then(|i| word.sections.get(i))
                 .map(|s| format!("section[{}]", s.slug))
         } else if !self.doc.active_md_sections.is_empty() {
             self.doc.active_md_section
@@ -2029,6 +2273,15 @@ impl JinraiApp {
             return out;
         }
 
+        if let Some(word) = self.doc.active_word.as_ref() {
+            for sec in word.sections.iter().take(80) {
+                if !push(&format!("section[{}]", sec.slug), MAX_DOC_STRUCTURES) {
+                    break;
+                }
+            }
+            return out;
+        }
+
         if let Some(deck) = self.doc.active_deck.as_ref() {
             for slide in deck.slides.iter().take(60) {
                 if !push(&format!("slide[{}]", slide.slide_num), MAX_DOC_STRUCTURES) {
@@ -2146,6 +2399,14 @@ impl JinraiApp {
                     if let Ok(deck) = load_deck_file(&abs, &norm_rel) {
                         for sl in deck.slides.iter().take(60) {
                             if !push(&format!("slide[{}]", sl.slide_num)) {
+                                break;
+                            }
+                        }
+                    }
+                } else if is_word_doc_path(p) {
+                    if let Ok(word) = load_word_doc_file(&abs, &norm_rel) {
+                        for sec in word.sections.iter().take(80) {
+                            if !push(&format!("section[{}]", sec.slug)) {
                                 break;
                             }
                         }

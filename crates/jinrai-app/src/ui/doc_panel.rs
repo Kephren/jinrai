@@ -2196,16 +2196,27 @@ impl JinraiApp {
                                 .doc.active_html
                                 .as_ref()
                                 .is_some_and(|h| !h.sections.is_empty());
+                        let show_word_crumb = !show_sheet_crumb
+                            && !show_structured_crumb
+                            && !show_pdf_crumb
+                            && !show_html_crumb
+                            && self.workspace.pending_approvals.is_empty()
+                            && self
+                                .doc.active_word
+                                .as_ref()
+                                .is_some_and(|w| !w.sections.is_empty());
                         let show_deck_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
                             && !show_html_crumb
+                            && !show_word_crumb
                             && self.workspace.pending_approvals.is_empty()
                             && self.doc.active_deck.is_some();
                         let show_md_crumb = !show_sheet_crumb
                             && !show_structured_crumb
                             && !show_pdf_crumb
                             && !show_html_crumb
+                            && !show_word_crumb
                             && !show_deck_crumb
                             && self.workspace.pending_approvals.is_empty()
                             && !self.doc.active_md_sections.is_empty();
@@ -2326,6 +2337,29 @@ impl JinraiApp {
                                         .child(self.render_picker_trigger(
                                             PickerKind::HtmlSection,
                                             "html-section-select",
+                                            "Section…",
+                                            false,
+                                            cx,
+                                        )),
+                                )
+                            })
+                            .when(show_word_crumb, |row| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_0p5()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(196.))
+                                        .flex_shrink_0()
+                                        .child(self.render_picker_trigger(
+                                            PickerKind::WordSection,
+                                            "word-section-select",
                                             "Section…",
                                             false,
                                             cx,
@@ -2751,6 +2785,133 @@ impl JinraiApp {
                         .min_h_0()
                         .w_full()
                         .child(self.render_deck_viewer(doc_px, doc_font_override, doc_view, cx))
+                        .into_any_element()
+                } else if let Some(word) = self.doc.active_word.as_ref()
+                    && self.workspace.pending_approvals.is_empty()
+                    && self.results.markdown_formatted
+                {
+                    let badge_label = format!("Read-Only {}", word.kind.label());
+                    let mut meta_parts = vec![word.title.clone()];
+                    if let Some(ref author) = word.author
+                        && !author.trim().is_empty()
+                    {
+                        meta_parts.push(author.trim().to_string());
+                    }
+                    let tracked = word.tracked_insertions + word.tracked_deletions;
+                    if tracked > 0 {
+                        meta_parts.push(format!("{tracked} tracked edits resolved"));
+                    }
+                    let title_meta = meta_parts.join(" • ");
+                    let focused_sec = self.doc.active_word_section.is_some();
+                    let comment_count = word.comments.len();
+                    let show_comments = self.doc.active_word_show_comments;
+                    let mut body_wrap = div().flex_1().min_h_0().p_4().text_size(px(doc_px));
+                    if let Some(fam) = doc_font_override {
+                        body_wrap = body_wrap.font_family(fam);
+                    }
+                    div()
+                        .id("jinrai-word-viewer")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .bg(secondary.opacity(0.65))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .border_1()
+                                                .border_color(primary.opacity(0.45))
+                                                .bg(primary.opacity(0.12))
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(primary)
+                                                .child(badge_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .text_base()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .truncate()
+                                                .child(title_meta),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .when(comment_count > 0, |row| {
+                                            let c_btn = Button::new("word-comments-toggle-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::TextQuote))
+                                                .tooltip(format!(
+                                                    "{} {comment_count} document comment{}",
+                                                    if show_comments { "Hide" } else { "Show" },
+                                                    if comment_count == 1 { "" } else { "s" }
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.toggle_word_comments(Some(window), cx);
+                                                }));
+                                            row.child(if show_comments {
+                                                c_btn.primary()
+                                            } else {
+                                                c_btn
+                                            })
+                                        })
+                                        .when(focused_sec, |row| {
+                                            row.child(
+                                                Button::new("word-show-all-btn")
+                                                    .outline()
+                                                    .xsmall()
+                                                    .icon(Icon::new(IconName::FileText))
+                                                    .tooltip("Show all document sections (/go all)")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.select_word_section(None, Some(window), cx);
+                                                    })),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("word-edit-md-copy-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Pencil))
+                                                .tooltip("Create editable Markdown copy (.md) without modifying original")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.edit_word_doc_as_markdown_copy(
+                                                        Some(window),
+                                                        cx,
+                                                    );
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(body_wrap.child(doc_view))
                         .into_any_element()
                 } else if let Some(html) = self.doc.active_html.as_ref()
                     && self.workspace.pending_approvals.is_empty()

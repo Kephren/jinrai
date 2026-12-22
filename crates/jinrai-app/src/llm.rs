@@ -2112,17 +2112,21 @@ impl JinraiApp {
             let is_target_html = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_html_path(std::path::Path::new(rel)));
+            let is_target_word = target_ws_doc
+                .as_deref()
+                .is_some_and(|rel| is_word_doc_path(std::path::Path::new(rel)));
             let is_target_deck = target_ws_doc
                 .as_deref()
                 .is_some_and(|rel| is_deck_path(std::path::Path::new(rel)));
-            let active_content = if is_target_table || is_target_pdf || is_target_deck {
-                None
-            } else {
-                target_ws_doc
-                    .as_deref()
-                    .and_then(|rel| read_workspace_file(root, rel).ok())
-                    .map(|(_, c)| c)
-            };
+            let active_content =
+                if is_target_table || is_target_pdf || is_target_word || is_target_deck {
+                    None
+                } else {
+                    target_ws_doc
+                        .as_deref()
+                        .and_then(|rel| read_workspace_file(root, rel).ok())
+                        .map(|(_, c)| c)
+                };
 
             // Structured novel / long-form / business plan project: inject KV-cache-ordered Context Pack
             let effective_ctx = self
@@ -2274,6 +2278,31 @@ impl JinraiApp {
                 messages.push(ChatMessage {
                     role: "system".to_string(),
                     content: build_html_context_for_llm(&html, &prompt, sec_idx),
+                });
+                structured_surgical_handled = true;
+            }
+
+            if is_target_word
+                && let Some(rel) = target_ws_doc.as_deref()
+                && let Some(word) = self
+                    .doc.active_word
+                    .as_ref()
+                    .filter(|w| w.rel_path == rel)
+                    .cloned()
+                    .or_else(|| {
+                        resolve_workspace_path(root, rel, true)
+                            .ok()
+                            .and_then(|(p, r)| load_word_doc_file(&p, &r).ok())
+                    })
+            {
+                let sec_idx = self
+                    .doc.active_word
+                    .as_ref()
+                    .filter(|w| w.rel_path == rel)
+                    .and_then(|_| self.doc.active_word_section);
+                messages.push(ChatMessage {
+                    role: "system".to_string(),
+                    content: build_word_doc_context_for_llm(&word, &prompt, sec_idx),
                 });
                 structured_surgical_handled = true;
             }
