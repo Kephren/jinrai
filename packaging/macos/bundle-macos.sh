@@ -56,7 +56,7 @@ if [[ -z "$BIN_SRC" ]]; then
     --target "$RUST_TARGET" \
     -p jinrai-app --bin jinrai \
     --manifest-path "$ROOT_DIR/Cargo.toml"
-  BIN_SRC="$ROOT_DIR/target/${RUST_TARGET}/release/jinrai"
+  BIN_SRC="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/${RUST_TARGET}/release/jinrai"
 fi
 
 OUT_DIR="$ROOT_DIR/target/release/bundle"

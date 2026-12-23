@@ -837,22 +837,22 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         window.press("alt-g", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.modal_open);
-        window.click("comfy-sampler-select", cx);
+        window.click("comfy-auth-select", cx);
         window.render_frame(cx);
         assert_eq!(
             app_entity.read(cx).overlays.active_picker,
-            Some(PickerKind::ComfySampler)
+            Some(PickerKind::ComfyAuthMode)
         );
         window.press("escape", cx);
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).overlays.active_picker, None);
         assert!(
             app_entity.read(cx).comfy.modal_open,
-            "First Esc inside a ComfyUI picker should keep the ComfyUI modal open!"
+            "First Esc inside a ComfyUI modal picker should keep the ComfyUI modal open!"
         );
-        window.click("comfy-sampler-select", cx);
+        window.click("comfy-auth-select", cx);
         window.render_frame(cx);
-        window.input("dpmpp_2m", cx);
+        window.input("Bearer", cx);
     })
     .unwrap();
 
@@ -863,8 +863,8 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
         assert_eq!(app_entity.read(cx).overlays.active_picker, None);
         assert!(app_entity.read(cx).comfy.modal_open);
         assert_eq!(
-            app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
-            Some("dpmpp_2m")
+            app_entity.read(cx).config.comfyui.auth_mode,
+            ComfyAuthMode::Bearer
         );
         // Second Esc closes ComfyUI modal and returns focus to Prompt
         window.press("escape", cx);

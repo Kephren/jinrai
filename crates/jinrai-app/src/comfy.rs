@@ -235,6 +235,90 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn active_comfy_workflow_stem(&self) -> Option<String> {
+        self.active_comfy_workflow_summary()
+            .map(|w| w.stem)
+            .or_else(|| {
+                self.comfy
+                    .active_workflow
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+    }
+
+    pub(crate) fn persist_active_comfy_workflow_profile(&mut self) {
+        if let Some(stem) = self.active_comfy_workflow_stem() {
+            self.config.comfyui.save_workflow_profile(&stem);
+        }
+        self.persist_config();
+    }
+
+    pub(crate) fn apply_active_comfy_workflow_profile(&mut self) {
+        if let Some(stem) = self.active_comfy_workflow_stem() {
+            self.config.comfyui.apply_workflow_profile(&stem);
+        }
+        self.comfy.params_dirty = true;
+    }
+
+    pub(crate) fn reset_comfy_aspect(&mut self, cx: &mut Context<Self>) {
+        self.config.comfyui.aspect_ratio = None;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("Aspect ratio: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_mp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.comfyui.megapixels = None;
+        self.sync_comfy_param_selects(window, cx);
+        self.comfy.params_dirty = false;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("Megapixels: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.comfyui.batch_count = 1;
+        self.sync_comfy_param_selects(window, cx);
+        self.comfy.params_dirty = false;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from("Batch count: ×1");
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.comfyui.steps = None;
+        self.sync_comfy_param_selects(window, cx);
+        self.comfy.params_dirty = false;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("Steps: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_cfg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.comfyui.cfg = None;
+        self.sync_comfy_param_selects(window, cx);
+        self.comfy.params_dirty = false;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("CFG: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_sampler(&mut self, cx: &mut Context<Self>) {
+        self.config.comfyui.sampler_name = None;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("Sampler: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
+    pub(crate) fn reset_comfy_scheduler(&mut self, cx: &mut Context<Self>) {
+        self.config.comfyui.scheduler = None;
+        self.persist_active_comfy_workflow_profile();
+        self.status_text = SharedString::from(format!("Scheduler: workflow default ({AUTO_SYMBOL})"));
+        cx.notify();
+    }
+
     pub(crate) fn set_session_comfy_workflow(&mut self, workflow_req: &str, cx: &mut Context<Self>) {
         let Some(found) = resolve_comfy_workflow(&self.comfy.workflows, workflow_req) else {
             let names: Vec<&str> = self.comfy.workflows.iter().map(|w| w.stem.as_str()).collect();
@@ -251,6 +335,7 @@ impl JinraiApp {
             return;
         };
         self.comfy.active_workflow = Some(found.stem.clone());
+        self.config.comfyui.apply_workflow_profile(&found.stem);
         self.comfy.params_dirty = true;
         if let Some(s) = self
             .sessions
@@ -262,6 +347,7 @@ impl JinraiApp {
                 .store
                 .update_session_comfy_workflow(&s.id, Some(&found.stem));
         }
+        self.persist_config();
         self.status_text = SharedString::from(format!(
             "ComfyUI workflow: {} ({})",
             found.stem,
@@ -284,17 +370,12 @@ impl JinraiApp {
             self.config.comfyui.max_mp = mp_cap.clamp(0.5, 16.0);
         }
         if let Some(chosen) = self.comfy.mp_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
-            };
+            self.config.comfyui.megapixels = parse_comfy_mp_label(chosen.as_ref());
         }
         if let Some(chosen) = self.comfy.batch_select.read(cx).selected_value()
-            && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
+            && let Some(n) = parse_comfy_batch_label(chosen.as_ref())
         {
-            self.config.comfyui.batch_count = n.clamp(1, 4);
+            self.config.comfyui.batch_count = n;
         }
         if let Some(chosen) = self.comfy.thumb_select.read(cx).selected_value()
             && let Ok(px_v) = chosen.as_ref().trim().parse::<u32>()
@@ -302,20 +383,13 @@ impl JinraiApp {
             self.config.comfyui.thumb_px = px_v.clamp(120, 1200);
         }
         if let Some(chosen) = self.comfy.steps_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.steps = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                s.parse::<u32>().ok()
-            };
+            self.config.comfyui.steps = parse_comfy_steps_label(chosen.as_ref());
         }
         if let Some(chosen) = self.comfy.cfg_select.read(cx).selected_value() {
-            let s = chosen.as_ref().trim();
-            self.config.comfyui.cfg = if is_auto_dropdown_label(s) {
-                None
-            } else {
-                s.parse::<f32>().ok()
-            };
+            self.config.comfyui.cfg = parse_comfy_cfg_label(chosen.as_ref());
+        }
+        if let Some(stem) = self.active_comfy_workflow_stem() {
+            self.config.comfyui.save_workflow_profile(&stem);
         }
         self.save_current_comfy_profile_edit(cx);
         if self.llm.providers_modal_tab == ProvidersModalTab::Llm {
@@ -366,13 +440,13 @@ impl JinraiApp {
     }
 
 
-    /// Rebuilds the 3 non-searchable default-bearing ComfyUI dropdowns (`MP`, `Steps`, `CFG`) so
-    /// index 0 shows `<workflow default> ✦` (e.g. `1.0 ✦`, `4 ✦`) rather than a bare star.
+    /// Rebuilds the 4 ComfyUI bar dropdowns (`MP`, `Batch`, `Steps`, `CFG`) so
+    /// index 0 shows `<workflow default> ✦` (e.g. `1.0MP ✦`, `4st ✦`, `cfg 1.0 ✦`).
     pub(crate) fn sync_comfy_param_selects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wf = self.active_comfy_workflow_summary();
 
         let mut mp_items: Vec<SharedString> = vec![comfy_default_mp_label(wf.as_ref())];
-        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| SharedString::from(*s)));
+        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| format_comfy_mp_item(s)));
         let mp_idx = self
             .config
             .comfyui
@@ -382,7 +456,7 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .find(|(_, s)| parse_comfy_mp_label(s).is_some_and(|p| (p - v).abs() < 0.02))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
@@ -391,8 +465,18 @@ impl JinraiApp {
             sel.set_selected_index(Some(IndexPath::new(mp_idx)), window, cx);
         });
 
+        let batch_items: Vec<SharedString> = [1u8, 2, 3, 4]
+            .iter()
+            .map(|&n| format_comfy_batch_item(n))
+            .collect();
+        let batch_idx = (self.config.comfyui.batch_count.clamp(1, 4) - 1) as usize;
+        self.comfy.batch_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(batch_items), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(batch_idx)), window, cx);
+        });
+
         let mut steps_items: Vec<SharedString> = vec![comfy_default_steps_label(wf.as_ref())];
-        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| SharedString::from(*s)));
+        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| format_comfy_steps_item(s)));
         let steps_idx = self
             .config
             .comfyui
@@ -402,7 +486,7 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<u32>().ok() == Some(v))
+                    .find(|(_, s)| parse_comfy_steps_label(s) == Some(v))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
@@ -412,7 +496,7 @@ impl JinraiApp {
         });
 
         let mut cfg_items: Vec<SharedString> = vec![comfy_default_cfg_label(wf.as_ref())];
-        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| SharedString::from(*s)));
+        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| format_comfy_cfg_item(s)));
         let cfg_idx = self
             .config
             .comfyui
@@ -422,7 +506,7 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .find(|(_, s)| parse_comfy_cfg_label(s).is_some_and(|p| (p - v).abs() < 0.05))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);

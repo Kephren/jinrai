@@ -275,9 +275,14 @@ impl JinraiApp {
             &comfy_workflows,
             comfy_active_workflow.as_deref().unwrap_or(""),
         );
+        if let Some(ref wf) = init_wf_summary
+            && config.comfyui.workflow_profiles.contains_key(&wf.stem)
+        {
+            config.comfyui.apply_workflow_profile(&wf.stem);
+        }
         let mut mp_items: Vec<SharedString> =
             vec![comfy_default_mp_label(init_wf_summary.as_ref())];
-        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| SharedString::from(*s)));
+        mp_items.extend(COMFY_MP_PRESETS.iter().map(|s| format_comfy_mp_item(s)));
         let mp_idx = config
             .comfyui
             .megapixels
@@ -286,16 +291,16 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.02))
+                    .find(|(_, s)| parse_comfy_mp_label(s).is_some_and(|p| (p - v).abs() < 0.02))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
         let comfy_mp_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(mp_items), Some(IndexPath::new(mp_idx)), window, cx)
         });
-        let batch_items: Vec<SharedString> = ["1", "2", "3", "4"]
+        let batch_items: Vec<SharedString> = [1u8, 2, 3, 4]
             .iter()
-            .map(|s| SharedString::from(*s))
+            .map(|&n| format_comfy_batch_item(n))
             .collect();
         let batch_idx = (config.comfyui.batch_count.clamp(1, 4) - 1) as usize;
         let comfy_batch_select = cx.new(|cx| {
@@ -324,7 +329,7 @@ impl JinraiApp {
         });
         let mut steps_items: Vec<SharedString> =
             vec![comfy_default_steps_label(init_wf_summary.as_ref())];
-        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| SharedString::from(*s)));
+        steps_items.extend(COMFY_STEPS_PRESETS.iter().map(|s| format_comfy_steps_item(s)));
         let steps_idx = config
             .comfyui
             .steps
@@ -333,7 +338,7 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<u32>().ok() == Some(v))
+                    .find(|(_, s)| parse_comfy_steps_label(s) == Some(v))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
@@ -347,7 +352,7 @@ impl JinraiApp {
         });
         let mut cfg_items: Vec<SharedString> =
             vec![comfy_default_cfg_label(init_wf_summary.as_ref())];
-        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| SharedString::from(*s)));
+        cfg_items.extend(COMFY_CFG_PRESETS.iter().map(|s| format_comfy_cfg_item(s)));
         let cfg_idx = config
             .comfyui
             .cfg
@@ -356,7 +361,7 @@ impl JinraiApp {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .find(|(_, s)| s.parse::<f32>().ok().is_some_and(|p| (p - v).abs() < 0.05))
+                    .find(|(_, s)| parse_comfy_cfg_label(s).is_some_and(|p| (p - v).abs() < 0.05))
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
@@ -734,13 +739,8 @@ impl JinraiApp {
             &comfy_mp_select,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.megapixels = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        s.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
-                    };
-                    this.persist_config();
+                    this.config.comfyui.megapixels = parse_comfy_mp_label(chosen.as_ref());
+                    this.persist_active_comfy_workflow_profile();
                     cx.notify();
                 }
             },
@@ -749,10 +749,10 @@ impl JinraiApp {
             &comfy_batch_select,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev
-                    && let Ok(n) = chosen.as_ref().trim().parse::<u8>()
+                    && let Some(n) = parse_comfy_batch_label(chosen.as_ref())
                 {
-                    this.config.comfyui.batch_count = n.clamp(1, 4);
-                    this.persist_config();
+                    this.config.comfyui.batch_count = n;
+                    this.persist_active_comfy_workflow_profile();
                     cx.notify();
                 }
             },
@@ -774,13 +774,8 @@ impl JinraiApp {
             &comfy_steps_select,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.steps = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        s.parse::<u32>().ok()
-                    };
-                    this.persist_config();
+                    this.config.comfyui.steps = parse_comfy_steps_label(chosen.as_ref());
+                    this.persist_active_comfy_workflow_profile();
                     cx.notify();
                 }
             },
@@ -789,13 +784,8 @@ impl JinraiApp {
             &comfy_cfg_select,
             |this, _, ev: &SelectEvent<SearchableVec<SharedString>>, cx| {
                 if let SelectEvent::Confirm(Some(chosen)) = ev {
-                    let s = chosen.as_ref().trim();
-                    this.config.comfyui.cfg = if is_auto_dropdown_label(s) {
-                        None
-                    } else {
-                        s.parse::<f32>().ok()
-                    };
-                    this.persist_config();
+                    this.config.comfyui.cfg = parse_comfy_cfg_label(chosen.as_ref());
+                    this.persist_active_comfy_workflow_profile();
                     cx.notify();
                 }
             },
@@ -1179,6 +1169,7 @@ impl JinraiApp {
                 doc_col_open: active.workspace_pane_open,
                 collage_mode: active.collage_mode,
                 dark_mode,
+                model_bar_mode: ModelBarMode::Llm,
                 sidebar_width,
                 doc_width,
                 prompt_height,

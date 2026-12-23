@@ -68,7 +68,10 @@ impl JinraiApp {
                 let item = item.clone();
                 let item_click = item.clone();
                 let selected = idx == self.overlays.picker_selected_idx;
-                let is_current = !current_label.is_empty() && item == current_label;
+                let is_current = !current_label.is_empty()
+                    && (item == current_label
+                        || (kind == PickerKind::ComfyAspect
+                            && compact_aspect_ratio_label(&item) == current_label.as_ref()));
                 let row_bg = if selected {
                     theme.primary
                 } else {
@@ -1420,45 +1423,11 @@ impl JinraiApp {
             true,
             cx,
         );
-        let comfy_wf_trigger = self.render_picker_trigger(
-            PickerKind::ComfyWorkflow,
-            "comfy-wf-select",
-            "Select workflow…",
-            true,
-            cx,
-        );
-        let comfy_ar_trigger = self.render_picker_trigger(
-            PickerKind::ComfyAspect,
-            "comfy-ar-select",
-            AUTO_SYMBOL,
-            true,
-            cx,
-        );
-        let comfy_sampler_trigger = self.render_picker_trigger(
-            PickerKind::ComfySampler,
-            "comfy-sampler-select",
-            AUTO_SYMBOL,
-            true,
-            cx,
-        );
-        let comfy_sched_trigger = self.render_picker_trigger(
-            PickerKind::ComfyScheduler,
-            "comfy-scheduler-select",
-            AUTO_SYMBOL,
-            true,
-            cx,
-        );
         let theme = cx.theme();
         let global_on = self.config.providers.global_online;
         let online_amber: Hsla = rgb(0xf59e0b).into();
         let is_llm_tab = self.llm.providers_modal_tab == ProvidersModalTab::Llm;
 
-        let wf_summary = self
-            .active_comfy_workflow_summary()
-            .map(|w| format!("Defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
-            .unwrap_or_else(|| {
-                "No API workflow JSON found in ~/.config/jinrai/comfy-workflows/".to_string()
-            });
         let wf_dir_label = self
             .comfy.workflows_dir
             .as_ref()
@@ -2210,66 +2179,6 @@ impl JinraiApp {
                                         .w(px(100.))
                                         .text_base()
                                         .text_color(theme.muted_foreground)
-                                        .child("Workflow"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_wf_trigger))
-                                .child(
-                                    Button::new("comfy-wf-reload")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::RefreshCw))
-                                        .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.reload_comfy_workflows(cx);
-                                        })),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(theme.secondary)
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_base()
-                                .text_color(theme.foreground.opacity(0.84))
-                                .child(wf_summary),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Megapixels"),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-mp-select-wrap")
-                                        .w(px(140.))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Target output resolution in megapixels (Auto uses workflow default)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.mp_select)
-                                                .small().text_base()
-                                                .w_full()
-                                                .placeholder(AUTO_SYMBOL),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .ml_3()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
                                         .child("Max MP cap"),
                                 )
                                 .child(
@@ -2279,49 +2188,6 @@ impl JinraiApp {
                                             .aria_label("Max MP cap")
                                             .text_base(),
                                     ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Aspect Ratio"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_ar_trigger)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Batch"),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-batch-select-wrap")
-                                        .w(px(140.))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Number of images generated per render request (1–4)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.batch_select)
-                                                .small().text_base()
-                                                .w_full(),
-                                        ),
                                 )
                                 .child(
                                     div()
@@ -2343,86 +2209,33 @@ impl JinraiApp {
                                         })
                                         .child(
                                             Select::new(&self.comfy.thumb_select)
-                                                .small().text_base()
+                                                .small()
+                                                .text_base()
                                                 .w_full(),
                                         ),
+                                )
+                                .child(
+                                    Button::new("comfy-wf-reload")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::RefreshCw))
+                                        .tooltip("Reload workflows from ~/.config/jinrai/comfy-workflows")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reload_comfy_workflows(cx);
+                                        })),
                                 ),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Steps"),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-steps-select-wrap")
-                                        .w(px(140.))
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Sampling steps override (Auto uses workflow default)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.steps_select)
-                                                .small().text_base()
-                                                .w_full()
-                                                .placeholder(AUTO_SYMBOL),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .ml_3()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("CFG"),
-                                )
-                                .child(
-                                    div()
-                                        .id("comfy-cfg-select-wrap")
-                                        .flex_1()
-                                        .min_w_0()
-                                        .tooltip(|window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Classifier-Free Guidance scale override (Auto uses workflow default)",
-                                            )
-                                            .build(window, cx)
-                                        })
-                                        .child(
-                                            Select::new(&self.comfy.cfg_select)
-                                                .small().text_base()
-                                                .w_full()
-                                                .placeholder(AUTO_SYMBOL),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(100.))
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Sampler"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_sampler_trigger))
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Sched"),
-                                )
-                                .child(div().flex_1().min_w_0().child(comfy_sched_trigger)),
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(theme.secondary)
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Live Workflow, Aspect Ratio, MP, Batch, Steps, CFG, Sampler & Scheduler controls are on the Comfy Bar (⇄) and saved per workflow."),
                         )
                         .child(
                             div()

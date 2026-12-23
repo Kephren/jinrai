@@ -43,8 +43,8 @@ pub use comfy::{
     sanitize_draw_render_prompt, strip_markdown_to_plain_text,
 };
 pub use config::{
-    ComfyUiConfig, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette, UiConfig,
-    WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
+    ComfyUiConfig, ComfyWorkflowProfile, EditorConfig, JinraiConfig, OllamaConfig, OmarchyPalette,
+    UiConfig, WorkspaceConfig, load_omarchy_palette, parse_hex_rgb, relative_luminance,
 };
 pub use creative::{
     BoardCommand, CreativeSpark, DivergeCard, DivergePreset, DivergeRequest, MOODBOARD_FILENAME,

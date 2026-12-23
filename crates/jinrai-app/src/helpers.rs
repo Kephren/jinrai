@@ -31,6 +31,81 @@ pub(crate) fn format_float_clean(v: f64) -> String {
 }
 
 
+pub(crate) fn format_comfy_mp_item(val: &str) -> SharedString {
+    SharedString::from(val.to_string())
+}
+
+pub(crate) fn format_comfy_batch_item(n: u8) -> SharedString {
+    SharedString::from(format!("×{n}"))
+}
+
+pub(crate) fn format_comfy_steps_item(val: &str) -> SharedString {
+    SharedString::from(val.to_string())
+}
+
+pub(crate) fn format_comfy_cfg_item(val: &str) -> SharedString {
+    SharedString::from(val.to_string())
+}
+
+pub(crate) fn parse_comfy_mp_label(s: &str) -> Option<f32> {
+    let t = s.trim();
+    if is_auto_dropdown_label(t) {
+        return None;
+    }
+    let cleaned = t
+        .trim_end_matches("MP")
+        .trim_end_matches("mp")
+        .trim();
+    cleaned.parse::<f32>().ok().map(|v| v.clamp(0.25, 16.0))
+}
+
+pub(crate) fn parse_comfy_batch_label(s: &str) -> Option<u8> {
+    let cleaned = s
+        .trim()
+        .trim_start_matches('×')
+        .trim_start_matches('x')
+        .trim_start_matches('X')
+        .trim();
+    cleaned.parse::<u8>().ok().map(|v| v.clamp(1, 4))
+}
+
+pub(crate) fn parse_comfy_steps_label(s: &str) -> Option<u32> {
+    let t = s.trim();
+    if is_auto_dropdown_label(t) {
+        return None;
+    }
+    let cleaned = t
+        .trim_end_matches("st")
+        .trim_end_matches("steps")
+        .trim();
+    cleaned.parse::<u32>().ok()
+}
+
+pub(crate) fn parse_comfy_cfg_label(s: &str) -> Option<f32> {
+    let t = s.trim();
+    if is_auto_dropdown_label(t) {
+        return None;
+    }
+    let cleaned = t
+        .strip_prefix("cfg")
+        .or_else(|| t.strip_prefix("CFG"))
+        .unwrap_or(t)
+        .trim();
+    cleaned.parse::<f32>().ok()
+}
+
+pub(crate) fn compact_aspect_ratio_label(s: &str) -> String {
+    let trimmed = s.trim();
+    let has_star = trimmed.ends_with(AUTO_SYMBOL);
+    let body = trimmed.trim_end_matches(AUTO_SYMBOL).trim();
+    let short = body.split(" (").next().unwrap_or(body).trim();
+    if has_star {
+        format!("{short} {AUTO_SYMBOL}")
+    } else {
+        short.to_string()
+    }
+}
+
 pub(crate) fn comfy_default_mp_label(wf: Option<&ComfyWorkflowSummary>) -> SharedString {
     match wf.and_then(|w| w.info.defaults.megapixels) {
         Some(mp) => format_default_with_star(&format_float_clean(mp)),

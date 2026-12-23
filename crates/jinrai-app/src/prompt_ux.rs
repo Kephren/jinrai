@@ -2221,15 +2221,21 @@ impl JinraiApp {
             PickerKind::ComfyWorkflow => {
                 SharedString::from(self.comfy.active_workflow.clone().unwrap_or_default())
             }
-            PickerKind::ComfyAspect => self
-                .config
-                .comfyui
-                .aspect_ratio
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| SharedString::from(s.to_string()))
-                .unwrap_or_else(|| comfy_default_ar_label(self.active_comfy_workflow_summary().as_ref())),
+            PickerKind::ComfyAspect => {
+                let full = self
+                    .config
+                    .comfyui
+                    .aspect_ratio
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        comfy_default_ar_label(self.active_comfy_workflow_summary().as_ref())
+                            .to_string()
+                    });
+                SharedString::from(compact_aspect_ratio_label(&full))
+            }
             PickerKind::ComfySampler => self
                 .config
                 .comfyui
@@ -3230,7 +3236,7 @@ impl JinraiApp {
         self.overlays.picker_filtered.clear();
         self.overlays.picker_selected_idx = 0;
         if let Some(kind) = prev {
-            if kind.is_modal_picker() {
+            if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
                 self.root_focus_handle.focus(window, cx);
             } else {
                 self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
@@ -3519,7 +3525,7 @@ impl JinraiApp {
                 } else {
                     Some(s.to_string())
                 };
-                self.persist_config();
+                self.persist_active_comfy_workflow_profile();
             }
             PickerKind::ComfySampler => {
                 let s = chosen.as_ref().trim();
@@ -3528,7 +3534,7 @@ impl JinraiApp {
                 } else {
                     Some(s.to_string())
                 };
-                self.persist_config();
+                self.persist_active_comfy_workflow_profile();
             }
             PickerKind::ComfyScheduler => {
                 let s = chosen.as_ref().trim();
@@ -3537,7 +3543,7 @@ impl JinraiApp {
                 } else {
                     Some(s.to_string())
                 };
-                self.persist_config();
+                self.persist_active_comfy_workflow_profile();
             }
             PickerKind::UiFont => {
                 let s = chosen.as_ref().trim();
@@ -3819,7 +3825,7 @@ impl JinraiApp {
             }
         }
 
-        if kind.is_modal_picker() {
+        if kind.is_modal_picker() || self.comfy.modal_open || self.overlays.font_modal_open {
             self.root_focus_handle.focus(window, cx);
         } else {
             self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));

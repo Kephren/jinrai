@@ -34,6 +34,11 @@ on:
         type: boolean
         required: false
         default: false
+      macos_hosted_fallback:
+        description: "Fallback to GitHub macos-15-intel instead of self-hosted Apple Silicon Mac runner"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -136,9 +141,9 @@ jobs:
             targets: x86_64-unknown-linux-gnu
             kind: linux
           - label: macos
-            runs_on: '["macos-15-intel"]'
+            runs_on: ${{ inputs.macos_hosted_fallback == true && '["macos-15-intel"]' || '["self-hosted", "macOS", "ARM64", "jinrai"]' }}
             cache_os: macos-15-intel
-            is_hosted: true
+            is_hosted: ${{ inputs.macos_hosted_fallback == true }}
             targets: aarch64-apple-darwin
             kind: macos
           - label: windows-x86_64
@@ -152,8 +157,8 @@ jobs:
       JINRAI_RELEASE_TAG: ${{ needs.resolve-release.outputs.release_tag }}
       CARGO_INCREMENTAL: "0"
     steps:
-      - name: Configure self-hosted Linux Rust PATH and persistent target cache
-        if: matrix.kind == 'linux' && matrix.is_hosted == false
+      - name: Configure self-hosted Rust PATH and persistent target cache
+        if: matrix.is_hosted == false
         shell: bash
         run: |
           if [[ -d "$HOME/.cargo/bin" ]]; then

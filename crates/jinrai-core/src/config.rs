@@ -175,6 +175,30 @@ impl Default for EditorConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ComfyWorkflowProfile {
+    pub megapixels: Option<f32>,
+    pub aspect_ratio: Option<String>,
+    pub batch_count: Option<u8>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f32>,
+    pub sampler_name: Option<String>,
+    pub scheduler: Option<String>,
+}
+
+impl ComfyWorkflowProfile {
+    pub fn is_empty(&self) -> bool {
+        self.megapixels.is_none()
+            && self.aspect_ratio.is_none()
+            && self.batch_count.is_none_or(|b| b <= 1)
+            && self.steps.is_none()
+            && self.cfg.is_none()
+            && self.sampler_name.is_none()
+            && self.scheduler.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ComfyUiConfig {
@@ -193,6 +217,9 @@ pub struct ComfyUiConfig {
     pub cfg: Option<f32>,
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
+    /// Per-workflow saved render overrides keyed by workflow stem (e.g. `"flux-dev"`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub workflow_profiles: std::collections::BTreeMap<String, ComfyWorkflowProfile>,
 }
 
 impl Default for ComfyUiConfig {
@@ -213,11 +240,76 @@ impl Default for ComfyUiConfig {
             cfg: None,
             sampler_name: None,
             scheduler: None,
+            workflow_profiles: std::collections::BTreeMap::new(),
         }
     }
 }
 
 impl ComfyUiConfig {
+    /// Captures the currently active ComfyUI render overrides into `workflow_profiles[stem]`.
+    /// Removes the map entry when every override is back to workflow default (`None` / batch 1).
+    pub fn save_workflow_profile(&mut self, workflow_stem: &str) {
+        let key = workflow_stem.trim();
+        if key.is_empty() {
+            return;
+        }
+        let prof = ComfyWorkflowProfile {
+            megapixels: self.megapixels,
+            aspect_ratio: self.aspect_ratio.clone(),
+            batch_count: (self.batch_count > 1).then_some(self.batch_count.clamp(1, 4)),
+            steps: self.steps,
+            cfg: self.cfg,
+            sampler_name: self.sampler_name.clone(),
+            scheduler: self.scheduler.clone(),
+        };
+        if prof.is_empty() {
+            self.workflow_profiles.remove(key);
+        } else {
+            self.workflow_profiles.insert(key.to_string(), prof);
+        }
+    }
+
+    /// Loads saved per-workflow overrides for `workflow_stem` into the active render fields
+    /// (resetting to `None` / batch 1 when that workflow has no saved overrides).
+    pub fn apply_workflow_profile(&mut self, workflow_stem: &str) {
+        let prof = self
+            .workflow_profiles
+            .get(workflow_stem.trim())
+            .cloned()
+            .unwrap_or_default();
+        self.megapixels = prof.megapixels;
+        self.aspect_ratio = prof.aspect_ratio;
+        self.batch_count = prof.batch_count.unwrap_or(1).clamp(1, 4);
+        self.steps = prof.steps;
+        self.cfg = prof.cfg;
+        self.sampler_name = prof.sampler_name;
+        self.scheduler = prof.scheduler;
+    }
+
+    /// Resets all active render overrides back to workflow defaults (`✦`) and removes the saved profile.
+    pub fn reset_workflow_profile(&mut self, workflow_stem: Option<&str>) {
+        self.megapixels = None;
+        self.aspect_ratio = None;
+        self.batch_count = 1;
+        self.steps = None;
+        self.cfg = None;
+        self.sampler_name = None;
+        self.scheduler = None;
+        if let Some(stem) = workflow_stem.map(str::trim).filter(|s| !s.is_empty()) {
+            self.workflow_profiles.remove(stem);
+        }
+    }
+
+    /// Returns true if any active render override differs from workflow defaults.
+    pub fn has_any_render_override(&self) -> bool {
+        self.megapixels.is_some()
+            || self.aspect_ratio.is_some()
+            || self.batch_count > 1
+            || self.steps.is_some()
+            || self.cfg.is_some()
+            || self.sampler_name.is_some()
+            || self.scheduler.is_some()
+    }
     /// Builds the optional HTTP auth header `(name, value)` using a secret token from `secrets.toml`.
     pub fn build_auth_header(&self, token: Option<&str>) -> Option<(String, String)> {
         let tok = token.map(str::trim).filter(|s| !s.is_empty())?;
@@ -538,5 +630,48 @@ mod tests {
         assert_eq!(gruv.accent, "#7daea3");
         assert_eq!(gruv.muted, "#bdae93");
         assert_eq!(gruv.success, "#a9b665");
+    }
+
+    #[test]
+    fn comfy_workflow_profiles_roundtrip_in_config_toml() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+
+        let mut cfg = JinraiConfig::load_or_create(&path).unwrap();
+        cfg.comfyui.megapixels = Some(1.5);
+        cfg.comfyui.aspect_ratio = Some("16:9 (Widescreen)".to_string());
+        cfg.comfyui.batch_count = 3;
+        cfg.comfyui.steps = Some(28);
+        cfg.comfyui.cfg = Some(3.5);
+        cfg.comfyui.sampler_name = Some("dpmpp_2m".to_string());
+        cfg.comfyui.scheduler = Some("karras".to_string());
+        cfg.comfyui.save_workflow_profile("flux-dev");
+
+        // Switch to another workflow with its own distinct overrides
+        cfg.comfyui.apply_workflow_profile("sdxl-turbo");
+        assert_eq!(cfg.comfyui.megapixels, None);
+        assert_eq!(cfg.comfyui.batch_count, 1);
+        cfg.comfyui.steps = Some(4);
+        cfg.comfyui.cfg = Some(1.0);
+        cfg.comfyui.save_workflow_profile("sdxl-turbo");
+        cfg.save(&path).unwrap();
+
+        let mut reloaded = JinraiConfig::load_or_create(&path).unwrap();
+        reloaded.comfyui.apply_workflow_profile("flux-dev");
+        assert_eq!(reloaded.comfyui.megapixels, Some(1.5));
+        assert_eq!(
+            reloaded.comfyui.aspect_ratio.as_deref(),
+            Some("16:9 (Widescreen)")
+        );
+        assert_eq!(reloaded.comfyui.batch_count, 3);
+        assert_eq!(reloaded.comfyui.steps, Some(28));
+        assert_eq!(reloaded.comfyui.cfg, Some(3.5));
+        assert_eq!(reloaded.comfyui.sampler_name.as_deref(), Some("dpmpp_2m"));
+        assert_eq!(reloaded.comfyui.scheduler.as_deref(), Some("karras"));
+
+        reloaded.comfyui.reset_workflow_profile(Some("flux-dev"));
+        assert!(!reloaded.comfyui.has_any_render_override());
+        assert!(!reloaded.comfyui.workflow_profiles.contains_key("flux-dev"));
+        assert!(reloaded.comfyui.workflow_profiles.contains_key("sdxl-turbo"));
     }
 }

@@ -529,7 +529,343 @@ impl JinraiApp {
             rep_auto_btn
         };
 
+        let is_comfy_bar = self.layout.model_bar_mode == ModelBarMode::Comfy;
+        let mode_flip_btn = {
+            let tip = if is_comfy_bar {
+                "Switch bar back to LLM Model controls (Provider, Model, Ctx, Temp, Rep)"
+            } else {
+                "Switch bar to ComfyUI render controls (Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler)"
+            };
+            Button::new("model-bar-mode-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(IconName::ArrowLeftRight))
+                .tooltip(tip)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.layout.model_bar_mode = match this.layout.model_bar_mode {
+                        ModelBarMode::Llm => {
+                            this.sync_comfy_param_selects(window, cx);
+                            this.comfy.params_dirty = false;
+                            ModelBarMode::Comfy
+                        }
+                        ModelBarMode::Comfy => ModelBarMode::Llm,
+                    };
+                    cx.notify();
+                }))
+        };
+
+        if is_comfy_bar {
+            let wf_tip = self
+                .active_comfy_workflow_summary()
+                .map(|w| format!("Workflow defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
+                .unwrap_or_else(|| "Select ComfyUI workflow JSON template".to_string());
+            return div()
+                .id("jinrai-comfy-bar")
+                .test_support()
+                .w_full()
+                .h(px(38.))
+                .px_3()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .bg(theme.background)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Button::new("comfy-bar-reload-btn")
+                                .outline()
+                                .xsmall()
+                                .icon(Icon::new(IconName::RefreshCw))
+                                .tooltip("Reload ComfyUI workflows from ~/.config/jinrai/comfy-workflows")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reload_comfy_workflows(cx);
+                                })),
+                        )
+                        .child(
+                            div().w(px(116.)).flex_shrink_0().child(
+                                self.render_picker_trigger(
+                                    PickerKind::ComfyBar,
+                                    "comfy-bar-select",
+                                    "ComfyUI…",
+                                    false,
+                                    cx,
+                                ),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .id("comfy-bar-wf-wrap")
+                                .flex_1()
+                                .min_w(px(100.))
+                                .max_w(px(190.))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(wf_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .child(self.render_picker_trigger(
+                                    PickerKind::ComfyWorkflow,
+                                    "comfy-wf-select",
+                                    "Workflow…",
+                                    false,
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-ar-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Ratio))
+                                        .tooltip("Aspect ratio (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reset_comfy_aspect(cx);
+                                        })),
+                                )
+                                .child(
+                                    div().w(px(78.)).flex_shrink_0().child(
+                                        self.render_picker_trigger(
+                                            PickerKind::ComfyAspect,
+                                            "comfy-ar-select",
+                                            AUTO_SYMBOL,
+                                            false,
+                                            cx,
+                                        ),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-mp-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Scaling))
+                                        .tooltip("Megapixels (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_comfy_mp(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("comfy-mp-select-wrap")
+                                        .w(px(74.))
+                                        .flex_shrink_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Target output resolution in megapixels (✦ uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.mp_select)
+                                                .id("comfy-bar-mp-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Megapixels")
+                                                .menu_width(px(90.)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-batch-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Layers))
+                                        .tooltip("Batch count (1–4, saved per workflow) — click to reset to ×1")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_comfy_batch(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("comfy-batch-select-wrap")
+                                        .w(px(58.))
+                                        .flex_shrink_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Images generated per render request (1–4)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.batch_select)
+                                                .id("comfy-bar-batch-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Batch count")
+                                                .menu_width(px(72.)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-steps-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Footprints))
+                                        .tooltip("Sampling steps (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_comfy_steps(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("comfy-steps-select-wrap")
+                                        .w(px(66.))
+                                        .flex_shrink_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Sampling steps override (✦ uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.steps_select)
+                                                .id("comfy-bar-steps-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("Sampling steps")
+                                                .menu_width(px(82.)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-cfg-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Gauge))
+                                        .tooltip("CFG scale (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_comfy_cfg(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("comfy-cfg-select-wrap")
+                                        .w(px(72.))
+                                        .flex_shrink_0()
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "CFG guidance scale override (✦ uses workflow default)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(
+                                            Select::new(&self.comfy.cfg_select)
+                                                .id("comfy-bar-cfg-select")
+                                                .small()
+                                                .text_base()
+                                                .accessibility_label("CFG scale")
+                                                .menu_width(px(88.)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-sampler-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Shuffle))
+                                        .tooltip("Sampler (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reset_comfy_sampler(cx);
+                                        })),
+                                )
+                                .child(
+                                    div().w(px(96.)).flex_shrink_0().child(
+                                        self.render_picker_trigger(
+                                            PickerKind::ComfySampler,
+                                            "comfy-sampler-select",
+                                            AUTO_SYMBOL,
+                                            false,
+                                            cx,
+                                        ),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("comfy-scheduler-auto-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Spline))
+                                        .tooltip("Scheduler (saved per workflow) — click to reset to Auto (✦)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reset_comfy_scheduler(cx);
+                                        })),
+                                )
+                                .child(
+                                    div().w(px(86.)).flex_shrink_0().child(
+                                        self.render_picker_trigger(
+                                            PickerKind::ComfyScheduler,
+                                            "comfy-scheduler-select",
+                                            AUTO_SYMBOL,
+                                            false,
+                                            cx,
+                                        ),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
+                        .child(mode_flip_btn),
+                )
+                .into_any_element();
+        }
+
         div()
+            .id("jinrai-llm-bar")
+            .test_support()
             .w_full()
             .h(px(38.))
             .px_3()
@@ -701,36 +1037,16 @@ impl JinraiApp {
                     }),
             )
             .child(
-                // Right partition: Vertical divider + ComfyUI Server selector
+                // Right partition: Vertical divider + Bar Mode Swap (⇄)
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1p5()
                     .flex_shrink_0()
                     .child(div().w(px(1.)).h(px(18.)).bg(theme.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                Icon::new(IconName::Paintbrush)
-                                    .xsmall()
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div().w(px(164.)).child(
-                                    self.render_picker_trigger(
-                                        PickerKind::ComfyBar,
-                                        "comfy-bar-select",
-                                        "ComfyUI…",
-                                        false,
-                                        cx,
-                                    ),
-                                ),
-                            ),
-                    ),
+                    .child(mode_flip_btn),
             )
+            .into_any_element()
     }
 
 

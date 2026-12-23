@@ -2128,7 +2128,7 @@ impl JinraiApp {
                 .or_else(|| {
                     resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem)
                 });
-            self.comfy.params_dirty = true;
+            self.apply_active_comfy_workflow_profile();
             self.comfy.modal_open = false;
             self.overlays.skills_modal_open = false;
             self.overlays.manual_skills = sess.manual_skills.clone();

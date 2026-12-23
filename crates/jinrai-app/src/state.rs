@@ -348,10 +348,6 @@ impl PickerKind {
                 | Self::ComfyEditProfile
                 | Self::ComfyAddPreset
                 | Self::ComfyAuthMode
-                | Self::ComfyWorkflow
-                | Self::ComfyAspect
-                | Self::ComfySampler
-                | Self::ComfyScheduler
         )
     }
 
@@ -550,11 +546,18 @@ pub(crate) struct PendingValidatorRepair {
     pub(crate) failed_block: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelBarMode {
+    Llm,
+    Comfy,
+}
+
 pub(crate) struct LayoutState {
     pub(crate) sidebar_open: bool,
     pub(crate) doc_col_open: bool,
     pub(crate) collage_mode: bool,
     pub(crate) dark_mode: bool,
+    pub(crate) model_bar_mode: ModelBarMode,
     pub(crate) sidebar_width: f32,
     pub(crate) doc_width: f32,
     pub(crate) prompt_height: f32,

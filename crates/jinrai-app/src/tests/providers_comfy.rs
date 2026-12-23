@@ -63,10 +63,21 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
     cx.update_window(window_handle.into(), |_, window, cx| {
         window.render_frame(cx);
 
-        // 1. Open floating Providers -> ComfyUI Settings tab via Alt+G: defaults show `<value> ✦` (not bare `✦`)
-        window.press("alt-g", cx);
+        // 1. Default LLM bar has ONLY the swap button on the right (no duplicate comfy-bar-select)
+        assert!(window.find("jinrai-llm-bar").visible());
+        assert!(window.try_find("comfy-bar-select").is_none());
+        let mode_btn_x_before = window.find("model-bar-mode-btn").bounds().origin.x;
+        window.click("model-bar-mode-btn", cx);
         window.render_frame(cx);
-        assert!(window.find("jinrai-comfy-panel").visible());
+        assert!(window.find("jinrai-comfy-bar").visible());
+        assert!(window.find("comfy-bar-select").visible());
+        assert!(window.try_find("comfy-bar-settings-btn").is_none());
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
+        let mode_btn_x_after = window.find("model-bar-mode-btn").bounds().origin.x;
+        assert!(
+            (mode_btn_x_before - mode_btn_x_after).abs() <= px(1.0),
+            "Mode flip button must stay pinned at identical x coordinate ({mode_btn_x_before:?} vs {mode_btn_x_after:?})"
+        );
         assert_eq!(
             app_entity
                 .read(cx)
@@ -101,11 +112,63 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
                 .as_ref(),
             "euler ✦"
         );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .picker_display_label(PickerKind::ComfyAspect)
+                .as_ref(),
+            "1:1 ✦"
+        );
+
+        // Tune Sampler & Aspect Ratio live on the Comfy Bar via real click + keyboard search + Enter
+        window.click("comfy-sampler-select", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).overlays.active_picker,
+            Some(PickerKind::ComfySampler)
+        );
+        window.input("dpmpp_2m", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).overlays.active_picker, None);
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
+            Some("dpmpp_2m")
+        );
+        assert!(
+            app_entity.read(cx).prompt.input.read(cx).value().is_empty(),
+            "Typing in Comfy Bar picker must never bleed into Prompt"
+        );
+
+        window.click("comfy-ar-select", cx);
+        window.render_frame(cx);
+        window.input("16:9", cx);
+    })
+    .unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).picker_display_label(PickerKind::ComfyAspect).as_ref(),
+            "16:9"
+        );
+
+        // Open ComfyUI Server/Auth modal via Alt+G, verify clean modal separation
+        window.press("alt-g", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-comfy-panel").visible());
         app_entity.update(cx, |app, cx| {
             app.comfy.url_input.update(cx, |inp, cx| {
                 inp.set_value("http://192.168.1.50:8188", window, cx);
             });
-            // Select explicit "1.0" MP (index 3 in ["1.0 ✦", "0.5", "0.75", "1.0", ...]) and Batch "2" (index 1 in ["1", "2", "3", "4"])
+            // Select explicit "1.0MP" (index 3 in ["1.0MP ✦", "0.5MP", "0.75MP", "1.0MP", ...]) and Batch "×2" (index 1)
             app.comfy.mp_select.update(cx, |sel, cx| {
                 sel.set_selected_index(Some(IndexPath::new(3)), window, cx);
             });
@@ -114,6 +177,7 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
             });
         });
         window.click("comfy-save-close", cx);
+        window.render_frame(cx);
         assert!(!app_entity.read(cx).comfy.modal_open);
         assert_eq!(
             app_entity.read(cx).config.comfyui.url,
@@ -122,7 +186,80 @@ fn phase5_comfy_modal_workflow_persistence_and_online_gates(cx: &mut TestAppCont
         assert_eq!(app_entity.read(cx).config.comfyui.megapixels, Some(1.0));
         assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
 
-        // 2. /workflow switches and persists per-session ComfyUI workflow to SQLite
+        // 2. Per-workflow saved profiles: switching to moss-quality resets to moss-quality's defaults,
+        // and switching back to moss-turbo restores moss-turbo's saved overrides!
+        let first_wf = app_entity
+            .read(cx)
+            .comfy
+            .active_workflow
+            .clone()
+            .expect("initial workflow");
+        let other_wf = if first_wf == "moss-quality" {
+            "moss-turbo"
+        } else {
+            "moss-quality"
+        };
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input
+                .update(cx, |ed, cx| ed.set_value(format!("/workflow {other_wf}"), window, cx));
+            app.send_prompt(window, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).comfy.active_workflow.as_deref(),
+            Some(other_wf)
+        );
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.sampler_name,
+            None,
+            "Switching to another workflow without saved profile must start at ✦ defaults"
+        );
+        assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 1);
+
+        // Switch back to first_wf -> saved overrides restore automatically!
+        app_entity.update(cx, |app, cx| {
+            app.set_session_comfy_workflow(&first_wf, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).config.comfyui.sampler_name.as_deref(),
+            Some("dpmpp_2m")
+        );
+        assert_eq!(app_entity.read(cx).config.comfyui.megapixels, Some(1.0));
+        assert_eq!(app_entity.read(cx).config.comfyui.batch_count, 2);
+
+        // Clicking each leading parameter icon resets ONLY that setting to ✦ Auto (no right-side reset button!)
+        assert!(window.try_find("comfy-bar-reset-btn").is_none());
+        window.click("comfy-ar-auto-btn", cx);
+        window.click("comfy-mp-auto-btn", cx);
+        window.click("comfy-batch-auto-btn", cx);
+        window.click("comfy-sampler-auto-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).config.comfyui.has_any_render_override());
+        assert_eq!(
+            app_entity.read(cx).comfy.mp_select.read(cx).selected_value().map(|s| s.as_ref()),
+            Some("1.0 ✦")
+        );
+        assert_eq!(
+            app_entity.read(cx).comfy.batch_select.read(cx).selected_value().map(|s| s.as_ref()),
+            Some("×1")
+        );
+        assert_eq!(
+            app_entity.read(cx).picker_display_label(PickerKind::ComfyAspect).as_ref(),
+            "1:1 ✦"
+        );
+        assert_eq!(
+            app_entity.read(cx).picker_display_label(PickerKind::ComfySampler).as_ref(),
+            "euler ✦"
+        );
+
+        // Flip back to LLM bar via exact same button!
+        window.click("model-bar-mode-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+        assert!(window.find("jinrai-llm-bar").visible());
+
+        // Restore moss-quality active workflow for remaining session persistence assertions below
         app_entity.update(cx, |app, cx| {
             app.prompt.input
                 .update(cx, |ed, cx| ed.set_value("/workflow moss-quality", window, cx));
@@ -603,7 +740,8 @@ fn phase16_global_online_privacy_warning_providers_modal_and_search_independence
         assert!(!app_entity.read(cx).config.providers.global_online);
         assert!(window.find("global-online-switch").visible());
         assert!(window.find("providers-btn").visible());
-        assert!(window.find("comfy-bar-select").visible());
+        assert!(window.find("model-bar-mode-btn").visible());
+        assert!(window.try_find("comfy-bar-select").is_none());
         // Local Ollama shows Ollama-specific controls (Preload, Ctx, Rep)
         assert!(window.find("preload-model").visible());
         assert!(window.find("ctx-auto-btn").visible());
