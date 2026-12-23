@@ -1,0 +1,60 @@
+name: Compile GPUI D3D11 Shaders (One-Time Cache)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  compile-shaders:
+    name: Compile gpui_renderer_d3d11 HLSL -> .cso (fxc.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch gpui_renderer_d3d11 crate & compile 16 .cso shaders
+        shell: pwsh
+        run: |
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          $ver = (Select-String -Path Cargo.lock -Pattern '^name = "gpui_renderer_d3d11"' -Context 0,1 | Select-Object -First 1).Context.PostContext[0]
+          $ver = ($ver -replace 'version = "|"', '').Trim()
+          Write-Host "Resolved gpui_renderer_d3d11 version: $ver"
+
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          $crateDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "gpui_renderer_d3d11-$ver" | Select-Object -First 1
+          if (-not $crateDir) { throw "Could not find gpui_renderer_d3d11-$ver in $cargoHome" }
+          $hlsl = Join-Path $crateDir.FullName "src\shaders.hlsl"
+          if (-not (Test-Path $hlsl)) { throw "shaders.hlsl not found at $hlsl" }
+
+          $fxc = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter "fxc.exe" |
+            Where-Object { $_.FullName -like "*\x64\fxc.exe" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found in Windows Kits" }
+          Write-Host "Using fxc: $($fxc.FullName)"
+
+          $outDir = Join-Path (Get-Location) "d3d11-shaders"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $modules = @("quad","opaque_quad","shadow","path_tile","underline","monochrome_sprite","subpixel_sprite","polychrome_sprite")
+          $stages = @(
+            @{ suffix = "vertex"; profile = "vs_4_1"; ext = "vs" },
+            @{ suffix = "fragment"; profile = "ps_4_1"; ext = "ps" }
+          )
+          foreach ($m in $modules) {
+            foreach ($s in $stages) {
+              $entry = "${m}_$($s.suffix)"
+              $out = Join-Path $outDir "${m}_$($s.ext).cso"
+              & $fxc.FullName /nologo /T $s.profile /E $entry /O3 /Fo $out $hlsl
+              if ($LASTEXITCODE -ne 0) { throw "fxc failed for $entry" }
+            }
+          }
+
+          $hash = (Get-FileHash -Algorithm SHA256 $hlsl).Hash.ToLower()
+          Set-Content -Path (Join-Path $outDir "SHADERS_HLSL_SHA256") -Value "$hash  gpui_renderer_d3d11-$ver/src/shaders.hlsl"
+          Get-ChildItem $outDir | Format-Table Name, Length
+
+      - name: Upload precompiled .cso shaders
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpui-d3d11-shaders
+          path: d3d11-shaders/*
+          if-no-files-found: error
