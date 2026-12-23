@@ -3058,7 +3058,24 @@ impl JinraiApp {
 
         let show_vim_block = self.prompt.vim_enabled && self.prompt.vim.mode == VimMode::Normal;
         let prompt_for_block = self.prompt.input.clone();
+        let prompt_for_ghost = self.prompt.input.clone();
         let prompt_for_menu = self.prompt.input.clone();
+        let zen_ghost_suffix: Option<String> = self
+            .prompt
+            .ghost_suggestion
+            .as_ref()
+            .filter(|_| {
+                !self.prompt.predictive_popup_open
+                    && self.prompt.slash_matches.is_empty()
+                    && (!self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Insert)
+            })
+            .and_then(|g| {
+                let ed = self.prompt.input.read(cx);
+                (ed.cursor() == ed.value().len()
+                    && ed.selected_range().is_empty()
+                    && !g.ghost_suffix.is_empty())
+                    .then(|| g.ghost_suffix.clone())
+            });
 
         let editor_widget = {
             let grammar_for_menu = self.prompt.grammar_issues_shared.clone();
@@ -3181,6 +3198,76 @@ impl JinraiApp {
                                             primary,
                                             gpui_kit::BorderStyle::Solid,
                                         ));
+                                    }
+                                },
+                            )
+                            .size_full(),
+                        ),
+                )
+            })
+            .when_some(zen_ghost_suffix, |el, suffix| {
+                let ghost_color = muted_fg.opacity(0.52);
+                let ghost_font = doc_font_override
+                    .clone()
+                    .unwrap_or_else(|| theme.font_family.clone());
+                let prompt_for_ghost_paint = prompt_for_ghost.clone();
+                el.child(
+                    div()
+                        .id("jinrai-zen-ghost-overlay")
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |_, _, window, cx| {
+                                    let ed = prompt_for_ghost_paint.read(cx);
+                                    if ed.cursor() != ed.value().len()
+                                        || !ed.selected_range().is_empty()
+                                    {
+                                        return;
+                                    }
+                                    let geom = ed
+                                        .prepaint_caret_geometry()
+                                        .map(|g| (g.cursor_bounds(), g.line_height()))
+                                        .or_else(|| ed.cursor_layout());
+                                    if let Some((cb, line_h)) = geom {
+                                        let font_px = px(doc_px);
+                                        let text_str = SharedString::from(suffix.clone());
+                                        let run = gpui_kit::TextRun {
+                                            len: text_str.len(),
+                                            font: gpui_kit::Font {
+                                                family: ghost_font.clone(),
+                                                features: Default::default(),
+                                                fallbacks: None,
+                                                weight: FontWeight::NORMAL,
+                                                style: Default::default(),
+                                            },
+                                            color: ghost_color,
+                                            background_color: None,
+                                            underline: None,
+                                            strikethrough: None,
+                                        };
+                                        let shaped = window.text_system().shape_line(
+                                            text_str,
+                                            font_px,
+                                            &[run],
+                                            None,
+                                        );
+                                        let baseline_offset =
+                                            ((line_h - shaped.ascent - shaped.descent) * 0.5)
+                                                .max(px(0.));
+                                        let origin = point(
+                                            cb.origin.x + px(1.),
+                                            cb.origin.y + baseline_offset,
+                                        );
+                                        let _ = shaped.paint(
+                                            origin,
+                                            line_h,
+                                            gpui_kit::TextAlign::Left,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 },
                             )
@@ -3433,6 +3520,7 @@ impl JinraiApp {
             .bg(bg)
             .child(
                 div()
+                    .flex_shrink_0()
                     .h(px(36.))
                     .px_4()
                     .flex()
@@ -3631,6 +3719,7 @@ impl JinraiApp {
             .child(stage)
             .child(
                 div()
+                    .flex_shrink_0()
                     .h(px(32.))
                     .px_4()
                     .flex()

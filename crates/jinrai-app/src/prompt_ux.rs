@@ -682,7 +682,10 @@ impl JinraiApp {
 
 
     pub(crate) fn can_arrow_navigate_history(&self, cx: &App) -> bool {
-        if self.workspace.editing_file.is_some() || self.prompt.history.is_empty() {
+        if self.layout.zen_mode
+            || self.workspace.editing_file.is_some()
+            || self.prompt.history.is_empty()
+        {
             return false;
         }
         if self.prompt.vim_enabled && self.prompt.vim.mode != VimMode::Insert {

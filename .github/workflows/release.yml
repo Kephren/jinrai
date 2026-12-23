@@ -39,6 +39,11 @@ on:
         type: boolean
         required: false
         default: false
+      windows_hosted_fallback:
+        description: "Fallback to GitHub windows-latest instead of self-hosted Linux cross-compile (jupiter)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -147,9 +152,9 @@ jobs:
             targets: aarch64-apple-darwin
             kind: macos
           - label: windows-x86_64
-            runs_on: '["windows-latest"]'
+            runs_on: ${{ inputs.windows_hosted_fallback == true && '["windows-latest"]' || '["self-hosted", "linux", "x64", "jinrai"]' }}
             cache_os: windows-latest
-            is_hosted: true
+            is_hosted: ${{ inputs.windows_hosted_fallback == true }}
             targets: x86_64-pc-windows-msvc
             kind: windows
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -189,7 +194,7 @@ jobs:
           sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libvulkan-dev libssl-dev dpkg-dev zstd libarchive-tools
 
       - name: Run Core Tests (tag push only — workflow_dispatch already verified via test-core)
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && !(matrix.kind == 'windows' && matrix.is_hosted == false)
         run: cargo test --release -p jinrai-core --locked
 
       - name: Build & Package Linux (.run, .deb, .pkg.tar.zst, .tar.gz)
@@ -209,8 +214,24 @@ jobs:
             ./packaging/macos/bundle-macos.sh --target x86_64-apple-darwin --tag "${{ needs.resolve-release.outputs.release_tag }}"
           fi
 
-      - name: Build & Package Windows (.msi, .zip)
-        if: matrix.kind == 'windows'
+      - name: Cross-Compile & Package Windows on Linux (cargo-xwin + wixl)
+        if: matrix.kind == 'windows' && matrix.is_hosted == false
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.cache/cargo-xwin"
+          export XWIN_CACHE_DIR="$HOME/.cache/cargo-xwin"
+          export XWIN_ARCH="x86_64"
+          export GPUI_SHADERS_DIR="$PWD/packaging/windows/shaders"
+          cargo xwin build --release --locked --target "${{ matrix.targets }}" -p jinrai-app --bin jinrai
+          TARGET_DIR="${CARGO_TARGET_DIR:-target}"
+          chmod +x packaging/windows/package-windows-linux.sh
+          ./packaging/windows/package-windows-linux.sh \
+            "${{ needs.resolve-release.outputs.release_tag }}" \
+            "${{ needs.resolve-release.outputs.semver }}" \
+            "${TARGET_DIR}/${{ matrix.targets }}/release/jinrai.exe"
+
+      - name: Build & Package Windows (.msi, .zip) — Hosted Fallback
+        if: matrix.kind == 'windows' && matrix.is_hosted == true
         shell: pwsh
         run: |
           $tag = "${{ needs.resolve-release.outputs.release_tag }}"
