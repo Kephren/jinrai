@@ -6,6 +6,11 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+/// Reads image pixel dimensions `(width, height)` from file headers without decoding full pixels.
+pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    image::image_dimensions(path).ok()
+}
+
 pub fn default_thumbs_cache_dir() -> Result<PathBuf> {
     let proj = ProjectDirs::from("ai", "jinr", "jinrai")
         .ok_or_else(|| anyhow!("could not resolve OS cache directory for jinrai"))?;

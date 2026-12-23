@@ -839,11 +839,19 @@ impl JinraiApp {
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
                 })
-                .on_link_click(move |url, _, window, cx| {
+                .on_link_click(move |url, ev, window, cx| {
                     if let Some(app) = weak_for_link.upgrade() {
                         let url_s = url.to_string();
+                        let clicks = match ev {
+                            ClickEvent::Mouse(m) => m.down.click_count,
+                            _ => 1,
+                        };
+                        let right = ev.is_right_click();
+                        let pos = ev.mouse_position().or_else(|| Some(ev.position()));
                         app.update(cx, |this, cx| {
-                            this.handle_markdown_link_click(&url_s, window, cx);
+                            this.handle_markdown_link_click_with_event(
+                                &url_s, clicks, right, pos, window, cx,
+                            );
                         });
                     }
                 })
@@ -851,7 +859,16 @@ impl JinraiApp {
                 .scrollable(false)
                 .stream_fade(busy)
                 .w_full();
-            let mut results_wrap = div().w_full().text_size(px(results_doc_px));
+            let mut results_wrap = div()
+                .id("jinrai-results-markdown-wrap")
+                .test_support()
+                .w_full()
+                .text_size(px(results_doc_px))
+                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }));
             let trimmed_doc_font = self.config.ui.doc_font.trim();
             if !trimmed_doc_font.is_empty() {
                 results_wrap =
@@ -1347,11 +1364,18 @@ impl JinraiApp {
         } else {
             0.0
         };
-        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h).clamp(56.0, 520.0);
+        let show_active_prompt_bar = self.comfy.diffusion_enabled
+            && self.workspace.editing_file.is_none()
+            && self.doc.active_table_editor.is_none()
+            && (self.comfy.active_prompt.is_some() || self.comfy.active_negative.is_some());
+        let active_prompt_bar_h = if show_active_prompt_bar { 32.0 } else { 0.0 };
+        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h - active_prompt_bar_h)
+            .clamp(56.0, 520.0);
         let prompt_panel = div()
             .size_full()
-            .p_3()
-            .gap_2()
+            .px_3()
+            .py_2()
+            .gap_1p5()
             .flex()
             .flex_col()
             .bg(secondary)
@@ -1361,6 +1385,7 @@ impl JinraiApp {
                 el.child(
                     div()
                         .id("jinrai-ws-edit-bar")
+                        .flex_shrink_0()
                         .w_full()
                         .h(px(26.))
                         .px_2()
@@ -1447,6 +1472,8 @@ impl JinraiApp {
             })
             .child(
                 div()
+                    .flex_shrink_0()
+                    .h(px(26.))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1524,6 +1551,182 @@ impl JinraiApp {
                             ),
                     ),
             )
+            .when(show_active_prompt_bar, |el| {
+                let primary = cx.theme().primary;
+                let title_bar = cx.theme().title_bar;
+                let fg = cx.theme().foreground;
+                let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+                let neg_supported = self.active_comfy_workflow_summary().is_none()
+                    || self.active_workflow_supports_negative();
+                let has_session_neg = self.comfy.active_negative.is_some();
+                let active_text = self.comfy.active_prompt.as_deref().unwrap_or("");
+                let src_badge = if self.comfy.active_prompt.is_some() {
+                    format!("● Active ({})", self.comfy.active_prompt_source.badge_label())
+                } else {
+                    "● Comfy Session".to_string()
+                };
+                let preview = if active_text.is_empty() {
+                    "No active prompt yet — type & pin, or run Alt+Enter / /draw".to_string()
+                } else {
+                    let one_line: String = active_text
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let chars: Vec<char> = one_line.chars().collect();
+                    if chars.len() > 86 {
+                        format!("{}…", chars[..85].iter().collect::<String>())
+                    } else {
+                        one_line
+                    }
+                };
+                let bar_tip = {
+                    let mut tip = if active_text.is_empty() {
+                        "No Active Image Prompt set yet.".to_string()
+                    } else {
+                        format!(
+                            "Active Image Prompt ({}):\n{}",
+                            self.comfy.active_prompt_source.badge_label(),
+                            active_text
+                        )
+                    };
+                    if let Some(ref neg) = eff_neg {
+                        tip.push_str(&format!("\n\nNegative ({neg_src}):\n{neg}"));
+                    } else if !neg_supported {
+                        tip.push_str("\n\nNegative: active workflow has no negative prompt input");
+                    }
+                    tip
+                };
+                let neg_tip = if !neg_supported {
+                    "Active workflow has no negative prompt input — click to inspect".to_string()
+                } else if let Some(ref neg) = eff_neg {
+                    format!("Session Negative Prompt ({neg_src}): {neg}")
+                } else {
+                    "Set session negative prompt override (inherits workflow baseline)".to_string()
+                };
+                let has_active_prompt = self.comfy.active_prompt.is_some();
+                let neg_btn = {
+                    let b = Button::new("active-prompt-neg-btn")
+                        .xsmall()
+                        .icon(Icon::new(IconName::CircleMinus))
+                        .tooltip(neg_tip)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_negative_prompt_popover(
+                                NegativePromptScope::Session,
+                                window,
+                                cx,
+                            );
+                        }));
+                    if has_session_neg {
+                        b.primary()
+                    } else {
+                        b.outline()
+                    }
+                };
+                el.child(
+                    div()
+                        .id("jinrai-active-prompt-bar")
+                        .test_support()
+                        .flex_shrink_0()
+                        .w_full()
+                        .h(px(26.))
+                        .px_2()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(if has_active_prompt {
+                            primary.opacity(0.45)
+                        } else {
+                            border
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("jinrai-active-prompt-preview")
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(bar_tip.clone())
+                                        .build(window, cx)
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(if has_active_prompt { primary } else { muted_fg })
+                                        .child(src_badge),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_base()
+                                        .text_color(if has_active_prompt { fg } else { muted_fg })
+                                        .child(preview),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("active-prompt-yank-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(!has_active_prompt)
+                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .tooltip("Yank Active Image Prompt into Prompt editor")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.yank_active_comfy_prompt_to_editor(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("active-prompt-sync-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Pin))
+                                        .tooltip(
+                                            "Sync current Prompt text as Active Image Prompt (updates LLM context without rendering)",
+                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.sync_prompt_editor_to_active_comfy(cx);
+                                        })),
+                                )
+                                .child(div().opacity(if neg_supported { 1.0 } else { 0.5 }).child(neg_btn))
+                                .child(
+                                    Button::new("active-prompt-clear-btn")
+                                        .outline()
+                                        .xsmall()
+                                        .disabled(!has_active_prompt)
+                                        .icon(Icon::new(IconName::X))
+                                        .tooltip("Clear Active Image Prompt (start a fresh subject)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_active_comfy_prompt(
+                                                None,
+                                                ActivePromptSource::User,
+                                                cx,
+                                            );
+                                            this.status_text = SharedString::from(
+                                                "Cleared Active Image Prompt",
+                                            );
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            })
             .child(if self.doc.active_table_editor.is_some() {
                 div()
                     .flex_1()
@@ -1549,7 +1752,8 @@ impl JinraiApp {
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .h(px(editor_h))
+                            .h_full()
+                            .min_h(px(56.))
                             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 let ks = &ev.keystroke;
                                 if this.handle_lexicon_prompt_keydown(ev, window, cx) {
@@ -1641,7 +1845,7 @@ impl JinraiApp {
                                         .separator()
                                         .menu("Select All", Box::new(InputSelectAll))
                                     })
-                                    .h(px(editor_h))
+                                    .h_full()
                             })
                             .when_some(
                                 (!show_vim_block
@@ -1678,14 +1882,18 @@ impl JinraiApp {
                                                     |_, _, _| (),
                                                     move |bounds, _, window, cx| {
                                                         let ed = prompt_for_ghost.read(cx);
-                                                        if !ed.focus_handle(cx).is_focused(window) {
+                                                        if !ed.focus_handle(cx).is_focused(window)
+                                                            || ed.cursor() < ed.value().len()
+                                                            || !ed.selected_range().is_empty()
+                                                        {
                                                             return;
                                                         }
-                                                        let geom = ed.cursor_layout().or_else(|| {
-                                                            ed.prepaint_caret_geometry().map(|g| {
+                                                        let geom = ed
+                                                            .prepaint_caret_geometry()
+                                                            .map(|g| {
                                                                 (g.cursor_bounds(), g.line_height())
                                                             })
-                                                        });
+                                                            .or_else(|| ed.cursor_layout());
                                                         if let Some((cb, line_h)) = geom {
                                                             // Paint directly on `cb.origin.y` (the exact wrapped
                                                             // visual sub-line!) — fixes upstream gpui-base painting
@@ -1706,7 +1914,7 @@ impl JinraiApp {
                                                                 None,
                                                             );
                                                             let origin = point(
-                                                                cb.origin.x + cb.size.width,
+                                                                cb.origin.x + px(1.),
                                                                 cb.origin.y,
                                                             );
                                                             let mask_w =
@@ -1750,11 +1958,12 @@ impl JinraiApp {
                                                 |_, _, _| (),
                                                 move |_, _, window, cx| {
                                                     let ed = prompt_for_block.read(cx);
-                                                    let geom = ed.cursor_layout().or_else(|| {
-                                                        ed.prepaint_caret_geometry().map(|g| {
+                                                    let geom = ed
+                                                        .prepaint_caret_geometry()
+                                                        .map(|g| {
                                                             (g.cursor_bounds(), g.line_height())
                                                         })
-                                                    });
+                                                        .or_else(|| ed.cursor_layout());
                                                     if let Some((cb, line_h)) = geom {
                                                         let bw =
                                                             px((font_sz * 0.62).clamp(8.0, 14.0));
@@ -1884,8 +2093,9 @@ impl JinraiApp {
                 el.child(
                     div()
                         .id("jinrai-vim-bar")
+                        .flex_shrink_0()
                         .w_full()
-                        .h(if is_cmd { px(30.) } else { px(26.) })
+                        .h(px(24.))
                         .px_2()
                         .gap_1p5()
                         .rounded_sm()
@@ -1950,6 +2160,8 @@ impl JinraiApp {
             })
             .child(
                 div()
+                    .flex_shrink_0()
+                    .h(px(28.))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2114,18 +2326,39 @@ impl JinraiApp {
                                 )
                             })
                             .when(
-                                !busy && self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
+                                !busy
+                                    && self.workspace.editing_file.is_none()
+                                    && self.doc.active_table_editor.is_none()
+                                    && self.comfy.diffusion_enabled
+                                    && self.comfy.active_prompt.is_none(),
                                 |el| {
                                     el.child(
-                                        Button::new("direct-comfy-btn")
+                                        Button::new("prompt-set-active-btn")
                                             .outline()
-                                            .small()
-                                            .icon(Icon::new(IconName::Paintbrush))
-                                            .tooltip("Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.send_direct_comfy_from_prompt(window, cx);
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Pin))
+                                            .tooltip(
+                                                "Set current Prompt as Active Image Prompt & add to LLM context (without rendering)",
+                                            )
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.sync_prompt_editor_to_active_comfy(cx);
                                             })),
                                     )
+                                },
+                            )
+                            .when(
+                                !busy && self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
+                                |el| {
+                                    let alt_comfy = self.prompt.alt_held
+                                        && self.doc.active_table_editor.is_none();
+                                    let btn = Button::new("direct-comfy-btn")
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Paintbrush))
+                                        .tooltip("Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.send_direct_comfy_from_prompt(window, cx);
+                                        }));
+                                    el.child(if alt_comfy { btn.primary() } else { btn.outline() })
                                 },
                             )
                             .when(
@@ -2160,13 +2393,20 @@ impl JinraiApp {
                                         &self.prompt.cached_comfy_images,
                                     );
                                     let forced = self.prompt.intent_override != IntentOverride::Auto;
-                                    let lbl = live_intent.pill_label(forced);
+                                    let alt_comfy = self.prompt.alt_held && self.comfy.diffusion_enabled;
+                                    let lbl = if alt_comfy {
+                                        "Comfy".to_string()
+                                    } else {
+                                        live_intent.pill_label(forced)
+                                    };
                                     let btn = Button::new("jinrai-intent-pill")
                                         .large().h(px(28.)).px_2()
                                         .label(lbl)
-                                        .tooltip(
-                                            "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)",
-                                        )
+                                        .tooltip(if alt_comfy {
+                                            "Alt held: press Enter to send directly to ComfyUI (skips LLM)"
+                                        } else {
+                                            "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)"
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.prompt.intent_override =
                                                 this.prompt.intent_override.cycle_next(
@@ -2177,7 +2417,8 @@ impl JinraiApp {
                                                 );
                                             cx.notify();
                                         }));
-                                    el.child(if forced
+                                    el.child(if alt_comfy
+                                        || forced
                                         || !matches!(live_intent, PromptIntent::Chat)
                                     {
                                         btn.primary()
@@ -2193,12 +2434,19 @@ impl JinraiApp {
                                     )
                                 },
                             )
-                            .child(
+                            .child({
+                                let alt_comfy = self.prompt.alt_held
+                                    && self.comfy.diffusion_enabled
+                                    && !busy
+                                    && self.workspace.editing_file.is_none()
+                                    && self.doc.active_table_editor.is_none();
                                 Button::new("send-btn")
                                     .primary()
                                     .large().h(px(28.)).px_2()
                                     .disabled(busy)
-                                    .icon(Icon::new(if self.workspace.editing_file.is_some() {
+                                    .icon(Icon::new(if alt_comfy {
+                                        IconName::Paintbrush
+                                    } else if self.workspace.editing_file.is_some() {
                                         IconName::Save
                                     } else if self.prompt.editing_turn.is_some() {
                                         IconName::Check
@@ -2207,24 +2455,32 @@ impl JinraiApp {
                                     } else {
                                         IconName::Send
                                     }))
-                                    .label(if self.workspace.editing_file.is_some() {
+                                    .label(if alt_comfy {
+                                        "Comfy"
+                                    } else if self.workspace.editing_file.is_some() {
                                         "Commit"
                                     } else if self.prompt.editing_turn.is_some() {
                                         "Update"
                                     } else {
                                         "Send"
                                     })
-                                    .tooltip(if self.workspace.editing_file.is_some() {
+                                    .tooltip(if alt_comfy {
+                                        "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                    } else if self.workspace.editing_file.is_some() {
                                         "Commit file changes to disk & return to chat (Ctrl+Enter)"
                                     } else if self.prompt.editing_turn.is_some() {
                                         "Update entry in place and re-run (Ctrl+Enter)"
                                     } else {
                                         "Send prompt (Ctrl+Enter)"
                                     })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_prompt(window, cx);
-                                    })),
-                            )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if alt_comfy {
+                                            this.send_direct_comfy_from_prompt(window, cx);
+                                        } else {
+                                            this.send_prompt(window, cx);
+                                        }
+                                    }))
+                            })
                             .when(!self.layout.doc_col_open && !self.layout.collage_mode, |el| {
                                 el.child(
                                     Button::new("app-help-btn")
@@ -2245,27 +2501,16 @@ impl JinraiApp {
             .size_full()
             .flex()
             .flex_col()
-            // Popover/picker navigation (`MoveDown`, `MoveUp`, `InputEnter`, `IndentInline`) is
-            // owned exclusively by the root `ActivePopover` router (`main.rs`). Here we only handle
-            // non-popover Prompt history recall (`↑`/`↓`), Vim `:ex` / Normal guards, and Fish ghost text.
-            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.active_keyboard_popover(window, cx).is_some()
-                    || this.doc.active_table_editor.is_some()
-                    || this.ai_drawer.open
-                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
-                {
-                    return;
-                }
-                if this.prompt.history_cursor.is_some() && this.can_arrow_navigate_history(cx) {
-                    this.step_history(false, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            // Popover/picker navigation (`MoveDown`, `MoveUp`, `InputEnter`, `IndentInline`) and
+            // Vim Normal/Visual arrow motions are owned by root `capture_action` (`main.rs`).
+            // Here we only handle blank-prompt Insert-mode `↑` history recall, Vim `:ex` guards,
+            // and Fish ghost text.
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.active_keyboard_popover(window, cx).is_some()
                     || this.doc.active_table_editor.is_some()
                     || this.ai_drawer.open
-                    || (this.prompt.vim_enabled && this.prompt.vim.mode == VimMode::Command)
+                    || !this.prompt.input.read(cx).focus_handle(cx).is_focused(window)
+                    || (this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Insert)
                 {
                     return;
                 }
@@ -2919,10 +3164,10 @@ impl JinraiApp {
                                 |_, _, _| (),
                                 move |_, _, window, cx| {
                                     let ed = prompt_for_block.read(cx);
-                                    let geom = ed.cursor_layout().or_else(|| {
-                                        ed.prepaint_caret_geometry()
-                                            .map(|g| (g.cursor_bounds(), g.line_height()))
-                                    });
+                                    let geom = ed
+                                        .prepaint_caret_geometry()
+                                        .map(|g| (g.cursor_bounds(), g.line_height()))
+                                        .or_else(|| ed.cursor_layout());
                                     if let Some((cb, line_h)) = geom {
                                         let bw = px((doc_px * 0.60).clamp(8.0, 16.0));
                                         let bh = cb.size.height.max(line_h * 0.88);
@@ -3860,11 +4105,19 @@ impl JinraiApp {
                     cx,
                 )
             })
-            .on_link_click(move |url, _, window, cx| {
+            .on_link_click(move |url, ev, window, cx| {
                 if let Some(app) = weak_for_link.upgrade() {
                     let url_s = url.to_string();
+                    let clicks = match ev {
+                        ClickEvent::Mouse(m) => m.down.click_count,
+                        _ => 1,
+                    };
+                    let right = ev.is_right_click();
+                    let pos = ev.mouse_position().or_else(|| Some(ev.position()));
                     app.update(cx, |this, cx| {
-                        this.handle_markdown_link_click(&url_s, window, cx);
+                        this.handle_markdown_link_click_with_event(
+                            &url_s, clicks, right, pos, window, cx,
+                        );
                     });
                 }
             })
@@ -3878,7 +4131,12 @@ impl JinraiApp {
             .w_full()
             .px_5()
             .py_4()
-            .text_size(px(doc_px));
+            .text_size(px(doc_px))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
+                    cx.stop_propagation();
+                }
+            }));
         if let Some(fam) = doc_font_override {
             content_wrap = content_wrap.font_family(fam);
         }
@@ -4068,6 +4326,14 @@ impl JinraiApp {
                         .track_scroll(&self.ai_drawer.scroll)
                         .px_3()
                         .py_2p5()
+                        .capture_any_mouse_down(cx.listener(
+                            |this, ev: &MouseDownEvent, window, cx| {
+                                if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx)
+                                {
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
                         .child(
                             TextView::new(&self.ai_drawer.md_state)
                                 .style(compact_markdown_table_style(ui_px, None))
@@ -4082,11 +4348,20 @@ impl JinraiApp {
                                         cx,
                                     )
                                 })
-                                .on_link_click(move |url, _, window, cx| {
+                                .on_link_click(move |url, ev, window, cx| {
                                     if let Some(app) = weak_for_link.upgrade() {
                                         let url_s = url.to_string();
+                                        let clicks = match ev {
+                                            ClickEvent::Mouse(m) => m.down.click_count,
+                                            _ => 1,
+                                        };
+                                        let right = ev.is_right_click();
+                                        let pos =
+                                            ev.mouse_position().or_else(|| Some(ev.position()));
                                         app.update(cx, |this, cx| {
-                                            this.handle_markdown_link_click(&url_s, window, cx);
+                                            this.handle_markdown_link_click_with_event(
+                                                &url_s, clicks, right, pos, window, cx,
+                                            );
                                         });
                                     }
                                 })

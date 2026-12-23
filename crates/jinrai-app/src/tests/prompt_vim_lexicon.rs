@@ -594,7 +594,8 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
             );
         }
 
-        // 4. Blank prompt: Arrow Up & Down navigate prompt history until edited!
+        // 4. Plain Arrow Up only pulls from history when the prompt is BLANK (Insert mode / Vim OFF);
+        //    once non-blank, arrows move inside the prompt instead of cycling history (Ctrl+Up/Down still cycles).
         app_entity.update(cx, |app, cx| {
             app.prompt.history = vec![
                 "First historical prompt".into(),
@@ -605,43 +606,83 @@ fn predictive_right_arrow_cursor_position_spelling_and_strict_filtering(
             app.on_prompt_changed(cx);
         });
         window.render_frame(cx);
-        window.press("up", cx);
-        assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Second historical prompt"
-        );
-        window.press("up", cx);
-        assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "First historical prompt"
-        );
-        window.press("down", cx);
-        assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Second historical prompt"
-        );
-        window.press("down", cx);
-        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
-        // Down from blank does nothing (only Up starts history navigation)
+        // Down from blank does nothing (only Up starts history recall)
         window.press("down", cx);
         assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
         assert!(app_entity.read(cx).prompt.history_cursor.is_none());
-        // Up starts history again; editing the recalled prompt exits history cycling mode
+
+        // Blank prompt + Up recalls most recent prompt
         window.press("up", cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
             "Second historical prompt"
         );
-        window.input(" edited", cx);
-        assert_eq!(
-            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Second historical prompt edited"
-        );
+        // Prompt is now non-blank: plain Up/Down MUST NOT hijack to older history!
         assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
         window.press("up", cx);
         assert_eq!(
             app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
-            "Second historical prompt edited"
+            "Second historical prompt"
+        );
+        window.press("down", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "Second historical prompt"
+        );
+
+        // Explicit Ctrl+Up / Ctrl+Down still cycles through full history
+        window.press("ctrl-up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "First historical prompt"
+        );
+        window.press("ctrl-down", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "Second historical prompt"
+        );
+        window.press("ctrl-down", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
+        assert!(app_entity.read(cx).prompt.history_cursor.is_none());
+
+        // 5. Vim Normal mode: arrows NEVER pull from history (even when blank!) and perform
+        //    crisp single-step Vim motions without Editor double-move/flicker!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.vim_enabled = true;
+            app.prompt.vim.mode = VimMode::Normal;
+            app.prompt.history_cursor = None;
+            app.set_prompt_text_at_end("".into(), true, window, cx);
+            app.sync_vim_cursor(cx);
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).can_arrow_navigate_history(cx));
+        window.press("up", cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "",
+            "Vim Normal Up on blank prompt must never pull from history"
+        );
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "");
+
+        // Multi-line prompt in Vim Normal mode: Up/Down/Left/Right move cleanly by 1 step (no double-move!)
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at("line one\nline two".into(), 9, true, window, cx);
+            app.prompt.vim.mode = VimMode::Normal;
+            app.sync_vim_cursor(cx);
+        });
+        window.render_frame(cx);
+        window.press("right", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).selected_range().start, 10);
+        window.press("left", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).selected_range().start, 9);
+        window.press("up", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).selected_range().start, 0);
+        window.press("down", cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).selected_range().start, 9);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "line one\nline two"
         );
     })
     .unwrap();
@@ -1935,6 +1976,155 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
     assert!(!reloaded.editor.grammar);
     assert_eq!(reloaded.editor.grammar_mode, "light");
     assert_eq!(reloaded.editor.grammar_dialect, "american");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn prompt_stability_zero_layout_shift_across_vim_modes_ghosts_and_underlines(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-prompt-stability-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.editor.vim_mode = true;
+    cfg.editor.spellcheck = true;
+    cfg.editor.grammar = true;
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _s1 = store
+        .create_session("StabilityTest", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.prompt.history = vec!["photograph of a glowing lantern in rain".into()];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let baseline_bounds = window.find("jinrai-prompt-wrap").bounds();
+
+        // 1. Enter Insert mode -> zero layout shift on prompt wrap
+        window.press("i", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Insert);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        // 2. Typing a misspelled word mid-word ("speling") does NOT flash red underline while
+        //    the cursor is still attached to the word being typed!
+        window.input("speling", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        let baseline_bounds = window.find("jinrai-prompt-wrap").bounds();
+        assert!(
+            app_entity.read(cx).prompt.last_spell_ranges.is_empty(),
+            "mid-word active typing must stay quiet and not flash red underlines"
+        );
+
+        // 3. Pressing Space finishes the word -> red underline appears cleanly, zero layout shift!
+        window.input(" ", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        let baseline_bounds = window.find("jinrai-prompt-wrap").bounds();
+        window.render_frame(cx);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+        assert!(
+            !app_entity.read(cx).prompt.last_spell_ranges.is_empty(),
+            "completed misspelled word should be underlined after Space"
+        );
+
+        // 4. Ghost prediction appears when typing prefix at end, then clears immediately when
+        //    pressing Left arrow (never painting over existing text!), with zero layout shift!
+        app_entity.update(cx, |app, cx| {
+            app.replace_prompt_text_in_place("photo", 5, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).prompt.ghost_suggestion.is_some());
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        window.press("left", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        let baseline_bounds = window.find("jinrai-prompt-wrap").bounds();
+        assert!(
+            app_entity.read(cx).prompt.ghost_suggestion.is_none(),
+            "moving cursor off end of buffer must clear ghost suggestion"
+        );
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        // 5. Esc -> Normal mode, ':' -> Command mode, Esc -> Normal mode:
+        //    `jinrai-vim-bar` stays constant height so `jinrai-prompt-wrap` has ZERO vertical shift!
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        window.press(":", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Command);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.vim.mode, VimMode::Normal);
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        // 6. Surgical Vim edit (`x` + `u`) edits cleanly in place with zero layout shift!
+        //    Cursor was at 4 after Left, then Esc into Normal stepped onto 't' (offset 3), so `x` -> "phoo".
+        window.press("x", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "phoo");
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+
+        window.press("u", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value().as_ref(), "photo");
+        assert_eq!(window.find("jinrai-prompt-wrap").bounds(), baseline_bounds);
+    })
+    .unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -670,9 +670,13 @@ impl JinraiApp {
             remaining -= count_for_card;
 
             let clean_prompt = card.prompt.trim().to_string();
+            let resolved_neg = self.effective_negative_prompt_for_workflow(
+                &wf.stem,
+                merged.negative_prompt.as_deref(),
+            );
             let patch_opts = ComfyPatchOptions {
                 prompt: clean_prompt.clone(),
-                negative_prompt: merged.negative_prompt.clone(),
+                negative_prompt: resolved_neg,
                 seed: merged.seed,
                 megapixels: merged
                     .megapixels
@@ -704,6 +708,16 @@ impl JinraiApp {
 
         if jobs.is_empty() {
             return;
+        }
+        if let Some(last_job) = jobs.last()
+            && !last_job.prompt.trim().is_empty()
+            && self.comfy.active_prompt.as_deref().map(str::trim) != Some(last_job.prompt.trim())
+        {
+            self.set_active_comfy_prompt(
+                Some(last_job.prompt.clone()),
+                ActivePromptSource::Llm,
+                cx,
+            );
         }
         // Evict VRAM when switching workflows between consecutive cards, and on the final card.
         let job_len = jobs.len();
@@ -1042,9 +1056,20 @@ impl JinraiApp {
             .unwrap_or(self.config.comfyui.batch_count)
             .clamp(1, 4);
         let thumb_px = self.config.comfyui.thumb_px;
+        if !clean_prompt.trim().is_empty() {
+            self.set_active_comfy_prompt(
+                Some(clean_prompt.clone()),
+                ActivePromptSource::User,
+                cx,
+            );
+        }
+        let resolved_neg = self.effective_negative_prompt_for_workflow(
+            &wf.stem,
+            overrides.negative_prompt.as_deref(),
+        );
         let patch_opts = ComfyPatchOptions {
             prompt: clean_prompt.clone(),
-            negative_prompt: overrides.negative_prompt.clone(),
+            negative_prompt: resolved_neg,
             seed: overrides.seed,
             megapixels: overrides
                 .megapixels
@@ -1386,6 +1411,7 @@ impl JinraiApp {
         let session_id = self.active_session_id.clone();
         let _ = self.store.push_prompt_history(&session_id, &clean_prompt);
         self.prompt.history.push(clean_prompt.clone());
+        self.set_active_comfy_prompt(Some(clean_prompt.clone()), ActivePromptSource::User, cx);
         let edit_target = self.prompt.editing_turn.take();
         let in_place_uid = if let Some((edit_tid, _, _)) = edit_target {
             self.prompt.edit_saved_draft.clear();
@@ -1450,19 +1476,21 @@ impl JinraiApp {
         // Build sequential job list: (ComfyWorkflowSummary, ComfyPatchOptions)
         let mut jobs: Vec<(ComfyWorkflowSummary, ComfyPatchOptions)> = Vec::new();
         let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
-        let base_opts = |ar_override: Option<String>, clean_cache: Option<bool>| ComfyPatchOptions {
-            prompt: clean_prompt.clone(),
-            negative_prompt: None,
-            seed: None,
-            megapixels: self.config.comfyui.megapixels.map(f64::from),
-            aspect_ratio: ar_override.or_else(|| self.config.comfyui.aspect_ratio.clone()),
-            max_mp: f64::from(self.config.comfyui.max_mp),
-            steps: self.config.comfyui.steps,
-            cfg: self.config.comfyui.cfg.map(f64::from),
-            sampler_name: self.config.comfyui.sampler_name.clone(),
-            scheduler: self.config.comfyui.scheduler.clone(),
-            clean_cache,
-            valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+        let base_opts = |wf_stem: &str, ar_override: Option<String>, clean_cache: Option<bool>| {
+            ComfyPatchOptions {
+                prompt: clean_prompt.clone(),
+                negative_prompt: self.effective_negative_prompt_for_workflow(wf_stem, None),
+                seed: None,
+                megapixels: self.config.comfyui.megapixels.map(f64::from),
+                aspect_ratio: ar_override.or_else(|| self.config.comfyui.aspect_ratio.clone()),
+                max_mp: f64::from(self.config.comfyui.max_mp),
+                steps: self.config.comfyui.steps,
+                cfg: self.config.comfyui.cfg.map(f64::from),
+                sampler_name: self.config.comfyui.sampler_name.clone(),
+                scheduler: self.config.comfyui.scheduler.clone(),
+                clean_cache,
+                valid_aspect_ratios: self.comfy.server_info.aspect_ratios.clone(),
+            }
         };
 
         match spec.axis {
@@ -1476,14 +1504,16 @@ impl JinraiApp {
                 };
                 let n = spec.seed_count.clamp(2, 4);
                 for idx in 0..n {
-                    jobs.push((wf.clone(), base_opts(None, Some(idx + 1 == n))));
+                    let opts = base_opts(&wf.stem, None, Some(idx + 1 == n));
+                    jobs.push((wf.clone(), opts));
                 }
             }
             MatrixAxis::Workflows => {
                 for wf_tok in &spec.values {
                     if let Some(wf) = self.resolve_matrix_workflow_token(wf_tok) {
                         // Evict VRAM between different workflows so local GPUs never OOM.
-                        jobs.push((wf, base_opts(None, Some(true))));
+                        let opts = base_opts(&wf.stem, None, Some(true));
+                        jobs.push((wf, opts));
                     }
                 }
                 if jobs.is_empty() {
@@ -1504,10 +1534,8 @@ impl JinraiApp {
                 };
                 let total = spec.values.len().min(4);
                 for (idx, ar) in spec.values.iter().take(4).enumerate() {
-                    jobs.push((
-                        wf.clone(),
-                        base_opts(Some(ar.clone()), Some(idx + 1 == total)),
-                    ));
+                    let opts = base_opts(&wf.stem, Some(ar.clone()), Some(idx + 1 == total));
+                    jobs.push((wf.clone(), opts));
                 }
             }
         }
@@ -1737,6 +1765,7 @@ impl JinraiApp {
         let global_online = self.config.providers.global_online;
 
         let total_jobs = frames.len() as u8;
+        let mood_neg = self.effective_negative_prompt_for_workflow(&wf.stem, None);
         let jobs: Vec<(String, ComfyPatchOptions)> = frames
             .iter()
             .enumerate()
@@ -1745,7 +1774,7 @@ impl JinraiApp {
                     f.title.clone(),
                     ComfyPatchOptions {
                         prompt: f.prompt.clone(),
-                        negative_prompt: None,
+                        negative_prompt: mood_neg.clone(),
                         seed: None,
                         megapixels: self.config.comfyui.megapixels.map(f64::from),
                         aspect_ratio: self.config.comfyui.aspect_ratio.clone(),
@@ -1904,6 +1933,302 @@ impl JinraiApp {
             });
         })
         .detach();
+    }
+
+    // ── Phase 27: Living Active Image Prompt & Dual-Layer Negative Prompt ────────
+
+    /// Persists and activates (or clears) the session's Living Active Image Prompt.
+    pub(crate) fn set_active_comfy_prompt(
+        &mut self,
+        prompt: Option<String>,
+        source: ActivePromptSource,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = prompt
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        let src_str = clean.as_ref().map(|_| source.as_str());
+        let sid = self.active_session_id.clone();
+        let _ = self
+            .store
+            .update_session_active_comfy_prompt(&sid, clean.as_deref(), src_str);
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+            s.active_comfy_prompt = clean.clone();
+            s.active_comfy_prompt_source = src_str.map(str::to_string);
+        }
+        self.comfy.active_prompt = clean;
+        self.comfy.active_prompt_source = source;
+        self.sync_results_views(None, cx);
+        cx.notify();
+    }
+
+    /// Strips optional `/comfy ` prefix or ```` ```prompt ```` fence/directives from raw editor text
+    /// and syncs it directly as the session's Active Image Prompt (`User` source) without rendering.
+    pub(crate) fn sync_prompt_editor_to_active_comfy(&mut self, cx: &mut Context<Self>) {
+        let raw = self.prompt.input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.status_text = SharedString::from("Prompt is empty — type or yank a prompt first");
+            cx.notify();
+            return;
+        }
+        let cleaned = if let Some((spec, arg)) = parse_slash_command(&raw)
+            && spec.cmd == "/comfy"
+        {
+            arg
+        } else if let Some(card) = extract_prompt_cards(&raw).into_iter().next() {
+            card
+        } else {
+            raw
+        };
+        if cleaned.trim().is_empty() {
+            self.status_text = SharedString::from("Prompt is empty — type or yank a prompt first");
+            cx.notify();
+            return;
+        }
+        self.set_active_comfy_prompt(Some(cleaned), ActivePromptSource::User, cx);
+        self.status_text = SharedString::from(
+            "Synced Prompt as Active Image Prompt — LLM will build on your edits",
+        );
+        cx.notify();
+    }
+
+    /// Yanks the session's Active Image Prompt into the main Prompt editor and focuses it.
+    pub(crate) fn yank_active_comfy_prompt_to_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = self.comfy.active_prompt.clone() else {
+            self.status_text = SharedString::from("No Active Image Prompt to yank");
+            cx.notify();
+            return;
+        };
+        self.pull_text_into_prompt(active, "Yanked Active Image Prompt into Prompt", window, cx);
+    }
+
+    /// Returns true if the currently selected ComfyUI workflow JSON exposes a negative prompt input.
+    pub(crate) fn active_workflow_supports_negative(&self) -> bool {
+        self.active_comfy_workflow_summary()
+            .is_some_and(|wf| wf.info.negative_id.is_some())
+    }
+
+    /// Returns the workflow JSON's built-in default negative prompt (if any).
+    pub(crate) fn active_workflow_json_default_negative(&self) -> Option<String> {
+        self.active_comfy_workflow_summary()
+            .and_then(|wf| wf.info.defaults.negative_prompt.clone())
+    }
+
+    /// Resolves the negative prompt override sent to `patch_workflow` for `workflow_stem`:
+    /// 1. Explicit card/render directive (`negative: ...`)
+    /// 2. Session override (`self.comfy.active_negative`)
+    /// 3. Per-workflow saved profile baseline (`config.comfyui.negative_prompt` / `workflow_profiles`)
+    /// 4. `None` (leaves workflow JSON's built-in default `✦` untouched)
+    pub(crate) fn effective_negative_prompt_for_workflow(
+        &self,
+        workflow_stem: &str,
+        card_override: Option<&str>,
+    ) -> Option<String> {
+        if let Some(card_neg) = card_override {
+            return Some(card_neg.trim().to_string());
+        }
+        if let Some(ref sess_neg) = self.comfy.active_negative {
+            return Some(sess_neg.clone());
+        }
+        let is_active = self
+            .comfy
+            .active_workflow
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(workflow_stem));
+        if is_active {
+            self.config.comfyui.negative_prompt.clone()
+        } else {
+            self.config
+                .comfyui
+                .workflow_profiles
+                .get(workflow_stem.trim())
+                .and_then(|p| p.negative_prompt.clone())
+        }
+    }
+
+    /// Returns the effective negative prompt text & origin label for display & LLM context.
+    /// Returns `(None, "Unsupported")` when the active workflow has no negative prompt node.
+    pub(crate) fn effective_negative_prompt_display(&self) -> (Option<String>, &'static str) {
+        if self.active_comfy_workflow_summary().is_some() && !self.active_workflow_supports_negative() {
+            return (None, "Unsupported");
+        }
+        if let Some(ref sess_neg) = self.comfy.active_negative {
+            let clean = sess_neg.trim();
+            return if clean.is_empty() {
+                (None, "Session (cleared)")
+            } else {
+                (Some(clean.to_string()), "Session")
+            };
+        }
+        if let Some(ref wf_neg) = self.config.comfyui.negative_prompt {
+            let clean = wf_neg.trim();
+            return if clean.is_empty() {
+                (None, "Workflow (cleared)")
+            } else {
+                (Some(clean.to_string()), "Workflow")
+            };
+        }
+        if let Some(def_neg) = self.active_workflow_json_default_negative() {
+            return (Some(def_neg), "Default ✦");
+        }
+        (None, "Default ✦")
+    }
+
+    /// Opens the unified Negative Prompt popover in `Workflow` or `Session` scope.
+    pub(crate) fn open_negative_prompt_popover(
+        &mut self,
+        scope: NegativePromptScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.active_picker = None;
+        self.overlays.image_context_menu = None;
+        self.comfy.negative_popover_open = Some(scope);
+        let initial = match scope {
+            NegativePromptScope::Workflow => self
+                .config
+                .comfyui
+                .negative_prompt
+                .clone()
+                .or_else(|| self.active_workflow_json_default_negative())
+                .unwrap_or_default(),
+            NegativePromptScope::Session => self
+                .comfy
+                .active_negative
+                .clone()
+                .or_else(|| self.config.comfyui.negative_prompt.clone())
+                .or_else(|| self.active_workflow_json_default_negative())
+                .unwrap_or_default(),
+        };
+        self.comfy.negative_input.update(cx, |ta, cx| {
+            ta.set_value(initial, window, cx);
+            ta.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Switches scope inside an already-open Negative Prompt popover.
+    pub(crate) fn switch_negative_prompt_scope(
+        &mut self,
+        scope: NegativePromptScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_negative_prompt_popover(scope, window, cx);
+    }
+
+    /// Saves the Negative Prompt textarea contents to the active scope (`Workflow` or `Session`).
+    pub(crate) fn save_negative_prompt_from_popover(
+        &mut self,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scope) = self.comfy.negative_popover_open else {
+            return;
+        };
+        let text = self.comfy.negative_input.read(cx).value().trim().to_string();
+        match scope {
+            NegativePromptScope::Workflow => {
+                let json_def = self
+                    .active_workflow_json_default_negative()
+                    .unwrap_or_default();
+                if text == json_def.trim() {
+                    self.config.comfyui.negative_prompt = None;
+                } else {
+                    self.config.comfyui.negative_prompt = Some(text);
+                }
+                self.persist_active_comfy_workflow_profile();
+                self.status_text = SharedString::from("Saved workflow baseline negative prompt");
+            }
+            NegativePromptScope::Session => {
+                let sid = self.active_session_id.clone();
+                let wf_base = self
+                    .config
+                    .comfyui
+                    .negative_prompt
+                    .clone()
+                    .or_else(|| self.active_workflow_json_default_negative())
+                    .unwrap_or_default();
+                let next = if text == wf_base.trim() {
+                    None
+                } else {
+                    Some(text)
+                };
+                let _ = self
+                    .store
+                    .update_session_active_comfy_negative(&sid, next.as_deref());
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+                    s.active_comfy_negative = next.clone();
+                }
+                self.comfy.active_negative = next;
+                self.status_text = SharedString::from("Saved session negative prompt override");
+            }
+        }
+        if close {
+            self.close_negative_prompt_popover(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Resets the currently selected scope (`Workflow` → JSON default `✦`, `Session` → inherit workflow).
+    pub(crate) fn reset_negative_prompt(
+        &mut self,
+        scope: NegativePromptScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match scope {
+            NegativePromptScope::Workflow => {
+                self.config.comfyui.negative_prompt = None;
+                self.persist_active_comfy_workflow_profile();
+                let fallback = self.active_workflow_json_default_negative().unwrap_or_default();
+                self.comfy.negative_input.update(cx, |ta, cx| {
+                    ta.set_value(fallback, window, cx);
+                });
+                self.status_text = SharedString::from(
+                    "Reset workflow negative prompt to workflow JSON default (✦)",
+                );
+            }
+            NegativePromptScope::Session => {
+                let sid = self.active_session_id.clone();
+                let _ = self.store.update_session_active_comfy_negative(&sid, None);
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
+                    s.active_comfy_negative = None;
+                }
+                self.comfy.active_negative = None;
+                let fallback = self
+                    .config
+                    .comfyui
+                    .negative_prompt
+                    .clone()
+                    .or_else(|| self.active_workflow_json_default_negative())
+                    .unwrap_or_default();
+                self.comfy.negative_input.update(cx, |ta, cx| {
+                    ta.set_value(fallback, window, cx);
+                });
+                self.status_text =
+                    SharedString::from("Cleared session negative override (inheriting workflow)");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the Negative Prompt popover and returns focus cleanly.
+    pub(crate) fn close_negative_prompt_popover(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.comfy.negative_popover_open.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+        }
     }
 
 }

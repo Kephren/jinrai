@@ -1584,6 +1584,55 @@ fn phase20_collage_layout_deck_gallery_compare_trash_and_matrix(cx: &mut TestApp
         assert!(window.try_find("jinrai-deck-matrix").is_some());
         assert!(window.try_find("deck-matrix-seed-stepper").is_some());
         assert!(window.try_find("deck-matrix-multiselect-trigger").is_none());
+        assert!(window.find("deck-matrix-prompt-wrap").visible());
+
+        // Matrix dedicated editable prompt overrides main Prompt / Prompt Card, supports Pull & Clear!
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at_end("Main chat prompt fallback".into(), false, window, cx);
+            assert_eq!(
+                app.deck_matrix_prompt_source(cx),
+                Some(("Main chat prompt fallback".to_string(), "Prompt"))
+            );
+        });
+        window.render_frame(cx);
+        // Yank button copies fallback into Matrix prompt editor
+        window.click("deck-matrix-yank-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .deck
+                .matrix_prompt_input
+                .read(cx)
+                .value()
+                .as_ref(),
+            "Main chat prompt fallback"
+        );
+        // Editing Matrix prompt overrides main Prompt without touching main Prompt!
+        app_entity.update(cx, |app, cx| {
+            app.deck.matrix_prompt_input.update(cx, |ta, cx| {
+                ta.set_value("Custom neon pagoda in rain".to_string(), window, cx);
+            });
+            assert_eq!(
+                app.deck_matrix_prompt_source(cx),
+                Some(("Custom neon pagoda in rain".to_string(), "Matrix Prompt"))
+            );
+            assert_eq!(
+                app.prompt.input.read(cx).value().as_ref(),
+                "Main chat prompt fallback"
+            );
+        });
+        window.render_frame(cx);
+        // Clear button clears Matrix editor and falls back to main Prompt cleanly
+        window.click("deck-matrix-clear-btn", cx);
+        window.render_frame(cx);
+        app_entity.update(cx, |app, cx| {
+            assert_eq!(app.deck.matrix_prompt_input.read(cx).value().as_ref(), "");
+            assert_eq!(
+                app.deck_matrix_prompt_source(cx),
+                Some(("Main chat prompt fallback".to_string(), "Prompt"))
+            );
+        });
 
         app_entity.update(cx, |app, cx| {
             app.deck.matrix_axis = MatrixAxis::AspectRatios;
@@ -2281,6 +2330,1115 @@ A serene golden-hour sunset with fiery vermillion horizon.
             "cancelled multi-card render must release busy state"
         );
     });
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn image_lightbox_double_click_results_gallery_inspect_zoom_pan_and_dismiss(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-gpui-lightbox-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let out_dir = tmp_dir.join("comfy_out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let img_path = out_dir.join("lighthouse_render.png");
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160"><rect width="320" height="160" fill="#1e293b"/><circle cx="160" cy="80" r="48" fill="#38bdf8"/></svg>"##;
+    let (png_bytes, _, _) = rasterize_svg_to_png_bytes(svg, 1.0).unwrap();
+    std::fs::write(&img_path, &png_bytes).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let s1 = store
+        .create_session("LightboxTest", DEFAULT_OLLAMA_URL, "gemma4:latest")
+        .unwrap();
+    let img_url = format!("file://{}", img_path.display());
+    store
+        .append_turn_with_kind(
+            &s1.id,
+            "assistant",
+            &format!("[![lighthouse_render.png]({img_url})]({img_url})"),
+            "",
+            "ComfyUI (qwen-turbo)",
+            TurnKind::ComfyRender,
+        )
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.layout.collage_mode = true;
+            app.layout.doc_col_open = true;
+            app.deck.scope = DeckScope::All;
+            app.deck.view = DeckViewMode::Grid;
+            app.deck.items = vec![DeckItem {
+                path: img_path.clone(),
+                thumb_path: Some(img_path.clone()),
+                rel_key: "lighthouse_render.png".to_string(),
+                filename: "lighthouse_render.png".to_string(),
+                session_folder: String::new(),
+                mtime_secs: 1,
+                size_bytes: png_bytes.len() as u64,
+                starred: false,
+                in_trash: false,
+                meta_loaded: true,
+                meta: PngComfyMeta {
+                    workflow: "qwen-turbo".to_string(),
+                    prompt_text: "Coastal lighthouse at dusk".to_string(),
+                    width: 320,
+                    height: 160,
+                    ..PngComfyMeta::default()
+                },
+            }];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Single left-click on Gallery card image OR caption does NOTHING (never navigates to Inspect or conflicts with double-click).
+        let card_bounds = window.find("deck-card-img-0").bounds();
+        let card_center = card_bounds.center();
+        let caption_center = window.find("deck-card-inspect-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: card_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: card_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: caption_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: caption_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
+        assert_eq!(app_entity.read(cx).deck.selected_idx, None);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+
+        // 2. Double-click on Gallery card opens centered Image Lightbox at Fit (1.0x, pan 0,0),
+        //    and Fullscreen button expands it to full viewport and toggles back cleanly.
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: card_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-lightbox").visible());
+        assert!(window.find("jinrai-image-lightbox-zoom-label").visible());
+        assert!(
+            window.find("jinrai-image-lightbox-zoom-label").bounds().origin.y
+                > window.find("jinrai-image-lightbox-stage").bounds().origin.y,
+            "lightbox zoom cluster should be in the bottom info bar below the stage"
+        );
+        {
+            let app = app_entity.read(cx);
+            let lb = app.overlays.image_lightbox.as_ref().expect("lightbox open");
+            assert_eq!(lb.path, img_path);
+            assert_eq!(lb.natural_size, Some((320, 160)));
+            assert!((lb.zoom - 1.0).abs() < 0.001);
+            assert_eq!(lb.pan, (0.0, 0.0));
+            assert!(!lb.fullscreen);
+        }
+        let lb_bounds = window.find("jinrai-image-lightbox").bounds();
+        let lb_cx: f32 = lb_bounds.center().x.into();
+        let lb_cy: f32 = lb_bounds.center().y.into();
+        assert!((lb_cx - 720.0).abs() < 4.0, "expected centered x≈720, got {lb_cx}");
+        assert!((lb_cy - 450.0).abs() < 4.0, "expected centered y≈450, got {lb_cy}");
+
+        // Toggle Fullscreen ON -> fills full 1440x900 window; toggle OFF -> back to centered popover
+        window.click("lightbox-fullscreen-btn", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .fullscreen
+        );
+        let fs_bounds = window.find("jinrai-image-lightbox").bounds();
+        let fs_w: f32 = fs_bounds.size.width.into();
+        let fs_h: f32 = fs_bounds.size.height.into();
+        assert!((fs_w - 1440.0).abs() < 2.0, "expected fullscreen width 1440, got {fs_w}");
+        assert!((fs_h - 900.0).abs() < 2.0, "expected fullscreen height 900, got {fs_h}");
+
+        window.click("lightbox-fullscreen-btn", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .fullscreen
+        );
+        let restored_w: f32 = window.find("jinrai-image-lightbox").bounds().size.width.into();
+        assert!(restored_w < 1400.0, "expected non-fullscreen width < 1400, got {restored_w}");
+
+        // 3. Pressing Esc closes lightbox cleanly.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+        assert!(window.try_find("jinrai-image-lightbox").is_none());
+
+        // 4. Right-click on Gallery card opens cursor-anchored context menu with Inspect, Popover,
+        //    Favorite, Yank, Compare A/B, Open Externally, Copy Path, Trash; clicking Inspect opens Deck Inspect!
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: card_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-context-menu").visible());
+        assert!(window.find("img-ctx-lightbox").visible());
+        assert!(window.find("img-ctx-inspect").visible());
+        assert!(window.find("img-ctx-star").visible());
+        assert!(window.find("img-ctx-yank").visible());
+        assert!(window.find("img-ctx-cmp-a").visible());
+        assert!(window.find("img-ctx-cmp-b").visible());
+        assert!(window.find("img-ctx-open-ext").visible());
+        assert!(window.find("img-ctx-trash").visible());
+        // Click "Inspect in Deck" from the right-click context menu!
+        let inspect_item_center = window.find("img-ctx-inspect").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: inspect_item_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Inspect);
+
+        // 4b. Deck Inspect supports inline mouse-wheel zoom, click-drag pan, Reset Fit, and right-click context menu!
+        assert!(window.find("deck-inspect-zoom-label").visible());
+        assert!(
+            window.find("deck-inspect-zoom-label").bounds().origin.y
+                > window.find("deck-inspect-img").bounds().origin.y,
+            "inspect zoom cluster should be in the info bar below the image"
+        );
+        let inspect_center = window.find("deck-inspect-img").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: inspect_center,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(140.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).deck.inspect_zoom > 1.4,
+            "expected Inspect wheel-up to zoom in > 1.4x, got {}",
+            app_entity.read(cx).deck.inspect_zoom
+        );
+        // Drag pan on zoomed Inspect image
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: inspect_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let inspect_dragged = Point::new(inspect_center.x + px(60.), inspect_center.y + px(30.));
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: inspect_dragged,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: inspect_dragged,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).deck.inspect_pan.0.abs() > 10.0,
+            "expected Inspect pan after drag, got {:?}",
+            app_entity.read(cx).deck.inspect_pan
+        );
+        // Reset Fit button in Inspect resets zoom & pan cleanly
+        window.click("deck-inspect-fit", cx);
+        window.render_frame(cx);
+        assert!((app_entity.read(cx).deck.inspect_zoom - 1.0).abs() < 0.001);
+        assert_eq!(app_entity.read(cx).deck.inspect_pan, (0.0, 0.0));
+
+        // Right-click on Inspect preview opens cursor-anchored context menu (and Esc closes it)
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: inspect_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-context-menu").visible());
+        assert!(window.try_find("img-ctx-inspect").is_none());
+        assert!(window.find("img-ctx-lightbox").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+
+        // Double-click on Inspect image opens Lightbox popover
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: inspect_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-lightbox").visible());
+        assert!(window.find("jinrai-image-lightbox-zoom-label").visible());
+        assert!(
+            window.find("jinrai-image-lightbox-zoom-label").bounds().origin.y
+                > window.find("jinrai-image-lightbox-stage").bounds().origin.y,
+            "lightbox zoom cluster should be in the bottom info bar below the stage"
+        );
+
+        // 5. Mouse wheel zooms IN smoothly without scrolling background Results pane!
+        let results_scroll_before = app_entity.read(cx).results.scroll.offset().y;
+        let stage_bounds = window.find("jinrai-image-lightbox-stage").bounds();
+        let stage_center = stage_bounds.center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::Scroll(ScrollEvent {
+                position: stage_center,
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(140.))),
+                modifiers: gpui_kit::Modifiers::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                ..ScrollEvent::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let zoom_after_scroll = app_entity
+            .read(cx)
+            .overlays
+            .image_lightbox
+            .as_ref()
+            .unwrap()
+            .zoom;
+        assert!(
+            zoom_after_scroll > 1.4,
+            "expected scroll-up to zoom in > 1.4x, got {zoom_after_scroll}"
+        );
+        assert_eq!(
+            app_entity.read(cx).results.scroll.offset().y,
+            results_scroll_before,
+            "scroll inside lightbox must not bleed to Results"
+        );
+
+        // 6. Click-drag on zoomed stage pans the image cleanly.
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        let dragged = Point::new(stage_center.x + px(90.), stage_center.y + px(45.));
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: dragged,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: dragged,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        {
+            let lb = app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap();
+            assert!(
+                lb.pan.0.abs() > 10.0,
+                "expected horizontal pan after dragging zoomed image, got {:?}",
+                lb.pan
+            );
+            assert!(lb.drag.is_none());
+        }
+
+        // 7. Fit button resets zoom to 1.0x and pan to (0, 0).
+        window.click("lightbox-fit-btn", cx);
+        window.render_frame(cx);
+        {
+            let lb = app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap();
+            assert!((lb.zoom - 1.0).abs() < 0.001);
+            assert_eq!(lb.pan, (0.0, 0.0));
+        }
+
+        // 8. Double-clicking stage toggles 2.5x zoom <-> Fit.
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .zoom
+                >= 2.4
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: stage_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            (app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .zoom
+                - 1.0)
+                .abs()
+                < 0.001
+        );
+
+        // 9. Clicking outside the card (backdrop unfocus) closes the lightbox!
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(10.), px(10.)),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+
+        // 10. Results image consistency:
+        //     - Right-click opens cursor-anchored context menu at cursor with Deck actions
+        //     - Single left-click is a silent no-op (no status text, no lightbox)
+        //     - Double-click over Results opens the lightbox directly!
+        let results_pt = window
+            .find("jinrai-results-markdown-wrap")
+            .bounds()
+            .center();
+        let status_before = app_entity.read(cx).status_text.clone();
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click_with_event(
+                &img_url,
+                1,
+                true,
+                Some(results_pt),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-context-menu").visible());
+        assert!(window.find("img-ctx-inspect").visible());
+        assert!(window.find("img-ctx-yank").visible());
+        assert!(window.find("img-ctx-cmp-a").visible());
+        let menu_origin = window.find("jinrai-image-context-menu").bounds().origin;
+        let mx: f32 = menu_origin.x.into();
+        let rx: f32 = results_pt.x.into();
+        assert!((mx - rx).abs() < 24.0, "expected context menu anchored near cursor x={rx}, got {mx}");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+
+        app_entity.update(cx, |app, cx| {
+            app.handle_markdown_link_click_with_event(
+                &img_url,
+                1,
+                false,
+                Some(results_pt),
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+        assert_eq!(app_entity.read(cx).status_text, status_before);
+        assert!(app_entity.read(cx).overlays.last_image_click.is_some());
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: results_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 2,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-lightbox").visible());
+        assert!(window.find("jinrai-image-lightbox-zoom-label").visible());
+        assert!(
+            window.find("jinrai-image-lightbox-zoom-label").bounds().origin.y
+                > window.find("jinrai-image-lightbox-stage").bounds().origin.y,
+            "lightbox zoom cluster should be in the bottom info bar below the stage"
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .path,
+            img_path
+        );
+
+        // Esc closes cleanly again
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_preview(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_phase27_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("workflows");
+    let out_dir = tmp_dir.join("renders");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    // Seed two real workflow JSONs: one with a built-in negative node, one without (like Flux).
+    let wf_with_neg = wf_dir.join("sdxl-base.json");
+    std::fs::write(
+        &wf_with_neg,
+        serde_json::json!({
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "steps": 24,
+                    "cfg": 6.0,
+                    "seed": 42
+                }
+            },
+            "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "" } },
+            "7": { "class_type": "CLIPTextEncode", "inputs": { "text": "bad anatomy, blurry" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let wf_no_neg = wf_dir.join("flux-no-neg.json");
+    std::fs::write(
+        &wf_no_neg,
+        serde_json::json!({
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "positive": ["6", 0],
+                    "steps": 8,
+                    "cfg": 1.0,
+                    "seed": 42
+                }
+            },
+            "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Seed a real PNG render for right-click "Set as Active Prompt" testing.
+    let img_path = out_dir.join("phase27_sample.png");
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#1e293b"/><circle cx="64" cy="64" r="36" fill="#f59e0b"/></svg>"##;
+    let (png_bytes, _, _) = rasterize_svg_to_png_bytes(svg, 1.0).unwrap();
+    std::fs::write(&img_path, &png_bytes).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _s1 = store
+        .create_session("Phase27Flow", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.deck.items = vec![DeckItem {
+                path: img_path.clone(),
+                thumb_path: Some(img_path.clone()),
+                rel_key: "phase27_sample.png".to_string(),
+                filename: "phase27_sample.png".to_string(),
+                session_folder: String::new(),
+                mtime_secs: 1,
+                size_bytes: png_bytes.len() as u64,
+                starred: false,
+                in_trash: false,
+                meta_loaded: true,
+                meta: PngComfyMeta {
+                    workflow: "sdxl-base".to_string(),
+                    prompt_text: "golden pagoda reflected in still pond".to_string(),
+                    width: 128,
+                    height: 128,
+                    ..PngComfyMeta::default()
+                },
+            }];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // 1. Seed 5 DrawPrompt turns and verify 3-back context folding leaves Results/SQLite intact!
+            let (first_turn_id, fifth_turn_id) = app_entity.update(cx, |app, cx| {
+                app.comfy.workflows_dir = Some(wf_dir.clone());
+                app.comfy.workflows = list_comfy_workflows(&wf_dir);
+                app.comfy.active_workflow = Some("sdxl-base".to_string());
+                app.comfy.diffusion_enabled = true;
+                let sid = app.active_session_id.clone();
+                let mut ids = Vec::new();
+                for n in 1..=5 {
+                    let _ = app.store.append_turn(
+                        &sid,
+                        "user",
+                        &format!("Draft idea {n}"),
+                        "",
+                        "",
+                    );
+                    let content = format!(
+                        "Here is revision {n}:\n```prompt\ndraft prompt number {n} with moody lantern glow\n```"
+                    );
+                    let turn = app
+                        .store
+                        .append_turn_with_kind(
+                            &sid,
+                            "assistant",
+                            &content,
+                            "",
+                            "qwen3:latest",
+                            TurnKind::DrawPrompt,
+                        )
+                        .unwrap();
+                    ids.push(turn.id);
+                }
+                app.turns = app.store.list_turns(&sid).unwrap();
+                app.set_active_comfy_prompt(
+                    Some("draft prompt number 5 with moody lantern glow".to_string()),
+                    ActivePromptSource::Llm,
+                    cx,
+                );
+                (ids[0].clone(), ids[4].clone())
+            });
+            window.render_frame(cx);
+
+            // Verify 3-back folding: drafts 1 & 2 folded, drafts 3, 4, 5 kept unfolded!
+            let ctx_msgs = build_llm_context_messages(&app_entity.read(cx).turns, None);
+            let assistant_msgs: Vec<&str> = ctx_msgs
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .map(|m| m.content.as_str())
+                .collect();
+            assert_eq!(assistant_msgs.len(), 5);
+            assert!(assistant_msgs[0].contains("[prompt draft #1 superseded"));
+            assert!(assistant_msgs[0].contains("Here is revision 1:"));
+            assert!(!assistant_msgs[0].contains("draft prompt number 1 with moody lantern glow"));
+            assert!(assistant_msgs[1].contains("[prompt draft #2 superseded"));
+            assert!(!assistant_msgs[1].contains("draft prompt number 2 with moody lantern glow"));
+            assert!(assistant_msgs[2].contains("draft prompt number 3 with moody lantern glow"));
+            assert!(assistant_msgs[3].contains("draft prompt number 4 with moody lantern glow"));
+            assert!(assistant_msgs[4].contains("draft prompt number 5 with moody lantern glow"));
+            // Raw SQLite turns stay completely untouched!
+            assert!(
+                app_entity
+                    .read(cx)
+                    .turns
+                    .iter()
+                    .find(|t| t.id == first_turn_id)
+                    .unwrap()
+                    .content
+                    .contains("draft prompt number 1 with moody lantern glow")
+            );
+            // Results transcript marks #5 as Active and #1 with a rewind link
+            let md = app_entity.read(cx).results.cached_transcript_raw.clone();
+            assert!(md.contains("**● Active**"));
+            assert!(md.contains(&format!("jinrai://set-active-prompt/{first_turn_id}")));
+            assert!(!md.contains(&format!("jinrai://set-active-prompt/{fifth_turn_id}")));
+
+            // 2. Active Prompt Strip (1A): Yank, hand-edit, Sync/Pin without rendering, Rewind, Clear!
+            assert!(window.find("jinrai-active-prompt-bar").visible());
+            window.click("active-prompt-yank-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+                "draft prompt number 5 with moody lantern glow"
+            );
+
+            // Hand-edit prompt and sync directly into Active Prompt without rendering first
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(
+                    "custom alley in silver rain".to_string(),
+                    false,
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            window.click("active-prompt-sync-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("custom alley in silver rain")
+            );
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt_source,
+                ActivePromptSource::User
+            );
+
+            // Verify canonical system message carries user edits + negative prompt
+            let sys_msg = build_active_comfy_prompt_system_message(
+                "custom alley in silver rain",
+                ActivePromptSource::User,
+                Some("watermark, blurry"),
+            );
+            assert_eq!(sys_msg.role, "system");
+            assert!(sys_msg.content.contains("manually edited by the user"));
+            assert!(sys_msg.content.contains("custom alley in silver rain"));
+            assert!(sys_msg.content.contains("[Current Negative Prompt]"));
+            assert!(sys_msg.content.contains("watermark, blurry"));
+
+            // Rewind via Results link to draft #1
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(
+                    &format!("jinrai://set-active-prompt/{first_turn_id}"),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("draft prompt number 1 with moody lantern glow")
+            );
+
+            // 3. Dual-layer Negative Prompt (N3): Workflow baseline + Session override + unsupported banner!
+            window.click("model-bar-mode-btn", cx);
+            window.render_frame(cx);
+            assert!(window.find("comfy-neg-btn").visible());
+            window.click("comfy-neg-btn", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-negative-prompt-popover").visible());
+            assert!(window.try_find("neg-unsupported-banner").is_none());
+            // Pre-filled with workflow JSON built-in default negative
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .comfy
+                    .negative_input
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "bad anatomy, blurry"
+            );
+            // Save a custom workflow baseline
+            app_entity.update(cx, |app, cx| {
+                app.comfy.negative_input.update(cx, |ta, cx| {
+                    ta.set_value("watermark, text, lowres".to_string(), window, cx);
+                });
+            });
+            window.click("neg-popover-save-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
+            assert_eq!(
+                app_entity.read(cx).config.comfyui.negative_prompt.as_deref(),
+                Some("watermark, text, lowres")
+            );
+
+            // Open Session override from Active Prompt strip and save session-specific negative
+            window.click("active-prompt-neg-btn", cx);
+            window.render_frame(cx);
+            assert!(window.find("jinrai-negative-prompt-popover").visible());
+            app_entity.update(cx, |app, cx| {
+                app.comfy.negative_input.update(cx, |ta, cx| {
+                    ta.set_value("rain, fog".to_string(), window, cx);
+                });
+            });
+            window.click("neg-popover-save-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_negative.as_deref(),
+                Some("rain, fog")
+            );
+
+            // Assert exact N3 precedence: Card directive > Session > Workflow > JSON Default
+            {
+                let app = app_entity.read(cx);
+                assert_eq!(
+                    app.effective_negative_prompt_for_workflow("sdxl-base", Some("card neg"))
+                        .as_deref(),
+                    Some("card neg")
+                );
+                assert_eq!(
+                    app.effective_negative_prompt_for_workflow("sdxl-base", None)
+                        .as_deref(),
+                    Some("rain, fog")
+                );
+            }
+            // Reset session override -> falls back to workflow baseline
+            window.click("active-prompt-neg-btn", cx);
+            window.render_frame(cx);
+            window.click("neg-popover-reset-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).comfy.active_negative, None);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .effective_negative_prompt_for_workflow("sdxl-base", None)
+                    .as_deref(),
+                Some("watermark, text, lowres")
+            );
+            // Esc closes popover cleanly without altering main Prompt editor text
+            let prompt_before_esc = app_entity.read(cx).prompt.input.read(cx).value().to_string();
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+                prompt_before_esc.as_str()
+            );
+
+            // Switch to workflow WITHOUT negative node -> banner warns clearly!
+            app_entity.update(cx, |app, cx| {
+                app.comfy.active_workflow = Some("flux-no-neg".to_string());
+                app.apply_active_comfy_workflow_profile();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            window.click("comfy-neg-btn", cx);
+            window.render_frame(cx);
+            assert!(window.find("neg-unsupported-banner").visible());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
+
+            // 4. Right-click "Set as Active Prompt" from image context menu + Matrix Yank prioritizes Active Prompt!
+            app_entity.update(cx, |app, cx| {
+                app.open_image_context_menu(
+                    img_path.clone(),
+                    point(px(300.), px(240.)),
+                    false,
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert!(window.find("img-ctx-set-active").visible());
+            window.click("img-ctx-set-active", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("golden pagoda reflected in still pond")
+            );
+
+            // Switch to Collage + Deck Matrix -> Yank button pulls Active Prompt (overriding main Prompt!)
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(
+                    "different draft in main prompt".into(),
+                    false,
+                    window,
+                    cx,
+                );
+                app.set_collage_mode(true, cx);
+                app.deck.view = DeckViewMode::Matrix;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.find("deck-matrix-yank-btn").visible());
+            window.click("deck-matrix-yank-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity
+                    .read(cx)
+                    .deck
+                    .matrix_prompt_input
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "golden pagoda reflected in still pond"
+            );
+
+            // Clear Active Prompt hides the strip cleanly and reveals the footer Pin button
+            app_entity.update(cx, |app, cx| {
+                app.set_collage_mode(false, cx);
+            });
+            window.render_frame(cx);
+            window.click("active-prompt-clear-btn", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.active_prompt.is_none());
+            assert!(window.try_find("jinrai-active-prompt-bar").is_none());
+            assert!(window.find("prompt-set-active-btn").visible());
+
+            // 4b. Direct-to-Comfy Pin before rendering + `/comfy` turn Set Active + ComfyRender LLM context status!
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end(
+                    "direct comfy lantern street in mist".into(),
+                    false,
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            window.click("prompt-set-active-btn", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("direct comfy lantern street in mist")
+            );
+            assert!(window.find("jinrai-active-prompt-bar").visible());
+            assert!(window.try_find("prompt-set-active-btn").is_none());
+
+            // Append a direct `/comfy` user turn + ComfyRender turn and verify Set Active & context status
+            let comfy_user_tid = app_entity.update(cx, |app, cx| {
+                let sid = app.active_session_id.clone();
+                let u = app
+                    .store
+                    .append_turn(&sid, "user", "/comfy bronze astrolabe on velvet", "", "")
+                    .unwrap();
+                let _a = app
+                    .store
+                    .append_turn_with_kind(
+                        &sid,
+                        "assistant",
+                        "[![img.png](file:///tmp/x.png)](file:///tmp/x.png)\n\n```prompt\nbronze astrolabe on velvet\n```",
+                        "",
+                        "ComfyUI (sdxl-base)",
+                        TurnKind::ComfyRender,
+                    )
+                    .unwrap();
+                app.turns = app.store.list_turns(&sid).unwrap();
+                app.sync_results_views(None, cx);
+                u.id
+            });
+            window.render_frame(cx);
+            {
+                let md = app_entity.read(cx).results.cached_transcript_raw.clone();
+                assert!(md.contains(&format!("jinrai://set-active-prompt/{comfy_user_tid}")));
+                assert!(md.contains("*(excluded from LLM context)*"));
+            }
+            app_entity.update(cx, |app, cx| {
+                app.handle_markdown_link_click(
+                    &format!("jinrai://set-active-prompt/{comfy_user_tid}"),
+                    window,
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.active_prompt.as_deref(),
+                Some("bronze astrolabe on velvet")
+            );
+            {
+                let md = app_entity.read(cx).results.cached_transcript_raw.clone();
+                assert!(md.contains("**● Active** *(in LLM context)*"));
+                assert!(md.contains("*(in LLM context as Active Prompt)*"));
+            }
+            // Clear again before Alt-held check
+            window.click("active-prompt-clear-btn", cx);
+            window.render_frame(cx);
+
+            // 5. Live Alt-held Comfy preview via real ModifiersChangedEvent (zero layout shift!)
+            let prompt_bounds_before = window.find("jinrai-prompt-wrap").bounds();
+            window.dispatch_event(
+                gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                    modifiers: gpui_kit::Modifiers {
+                        alt: true,
+                        ..Default::default()
+                    },
+                    capslock: Default::default(),
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).prompt.alt_held);
+            assert!(window.find("direct-comfy-btn").visible());
+            assert!(window.find("send-btn").visible());
+            let prompt_bounds_alt = window.find("jinrai-prompt-wrap").bounds();
+            assert_eq!(prompt_bounds_before.origin.x, prompt_bounds_alt.origin.x);
+            assert_eq!(prompt_bounds_before.origin.y, prompt_bounds_alt.origin.y);
+
+            window.dispatch_event(
+                gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent {
+                    modifiers: gpui_kit::Modifiers::default(),
+                    capslock: Default::default(),
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(!app_entity.read(cx).prompt.alt_held);
+        })
+        .unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

@@ -619,10 +619,33 @@ pub(crate) fn build_code_block_action_bar(
     let code_render = code.to_string();
     let weak_for_render = weak_app.clone();
 
+    let is_active_prompt = is_prompt_card
+        && weak_app
+            .upgrade()
+            .and_then(|app| {
+                app.read(cx)
+                    .comfy
+                    .active_prompt
+                    .as_deref()
+                    .map(|ap| ap.trim() == code_copy.trim())
+            })
+            .unwrap_or(false);
+    let primary = cx.theme().primary;
+
     div()
         .flex()
         .items_center()
         .gap_1()
+        .when(is_active_prompt, |el| {
+            el.child(
+                div()
+                    .text_base()
+                    .font_semibold()
+                    .text_color(primary)
+                    .px_1()
+                    .child("● Active"),
+            )
+        })
         .when_some(
             lang.filter(|l| !l.trim().is_empty() && !is_prompt_card),
             |el, l| {
@@ -1218,16 +1241,125 @@ pub(crate) fn apply_omarchy_palette(
 }
 
 
+/// Number of most-recent prompt-card assistant turns kept fully unfolded in LLM context.
+/// Older superseded ` ```prompt ` fenced blocks (>3 back) are folded to a 1-line stub so
+/// iterative prompt refinement doesn't bloat the LLM context window (Results & SQLite stay untouched).
+pub(crate) const LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS: usize = 3;
+
+/// Returns true if a markdown assistant message contains a ComfyUI prompt card fence
+/// (` ```prompt `, ` ```image `, ` ```comfy `, or ` ```comfyui `).
+pub(crate) fn has_prompt_card_fence(content: &str) -> bool {
+    let mut in_fence = false;
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if !in_fence {
+                let lang = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                    .to_ascii_lowercase();
+                if matches!(lang.as_str(), "prompt" | "image" | "comfy" | "comfyui") {
+                    return true;
+                }
+                in_fence = true;
+            } else {
+                in_fence = false;
+            }
+        }
+    }
+    false
+}
+
+/// Folds ` ```prompt ` / ` ```image ` / ` ```comfy ` / ` ```comfyui ` fenced code blocks in an
+/// older assistant turn into a compact 1-line stub while preserving surrounding prose.
+pub(crate) fn fold_prompt_card_fences(content: &str, draft_num: usize) -> String {
+    let mut out = String::with_capacity(content.len().min(256));
+    let mut in_fence = false;
+    let mut folding_prompt_fence = false;
+    let mut first_line = true;
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                let lang = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                    .to_ascii_lowercase();
+                if matches!(lang.as_str(), "prompt" | "image" | "comfy" | "comfyui") {
+                    folding_prompt_fence = true;
+                    if !first_line {
+                        out.push('\n');
+                    }
+                    first_line = false;
+                    out.push_str(&format!(
+                        "[prompt draft #{draft_num} superseded — see Current Active Image Prompt]"
+                    ));
+                    continue;
+                }
+            } else {
+                in_fence = false;
+                if folding_prompt_fence {
+                    folding_prompt_fence = false;
+                    continue;
+                }
+            }
+        }
+        if folding_prompt_fence {
+            continue;
+        }
+        if !first_line {
+            out.push('\n');
+        }
+        first_line = false;
+        out.push_str(line);
+    }
+    out
+}
+
+/// Builds the canonical leading system message injecting the session's Living Active Image Prompt
+/// (and optional effective Negative Prompt) into LLM context when Diffusion is enabled.
+pub(crate) fn build_active_comfy_prompt_system_message(
+    active_prompt: &str,
+    source: ActivePromptSource,
+    effective_negative: Option<&str>,
+) -> ChatMessage {
+    let origin = match source {
+        ActivePromptSource::User => "manually edited by the user",
+        ActivePromptSource::Llm => "latest assistant prompt draft",
+    };
+    let mut body = format!(
+        "[Current Active Image Prompt — {origin}]\n{}\n",
+        active_prompt.trim()
+    );
+    if let Some(neg) = effective_negative.map(str::trim).filter(|s| !s.is_empty()) {
+        body.push_str(&format!("\n[Current Negative Prompt]\n{neg}\n"));
+    }
+    body.push_str(
+        "\nWhen the user asks to refine, tweak, or iterate on the image prompt, start from the Current Active Image Prompt above and preserve any manual edits unless the user explicitly asks to change or replace them. When returning an updated image prompt, wrap it in a ```prompt code block so Jinrai can track and render it automatically.",
+    );
+    ChatMessage {
+        role: "system".to_string(),
+        content: body,
+    }
+}
+
 /// Builds the LLM chat message history from persisted turns while strictly excluding:
 /// - `role == "error"` failure notes and the failed `user` prompt right before them
 /// - `TurnKind::ComfyRender` image turns (and direct `/comfy` prompts whose only reply is a
 ///   ComfyUI render) so rendered images stay in session history & Deck without polluting LLM context.
+/// Also automatically folds older superseded ` ```prompt ` fenced blocks beyond the last
+/// [`LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS`] (3) prompt-card assistant turns into a 1-line stub.
 /// Guarantees excluded items consume zero LLM context tokens.
 pub(crate) fn build_llm_context_messages(
     turns: &[TurnRecord],
     stop_at_user_turn_id: Option<&str>,
 ) -> Vec<ChatMessage> {
-    let mut out = Vec::with_capacity(turns.len());
+    let mut out: Vec<(bool, ChatMessage)> = Vec::with_capacity(turns.len());
     for (idx, t) in turns.iter().enumerate() {
         let is_target_retry = stop_at_user_turn_id == Some(t.id.as_str());
         let is_comfy = t.kind == TurnKind::ComfyRender || t.model.starts_with("ComfyUI");
@@ -1244,15 +1376,33 @@ pub(crate) fn build_llm_context_messages(
         {
             continue;
         }
-        out.push(ChatMessage {
-            role: t.role.clone(),
-            content: t.content.clone(),
-        });
+        let is_prompt_turn = t.role == "assistant"
+            && (t.kind == TurnKind::DrawPrompt || has_prompt_card_fence(&t.content))
+            && has_prompt_card_fence(&t.content);
+        out.push((
+            is_prompt_turn,
+            ChatMessage {
+                role: t.role.clone(),
+                content: t.content.clone(),
+            },
+        ));
         if is_target_retry {
             break;
         }
     }
-    out
+    let prompt_indices: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (is_p, _))| (*is_p).then_some(i))
+        .collect();
+    if prompt_indices.len() > LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS {
+        let fold_count = prompt_indices.len() - LLM_CONTEXT_KEEP_RECENT_PROMPT_CARDS;
+        for (draft_idx, &msg_idx) in prompt_indices.iter().take(fold_count).enumerate() {
+            let folded = fold_prompt_card_fences(&out[msg_idx].1.content, draft_idx + 1);
+            out[msg_idx].1.content = folded;
+        }
+    }
+    out.into_iter().map(|(_, m)| m).collect()
 }
 
 /// Estimates LLM context tokens from the exact turns included in `build_llm_context_messages`

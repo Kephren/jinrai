@@ -553,10 +553,11 @@ impl JinraiApp {
         // Anchor directly at the live caret position in window coordinates (directly above the caret line)
         let anchor_pos = {
             let ed = self.prompt.input.read(cx);
-            if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
-                ed.prepaint_caret_geometry()
-                    .map(|g| (g.cursor_bounds(), g.line_height()))
-            }) {
+            if let Some((cb, _line_h)) = ed
+                .prepaint_caret_geometry()
+                .map(|g| (g.cursor_bounds(), g.line_height()))
+                .or_else(|| ed.cursor_layout())
+            {
                 point(cb.origin.x, (cb.origin.y - px(4.0)).max(px(8.0)))
             } else {
                 let ib = ed.input_bounds();
@@ -4901,5 +4902,1137 @@ impl JinraiApp {
                             ),
                     ),
             )
+    }
+
+    /// Large centered Image Lightbox popover opened by double-clicking images in Results,
+    /// Deck Gallery, Deck Inspect, Compare, or Document views. Starts fitted to the stage and
+    /// supports cursor-anchored mouse-wheel zoom, click-drag pan, double-click zoom toggle,
+    /// `Ctrl+=`/`-`/`0`, and dismiss via `Esc`, backdrop click, or window unfocus.
+    pub(crate) fn render_image_lightbox(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(lb) = self.overlays.image_lightbox.as_ref() else {
+            return div().id("jinrai-image-lightbox-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let bg = theme.background;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let secondary = theme.secondary;
+
+        let filename = lb.filename.clone();
+        let dims_label = lb
+            .natural_size
+            .map(|(w, h)| format!("{w}×{h}"))
+            .unwrap_or_default();
+        let zoom_label = if lb.zoom <= 1.001 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (lb.zoom * 100.0).round() as u32)
+        };
+        let path_for_img = lb.path.clone();
+        let path_for_ext = lb.path.clone();
+        let path_for_ctx = lb.path.clone();
+        let zoom = lb.zoom;
+        let fullscreen = lb.fullscreen;
+        let dragging = lb.drag.is_some();
+        let stage_bounds_cell = lb.stage_bounds.clone();
+        let bounds = lb.stage_bounds.get();
+        let stage_w: f32 = bounds.size.width.into();
+        let stage_h: f32 = bounds.size.height.into();
+        let natural_size = lb.natural_size;
+        let raw_pan = lb.pan;
+
+        let stage_content = if stage_w > 20.0 && stage_h > 20.0 {
+            let fit = Self::lightbox_fit_size(stage_w, stage_h, natural_size);
+            let disp_w = fit.0 * zoom;
+            let disp_h = fit.1 * zoom;
+            let pan = Self::lightbox_clamp_pan(raw_pan, fit, (stage_w, stage_h), zoom);
+            let left = (stage_w - disp_w) * 0.5 + pan.0;
+            let top = (stage_h - disp_h) * 0.5 + pan.1;
+            img(path_for_img)
+                .id("jinrai-image-lightbox-img")
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(disp_w))
+                .h(px(disp_h))
+                .object_fit(gpui_kit::gpui::ObjectFit::Contain)
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .p_3()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(path_for_img)
+                        .id("jinrai-image-lightbox-img")
+                        .size_full()
+                        .object_fit(gpui_kit::gpui::ObjectFit::Contain),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .id("jinrai-image-lightbox-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui_kit::black().opacity(0.72))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_image_lightbox(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this
+                    .overlays
+                    .image_lightbox
+                    .as_ref()
+                    .is_some_and(|lb| lb.drag.is_some())
+                {
+                    this.lightbox_drag_move(ev, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.lightbox_end_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.lightbox_end_drag(cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("jinrai-image-lightbox")
+                    .test_support()
+                    .occlude()
+                    .map(|d| {
+                        if fullscreen {
+                            d.size_full()
+                        } else {
+                            d.w(relative(0.88))
+                                .h(relative(0.86))
+                                .max_w(px(1440.))
+                                .max_h(px(980.))
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(border)
+                                .shadow_2xl()
+                        }
+                    })
+                    .bg(bg)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        if this
+                            .overlays
+                            .image_lightbox
+                            .as_ref()
+                            .is_some_and(|lb| lb.drag.is_some())
+                        {
+                            this.lightbox_drag_move(ev, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.lightbox_end_drag(cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(border)
+                            .bg(secondary.opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Image)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .truncate()
+                                            .child(filename),
+                                    )
+                                    .when(!dims_label.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_base()
+                                                .text_color(muted_fg)
+                                                .child(dims_label),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child({
+                                        let btn = Button::new("lightbox-fullscreen-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(if fullscreen {
+                                                IconName::Minimize
+                                            } else {
+                                                IconName::Scan
+                                            }))
+                                            .tooltip(if fullscreen {
+                                                "Exit Fullscreen"
+                                            } else {
+                                                "Fullscreen"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_lightbox_fullscreen(cx);
+                                            }));
+                                        if fullscreen { btn.primary() } else { btn }
+                                    })
+                                    .child(
+                                        Button::new("lightbox-open-ext-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ExternalLink))
+                                            .tooltip("Open in System Viewer")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let uri = format!("file://{}", path_for_ext.display());
+                                                open_external_target(&uri);
+                                                this.status_text = SharedString::from(format!(
+                                                    "Opened {}",
+                                                    path_for_ext.display()
+                                                ));
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lightbox-close-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::X))
+                                            .tooltip("Close Image Viewer (Esc)")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_image_lightbox(window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-image-lightbox-stage")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .relative()
+                            .overflow_hidden()
+                            .bg(secondary.opacity(0.32))
+                            .map(|d| {
+                                if dragging {
+                                    d.cursor_grabbing()
+                                } else if zoom > 1.001 {
+                                    d.cursor_grab()
+                                } else {
+                                    d.cursor_pointer()
+                                }
+                            })
+                            .on_prepaint(move |b, window, _cx| {
+                                let prev = stage_bounds_cell.get();
+                                stage_bounds_cell.set(b);
+                                let dw: f32 = (b.size.width - prev.size.width).abs().into();
+                                let dh: f32 = (b.size.height - prev.size.height).abs().into();
+                                if dw > 1.0 || dh > 1.0 {
+                                    window.refresh();
+                                }
+                            })
+                            .on_scroll(cx.listener(|this, ev: &ScrollEvent, window, cx| {
+                                let dy: f32 =
+                                    ev.delta.pixel_delta(window.line_height()).y.into();
+                                if dy.abs() > 0.01 {
+                                    let factor = 1.004_f32.powf(dy.clamp(-160.0, 160.0));
+                                    this.lightbox_zoom_at(factor, Some(ev.position), cx);
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.lightbox_toggle_double_click_zoom(ev.position, cx);
+                                    } else {
+                                        this.lightbox_start_drag(ev.position, cx);
+                                    }
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    this.open_image_context_menu(
+                                        path_for_ctx.clone(),
+                                        ev.position,
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .child(stage_content),
+                    )
+                    .child(
+                        div()
+                            .id("jinrai-image-lightbox-info-bar")
+                            .test_support()
+                            .flex_shrink_0()
+                            .px_3()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(border)
+                            .bg(secondary.opacity(0.45))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .truncate()
+                                    .child("Scroll to zoom • Drag to pan • Double-click to toggle zoom • Right-click for actions • Esc or click outside to close"),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("lightbox-zoom-out-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ZoomOut))
+                                            .tooltip("Zoom Out (Scroll Down • Ctrl+-)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.lightbox_zoom_at(1.0 / 1.25, None, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lightbox-zoom-in-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ZoomIn))
+                                            .tooltip("Zoom In (Scroll Up • Ctrl+=)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.lightbox_zoom_at(1.25, None, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("lightbox-fit-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Frame))
+                                            .tooltip("Fit to Frame (Double-click • Ctrl+0)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.lightbox_reset_fit(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("jinrai-image-lightbox-zoom-label")
+                                            .test_support()
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(bg)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_base()
+                                            .text_color(fg)
+                                            .child(zoom_label),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Unified cursor-anchored context menu for any image in Results, Deck Gallery, Deck Inspect,
+    /// Deck Compare, or the Lightbox popover. Offers the full set of Deck actions (Inspect,
+    /// Lightbox, Favorite, Yank Prompt, Re-render, Compare A/B, Moodboard, Open Externally,
+    /// Copy Prompt/Path, Trash/Restore) at the cursor position.
+    pub(crate) fn render_image_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.image_context_menu.as_ref() else {
+            return div().id("jinrai-image-ctx-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let warning = theme.warning;
+        let danger = theme.danger;
+
+        let pos = menu.position;
+        let from_inspect = menu.from_inspect;
+        let item = menu.item.clone();
+        let in_trash = item.in_trash;
+        let starred = self.deck.stars.contains(&item.rel_key);
+        let has_prompt = !item.meta.prompt_text.trim().is_empty();
+        let has_ws = self.workspace.dir.is_some();
+        let in_lightbox_same = self
+            .overlays
+            .image_lightbox
+            .as_ref()
+            .is_some_and(|lb| lb.path == menu.path);
+        let is_cmp_a = self.deck.compare_a.as_ref() == Some(&menu.path);
+        let is_cmp_b = self.deck.compare_b.as_ref() == Some(&menu.path);
+
+        let path_lb = menu.path.clone();
+        let path_inspect = menu.path.clone();
+        let rel_key_star = item.rel_key.clone();
+        let item_yank = item.clone();
+        let prompt_set_active = item.meta.prompt_text.clone();
+        let item_rerender = item.clone();
+        let path_cmp_a = menu.path.clone();
+        let path_cmp_b = menu.path.clone();
+        let item_board = item.clone();
+        let path_ext = menu.path.to_string_lossy().to_string();
+        let prompt_copy = item.meta.prompt_text.clone();
+        let path_copy = menu.path.to_string_lossy().to_string();
+        let path_trash = menu.path.clone();
+        let path_restore = menu.path.clone();
+
+        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_1p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .text_color(text_col)
+                .hover(move |s| s.bg(pop_hover))
+                .child(icon)
+                .child(label)
+        };
+
+        let make_sep = || {
+            div()
+                .my_0p5()
+                .h(px(1.))
+                .w_full()
+                .bg(border.opacity(0.75))
+        };
+
+        let mut card = div()
+            .id("jinrai-image-context-menu")
+            .test_support()
+            .occlude()
+            .w(px(236.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+
+        if !in_lightbox_same {
+            card = card.child(
+                make_row(
+                    "img-ctx-lightbox",
+                    Icon::new(IconName::Expand).small().text_color(muted_fg),
+                    "Open Popover".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.open_image_lightbox(path_lb.clone(), window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+        if !from_inspect {
+            card = card.child(
+                make_row(
+                    "img-ctx-inspect",
+                    Icon::new(IconName::Eye).small().text_color(muted_fg),
+                    "Inspect in Deck".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.inspect_image_in_deck(path_inspect.clone(), cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+        if !in_lightbox_same || !from_inspect {
+            card = card.child(make_sep());
+        }
+
+        if !in_trash {
+            card = card.child(
+                make_row(
+                    "img-ctx-star",
+                    Icon::new(if starred {
+                        IconName::StarFill
+                    } else {
+                        IconName::Star
+                    })
+                    .small()
+                    .text_color(if starred { warning } else { muted_fg }),
+                    if starred {
+                        "Remove Favorite".to_string()
+                    } else {
+                        "Favorite".to_string()
+                    },
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.toggle_deck_star_by_key(&rel_key_star, cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+        if has_prompt {
+            let is_currently_active = self
+                .comfy
+                .active_prompt
+                .as_deref()
+                .is_some_and(|ap| ap.trim() == prompt_set_active.trim());
+            card = card
+                .child(
+                    make_row(
+                        "img-ctx-set-active",
+                        Icon::new(IconName::Pin).small().text_color(if is_currently_active {
+                            cx.theme().primary
+                        } else {
+                            muted_fg
+                        }),
+                        if is_currently_active {
+                            "Active Prompt ●".to_string()
+                        } else {
+                            "Set as Active Prompt".to_string()
+                        },
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.set_active_comfy_prompt(
+                                Some(prompt_set_active.clone()),
+                                ActivePromptSource::User,
+                                cx,
+                            );
+                            this.status_text = SharedString::from(
+                                "Set as Active Image Prompt — LLM will build on this prompt",
+                            );
+                            this.focus_after_overlay(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-yank",
+                        Icon::new(IconName::ArrowLeftFromLine)
+                            .small()
+                            .text_color(muted_fg),
+                        "Yank Prompt".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.pull_deck_item_prompt(&item_yank, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+        }
+        if has_prompt && !in_trash {
+            card = card.child(
+                make_row(
+                    "img-ctx-rerender",
+                    Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
+                    "Re-render".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.overlays.image_context_menu = None;
+                        this.overlays.image_lightbox = None;
+                        this.rerender_deck_item(&item_rerender, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+        if !in_trash {
+            card = card
+                .child(
+                    make_row(
+                        "img-ctx-cmp-a",
+                        Icon::new(IconName::Columns2).small().text_color(if is_cmp_a {
+                            theme.primary
+                        } else {
+                            muted_fg
+                        }),
+                        if is_cmp_a {
+                            "Compare Slot A ✓".to_string()
+                        } else {
+                            "Compare as A".to_string()
+                        },
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.layout.collage_mode = true;
+                            this.layout.doc_col_open = true;
+                            this.set_deck_compare_slot(false, path_cmp_a.clone(), true, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                )
+                .child(
+                    make_row(
+                        "img-ctx-cmp-b",
+                        Icon::new(IconName::Columns2).small().text_color(if is_cmp_b {
+                            theme.primary
+                        } else {
+                            muted_fg
+                        }),
+                        if is_cmp_b {
+                            "Compare Slot B ✓".to_string()
+                        } else {
+                            "Compare as B".to_string()
+                        },
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.layout.collage_mode = true;
+                            this.layout.doc_col_open = true;
+                            this.set_deck_compare_slot(true, path_cmp_b.clone(), true, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+        }
+
+        card = card.child(make_sep());
+
+        if has_ws && !in_trash {
+            card = card.child(
+                make_row(
+                    "img-ctx-board",
+                    Icon::new(IconName::Grid2x2Plus).small().text_color(muted_fg),
+                    "Send to Moodboard".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.add_deck_item_to_moodboard(&item_board, Some(window), cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        card = card.child(
+            make_row(
+                "img-ctx-open-ext",
+                Icon::new(IconName::ExternalLink)
+                    .small()
+                    .text_color(muted_fg),
+                "Open Externally".to_string(),
+                fg,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    open_external_target(&path_ext);
+                    this.status_text = SharedString::from(format!("Opened {path_ext}"));
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+
+        if has_prompt {
+            card = card.child(
+                make_row(
+                    "img-ctx-copy-prompt",
+                    Icon::new(IconName::Copy).small().text_color(muted_fg),
+                    "Copy Prompt".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(prompt_copy.clone()));
+                        this.status_text =
+                            SharedString::from("Copied render prompt to clipboard");
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        card = card.child(
+            make_row(
+                "img-ctx-copy-path",
+                Icon::new(IconName::FileText).small().text_color(muted_fg),
+                "Copy Path".to_string(),
+                fg,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path_copy.clone()));
+                    this.status_text = SharedString::from("Copied image path to clipboard");
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+
+        card = card.child(make_sep());
+
+        if in_trash {
+            card = card.child(
+                make_row(
+                    "img-ctx-restore",
+                    Icon::new(IconName::RotateCcw).small().text_color(muted_fg),
+                    "Restore from Trash".to_string(),
+                    fg,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.restore_deck_item_path(&path_restore, cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        } else {
+            card = card.child(
+                make_row(
+                    "img-ctx-trash",
+                    Icon::new(IconName::Trash).small().text_color(danger),
+                    "Move to Deck Trash".to_string(),
+                    danger,
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if this
+                            .overlays
+                            .image_lightbox
+                            .as_ref()
+                            .is_some_and(|lb| lb.path == path_trash)
+                        {
+                            this.overlays.image_lightbox = None;
+                        }
+                        this.trash_deck_item_path(&path_trash, cx);
+                        this.close_image_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        div()
+            .id("jinrai-image-ctx-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                anchored()
+                    .position(pos)
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
+    /// Phase 27: Floating popover for editing ComfyUI Negative Prompts across both layers:
+    /// - Workflow Baseline (saved per-workflow in `config.toml`, resettable to workflow JSON `✦`)
+    /// - Session Override (saved per-session in SQLite, inherits workflow baseline when cleared)
+    pub(crate) fn render_negative_prompt_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(scope) = self.comfy.negative_popover_open else {
+            return div().id("jinrai-neg-popover-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let warning = theme.warning;
+        let title_bar = theme.title_bar;
+
+        let wf_stem = self
+            .active_comfy_workflow_summary()
+            .map(|w| w.stem.clone())
+            .unwrap_or_else(|| "Active Workflow".to_string());
+        let neg_supported = self.active_comfy_workflow_summary().is_none()
+            || self.active_workflow_supports_negative();
+        let json_default = self
+            .active_workflow_json_default_negative()
+            .unwrap_or_default();
+        let wf_baseline = self
+            .config
+            .comfyui
+            .negative_prompt
+            .clone()
+            .unwrap_or_else(|| json_default.clone());
+
+        let inherit_hint = match scope {
+            NegativePromptScope::Workflow => {
+                if json_default.trim().is_empty() {
+                    format!("Workflow JSON default (✦) for {wf_stem}: (empty)")
+                } else {
+                    format!("Workflow JSON default (✦) for {wf_stem}: {json_default}")
+                }
+            }
+            NegativePromptScope::Session => {
+                if wf_baseline.trim().is_empty() {
+                    format!("Inherited workflow baseline ({wf_stem}): (empty)")
+                } else {
+                    format!("Inherited workflow baseline ({wf_stem}): {wf_baseline}")
+                }
+            }
+        };
+
+        let reset_label = match scope {
+            NegativePromptScope::Workflow => "Reset to ✦ Default",
+            NegativePromptScope::Session => "Inherit Workflow",
+        };
+        let reset_tip = match scope {
+            NegativePromptScope::Workflow => {
+                "Revert this workflow's baseline back to the workflow JSON's built-in negative (✦)"
+            }
+            NegativePromptScope::Session => {
+                "Clear this session's override so it inherits the active workflow's baseline"
+            }
+        };
+
+        let wf_tab_btn = {
+            let b = Button::new("neg-scope-workflow-btn")
+                .large()
+                .h(px(28.))
+                .px_2()
+                .label(format!("Workflow ({wf_stem})"))
+                .tooltip("Baseline negative prompt saved per workflow in config.toml")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_negative_prompt_scope(NegativePromptScope::Workflow, window, cx);
+                }));
+            if scope == NegativePromptScope::Workflow {
+                b.primary()
+            } else {
+                b.outline()
+            }
+        };
+        let sess_tab_btn = {
+            let b = Button::new("neg-scope-session-btn")
+                .large()
+                .h(px(28.))
+                .px_2()
+                .label("Session Override")
+                .tooltip("Per-session negative prompt override (takes priority over workflow baseline)")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.switch_negative_prompt_scope(NegativePromptScope::Session, window, cx);
+                }));
+            if scope == NegativePromptScope::Session {
+                b.primary()
+            } else {
+                b.outline()
+            }
+        };
+
+        let card = div()
+            .id("jinrai-negative-prompt-popover")
+            .test_support()
+            .occlude()
+            .w(px(540.))
+            .max_w(px(620.))
+            .p_3()
+            .rounded_lg()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::CircleMinus).small().text_color(fg))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(fg)
+                                    .child("Negative Prompt"),
+                            ),
+                    )
+                    .child(
+                        Button::new("neg-popover-close-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Close Negative Prompt editor (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_negative_prompt_popover(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(wf_tab_btn)
+                    .child(sess_tab_btn),
+            )
+            .when(!neg_supported, |el| {
+                el.child(
+                    div()
+                        .id("neg-unsupported-banner")
+                        .test_support()
+                        .px_2()
+                        .py_1p5()
+                        .rounded_sm()
+                        .bg(title_bar)
+                        .border_1()
+                        .border_color(warning.opacity(0.6))
+                        .text_base()
+                        .text_color(warning)
+                        .child(format!(
+                            "Active workflow \"{wf_stem}\" has no negative prompt node — saved text will apply when using workflows that support negatives."
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .id("neg-prompt-textarea-wrap")
+                    .test_support()
+                    .w_full()
+                    .h(px(120.))
+                    .child(
+                        Textarea::new(&self.comfy.negative_input)
+                            .h_full()
+                            .text_base()
+                            .font_family(self.config.ui.mono_font.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .text_color(muted_fg)
+                    .child(inherit_hint),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Button::new("neg-popover-reset-btn")
+                            .outline()
+                            .large()
+                            .h(px(28.))
+                            .px_2()
+                            .icon(Icon::new(IconName::RotateCcw))
+                            .label(reset_label)
+                            .tooltip(reset_tip)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.reset_negative_prompt(scope, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new("neg-popover-cancel-btn")
+                                    .outline()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .label("Cancel")
+                                    .tooltip("Discard unsaved edits & close (Esc)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_negative_prompt_popover(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("neg-popover-save-btn")
+                                    .primary()
+                                    .large()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .icon(Icon::new(IconName::Check))
+                                    .label("Save")
+                                    .tooltip("Save negative prompt & close (Ctrl+Enter)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_negative_prompt_from_popover(true, window, cx);
+                                    })),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("jinrai-negative-prompt-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(gpui_kit::gpui::black().opacity(0.35))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_negative_prompt_popover(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_negative_prompt_popover(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.close_negative_prompt_popover(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(card)
+            .into_any_element()
     }
 }

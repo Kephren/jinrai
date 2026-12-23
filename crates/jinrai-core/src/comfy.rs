@@ -74,6 +74,8 @@ pub struct WorkflowDefaults {
     pub cfg: Option<f64>,
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
+    #[serde(default)]
+    pub negative_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -540,6 +542,11 @@ pub fn inspect_comfy_workflow(workflow: &Value) -> WorkflowInfo {
                         } else {
                             info.negative_id = Some(tid.clone());
                             info.negative_field = cand.to_string();
+                            info.defaults.negative_prompt = v
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
                         }
                         break;
                     }
@@ -3436,5 +3443,52 @@ A misty alpine meadow at dawn with wildflowers catching soft amber sunlight.
         assert!(manifest.contains("Available workflows: moss-quality, qwen-turbo"));
         assert!(manifest.contains("max 4.0mp"));
         assert!(manifest.contains("up to 4 total images"));
+    }
+
+    #[test]
+    fn inspect_workflow_extracts_default_negative_and_handles_missing_negative() {
+        let with_neg: Value = serde_json::json!({
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "positive": ["6", 0],
+                    "negative": ["7", 0],
+                    "steps": 20,
+                    "cfg": 6.5
+                }
+            },
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": { "text": "a sunlit meadow" }
+            },
+            "7": {
+                "class_type": "CLIPTextEncode",
+                "inputs": { "text": "blurry, watermark, extra fingers" }
+            }
+        });
+        let info = inspect_comfy_workflow(&with_neg);
+        assert_eq!(info.negative_id.as_deref(), Some("7"));
+        assert_eq!(
+            info.defaults.negative_prompt.as_deref(),
+            Some("blurry, watermark, extra fingers")
+        );
+
+        let no_neg: Value = serde_json::json!({
+            "3": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "positive": ["6", 0],
+                    "steps": 8,
+                    "cfg": 1.0
+                }
+            },
+            "6": {
+                "class_type": "CLIPTextEncode",
+                "inputs": { "text": "a portrait" }
+            }
+        });
+        let info_no_neg = inspect_comfy_workflow(&no_neg);
+        assert_eq!(info_no_neg.negative_id, None);
+        assert_eq!(info_no_neg.defaults.negative_prompt, None);
     }
 }

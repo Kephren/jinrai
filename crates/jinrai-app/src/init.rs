@@ -373,6 +373,10 @@ impl JinraiApp {
                 cx,
             )
         });
+        let comfy_negative_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Enter negative prompt (e.g. blurry, watermark, extra fingers)…")
+        });
         let workspace_dir = active
             .workspace_dir
             .as_deref()
@@ -800,9 +804,19 @@ impl JinraiApp {
         ));
         // Also observe `prompt_input` directly so edits that bypass `InputEvent::Change`
         // (such as right-click `CorrectSpelling`, `LearnSpelling`, programmatic replace, or
-        // Vim edits) immediately resync both red spelling and amber grammar underlines.
+        // Vim edits) immediately resync both red spelling and amber grammar underlines, and
+        // cursor moves off end-of-buffer clear stale ghost predictions cleanly.
         subs.push(cx.observe(&prompt_input, |this, ed, cx| {
-            let text = ed.read(cx).value();
+            let (text, cursor, sel_empty) = {
+                let r = ed.read(cx);
+                (r.value(), r.cursor(), r.selected_range().is_empty())
+            };
+            if this.prompt.ghost_suggestion.is_some()
+                && (cursor < text.len() || !sel_empty)
+            {
+                this.prompt.ghost_suggestion = None;
+                cx.notify();
+            }
             let personal_cnt = this
                 .prompt
                 .spell_checker
@@ -814,6 +828,10 @@ impl JinraiApp {
             {
                 this.sync_editor_underlines(cx);
                 this.schedule_grammar_check(cx);
+            } else if this.prompt.spell_enabled {
+                // If cursor moved off an actively-typed word, quietly resync spelling underlines
+                // (diff-guarded inside `sync_editor_underlines`, so no-op when unchanged).
+                this.sync_editor_underlines(cx);
             }
         }));
         subs.push(cx.subscribe_in(
@@ -884,6 +902,20 @@ impl JinraiApp {
         let deck_web_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Seed word for constellation… (Enter)")
         });
+        let deck_matrix_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .soft_wrap(true)
+                .placeholder("Type your own Matrix prompt here (leave blank to use main Prompt or latest Prompt Card)…")
+        });
+        subs.push(cx.subscribe_in(
+            &deck_matrix_prompt_input,
+            window,
+            |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        ));
         subs.push(cx.subscribe_in(
             &deck_web_search_input,
             window,
@@ -1119,6 +1151,21 @@ impl JinraiApp {
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.restore_focus_if_lost(window, cx);
+            } else {
+                let mut changed = false;
+                if this.overlays.image_context_menu.take().is_some() {
+                    changed = true;
+                }
+                if this.overlays.image_lightbox.take().is_some() {
+                    changed = true;
+                }
+                if this.prompt.alt_held {
+                    this.prompt.alt_held = false;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
             }
         }));
 
@@ -1249,6 +1296,9 @@ impl JinraiApp {
                 grammar_decorations,
                 last_underline_count: 0,
                 last_underline_text: String::new(),
+                last_spell_ranges: Vec::new(),
+                last_grammar_ranges: Vec::new(),
+                last_underline_dark_mode: dark_mode,
                 grammar_enabled,
                 grammar_mode,
                 grammar_dialect,
@@ -1268,6 +1318,7 @@ impl JinraiApp {
                 edit_saved_draft: String::new(),
                 last_cleared_prompt: String::new(),
                 intent_override: IntentOverride::Auto,
+                alt_held: false,
             },
             lexicon: LexiconState {
                 db_path: default_lexicon_db_path()
@@ -1408,6 +1459,13 @@ impl JinraiApp {
                 steps_select: comfy_steps_select,
                 cfg_select: comfy_cfg_select,
                 params_dirty: false,
+                active_prompt: active.active_comfy_prompt.clone(),
+                active_prompt_source: ActivePromptSource::parse(
+                    active.active_comfy_prompt_source.as_deref(),
+                ),
+                active_negative: active.active_comfy_negative.clone(),
+                negative_popover_open: None,
+                negative_input: comfy_negative_input,
             },
             workspace: WorkspaceState {
                 dir: workspace_dir,
@@ -1528,10 +1586,17 @@ impl JinraiApp {
                 matrix_ars: vec!["1:1".to_string(), "3:2".to_string(), "16:9".to_string()],
                 matrix_menu_open: false,
                 inspect_menu_open: false,
+                inspect_zoom_path: None,
+                inspect_zoom: 1.0,
+                inspect_pan: (0.0, 0.0),
+                inspect_drag: None,
+                inspect_stage_bounds: Rc::new(Cell::new(Bounds::default())),
+                inspect_natural_size: None,
                 matrix_trigger_bounds: Rc::new(Cell::new(Bounds::default())),
                 view_select: deck_view_select,
                 scope_select: deck_scope_select,
                 matrix_axis_select: deck_matrix_axis_select,
+                matrix_prompt_input: deck_matrix_prompt_input,
                 selects_dirty: true,
                 web_search_input: deck_web_search_input,
                 web_viewport_size: Rc::new(Cell::new((0.0, 0.0))),
@@ -1546,6 +1611,9 @@ impl JinraiApp {
                 picker_scroll: ScrollHandle::new(),
                 picker_trigger_bounds,
                 popover_resize_drag: None,
+                image_lightbox: None,
+                image_context_menu: None,
+                last_image_click: None,
                 global_online_confirm_open: false,
                 skills_modal_open: false,
                 font_modal_open: false,

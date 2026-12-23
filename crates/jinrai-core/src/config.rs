@@ -185,6 +185,7 @@ pub struct ComfyWorkflowProfile {
     pub cfg: Option<f32>,
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
+    pub negative_prompt: Option<String>,
 }
 
 impl ComfyWorkflowProfile {
@@ -196,6 +197,7 @@ impl ComfyWorkflowProfile {
             && self.cfg.is_none()
             && self.sampler_name.is_none()
             && self.scheduler.is_none()
+            && self.negative_prompt.is_none()
     }
 }
 
@@ -217,6 +219,7 @@ pub struct ComfyUiConfig {
     pub cfg: Option<f32>,
     pub sampler_name: Option<String>,
     pub scheduler: Option<String>,
+    pub negative_prompt: Option<String>,
     /// Per-workflow saved render overrides keyed by workflow stem (e.g. `"flux-dev"`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub workflow_profiles: std::collections::BTreeMap<String, ComfyWorkflowProfile>,
@@ -240,6 +243,7 @@ impl Default for ComfyUiConfig {
             cfg: None,
             sampler_name: None,
             scheduler: None,
+            negative_prompt: None,
             workflow_profiles: std::collections::BTreeMap::new(),
         }
     }
@@ -261,6 +265,7 @@ impl ComfyUiConfig {
             cfg: self.cfg,
             sampler_name: self.sampler_name.clone(),
             scheduler: self.scheduler.clone(),
+            negative_prompt: self.negative_prompt.clone(),
         };
         if prof.is_empty() {
             self.workflow_profiles.remove(key);
@@ -284,6 +289,7 @@ impl ComfyUiConfig {
         self.cfg = prof.cfg;
         self.sampler_name = prof.sampler_name;
         self.scheduler = prof.scheduler;
+        self.negative_prompt = prof.negative_prompt;
     }
 
     /// Resets all active render overrides back to workflow defaults (`✦`) and removes the saved profile.
@@ -295,6 +301,7 @@ impl ComfyUiConfig {
         self.cfg = None;
         self.sampler_name = None;
         self.scheduler = None;
+        self.negative_prompt = None;
         if let Some(stem) = workflow_stem.map(str::trim).filter(|s| !s.is_empty()) {
             self.workflow_profiles.remove(stem);
         }
@@ -309,6 +316,7 @@ impl ComfyUiConfig {
             || self.cfg.is_some()
             || self.sampler_name.is_some()
             || self.scheduler.is_some()
+            || self.negative_prompt.is_some()
     }
     /// Builds the optional HTTP auth header `(name, value)` using a secret token from `secrets.toml`.
     pub fn build_auth_header(&self, token: Option<&str>) -> Option<(String, String)> {

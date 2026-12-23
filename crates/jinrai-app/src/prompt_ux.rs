@@ -685,18 +685,10 @@ impl JinraiApp {
         if self.workspace.editing_file.is_some() || self.prompt.history.is_empty() {
             return false;
         }
-        let val = self.prompt.input.read(cx).value();
-        if val.is_empty() {
-            return true;
+        if self.prompt.vim_enabled && self.prompt.vim.mode != VimMode::Insert {
+            return false;
         }
-        if let Some(cur) = self.prompt.history_cursor {
-            return self
-                .prompt.history
-                .get(cur)
-                .map(|s| s.as_str() == val.as_ref())
-                .unwrap_or(false);
-        }
-        false
+        self.prompt.input.read(cx).value().is_empty()
     }
 
 
@@ -1263,64 +1255,53 @@ impl JinraiApp {
     /// Unified underline renderer using `EditorState::set_decorations` (`TextDecoration`), which
     /// `gpui-base` ALWAYS paints even when no tree-sitter syntax highlighter is attached to the
     /// prose editor:
-    /// - Red wavy underlines for Hunspell misspellings (`spell_enabled`)
+    /// - Red wavy underlines for Hunspell misspellings (`spell_enabled`), quietly suppressing the
+    ///   word actively being typed mid-word in Insert mode so `FontRun` boundaries never jitter
     /// - Amber wavy underlines for mechanical grammar catches (`grammar_enabled`)
     /// - Primary/accent wavy underlines for gentle style suggestions (`grammar_enabled`)
+    /// Diff-guarded so unchanged ranges never trigger redundant `Editor` re-layouts.
     pub(crate) fn sync_editor_underlines(&mut self, cx: &mut Context<Self>) {
         let theme = cx.theme();
         let danger = theme.danger;
         let warning = theme.warning;
         let info_col = theme.primary;
-        let text = self.prompt.input.read(cx).value().to_string();
+        let (text, cursor) = {
+            let ed = self.prompt.input.read(cx);
+            (ed.value().to_string(), ed.cursor())
+        };
         let trimmed = text.trim_start();
         let skip_all = trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with(':');
+        let typing_in_insert = !self.prompt.vim_enabled || self.prompt.vim.mode == VimMode::Insert;
+        let actively_typing_word = typing_in_insert
+            && cursor > 0
+            && cursor <= text.len()
+            && text.is_char_boundary(cursor)
+            && text[..cursor]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '\'' || c == '’');
 
-        let mut spell_decos: Vec<TextDecoration> = Vec::new();
-        let mut grammar_decos: Vec<TextDecoration> = Vec::new();
+        let mut spell_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut grammar_ranges: Vec<(std::ops::Range<usize>, GrammarSeverity)> = Vec::new();
         if !skip_all {
             if self.prompt.spell_enabled
                 && let Ok(checker) = self.prompt.spell_checker.lock()
             {
-                let spell_style = HighlightStyle {
-                    underline: Some(UnderlineStyle {
-                        color: Some(danger),
-                        thickness: px(1.5),
-                        wavy: true,
-                    }),
-                    ..Default::default()
-                };
                 for range in checker.check_text(&text) {
                     if range.start < range.end && range.end <= text.len() {
-                        spell_decos.push(TextDecoration::new(range, spell_style));
+                        if actively_typing_word && cursor >= range.start && cursor <= range.end {
+                            continue;
+                        }
+                        spell_ranges.push(range);
                     }
                 }
             }
             if self.prompt.grammar_enabled {
-                let grammar_style = HighlightStyle {
-                    underline: Some(UnderlineStyle {
-                        color: Some(warning),
-                        thickness: px(1.5),
-                        wavy: true,
-                    }),
-                    ..Default::default()
-                };
-                let style_hint_style = HighlightStyle {
-                    underline: Some(UnderlineStyle {
-                        color: Some(info_col),
-                        thickness: px(1.5),
-                        wavy: true,
-                    }),
-                    ..Default::default()
-                };
                 for issue in &self.prompt.grammar_issues {
                     if issue.byte_range.start < issue.byte_range.end
                         && issue.byte_range.end <= text.len()
                     {
-                        let st = match issue.severity {
-                            GrammarSeverity::Grammar => grammar_style,
-                            GrammarSeverity::Style => style_hint_style,
-                        };
-                        grammar_decos.push(TextDecoration::new(issue.byte_range.clone(), st));
+                        grammar_ranges.push((issue.byte_range.clone(), issue.severity));
                     }
                 }
             }
@@ -1331,11 +1312,60 @@ impl JinraiApp {
             .lock()
             .map(|c| c.personal_word_count())
             .unwrap_or(self.prompt.last_personal_word_count);
-        self.prompt.last_underline_text = text.clone();
+        let theme_changed = self.prompt.last_underline_dark_mode != self.layout.dark_mode;
+        self.prompt.last_underline_text = text;
         self.prompt.last_personal_word_count = personal_cnt;
-        self.prompt.last_underline_count = spell_decos.len() + grammar_decos.len();
-        self.prompt.spell_decorations.set(spell_decos, cx);
-        self.prompt.grammar_decorations.set(grammar_decos, cx);
+        self.prompt.last_underline_count = spell_ranges.len() + grammar_ranges.len();
+        self.prompt.last_underline_dark_mode = self.layout.dark_mode;
+
+        if theme_changed || spell_ranges != self.prompt.last_spell_ranges {
+            let spell_style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    color: Some(danger),
+                    thickness: px(1.5),
+                    wavy: true,
+                }),
+                ..Default::default()
+            };
+            let spell_decos: Vec<TextDecoration> = spell_ranges
+                .iter()
+                .cloned()
+                .map(|r| TextDecoration::new(r, spell_style))
+                .collect();
+            self.prompt.last_spell_ranges = spell_ranges;
+            self.prompt.spell_decorations.set(spell_decos, cx);
+        }
+
+        if theme_changed || grammar_ranges != self.prompt.last_grammar_ranges {
+            let grammar_style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    color: Some(warning),
+                    thickness: px(1.5),
+                    wavy: true,
+                }),
+                ..Default::default()
+            };
+            let style_hint_style = HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    color: Some(info_col),
+                    thickness: px(1.5),
+                    wavy: true,
+                }),
+                ..Default::default()
+            };
+            let grammar_decos: Vec<TextDecoration> = grammar_ranges
+                .iter()
+                .map(|(r, sev)| {
+                    let st = match sev {
+                        GrammarSeverity::Grammar => grammar_style,
+                        GrammarSeverity::Style => style_hint_style,
+                    };
+                    TextDecoration::new(r.clone(), st)
+                })
+                .collect();
+            self.prompt.last_grammar_ranges = grammar_ranges;
+            self.prompt.grammar_decorations.set(grammar_decos, cx);
+        }
     }
 
     pub(crate) fn handle_popover_resize_move(
@@ -1867,6 +1897,48 @@ impl JinraiApp {
     }
 
 
+    /// Surgically replaces only the changed span between the current prompt text and `new_text`
+    /// via `EditorState::replace(...)` instead of `set_value(...)`. Preserves scroll position,
+    /// avoids full-rope/layout rebuilds, and keeps grammar/spell diagnostics rock-steady.
+    pub(crate) fn replace_prompt_text_in_place(
+        &mut self,
+        new_text: &str,
+        new_cur: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clamped_cur = new_cur.min(new_text.len());
+        self.prompt.input.update(cx, |ed, cx| {
+            let old = ed.value().to_string();
+            if old == new_text {
+                ed.set_selections(vec![(clamped_cur..clamped_cur, false)], cx);
+                return;
+            }
+            let mut prefix = 0usize;
+            for (oc, nc) in old.chars().zip(new_text.chars()) {
+                if oc == nc {
+                    prefix += oc.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let mut suffix = 0usize;
+            for (oc, nc) in old[prefix..].chars().rev().zip(new_text[prefix..].chars().rev()) {
+                if oc == nc {
+                    suffix += oc.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let old_end = old.len() - suffix;
+            let new_end = new_text.len() - suffix;
+            let replacement = new_text[prefix..new_end].to_string();
+            ed.set_selections(vec![(prefix..old_end, false)], cx);
+            ed.replace(replacement, window, cx);
+            ed.set_selections(vec![(clamped_cur..clamped_cur, false)], cx);
+        });
+    }
+
     pub(crate) fn apply_vim_effects(
         &mut self,
         effects: Vec<VimEffect>,
@@ -1889,10 +1961,7 @@ impl JinraiApp {
                         }
                         self.prompt.vim_redo_stack.clear();
                     }
-                    self.prompt.input.update(cx, |ed, cx| {
-                        ed.set_value(new_text, window, cx);
-                        ed.set_selections(vec![(new_cur..new_cur, false)], cx);
-                    });
+                    self.replace_prompt_text_in_place(&new_text, new_cur, window, cx);
                     self.on_prompt_changed(cx);
                 }
                 VimEffect::MoveCursor(pos) => {
@@ -1916,10 +1985,7 @@ impl JinraiApp {
                 VimEffect::Undo => {
                     if let Some((prev_text, prev_cur)) = self.prompt.vim_undo_stack.pop() {
                         self.prompt.vim_redo_stack.push((text.to_string(), cursor));
-                        self.prompt.input.update(cx, |ed, cx| {
-                            ed.set_value(prev_text, window, cx);
-                            ed.set_selections(vec![(prev_cur..prev_cur, false)], cx);
-                        });
+                        self.replace_prompt_text_in_place(&prev_text, prev_cur, window, cx);
                         self.on_prompt_changed(cx);
                     }
                 }
@@ -2002,10 +2068,7 @@ impl JinraiApp {
         };
         if let Some((next_text, next_cur)) = self.prompt.vim_redo_stack.pop() {
             self.prompt.vim_undo_stack.push((text, cursor));
-            self.prompt.input.update(cx, |ed, cx| {
-                ed.set_value(next_text, window, cx);
-                ed.set_selections(vec![(next_cur..next_cur, false)], cx);
-            });
+            self.replace_prompt_text_in_place(&next_text, next_cur, window, cx);
             self.on_prompt_changed(cx);
             self.sync_vim_cursor(cx);
         }
@@ -2074,7 +2137,45 @@ impl JinraiApp {
         }
 
         self.apply_vim_effects(effects, &text, cursor, window, cx);
+        if was_mode != self.prompt.vim.mode {
+            self.sync_editor_underlines(cx);
+        }
         cx.notify();
+    }
+
+    /// Handles `MoveUp`/`MoveDown`/`MoveLeft`/`MoveRight` actions in Vim Normal/Visual/VisualLine
+    /// modes during capture phase so GPUI's `Editor` never double-moves or flickers the cursor and
+    /// plain arrows never hijack into history recall while in Vim Normal mode.
+    pub(crate) fn handle_prompt_vim_arrow(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.prompt.vim_enabled
+            || !matches!(
+                self.prompt.vim.mode,
+                VimMode::Normal | VimMode::Visual | VimMode::VisualLine
+            )
+            || self.doc.active_table_editor.is_some()
+            || self.has_blocking_modal_overlay()
+            || !self.prompt.input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        let text = self.prompt.input.read(cx).value().to_string();
+        let cursor = if self.prompt.vim.mode == VimMode::Normal {
+            self.prompt.input.read(cx).selected_range().start
+        } else {
+            self.prompt.input.read(cx).cursor()
+        };
+        let (consumed, effects) = self.prompt.vim.handle_key(key, None, &text, cursor, None);
+        if !consumed {
+            return false;
+        }
+        self.apply_vim_effects(effects, &text, cursor, window, cx);
+        cx.notify();
+        true
     }
 
 
@@ -2087,7 +2188,8 @@ impl JinraiApp {
     ) {
         self.prompt.slash_matches.clear();
         self.prompt.ghost_suggestion = None;
-        self.set_prompt_text_at(full_text, cursor_after, true, window, cx);
+        self.replace_prompt_text_in_place(&full_text, cursor_after, window, cx);
+        self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
         self.on_prompt_changed(cx);
     }
 

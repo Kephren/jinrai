@@ -620,9 +620,12 @@ impl JinraiApp {
     }
 
 
-    pub(crate) fn handle_markdown_link_click(
+    pub(crate) fn handle_markdown_link_click_with_event(
         &mut self,
         url: &str,
+        click_count: usize,
+        is_right_click: bool,
+        click_pos: Option<Point<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -880,7 +883,38 @@ impl JinraiApp {
                 .find(|t| t.id == turn_id)
                 .and_then(|t| extract_prompt_cards(&t.content).into_iter().last());
             if let Some(card) = card_opt {
-                self.pull_text_into_prompt(card, "Pulled prompt card into Prompt", window, cx);
+                self.pull_text_into_prompt(card, "Yanked prompt card into Prompt", window, cx);
+            }
+            return;
+        }
+        if let Some(turn_id) = url.strip_prefix("jinrai://set-active-prompt/") {
+            let prompt_opt = self
+                .turns
+                .iter()
+                .find(|t| t.id == turn_id)
+                .and_then(|t| {
+                    if t.role == "user" {
+                        if let Some((spec, arg)) = parse_slash_command(t.content.trim())
+                            && spec.cmd == "/comfy"
+                            && !arg.trim().is_empty()
+                        {
+                            return Some(arg.trim().to_string());
+                        }
+                    }
+                    extract_prompt_cards(&t.content)
+                        .into_iter()
+                        .last()
+                        .or_else(|| {
+                            split_rendered_image_prompt(&t.model, &t.content)
+                                .map(|(_, p)| p.trim().to_string())
+                                .filter(|p| !p.is_empty())
+                        })
+                });
+            if let Some(prompt_text) = prompt_opt {
+                self.set_active_comfy_prompt(Some(prompt_text), ActivePromptSource::User, cx);
+                self.status_text =
+                    SharedString::from("Set as Active Image Prompt — added to LLM context");
+                cx.notify();
             }
             return;
         }
@@ -961,12 +995,519 @@ impl JinraiApp {
             }
             return;
         }
+        if let Some(img_path) = Self::is_local_image_url(url) {
+            if is_right_click {
+                let pos = click_pos.unwrap_or_else(|| point(px(240.), px(240.)));
+                self.open_image_context_menu(img_path, pos, false, window, cx);
+            } else if click_count >= 2 {
+                self.overlays.last_image_click = None;
+                self.open_image_lightbox(img_path, window, cx);
+            } else {
+                // Single left-click is intentionally a silent no-op so it never conflicts with
+                // double-click; we only record the click coordinates to pair with click 2.
+                self.overlays.last_image_click = Some((
+                    img_path,
+                    std::time::Instant::now(),
+                    click_pos.unwrap_or_else(|| point(px(0.), px(0.))),
+                ));
+            }
+            return;
+        }
+        if is_right_click {
+            return;
+        }
         if url.starts_with("file://")
             || url.starts_with("http://")
             || url.starts_with("https://")
         {
             open_external_target(url);
             self.status_text = SharedString::from(format!("Opened {url}"));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn handle_markdown_link_click(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_markdown_link_click_with_event(url, 1, false, None, window, cx);
+    }
+
+    pub(crate) fn is_local_image_url(url: &str) -> Option<PathBuf> {
+        let rest = url.strip_prefix("file://")?;
+        let decoded = decode_guide_uri_component(rest);
+        let path = PathBuf::from(&decoded);
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())?;
+        if matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif"
+        ) {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    /// Capture-phase helper for `TextView` wrappers: GPUI's selectable `TextView` selects text on
+    /// click 2 before `on_link_click` can fire, so intercepting click 2 immediately after a click 1
+    /// on a local image opens the lightbox cleanly without selecting underlying text.
+    pub(crate) fn maybe_open_lightbox_from_recent_image_click(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if ev.button != MouseButton::Left {
+            return false;
+        }
+        if ev.click_count <= 1 {
+            self.overlays.last_image_click = None;
+            return false;
+        }
+        let Some((path, when, prev_pos)) = self.overlays.last_image_click.clone() else {
+            return false;
+        };
+        let dx: f32 = (ev.position.x - prev_pos.x).into();
+        let dy: f32 = (ev.position.y - prev_pos.y).into();
+        let close_enough = (dx * dx + dy * dy).sqrt() <= 32.0;
+        if when.elapsed() <= std::time::Duration::from_millis(650) && close_enough {
+            self.overlays.last_image_click = None;
+            self.open_image_lightbox(path, window, cx);
+            return true;
+        }
+        self.overlays.last_image_click = None;
+        false
+    }
+
+    pub(crate) fn open_image_lightbox(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !path.is_file() {
+            self.status_text = SharedString::from(format!(
+                "Image not found: {}",
+                path.display()
+            ));
+            cx.notify();
+            return;
+        }
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let natural_size = jinrai_core::thumbs::read_image_dimensions(&path);
+        self.overlays.active_picker = None;
+        self.overlays.image_context_menu = None;
+        self.results.turn_actions_popover = None;
+        self.deck.inspect_menu_open = false;
+        self.deck.matrix_menu_open = false;
+        self.overlays.image_lightbox = Some(ImageLightboxState {
+            path,
+            filename,
+            natural_size,
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            fullscreen: false,
+            drag: None,
+            stage_bounds: Rc::new(Cell::new(Bounds::default())),
+        });
+        self.root_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_lightbox_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if let Some(lb) = self.overlays.image_lightbox.as_mut() {
+            lb.fullscreen = !lb.fullscreen;
+            lb.drag = None;
+            cx.notify();
+        }
+    }
+
+    /// Resolves a `DeckItem` (with live PNG ComfyUI metadata, favorite state, and trash state)
+    /// for any local image path — whether it already lives in `self.deck.items` or was clicked
+    /// directly inside Results before Deck was ever opened.
+    pub(crate) fn resolve_deck_item_for_path(&mut self, path: &std::path::Path) -> DeckItem {
+        if let Some(idx) = self.deck.items.iter().position(|it| it.path == path) {
+            if !self.deck.items[idx].meta_loaded {
+                let parsed = extract_png_comfy_meta(path);
+                let item = &mut self.deck.items[idx];
+                self.deck
+                    .meta_cache
+                    .insert((item.path.clone(), item.mtime_secs, item.size_bytes), parsed.clone());
+                item.meta = parsed;
+                item.meta_loaded = true;
+            }
+            return self.deck.items[idx].clone();
+        }
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.png")
+            .to_string();
+        let meta_fs = std::fs::metadata(path).ok();
+        let size_bytes = meta_fs.as_ref().map(|m| m.len()).unwrap_or(0);
+        let mtime_secs = meta_fs
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out_root = PathBuf::from(expand_tilde_path(&self.config.comfyui.output_dir));
+        let rel_key = path
+            .strip_prefix(&out_root)
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| filename.clone());
+        let in_trash = path
+            .components()
+            .any(|c| c.as_os_str() == std::ffi::OsStr::new(DECK_TRASH_DIR_NAME));
+        let key = (path.to_path_buf(), mtime_secs, size_bytes);
+        let parsed = if let Some(cached) = self.deck.meta_cache.get(&key) {
+            cached.clone()
+        } else {
+            let m = extract_png_comfy_meta(path);
+            self.deck.meta_cache.insert(key, m.clone());
+            m
+        };
+        let starred = self.deck.stars.contains(&rel_key);
+        DeckItem {
+            path: path.to_path_buf(),
+            thumb_path: None,
+            rel_key,
+            filename,
+            session_folder: String::new(),
+            mtime_secs,
+            size_bytes,
+            starred,
+            in_trash,
+            meta_loaded: true,
+            meta: parsed,
+        }
+    }
+
+    pub(crate) fn open_image_context_menu(
+        &mut self,
+        path: PathBuf,
+        position: Point<Pixels>,
+        from_inspect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !path.is_file() {
+            return;
+        }
+        let item = self.resolve_deck_item_for_path(&path);
+        self.overlays.active_picker = None;
+        self.results.turn_actions_popover = None;
+        self.deck.inspect_menu_open = false;
+        self.deck.matrix_menu_open = false;
+        self.overlays.image_context_menu = Some(ImageContextMenuState {
+            path,
+            position,
+            item,
+            from_inspect,
+        });
+        self.root_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_image_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.image_context_menu.take().is_some() {
+            if self.overlays.image_lightbox.is_some() {
+                self.root_focus_handle.focus(window, cx);
+            } else {
+                self.focus_after_overlay(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Opens the Deck Inspect pane focused directly on `path` (from Results, Gallery, Compare,
+    /// or Lightbox context menu) and resets Inspect zoom/pan to Fit.
+    pub(crate) fn inspect_image_in_deck(
+        &mut self,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.image_context_menu = None;
+        self.overlays.image_lightbox = None;
+        self.layout.collage_mode = true;
+        self.layout.doc_col_open = true;
+        let idx = if let Some(existing) = self.deck.items.iter().position(|it| it.path == path) {
+            existing
+        } else {
+            let item = self.resolve_deck_item_for_path(&path);
+            self.deck.items.insert(0, item);
+            0
+        };
+        self.select_deck_item_inspect(idx, cx);
+    }
+
+    pub(crate) fn reset_inspect_zoom(&mut self, cx: &mut Context<Self>) {
+        self.deck.inspect_zoom = 1.0;
+        self.deck.inspect_pan = (0.0, 0.0);
+        self.deck.inspect_drag = None;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_inspect_zoom_target(
+        &mut self,
+        path: &std::path::Path,
+        natural_size: Option<(u32, u32)>,
+    ) {
+        if self.deck.inspect_zoom_path.as_deref() != Some(path) {
+            self.deck.inspect_zoom_path = Some(path.to_path_buf());
+            self.deck.inspect_zoom = 1.0;
+            self.deck.inspect_pan = (0.0, 0.0);
+            self.deck.inspect_drag = None;
+            self.deck.inspect_natural_size =
+                natural_size.or_else(|| jinrai_core::thumbs::read_image_dimensions(path));
+        } else if self.deck.inspect_natural_size.is_none() {
+            self.deck.inspect_natural_size =
+                natural_size.or_else(|| jinrai_core::thumbs::read_image_dimensions(path));
+        }
+    }
+
+    pub(crate) fn inspect_zoom_at(
+        &mut self,
+        path: &std::path::Path,
+        natural_size: Option<(u32, u32)>,
+        factor: f32,
+        cursor_pos: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_inspect_zoom_target(path, natural_size);
+        let old_zoom = self.deck.inspect_zoom;
+        let new_zoom = (old_zoom * factor).clamp(1.0, 8.0);
+        if (new_zoom - old_zoom).abs() < 0.0005 {
+            return;
+        }
+        let bounds = self.deck.inspect_stage_bounds.get();
+        let sw: f32 = bounds.size.width.into();
+        let sh: f32 = bounds.size.height.into();
+        let stage = (
+            if sw > 20.0 { sw } else { 420.0 },
+            if sh > 20.0 { sh } else { 320.0 },
+        );
+        let fit = Self::lightbox_fit_size(stage.0, stage.1, self.deck.inspect_natural_size);
+        let ratio = new_zoom / old_zoom;
+        let new_pan = if new_zoom <= 1.001 {
+            (0.0, 0.0)
+        } else if let Some(pos) = cursor_pos
+            && sw > 20.0
+            && sh > 20.0
+        {
+            let ox: f32 = bounds.origin.x.into();
+            let oy: f32 = bounds.origin.y.into();
+            let px_c: f32 = pos.x.into();
+            let py_c: f32 = pos.y.into();
+            let rel_x = px_c - (ox + stage.0 * 0.5);
+            let rel_y = py_c - (oy + stage.1 * 0.5);
+            let next_x = rel_x - (rel_x - self.deck.inspect_pan.0) * ratio;
+            let next_y = rel_y - (rel_y - self.deck.inspect_pan.1) * ratio;
+            Self::lightbox_clamp_pan((next_x, next_y), fit, stage, new_zoom)
+        } else {
+            Self::lightbox_clamp_pan(
+                (self.deck.inspect_pan.0 * ratio, self.deck.inspect_pan.1 * ratio),
+                fit,
+                stage,
+                new_zoom,
+            )
+        };
+        self.deck.inspect_zoom = if new_zoom <= 1.001 { 1.0 } else { new_zoom };
+        self.deck.inspect_pan = new_pan;
+        cx.notify();
+    }
+
+    pub(crate) fn inspect_start_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.deck.inspect_zoom > 1.001 {
+            self.deck.inspect_drag = Some((pos, self.deck.inspect_pan.0, self.deck.inspect_pan.1));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn inspect_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start_pos, start_x, start_y)) = self.deck.inspect_drag else {
+            return;
+        };
+        let dx: f32 = (ev.position.x - start_pos.x).into();
+        let dy: f32 = (ev.position.y - start_pos.y).into();
+        let bounds = self.deck.inspect_stage_bounds.get();
+        let sw: f32 = bounds.size.width.into();
+        let sh: f32 = bounds.size.height.into();
+        let stage = (
+            if sw > 20.0 { sw } else { 420.0 },
+            if sh > 20.0 { sh } else { 320.0 },
+        );
+        let fit = Self::lightbox_fit_size(stage.0, stage.1, self.deck.inspect_natural_size);
+        self.deck.inspect_pan =
+            Self::lightbox_clamp_pan((start_x + dx, start_y + dy), fit, stage, self.deck.inspect_zoom);
+        cx.notify();
+    }
+
+    pub(crate) fn inspect_end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.deck.inspect_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_image_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.image_lightbox.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn lightbox_fit_size(
+        stage_w: f32,
+        stage_h: f32,
+        natural_size: Option<(u32, u32)>,
+    ) -> (f32, f32) {
+        let pad_w = (stage_w - 24.0).max(120.0);
+        let pad_h = (stage_h - 24.0).max(120.0);
+        if let Some((nw, nh)) = natural_size
+            && nw > 0
+            && nh > 0
+        {
+            let aspect = nw as f32 / nh as f32;
+            let stage_aspect = pad_w / pad_h;
+            if aspect >= stage_aspect {
+                (pad_w, (pad_w / aspect).max(1.0))
+            } else {
+                ((pad_h * aspect).max(1.0), pad_h)
+            }
+        } else {
+            (pad_w, pad_h)
+        }
+    }
+
+    pub(crate) fn lightbox_clamp_pan(
+        pan: (f32, f32),
+        fit: (f32, f32),
+        stage: (f32, f32),
+        zoom: f32,
+    ) -> (f32, f32) {
+        if zoom <= 1.001 {
+            return (0.0, 0.0);
+        }
+        let img_w = fit.0 * zoom;
+        let img_h = fit.1 * zoom;
+        let max_x = ((img_w - stage.0) * 0.5).max(0.0);
+        let max_y = ((img_h - stage.1) * 0.5).max(0.0);
+        (pan.0.clamp(-max_x, max_x), pan.1.clamp(-max_y, max_y))
+    }
+
+    pub(crate) fn lightbox_zoom_at(
+        &mut self,
+        factor: f32,
+        cursor_pos: Option<Point<Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(lb) = self.overlays.image_lightbox.as_mut() else {
+            return;
+        };
+        let old_zoom = lb.zoom;
+        let new_zoom = (old_zoom * factor).clamp(1.0, 8.0);
+        if (new_zoom - old_zoom).abs() < 0.0005 {
+            return;
+        }
+        let bounds = lb.stage_bounds.get();
+        let sw: f32 = bounds.size.width.into();
+        let sh: f32 = bounds.size.height.into();
+        let stage = (
+            if sw > 20.0 { sw } else { 960.0 },
+            if sh > 20.0 { sh } else { 640.0 },
+        );
+        let fit = Self::lightbox_fit_size(stage.0, stage.1, lb.natural_size);
+        let ratio = new_zoom / old_zoom;
+        let new_pan = if new_zoom <= 1.001 {
+            (0.0, 0.0)
+        } else if let Some(pos) = cursor_pos
+            && sw > 20.0
+            && sh > 20.0
+        {
+            let ox: f32 = bounds.origin.x.into();
+            let oy: f32 = bounds.origin.y.into();
+            let px_c: f32 = pos.x.into();
+            let py_c: f32 = pos.y.into();
+            let rel_x = px_c - (ox + stage.0 * 0.5);
+            let rel_y = py_c - (oy + stage.1 * 0.5);
+            let next_x = rel_x - (rel_x - lb.pan.0) * ratio;
+            let next_y = rel_y - (rel_y - lb.pan.1) * ratio;
+            Self::lightbox_clamp_pan((next_x, next_y), fit, stage, new_zoom)
+        } else {
+            Self::lightbox_clamp_pan((lb.pan.0 * ratio, lb.pan.1 * ratio), fit, stage, new_zoom)
+        };
+        lb.zoom = if new_zoom <= 1.001 { 1.0 } else { new_zoom };
+        lb.pan = new_pan;
+        cx.notify();
+    }
+
+    pub(crate) fn lightbox_toggle_double_click_zoom(
+        &mut self,
+        cursor_pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cur_zoom) = self.overlays.image_lightbox.as_ref().map(|lb| lb.zoom) else {
+            return;
+        };
+        if cur_zoom > 1.05 {
+            self.lightbox_reset_fit(cx);
+        } else {
+            self.lightbox_zoom_at(2.5 / cur_zoom.max(0.1), Some(cursor_pos), cx);
+        }
+    }
+
+    pub(crate) fn lightbox_reset_fit(&mut self, cx: &mut Context<Self>) {
+        if let Some(lb) = self.overlays.image_lightbox.as_mut() {
+            lb.zoom = 1.0;
+            lb.pan = (0.0, 0.0);
+            lb.drag = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn lightbox_start_drag(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(lb) = self.overlays.image_lightbox.as_mut()
+            && lb.zoom > 1.001
+        {
+            lb.drag = Some((pos, lb.pan.0, lb.pan.1));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn lightbox_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(lb) = self.overlays.image_lightbox.as_mut() else {
+            return;
+        };
+        let Some((start_pos, start_x, start_y)) = lb.drag else {
+            return;
+        };
+        let dx: f32 = (ev.position.x - start_pos.x).into();
+        let dy: f32 = (ev.position.y - start_pos.y).into();
+        let bounds = lb.stage_bounds.get();
+        let sw: f32 = bounds.size.width.into();
+        let sh: f32 = bounds.size.height.into();
+        let stage = (
+            if sw > 20.0 { sw } else { 960.0 },
+            if sh > 20.0 { sh } else { 640.0 },
+        );
+        let fit = Self::lightbox_fit_size(stage.0, stage.1, lb.natural_size);
+        lb.pan = Self::lightbox_clamp_pan((start_x + dx, start_y + dy), fit, stage, lb.zoom);
+        cx.notify();
+    }
+
+    pub(crate) fn lightbox_end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(lb) = self.overlays.image_lightbox.as_mut()
+            && lb.drag.take().is_some()
+        {
             cx.notify();
         }
     }
@@ -1536,6 +2077,15 @@ impl JinraiApp {
         if self.overlays.active_picker.is_some() {
             self.close_picker(window, cx);
             return;
+        } else if self.overlays.image_context_menu.is_some() {
+            self.close_image_context_menu(window, cx);
+            return;
+        } else if self.overlays.image_lightbox.is_some() {
+            self.close_image_lightbox(window, cx);
+            return;
+        } else if self.comfy.negative_popover_open.is_some() {
+            self.close_negative_prompt_popover(window, cx);
+            return;
         } else if self.results.turn_actions_popover.take().is_some() {
             self.focus_after_overlay(window, cx);
             changed = true;
@@ -1769,7 +2319,9 @@ impl JinraiApp {
     /// True whenever a modal or Lexicon popover is open above the main workspace so background
     /// `Alt+` shortcuts never fire behind an active overlay.
     pub(crate) fn has_blocking_modal_overlay(&self) -> bool {
-        self.lexicon.open
+        self.overlays.image_lightbox.is_some()
+            || self.comfy.negative_popover_open.is_some()
+            || self.lexicon.open
             || self.overlays.help_modal.is_some()
             || self.overlays.about_modal_open
             || self.overlays.skills_modal_open
@@ -2128,6 +2680,11 @@ impl JinraiApp {
                 .or_else(|| {
                     resolve_comfy_workflow(&self.comfy.workflows, "").map(|w| w.stem)
                 });
+            self.comfy.active_prompt = sess.active_comfy_prompt.clone();
+            self.comfy.active_prompt_source =
+                ActivePromptSource::parse(sess.active_comfy_prompt_source.as_deref());
+            self.comfy.active_negative = sess.active_comfy_negative.clone();
+            self.comfy.negative_popover_open = None;
             self.apply_active_comfy_workflow_profile();
             self.comfy.modal_open = false;
             self.overlays.skills_modal_open = false;
@@ -2565,10 +3122,30 @@ impl JinraiApp {
                 if is_streaming_here {
                     md.push_str("`[prompt]` · *reprocessing in place…*\n\n");
                 } else {
-                    md.push_str(&format!(
-                        "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
-                        t.id, t.id
-                    ));
+                    let direct_comfy_arg = parse_slash_command(t.content.trim())
+                        .filter(|(spec, arg)| spec.cmd == "/comfy" && !arg.trim().is_empty())
+                        .map(|(_, arg)| arg);
+                    if let Some(comfy_arg) = direct_comfy_arg {
+                        let is_active_comfy = self
+                            .comfy
+                            .active_prompt
+                            .as_deref()
+                            .is_some_and(|ap| ap.trim() == comfy_arg.trim());
+                        let active_badge = if is_active_comfy {
+                            "**● Active** *(in LLM context)*".to_string()
+                        } else {
+                            format!("[● Set Active](jinrai://set-active-prompt/{})", t.id)
+                        };
+                        md.push_str(&format!(
+                            "`[prompt]` · {active_badge} · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
+                            t.id, t.id
+                        ));
+                    } else {
+                        md.push_str(&format!(
+                            "`[prompt]` · [✎ Edit](jinrai://edit-turn/{}) · [🔥 Delete](jinrai://delete-turn/{})\n\n",
+                            t.id, t.id
+                        ));
+                    }
                 }
                 md.push_str(&t.content);
                 md.push_str("\n\n");
@@ -2701,7 +3278,9 @@ impl JinraiApp {
                 };
                 let has_md_table = t.content.contains('|')
                     && !extract_markdown_tables_as_csv(&t.content).is_empty();
-                let rendered_img_prompt = if t.kind == TurnKind::ComfyRender {
+                let is_comfy_render =
+                    t.kind == TurnKind::ComfyRender || mlabel.starts_with("ComfyUI");
+                let rendered_img_prompt = if is_comfy_render {
                     split_rendered_image_prompt(mlabel, &t.content)
                 } else {
                     None
@@ -2748,6 +3327,16 @@ impl JinraiApp {
                     }
                 }
                 if has_prompt_card && mood_frames.len() < 2 {
+                    let card_prompt = extract_prompt_cards(&t.content).into_iter().last();
+                    let is_active_card = card_prompt
+                        .as_deref()
+                        .zip(self.comfy.active_prompt.as_deref())
+                        .is_some_and(|(a, b)| a.trim() == b.trim());
+                    if is_active_card {
+                        actions.push("**● Active**".to_string());
+                    } else if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
+                        actions.push(format!("[● Set Active](jinrai://set-active-prompt/{})", t.id));
+                    }
                     if self.comfy.diffusion_enabled || t.kind == TurnKind::DrawPrompt {
                         actions.push(format!("[◈ Render](jinrai://render-card/{})", t.id));
                     }
@@ -2764,8 +3353,18 @@ impl JinraiApp {
                 if t.kind == TurnKind::ComfyRender || is_standalone_turn {
                     actions.push(format!("[🔥 Delete](jinrai://delete-turn/{})", t.id));
                 }
-                if t.kind == TurnKind::ComfyRender {
-                    actions.push("*(excluded from LLM context)*".to_string());
+                if is_comfy_render {
+                    let is_active_render = rendered_img_prompt.is_some_and(|(_, p)| {
+                        self.comfy
+                            .active_prompt
+                            .as_deref()
+                            .is_some_and(|ap| ap.trim() == p.trim())
+                    });
+                    if is_active_render {
+                        actions.push("*(in LLM context as Active Prompt)*".to_string());
+                    } else {
+                        actions.push("*(excluded from LLM context)*".to_string());
+                    }
                 }
                 if actions.is_empty() {
                     md.push_str(&format!("`[{mlabel}]`\n\n"));
@@ -2797,8 +3396,18 @@ impl JinraiApp {
                 if let Some((img_body, prompt_text)) = rendered_img_prompt {
                     md.push_str(&normalize_image_caption_breaks(img_body));
                     let expanded = self.results.render_prompt_expanded.contains(&t.id);
+                    let is_active_render = self
+                        .comfy
+                        .active_prompt
+                        .as_deref()
+                        .is_some_and(|ap| ap.trim() == prompt_text.trim());
+                    let active_action = if is_active_render {
+                        "**● Active**".to_string()
+                    } else {
+                        format!("[● Set Active](jinrai://set-active-prompt/{})", t.id)
+                    };
                     let bar_actions = format!(
-                        "[↑ Yank](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
+                        "{active_action} · [↑ Yank](jinrai://pull-card/{id}) · [⧉ Copy](jinrai://copy-card/{id}) · [◈ Re-render](jinrai://render-card/{id})",
                         id = t.id
                     );
                     if !expanded {

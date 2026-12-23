@@ -53,10 +53,11 @@ impl JinraiApp {
         let theme = cx.theme().clone();
         let anchor_pos = {
             let ed = self.prompt.input.read(cx);
-            if let Some((cb, _line_h)) = ed.cursor_layout().or_else(|| {
-                ed.prepaint_caret_geometry()
-                    .map(|g| (g.cursor_bounds(), g.line_height()))
-            }) {
+            if let Some((cb, _line_h)) = ed
+                .prepaint_caret_geometry()
+                .map(|g| (g.cursor_bounds(), g.line_height()))
+                .or_else(|| ed.cursor_layout())
+            {
                 point(cb.origin.x, (cb.origin.y - px(4.0)).max(px(8.0)))
             } else {
                 let ib = ed.input_bounds();

@@ -2363,6 +2363,18 @@ impl JinraiApp {
                 content: extra_sys,
             });
         }
+        // Phase 27: Inject the canonical Living Active Image Prompt (and effective Negative Prompt)
+        // in the leading system messages whenever Diffusion is ON and an Active Prompt is set.
+        if self.comfy.diffusion_enabled
+            && let Some(ref active_img_prompt) = self.comfy.active_prompt
+        {
+            let (eff_neg, _) = self.effective_negative_prompt_display();
+            messages.push(build_active_comfy_prompt_system_message(
+                active_img_prompt,
+                self.comfy.active_prompt_source,
+                eff_neg.as_deref(),
+            ));
+        }
         // Build context history excluding any failed prompt/error pairs (0 context tokens wasted);
         // for in-place edits/retries, feed ONLY context up through the target user turn!
         messages.extend(build_llm_context_messages(
@@ -2676,6 +2688,20 @@ impl JinraiApp {
                             }
                             if let Some(repair) = validator_repair {
                                 app.handle_turn_validator_repair(repair, saved_turn_id.clone(), cx);
+                            }
+                            if app.comfy.diffusion_enabled || reply_turn_kind == TurnKind::DrawPrompt
+                            {
+                                let cards =
+                                    extract_structured_prompt_cards(&content, &app.comfy.workflows);
+                                if let Some(last_card) = cards.last()
+                                    && !last_card.prompt.trim().is_empty()
+                                {
+                                    app.set_active_comfy_prompt(
+                                        Some(last_card.prompt.trim().to_string()),
+                                        ActivePromptSource::Llm,
+                                        cx,
+                                    );
+                                }
                             }
                             if auto_render_after_draw && app.comfy.diffusion_enabled {
                                 let render_cards =

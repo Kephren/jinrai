@@ -56,6 +56,42 @@ pub(crate) struct ZenReferenceTab {
     pub(crate) include_in_ai: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ActivePromptSource {
+    #[default]
+    Llm,
+    User,
+}
+
+impl ActivePromptSource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Llm => "llm",
+            Self::User => "user",
+        }
+    }
+
+    pub(crate) fn parse(s: Option<&str>) -> Self {
+        match s.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("user") | Some("edited") => Self::User,
+            _ => Self::Llm,
+        }
+    }
+
+    pub(crate) fn badge_label(self) -> &'static str {
+        match self {
+            Self::Llm => "LLM",
+            Self::User => "edited",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NegativePromptScope {
+    Workflow,
+    Session,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ZenCompanionTab {
     Assistant,
@@ -636,6 +672,9 @@ pub(crate) struct PromptState {
     pub(crate) last_underline_count: usize,
     pub(crate) last_underline_text: String,
     pub(crate) last_personal_word_count: usize,
+    pub(crate) last_spell_ranges: Vec<std::ops::Range<usize>>,
+    pub(crate) last_grammar_ranges: Vec<(std::ops::Range<usize>, GrammarSeverity)>,
+    pub(crate) last_underline_dark_mode: bool,
     pub(crate) grammar_enabled: bool,
     pub(crate) grammar_mode: GrammarMode,
     pub(crate) grammar_dialect: GrammarDialect,
@@ -655,6 +694,7 @@ pub(crate) struct PromptState {
     pub(crate) edit_saved_draft: String,
     pub(crate) last_cleared_prompt: String,
     pub(crate) intent_override: IntentOverride,
+    pub(crate) alt_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -822,6 +862,11 @@ pub(crate) struct ComfyState {
     pub(crate) steps_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) cfg_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) params_dirty: bool,
+    pub(crate) active_prompt: Option<String>,
+    pub(crate) active_prompt_source: ActivePromptSource,
+    pub(crate) active_negative: Option<String>,
+    pub(crate) negative_popover_open: Option<NegativePromptScope>,
+    pub(crate) negative_input: Entity<TextareaState>,
 }
 
 pub(crate) struct WorkspaceState {
@@ -997,10 +1042,17 @@ pub(crate) struct DeckState {
     pub(crate) matrix_ars: Vec<String>,
     pub(crate) matrix_menu_open: bool,
     pub(crate) inspect_menu_open: bool,
+    pub(crate) inspect_zoom_path: Option<PathBuf>,
+    pub(crate) inspect_zoom: f32,
+    pub(crate) inspect_pan: (f32, f32),
+    pub(crate) inspect_drag: Option<(Point<Pixels>, f32, f32)>,
+    pub(crate) inspect_stage_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) inspect_natural_size: Option<(u32, u32)>,
     pub(crate) matrix_trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) view_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) scope_select: Entity<SelectState<SearchableVec<SharedString>>>,
     pub(crate) matrix_axis_select: Entity<SelectState<SearchableVec<SharedString>>>,
+    pub(crate) matrix_prompt_input: Entity<TextareaState>,
     pub(crate) selects_dirty: bool,
     pub(crate) web_search_input: Entity<InputState>,
     pub(crate) web_viewport_size: Rc<Cell<(f32, f32)>>,
@@ -1015,6 +1067,24 @@ pub(crate) enum PopoverResizeKind {
     AiDrawer,
 }
 
+pub(crate) struct ImageLightboxState {
+    pub(crate) path: PathBuf,
+    pub(crate) filename: String,
+    pub(crate) natural_size: Option<(u32, u32)>,
+    pub(crate) zoom: f32,
+    pub(crate) pan: (f32, f32),
+    pub(crate) fullscreen: bool,
+    pub(crate) drag: Option<(Point<Pixels>, f32, f32)>,
+    pub(crate) stage_bounds: Rc<Cell<Bounds<Pixels>>>,
+}
+
+pub(crate) struct ImageContextMenuState {
+    pub(crate) path: PathBuf,
+    pub(crate) position: Point<Pixels>,
+    pub(crate) item: DeckItem,
+    pub(crate) from_inspect: bool,
+}
+
 pub(crate) struct OverlaysState {
     pub(crate) active_picker: Option<PickerKind>,
     pub(crate) picker_search_input: Entity<InputState>,
@@ -1025,6 +1095,9 @@ pub(crate) struct OverlaysState {
     pub(crate) picker_trigger_bounds: HashMap<PickerKind, Rc<Cell<Bounds<Pixels>>>>,
     pub(crate) popover_resize_drag:
         Option<(PopoverResizeKind, LexiconResizeEdge, Point<Pixels>, f32, f32)>,
+    pub(crate) image_lightbox: Option<ImageLightboxState>,
+    pub(crate) image_context_menu: Option<ImageContextMenuState>,
+    pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
     pub(crate) global_online_confirm_open: bool,
     pub(crate) skills_modal_open: bool,
     pub(crate) font_modal_open: bool,

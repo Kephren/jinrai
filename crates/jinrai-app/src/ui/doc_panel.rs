@@ -1852,16 +1852,28 @@ impl JinraiApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(
+                    .child({
+                        let pdf_lb = png_path.clone();
                         div()
+                            .id("doc-pdf-page-img")
                             .w_full()
                             .rounded_md()
                             .overflow_hidden()
                             .border_1()
                             .border_color(border)
                             .bg(gpui_kit::gpui::white())
-                            .child(img(png_path).w_full()),
-                    )
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.open_image_lightbox(pdf_lb.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
+                            .child(img(png_path).w_full())
+                    })
                     .into_any_element()
             } else {
                 // While `pdftoppm` renders on background thread, show selectable extracted Markdown immediately!
@@ -2120,18 +2132,34 @@ impl JinraiApp {
                 .code_block_actions(move |block, _, cx| {
                     build_code_block_action_bar(weak_for_copy.clone(), block.lang(), block.code(), cx)
                 })
-                .on_link_click(move |url, _, window, cx| {
+                .on_link_click(move |url, ev, window, cx| {
                     if let Some(app) = weak_for_link.upgrade() {
                         let url_s = url.to_string();
+                        let clicks = match ev {
+                            ClickEvent::Mouse(m) => m.down.click_count,
+                            _ => 1,
+                        };
+                        let right = ev.is_right_click();
+                        let pos = ev.mouse_position().or_else(|| Some(ev.position()));
                         app.update(cx, |this, cx| {
-                            this.handle_markdown_link_click(&url_s, window, cx);
+                            this.handle_markdown_link_click_with_event(
+                                &url_s, clicks, right, pos, window, cx,
+                            );
                         });
                     }
                 })
                 .selectable(true)
                 .scrollable(true)
                 .size_full();
-            tv.into_any_element()
+            div()
+                .size_full()
+                .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    if this.maybe_open_lightbox_from_recent_image_click(ev, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(tv)
+                .into_any_element()
         };
 
         div()
@@ -3278,6 +3306,7 @@ impl JinraiApp {
                     if let Ok(png_path) =
                         ensure_cached_diagram_png(&rsvg.svg, &default_diagrams_cache_dir(), 1.5)
                     {
+                        let chart_lb = png_path.clone();
                         div()
                             .id("jinrai-table-scatter-chart-wrap")
                             .test_support()
@@ -3285,9 +3314,19 @@ impl JinraiApp {
                             .h(px(220.))
                             .px_2()
                             .py_1()
+                            .cursor_pointer()
                             .flex()
                             .items_center()
                             .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.open_image_lightbox(chart_lb.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
                             .child(
                                 img(png_path)
                                     .size_full()

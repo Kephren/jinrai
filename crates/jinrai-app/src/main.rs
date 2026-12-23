@@ -9,12 +9,12 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Anchor, App, AppContext, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource, KeyBinding, KeyDownEvent,
-    MouseButton,
-    MouseDownEvent, MouseMoveEvent, Overflow, PathPromptOptions, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, SharedString, SharedUri, StyleRefinement, StyledText, Subscription,
-    TestSupportExt as _, WeakEntity, WhiteSpace, Window, WindowBounds, WindowOptions, anchored, img,
+    Anchor, AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, Focusable as _, FontWeight, HighlightStyle, Hsla, Image, ImageFormat, ImageSource,
+    KeyBinding, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Overflow,
+    PathPromptOptions, Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString, SharedUri,
+    StyleRefinement, StyledText, Subscription, TestSupportExt as _, WeakEntity, WhiteSpace, Window,
+    WindowBounds, WindowOptions, anchored, img, relative,
     assets::{AllAssets, IconName},
     base::{Disableable as _, ElementExt as _, StyledExt as _},
     component::{
@@ -402,12 +402,23 @@ impl Render for JinraiApp {
                 let ks = &ev.keystroke;
                 if (this.lexicon.open
                     || this.overlays.help_modal.is_some()
-                    || this.overlays.about_modal_open)
+                    || this.overlays.about_modal_open
+                    || this.comfy.negative_popover_open.is_some())
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| {
+                let alt_only = ev.modifiers.alt
+                    && !ev.modifiers.control
+                    && !ev.modifiers.platform
+                    && !ev.modifiers.shift;
+                if this.prompt.alt_held != alt_only {
+                    this.prompt.alt_held = alt_only;
+                    cx.notify();
                 }
             }))
             .on_mouse_down(
@@ -496,12 +507,16 @@ impl Render for JinraiApp {
                 }),
             )
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.route_popover_nav(true, window, cx) {
+                if this.route_popover_nav(true, window, cx)
+                    || this.handle_prompt_vim_arrow("down", window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.route_popover_nav(false, window, cx) {
+                if this.route_popover_nav(false, window, cx)
+                    || this.handle_prompt_vim_arrow("up", window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -516,12 +531,16 @@ impl Render for JinraiApp {
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
-                if this.route_popover_lock_horizontal_nav(window, cx) {
+                if this.route_popover_lock_horizontal_nav(window, cx)
+                    || this.handle_prompt_vim_arrow("left", window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveRight, window, cx| {
-                if this.route_popover_lock_horizontal_nav(window, cx) {
+                if this.route_popover_lock_horizontal_nav(window, cx)
+                    || this.handle_prompt_vim_arrow("right", window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -552,6 +571,9 @@ impl Render for JinraiApp {
             }))
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
                 let any_overlay = this.overlays.active_picker.is_some()
+                    || this.overlays.image_context_menu.is_some()
+                    || this.overlays.image_lightbox.is_some()
+                    || this.comfy.negative_popover_open.is_some()
                     || this.deck.matrix_menu_open
                     || this.overlays.pending_delete_turn.is_some()
                     || this.overlays.pending_delete_session.is_some()
@@ -581,7 +603,9 @@ impl Render for JinraiApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &SendPrompt, window, cx| {
-                if this.ai_drawer.open {
+                if this.comfy.negative_popover_open.is_some() {
+                    this.save_negative_prompt_from_popover(true, window, cx);
+                } else if this.ai_drawer.open {
                     this.submit_ai_drawer(window, cx);
                 } else if this.layout.zen_mode && this.workspace.editing_file.is_some() {
                     this.save_ws_file_from_prompt(false, false, window, cx);
@@ -952,13 +976,25 @@ impl Render for JinraiApp {
                 this.refresh_models(cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                this.adjust_font_size(Some(1.0), window, cx);
+                if this.overlays.image_lightbox.is_some() {
+                    this.lightbox_zoom_at(1.25, None, cx);
+                } else {
+                    this.adjust_font_size(Some(1.0), window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                this.adjust_font_size(Some(-1.0), window, cx);
+                if this.overlays.image_lightbox.is_some() {
+                    this.lightbox_zoom_at(1.0 / 1.25, None, cx);
+                } else {
+                    this.adjust_font_size(Some(-1.0), window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
-                this.adjust_font_size(None, window, cx);
+                if this.overlays.image_lightbox.is_some() {
+                    this.lightbox_reset_fit(cx);
+                } else {
+                    this.adjust_font_size(None, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.show_shortcuts_doc(window, cx);
@@ -1076,6 +1112,15 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.pending_delete_session.as_ref(), |el, (_, name, count)| {
                 el.child(self.render_delete_session_modal(name, *count, cx))
+            })
+            .when_some(self.overlays.image_lightbox.as_ref(), |el, _| {
+                el.child(self.render_image_lightbox(cx))
+            })
+            .when_some(self.overlays.image_context_menu.as_ref(), |el, _| {
+                el.child(self.render_image_context_menu(cx))
+            })
+            .when(self.comfy.negative_popover_open.is_some(), |el| {
+                el.child(self.render_negative_prompt_popover(cx))
             })
             .when_some(self.overlays.active_picker, |el, kind| {
                 el.child(self.render_active_picker_overlay(kind, cx))

@@ -849,7 +849,41 @@ impl JinraiApp {
                                         ),
                                     ),
                                 ),
-                        ),
+                        )
+                        .child({
+                            let (eff_neg, neg_src) = self.effective_negative_prompt_display();
+                            let neg_supported = self.active_comfy_workflow_summary().is_none()
+                                || self.active_workflow_supports_negative();
+                            let has_override = self.config.comfyui.negative_prompt.is_some()
+                                || self.comfy.active_negative.is_some();
+                            let neg_tip = if !neg_supported {
+                                "Negative prompt — active workflow has no negative input (click to inspect)".to_string()
+                            } else if let Some(ref neg) = eff_neg {
+                                let preview: String = neg.chars().take(80).collect();
+                                format!("Negative prompt ({neg_src}) — click to edit\n{preview}")
+                            } else {
+                                "Negative prompt (Default ✦) — click to set workflow baseline or session override".to_string()
+                            };
+                            let btn = Button::new("comfy-neg-btn")
+                                .xsmall()
+                                .icon(Icon::new(IconName::CircleMinus))
+                                .tooltip(neg_tip)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_negative_prompt_popover(
+                                        NegativePromptScope::Workflow,
+                                        window,
+                                        cx,
+                                    );
+                                }));
+                            div()
+                                .flex_shrink_0()
+                                .opacity(if neg_supported { 1.0 } else { 0.5 })
+                                .child(if has_override {
+                                    btn.primary()
+                                } else {
+                                    btn.outline()
+                                })
+                        }),
                 )
                 .child(
                     div()
@@ -1080,9 +1114,27 @@ impl JinraiApp {
             find_btn
         };
 
-        let est_tokens = self
-            .llm.last_prompt_tokens
-            .unwrap_or_else(|| estimate_llm_context_tokens(&self.turns));
+        let est_tokens = self.llm.last_prompt_tokens.unwrap_or_else(|| {
+            let base = estimate_llm_context_tokens(&self.turns);
+            let active_extra = if self.comfy.diffusion_enabled {
+                let p_chars = self
+                    .comfy
+                    .active_prompt
+                    .as_deref()
+                    .map(str::len)
+                    .unwrap_or(0);
+                let n_chars = self
+                    .effective_negative_prompt_display()
+                    .0
+                    .as_deref()
+                    .map(str::len)
+                    .unwrap_or(0);
+                ((p_chars + n_chars) / 4) as u64
+            } else {
+                0
+            };
+            base + active_extra
+        });
         let effective_ctx = self.llm.ctx_override.or(self.llm.running_model_ctx);
         let threshold_pct = self.config.ollama.auto_compact_threshold_pct.clamp(50, 98) as f32;
         let fill_ratio = effective_ctx

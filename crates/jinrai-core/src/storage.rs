@@ -27,6 +27,9 @@ pub struct SessionRecord {
     pub images: bool,
     pub comfy_enabled: bool,
     pub comfy_workflow: Option<String>,
+    pub active_comfy_prompt: Option<String>,
+    pub active_comfy_prompt_source: Option<String>,
+    pub active_comfy_negative: Option<String>,
     pub manual_skills: Vec<String>,
     pub ctx_override: Option<u32>,
     pub temp_override: Option<f32>,
@@ -556,6 +559,9 @@ impl JinraiStore {
             "ALTER TABLE sessions ADD COLUMN provider_models_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE sessions ADD COLUMN pinned_context_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE sessions ADD COLUMN collage_mode INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE sessions ADD COLUMN active_comfy_prompt TEXT",
+            "ALTER TABLE sessions ADD COLUMN active_comfy_prompt_source TEXT",
+            "ALTER TABLE sessions ADD COLUMN active_comfy_negative TEXT",
             "ALTER TABLE turns ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'",
         ] {
             let _ = self.conn.execute(alter, []);
@@ -576,7 +582,8 @@ impl JinraiStore {
                     comfy_workflow, skills_json, ctx_override, temp_override, repeat_penalty,
                     workspace_dir, workspace_mode, workspace_pane_open, workspace_active_doc,
                     sidebar_open, sidebar_width, doc_width, prompt_height, last_accessed_at, updated_at,
-                    provider_id, provider_models_json, pinned_context_json, collage_mode
+                    provider_id, provider_models_json, pinned_context_json, collage_mode,
+                    active_comfy_prompt, active_comfy_prompt_source, active_comfy_negative
              FROM sessions
              ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
         )?;
@@ -618,6 +625,9 @@ impl JinraiStore {
                 images: row.get::<_, i64>(7)? != 0,
                 comfy_enabled: row.get::<_, i64>(8)? != 0,
                 comfy_workflow: row.get(9)?,
+                active_comfy_prompt: row.get(28)?,
+                active_comfy_prompt_source: row.get(29)?,
+                active_comfy_negative: row.get(30)?,
                 manual_skills,
                 ctx_override: row.get::<_, Option<i64>>(11)?.map(|v| v as u32),
                 temp_override: row.get::<_, Option<f64>>(12)?.map(|v| v as f32),
@@ -672,6 +682,9 @@ impl JinraiStore {
             images: true,
             comfy_enabled: false,
             comfy_workflow: None,
+            active_comfy_prompt: None,
+            active_comfy_prompt_source: None,
+            active_comfy_negative: None,
             manual_skills: Vec::new(),
             ctx_override: None,
             temp_override: None,
@@ -1022,6 +1035,19 @@ impl JinraiStore {
         if src.comfy_workflow.is_some() {
             let _ = self.update_session_comfy_workflow(&dup.id, src.comfy_workflow.as_deref());
         }
+        if src.active_comfy_prompt.is_some() {
+            let _ = self.update_session_active_comfy_prompt(
+                &dup.id,
+                src.active_comfy_prompt.as_deref(),
+                src.active_comfy_prompt_source.as_deref(),
+            );
+        }
+        if src.active_comfy_negative.is_some() {
+            let _ = self.update_session_active_comfy_negative(
+                &dup.id,
+                src.active_comfy_negative.as_deref(),
+            );
+        }
         if !src.manual_skills.is_empty() {
             let _ = self.update_session_skills(&dup.id, &src.manual_skills);
         }
@@ -1179,6 +1205,45 @@ impl JinraiStore {
         self.conn.execute(
             "UPDATE sessions SET comfy_workflow = ?1, updated_at = ?2 WHERE id = ?3",
             params![clean, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_active_comfy_prompt(
+        &self,
+        session_id: &str,
+        prompt: Option<&str>,
+        source: Option<&str>,
+    ) -> Result<()> {
+        let clean_prompt = prompt.map(str::trim).filter(|s| !s.is_empty());
+        let clean_source = clean_prompt.and_then(|_| {
+            source
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(Some("user"))
+        });
+        self.conn.execute(
+            "UPDATE sessions
+             SET active_comfy_prompt = ?1, active_comfy_prompt_source = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![clean_prompt, clean_source, Utc::now().to_rfc3339(), session_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_session_active_comfy_negative(
+        &self,
+        session_id: &str,
+        negative: Option<&str>,
+    ) -> Result<()> {
+        // Note: preserve Some("") as an explicit "clear workflow default negative" override,
+        // while None reverts to inheriting the workflow baseline (`✦`).
+        let clean_neg = negative.map(|s| s.trim());
+        self.conn.execute(
+            "UPDATE sessions
+             SET active_comfy_negative = ?1, updated_at = ?2
+             WHERE id = ?3",
+            params![clean_neg, Utc::now().to_rfc3339(), session_id],
         )?;
         Ok(())
     }
@@ -2855,5 +2920,76 @@ mod tests {
         assert_eq!(store.list_collage_cards(&s.id).unwrap()[0].id, c2.id);
         store.clear_collage_cards(&s.id).unwrap();
         assert!(store.list_collage_cards(&s.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn active_comfy_prompt_and_negative_persist_and_duplicate() {
+        let dir = TempDir::new().unwrap();
+        let store = JinraiStore::open(&dir.path().join("jinrai.db")).unwrap();
+        let s = store
+            .create_session("PromptFlow", DEFAULT_OLLAMA_URL, "qwen3:latest")
+            .unwrap();
+
+        store
+            .update_session_active_comfy_prompt(&s.id, Some("misty lantern street"), Some("user"))
+            .unwrap();
+        store
+            .update_session_active_comfy_negative(&s.id, Some("watermark, lowres"))
+            .unwrap();
+
+        let loaded = store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == s.id)
+            .unwrap();
+        assert_eq!(
+            loaded.active_comfy_prompt.as_deref(),
+            Some("misty lantern street")
+        );
+        assert_eq!(loaded.active_comfy_prompt_source.as_deref(), Some("user"));
+        assert_eq!(
+            loaded.active_comfy_negative.as_deref(),
+            Some("watermark, lowres")
+        );
+
+        let dup = store.duplicate_session(&s.id).unwrap();
+        assert_eq!(
+            dup.active_comfy_prompt.as_deref(),
+            Some("misty lantern street")
+        );
+        assert_eq!(dup.active_comfy_prompt_source.as_deref(), Some("user"));
+        assert_eq!(
+            dup.active_comfy_negative.as_deref(),
+            Some("watermark, lowres")
+        );
+
+        // Explicit empty string override clears workflow default, whereas None reverts to inheriting.
+        store
+            .update_session_active_comfy_negative(&s.id, Some(""))
+            .unwrap();
+        let cleared = store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == s.id)
+            .unwrap();
+        assert_eq!(cleared.active_comfy_negative.as_deref(), Some(""));
+
+        store
+            .update_session_active_comfy_negative(&s.id, None)
+            .unwrap();
+        store
+            .update_session_active_comfy_prompt(&s.id, None, None)
+            .unwrap();
+        let reset = store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == s.id)
+            .unwrap();
+        assert_eq!(reset.active_comfy_prompt, None);
+        assert_eq!(reset.active_comfy_prompt_source, None);
+        assert_eq!(reset.active_comfy_negative, None);
     }
 }

@@ -580,6 +580,11 @@ impl JinraiApp {
             self.deck.selected_idx = Some(idx);
             self.deck.view = DeckViewMode::Inspect;
             self.deck.selects_dirty = true;
+            self.deck.inspect_zoom_path = None;
+            self.deck.inspect_zoom = 1.0;
+            self.deck.inspect_pan = (0.0, 0.0);
+            self.deck.inspect_drag = None;
+            self.deck.inspect_natural_size = None;
             cx.notify();
         }
     }
@@ -814,9 +819,17 @@ impl JinraiApp {
         })
     }
 
-    /// Returns the prompt text used for Matrix sweeps: current Prompt text if non-empty,
-    /// otherwise the latest Prompt Card from the active session.
-    pub(crate) fn deck_matrix_prompt_source(&self, cx: &Context<Self>) -> Option<(String, &'static str)> {
+    /// Returns the fallback prompt source when Matrix's dedicated prompt box is blank:
+    /// Active Image Prompt first, then main Prompt text if non-empty, otherwise the latest Prompt Card.
+    pub(crate) fn deck_matrix_fallback_prompt_source(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(String, &'static str)> {
+        if let Some(ref active) = self.comfy.active_prompt
+            && !active.trim().is_empty()
+        {
+            return Some((active.trim().to_string(), "Active Prompt"));
+        }
         let draft = self.prompt.input.read(cx).value().trim().to_string();
         if !draft.is_empty() && !draft.starts_with('/') {
             return Some((draft, "Prompt"));
@@ -825,6 +838,16 @@ impl JinraiApp {
             return Some((card, "Latest Prompt Card"));
         }
         None
+    }
+
+    /// Returns the prompt text used for Matrix sweeps: custom Matrix prompt if non-empty,
+    /// otherwise main Prompt text, otherwise the latest Prompt Card from the active session.
+    pub(crate) fn deck_matrix_prompt_source(&self, cx: &Context<Self>) -> Option<(String, &'static str)> {
+        let custom = self.deck.matrix_prompt_input.read(cx).value().trim().to_string();
+        if !custom.is_empty() {
+            return Some((custom, "Matrix Prompt"));
+        }
+        self.deck_matrix_fallback_prompt_source(cx)
     }
 
     /// Builds a [`MatrixRunSpec`] from the current Deck → Matrix UI selections.
@@ -1206,6 +1229,8 @@ impl JinraiApp {
                 let rel_key = item.rel_key.clone();
                 let item_path_a = item.path.clone();
                 let item_path_b = item.path.clone();
+                let item_path_lb = item.path.clone();
+                let item_path_ctx = item.path.clone();
                 let item_path_restore = item.path.clone();
                 let item_path_trash = item.path.clone();
                 let caption = if !item.meta.workflow.is_empty() {
@@ -1239,9 +1264,23 @@ impl JinraiApp {
                     .hover(|s| s.border_color(primary))
                     .flex()
                     .flex_col()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.open_image_context_menu(
+                                item_path_ctx.clone(),
+                                ev.position,
+                                false,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("deck-card-img-{idx}")))
+                            .test_support()
                             .relative()
                             .w_full()
                             .h(px(136.))
@@ -1251,9 +1290,17 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_deck_item_inspect(idx, cx);
-                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    // Single left-click is intentionally a no-op so it never
+                                    // conflicts with double-click; double-click opens lightbox.
+                                    if ev.click_count >= 2 {
+                                        this.open_image_lightbox(item_path_lb.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
                             .child(if let Some(ref thumb) = item.thumb_path {
                                 img(thumb.clone())
                                     .w_full()
@@ -1306,6 +1353,8 @@ impl JinraiApp {
                             .gap_1()
                             .child(
                                 div()
+                                    .id(SharedString::from(format!("deck-card-inspect-{idx}")))
+                                    .test_support()
                                     .flex_1()
                                     .min_w_0()
                                     .text_base()
@@ -1474,6 +1523,11 @@ impl JinraiApp {
         let rel_key = item.rel_key.clone();
         let path_a = item.path.clone();
         let path_b = item.path.clone();
+        let path_lb = item.path.clone();
+        let path_ctx = item.path.clone();
+        let path_z_in = item.path.clone();
+        let path_z_out = item.path.clone();
+        let path_z_wheel = item.path.clone();
         let path_open = item.path.to_string_lossy().to_string();
         let path_trash = item.path.clone();
         let path_restore = item.path.clone();
@@ -1484,10 +1538,40 @@ impl JinraiApp {
         let prompt_for_copy = item.meta.prompt_text.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
-        let preview_src = item
-            .thumb_path
-            .clone()
-            .or_else(|| (item.size_bytes <= 2_500_000).then(|| item.path.clone()));
+        let inspect_natural = if item.meta.width > 0 && item.meta.height > 0 {
+            Some((item.meta.width, item.meta.height))
+        } else if self.deck.inspect_zoom_path.as_deref() == Some(item.path.as_path()) {
+            self.deck.inspect_natural_size
+        } else {
+            jinrai_core::thumbs::read_image_dimensions(&item.path)
+        };
+        let preview_src = if item.path.is_file() {
+            Some(item.path.clone())
+        } else {
+            item.thumb_path.clone()
+        };
+        let same_inspect_target =
+            self.deck.inspect_zoom_path.as_deref() == Some(item.path.as_path());
+        let inspect_zoom = if same_inspect_target {
+            self.deck.inspect_zoom
+        } else {
+            1.0
+        };
+        let inspect_pan = if same_inspect_target {
+            self.deck.inspect_pan
+        } else {
+            (0.0, 0.0)
+        };
+        let inspect_dragging = same_inspect_target && self.deck.inspect_drag.is_some();
+        let inspect_zoom_label = if inspect_zoom <= 1.001 {
+            "Fit".to_string()
+        } else {
+            format!("{}%", (inspect_zoom * 100.0).round() as u32)
+        };
+        let inspect_bounds_cell = self.deck.inspect_stage_bounds.clone();
+        let inspect_bounds = self.deck.inspect_stage_bounds.get();
+        let inspect_sw: f32 = inspect_bounds.size.width.into();
+        let inspect_sh: f32 = inspect_bounds.size.height.into();
         let menu_open = self.deck.inspect_menu_open && !item.in_trash;
         let has_ws = self.workspace.dir.is_some();
         let pop_bg = theme.popover;
@@ -1502,6 +1586,24 @@ impl JinraiApp {
             .w_full()
             .flex()
             .flex_col()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.deck.inspect_drag.is_some() {
+                    this.inspect_drag_move(ev, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.inspect_end_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.inspect_end_drag(cx);
+                }),
+            )
             .child(
                 // Compact Inspect action bar
                 div()
@@ -1710,52 +1812,225 @@ impl JinraiApp {
                             }
                         }),
                     )
-                    .child(
+                    .child({
+                        let inspect_img_el = if let Some(src) = preview_src {
+                            if inspect_sw > 20.0 && inspect_sh > 20.0 {
+                                let fit = Self::lightbox_fit_size(
+                                    inspect_sw,
+                                    inspect_sh,
+                                    inspect_natural,
+                                );
+                                let disp_w = fit.0 * inspect_zoom;
+                                let disp_h = fit.1 * inspect_zoom;
+                                let pan = Self::lightbox_clamp_pan(
+                                    inspect_pan,
+                                    fit,
+                                    (inspect_sw, inspect_sh),
+                                    inspect_zoom,
+                                );
+                                let left = (inspect_sw - disp_w) * 0.5 + pan.0;
+                                let top = (inspect_sh - disp_h) * 0.5 + pan.1;
+                                img(src)
+                                    .id("deck-inspect-img-el")
+                                    .absolute()
+                                    .left(px(left))
+                                    .top(px(top))
+                                    .w(px(disp_w))
+                                    .h(px(disp_h))
+                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size_full()
+                                    .p_2()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        img(src)
+                                            .id("deck-inspect-img-el")
+                                            .size_full()
+                                            .object_fit(gpui_kit::gpui::ObjectFit::Contain),
+                                    )
+                                    .into_any_element()
+                            }
+                        } else {
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_base()
+                                .text_color(muted_fg)
+                                .child("Generating preview…")
+                                .into_any_element()
+                        };
+
                         div()
+                            .id("deck-inspect-img")
+                            .test_support()
+                            .relative()
                             .w_full()
-                            .min_h(px(180.))
-                            .max_h(px(360.))
+                            .h(px(340.))
                             .rounded_md()
                             .overflow_hidden()
                             .border_1()
                             .border_color(border)
                             .bg(theme.background)
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .map(|d| {
+                                if inspect_dragging {
+                                    d.cursor_grabbing()
+                                } else if inspect_zoom > 1.001 {
+                                    d.cursor_grab()
+                                } else {
+                                    d.cursor_pointer()
+                                }
+                            })
+                            .on_prepaint(move |b, window, _cx| {
+                                let prev = inspect_bounds_cell.get();
+                                inspect_bounds_cell.set(b);
+                                let dw: f32 = (b.size.width - prev.size.width).abs().into();
+                                let dh: f32 = (b.size.height - prev.size.height).abs().into();
+                                if dw > 1.0 || dh > 1.0 {
+                                    window.refresh();
+                                }
+                            })
+                            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
+                                let dy: f32 =
+                                    ev.delta.pixel_delta(window.line_height()).y.into();
+                                if dy.abs() > 0.01 {
+                                    let factor = 1.004_f32.powf(dy.clamp(-160.0, 160.0));
+                                    this.inspect_zoom_at(
+                                        &path_z_wheel,
+                                        inspect_natural,
+                                        factor,
+                                        Some(ev.position),
+                                        cx,
+                                    );
+                                }
+                                cx.stop_propagation();
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    if this.deck.inspect_menu_open {
+                                        this.deck.inspect_menu_open = false;
+                                        cx.notify();
+                                    }
+                                    if ev.click_count >= 2 {
+                                        this.open_image_lightbox(path_lb.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    } else if this.deck.inspect_zoom > 1.001
+                                        && this.deck.inspect_zoom_path.as_deref()
+                                            == Some(path_lb.as_path())
+                                    {
+                                        this.inspect_start_drag(ev.position, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
                             .on_mouse_down(
                                 MouseButton::Right,
-                                cx.listener(|this, _, _, cx| {
-                                    this.deck.inspect_menu_open = !this.deck.inspect_menu_open;
-                                    cx.notify();
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    this.open_image_context_menu(
+                                        path_ctx.clone(),
+                                        ev.position,
+                                        true,
+                                        window,
+                                        cx,
+                                    );
                                     cx.stop_propagation();
                                 }),
                             )
-                            .child(if let Some(src) = preview_src {
-                                img(src)
-                                    .w_full()
-                                    .h_full()
-                                    .object_fit(gpui_kit::gpui::ObjectFit::Contain)
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .text_base()
-                                    .text_color(muted_fg)
-                                    .child("Generating preview…")
-                                    .into_any_element()
-                            }),
-                    )
+                            .child(inspect_img_el)
+                    })
                     .child(
                         div()
-                            .px_2()
+                            .id("deck-inspect-info-bar")
+                            .test_support()
+                            .px_2p5()
                             .py_1p5()
                             .rounded_md()
                             .bg(secondary.opacity(0.65))
                             .border_1()
                             .border_color(border)
-                            .text_base()
-                            .text_color(fg)
-                            .child(summary),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_base()
+                                    .text_color(fg)
+                                    .child(summary),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("deck-inspect-zoom-out")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ZoomOut))
+                                            .tooltip("Zoom Out (Scroll Down)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.inspect_zoom_at(
+                                                    &path_z_out,
+                                                    inspect_natural,
+                                                    1.0 / 1.25,
+                                                    None,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("deck-inspect-zoom-in")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::ZoomIn))
+                                            .tooltip("Zoom In (Scroll Up)")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.inspect_zoom_at(
+                                                    &path_z_in,
+                                                    inspect_natural,
+                                                    1.25,
+                                                    None,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("deck-inspect-fit")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::Frame))
+                                            .tooltip("Fit to Frame")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reset_inspect_zoom(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("deck-inspect-zoom-label")
+                                            .test_support()
+                                            .flex_shrink_0()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(theme.background)
+                                            .border_1()
+                                            .border_color(border)
+                                            .text_base()
+                                            .text_color(fg)
+                                            .child(inspect_zoom_label),
+                                    ),
+                            ),
                     )
                     .when(!prompt_text.trim().is_empty(), |col| {
                         col.child(
@@ -2024,14 +2299,41 @@ impl JinraiApp {
                                     ),
                             ),
                     )
-                    .child(
+                    .child({
+                        let path_cmp_lb = it.path.clone();
+                        let path_cmp_ctx = it.path.clone();
                         div()
+                            .id(SharedString::from(format!("deck-cmp-img-{slot_lbl}")))
+                            .test_support()
                             .w_full()
                             .h(px(200.))
                             .bg(theme.background)
+                            .cursor_pointer()
                             .flex()
                             .items_center()
                             .justify_center()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.open_image_lightbox(path_cmp_lb.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                    this.open_image_context_menu(
+                                        path_cmp_ctx.clone(),
+                                        ev.position,
+                                        false,
+                                        window,
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
                             .child(if let Some(src) = preview {
                                 img(src)
                                     .w_full()
@@ -2044,8 +2346,8 @@ impl JinraiApp {
                                     .text_color(muted_fg)
                                     .child("Generating preview…")
                                     .into_any_element()
-                            }),
-                    );
+                            })
+                    });
             } else {
                 box_el = box_el
                     .child(
@@ -2370,13 +2672,26 @@ impl JinraiApp {
             }
         };
 
-        let preview_label = match &prompt_src {
-            Some((text, source)) => {
-                let snippet: String = text.chars().take(160).collect();
-                let suffix = if text.chars().count() > 160 { "…" } else { "" };
-                format!("{source}: {snippet}{suffix}")
-            }
-            None => "Type an image prompt below (or generate a Prompt Card) before running a Matrix sweep.".to_string(),
+        let custom_matrix_prompt = !self
+            .deck
+            .matrix_prompt_input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
+        let fallback_src = self.deck_matrix_fallback_prompt_source(cx);
+        let source_badge = match &prompt_src {
+            Some((_, src)) => format!("Using {src}"),
+            None => "No prompt yet".to_string(),
+        };
+        let fallback_preview = if !custom_matrix_prompt {
+            fallback_src.as_ref().map(|(text, source)| {
+                let snippet: String = text.chars().take(140).collect();
+                let suffix = if text.chars().count() > 140 { "…" } else { "" };
+                format!("Fallback ({source}): {snippet}{suffix}")
+            })
+        } else {
+            None
         };
 
         div()
@@ -2452,14 +2767,124 @@ impl JinraiApp {
             )
             .child(
                 div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(secondary.opacity(0.55))
-                    .border_1()
-                    .border_color(border)
-                    .text_base()
-                    .text_color(if prompt_src.is_some() { fg } else { muted_fg })
-                    .child(preview_label),
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(fg)
+                                            .child("Prompt"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("deck-matrix-prompt-source")
+                                            .test_support()
+                                            .text_base()
+                                            .text_color(if custom_matrix_prompt {
+                                                primary
+                                            } else {
+                                                muted_fg
+                                            })
+                                            .child(source_badge),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("deck-matrix-yank-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .disabled(fallback_src.is_none())
+                                            .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                            .tooltip(if let Some((_, src)) = fallback_src.as_ref() {
+                                                format!("Yank {src} into Matrix prompt editor")
+                                            } else {
+                                                "Yank Active Prompt / fallback into Matrix editor (none available yet)".to_string()
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some((text, src)) =
+                                                    this.deck_matrix_fallback_prompt_source(cx)
+                                                {
+                                                    this.deck.matrix_prompt_input.update(
+                                                        cx,
+                                                        |ta, cx| {
+                                                            ta.set_value(text, window, cx);
+                                                            ta.focus(window, cx);
+                                                        },
+                                                    );
+                                                    this.status_text = SharedString::from(
+                                                        format!("Yanked {src} into Matrix prompt"),
+                                                    );
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                    .when(custom_matrix_prompt, |row| {
+                                        row.child(
+                                            Button::new("deck-matrix-clear-btn")
+                                                .outline()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::X))
+                                                .tooltip("Clear custom Matrix prompt")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.deck.matrix_prompt_input.update(
+                                                        cx,
+                                                        |ta, cx| {
+                                                            ta.set_value("", window, cx);
+                                                        },
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("deck-matrix-prompt-wrap")
+                            .test_support()
+                            .w_full()
+                            .h(px(108.))
+                            .child(
+                                Textarea::new(&self.deck.matrix_prompt_input)
+                                    .aria_label("Matrix sweep prompt")
+                                    .h_full()
+                                    .w_full(),
+                            ),
+                    )
+                    .when_some(fallback_preview, |col, fb| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(secondary.opacity(0.45))
+                                .border_1()
+                                .border_color(border)
+                                .text_base()
+                                .text_color(muted_fg)
+                                .child(fb),
+                        )
+                    }),
             )
             .child(
                 div()
