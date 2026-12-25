@@ -1221,13 +1221,19 @@ impl JinraiApp {
                                 ),
                             )
                             .child({
-                                let btn = Button::new("ws-browse-btn")
+                                let target_path =
+                                    default_session_workspace_dir(&self.active_session_name());
+                                let create_tip = format!(
+                                    "Create starter workspace at {} with example.md",
+                                    target_path.display()
+                                );
+                                let btn = Button::new("ws-create-session-btn")
                                     .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label("Browse…")
-                                    .tooltip("Pick a folder in native OS dialog (includes New Folder)")
+                                    .icon(Icon::new(IconName::FolderPlus))
+                                    .label("Create")
+                                    .tooltip(create_tip)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.browse_workspace_folder(window, cx);
+                                        this.create_default_session_workspace(window, cx);
                                     }));
                                 if self.workspace.dir.is_none() {
                                     btn.primary()
@@ -1235,6 +1241,17 @@ impl JinraiApp {
                                     btn.outline()
                                 }
                             })
+                            .child(
+                                Button::new("ws-browse-btn")
+                                    .outline()
+                                    .large().h(px(28.)).px_2()
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .label("Browse…")
+                                    .tooltip("Pick a folder in native OS dialog (includes New Folder)")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.browse_workspace_folder(window, cx);
+                                    })),
+                            )
                             .when(self.workspace.dir.is_some(), |el| {
                                 el.child(
                                     Button::new("ws-detach-btn")
@@ -5390,6 +5407,7 @@ impl JinraiApp {
         let path_cmp_b = menu.path.clone();
         let item_board = item.clone();
         let path_ext = menu.path.to_string_lossy().to_string();
+        let path_copy_img = menu.path.clone();
         let prompt_copy = item.meta.prompt_text.clone();
         let path_copy = menu.path.to_string_lossy().to_string();
         let path_trash = menu.path.clone();
@@ -5679,6 +5697,23 @@ impl JinraiApp {
                 cx.listener(move |this, _, window, cx| {
                     open_external_target(&path_ext);
                     this.status_text = SharedString::from(format!("Opened {path_ext}"));
+                    this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            ),
+        );
+
+        card = card.child(
+            make_row(
+                "img-ctx-copy-image",
+                Icon::new(IconName::Image).small().text_color(muted_fg),
+                "Copy Image".to_string(),
+                fg,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.copy_image_file_to_clipboard(&path_copy_img, cx);
                     this.close_image_context_menu(window, cx);
                     cx.stop_propagation();
                 }),

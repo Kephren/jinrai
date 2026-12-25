@@ -1755,6 +1755,7 @@ impl JinraiApp {
 
                         div()
                             .id("jinrai-prompt-wrap")
+                            .test_support()
                             .relative()
                             .flex_1()
                             .min_w_0()
@@ -5328,6 +5329,100 @@ impl JinraiApp {
                     .child(Scrollbar::vertical(&scroll)),
             )
             .into_any_element()
+    }
+
+    /// Truly floating (`deferred(anchored(...))`) hover card for grammar & style issues.
+    /// Mounted at the root overlay layer so it NEVER participates in the Prompt `Editor`'s
+    /// flex container and therefore causes 0.0px layout shift on the wrapped text block.
+    pub(crate) fn render_grammar_hover_popover(
+        &self,
+        issue_idx: usize,
+        anchor_bounds: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let Some(issue) = self.prompt.grammar_issues.get(issue_idx) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let accent = match issue.severity {
+            GrammarSeverity::Grammar => theme.warning,
+            GrammarSeverity::Style => theme.primary,
+        };
+        let badge = match issue.severity {
+            GrammarSeverity::Grammar => format!("Grammar ({})", self.prompt.grammar_mode.label()),
+            GrammarSeverity::Style => format!("Style ({})", self.prompt.grammar_mode.label()),
+        };
+        let suggestion_line = issue
+            .suggestions
+            .first()
+            .map(|s| format!("Suggestion: {}", s.label));
+        let anchor_pos = point(anchor_bounds.origin.x, (anchor_bounds.origin.y - px(6.)).max(px(8.)));
+
+        deferred(
+            anchored()
+                .position(anchor_pos)
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .id("jinrai-grammar-hover-popover")
+                        .test_support()
+                        .max_w(px(380.))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .bg(theme.popover)
+                        .border_1()
+                        .border_color(accent.opacity(0.75))
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(accent)
+                                        .child(badge),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .text_color(theme.muted_foreground)
+                                        .child(issue.rule_name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(theme.foreground)
+                                .child(issue.message.clone()),
+                        )
+                        .when_some(suggestion_line, |el, sugg| {
+                            el.child(
+                                div()
+                                    .text_base()
+                                    .font_medium()
+                                    .text_color(accent)
+                                    .child(sugg),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(theme.muted_foreground)
+                                .child("Right-click or Ctrl+Space to fix"),
+                        ),
+                ),
+        )
+        .with_priority(3)
+        .into_any_element()
     }
 
 }

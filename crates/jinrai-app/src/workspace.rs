@@ -244,6 +244,52 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn create_session_workspace_in_dir(
+        &mut self,
+        base_root: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sess_name = self.active_session_name();
+        match create_session_starter_workspace_in(base_root, &sess_name) {
+            Ok((canon, starter_rel)) => {
+                let canon_str = canon.to_string_lossy().to_string();
+                self.workspace.dir = Some(canon);
+                self.workspace.dir_input.update(cx, |inp, cx| {
+                    inp.set_value(canon_str.clone(), window, cx);
+                });
+                self.refresh_workspace_files();
+                self.workspace.disk_conflict_file = None;
+                self.refresh_pinned_context_cache();
+                self.trigger_workspace_index_sync(cx);
+                self.layout.doc_col_open = true;
+                self.open_workspace_doc(&starter_rel, Some(window), cx);
+                self.persist_session_layout();
+                self.refresh_predictive_sources();
+                self.workspace.panel_open = false;
+                self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                self.status_text = SharedString::from(format!(
+                    "Created workspace {canon_str} ({starter_rel})"
+                ));
+            }
+            Err(err) => {
+                self.status_text =
+                    SharedString::from(format!("Could not create workspace: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn create_default_session_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = default_workspaces_root();
+        self.create_session_workspace_in_dir(&root, window, cx);
+    }
+
+
     pub(crate) fn tag_workspace_file_into_prompt(
         &mut self,
         rel: &str,

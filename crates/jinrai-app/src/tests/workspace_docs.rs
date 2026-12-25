@@ -2901,6 +2901,10 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
         window.render_frame(cx);
         assert_eq!(app_entity.read(cx).doc.title.as_ref(), "No document open");
         assert!(
+            window.find("doc-create-workspace-btn").visible(),
+            "Symbol button to create a starter session workspace must be visible when 'No document open'"
+        );
+        assert!(
             window.find("doc-select-workspace-btn").visible(),
             "Symbol button to select a workspace must be visible when 'No document open'"
         );
@@ -2909,6 +2913,64 @@ fn phase26_docx_odt_viewer_comments_navigation_md_copy_zen_ref_and_export(
         assert!(
             app_entity.read(cx).workspace.panel_open,
             "Clicking doc-select-workspace-btn must open the Workspace panel"
+        );
+        assert!(
+            window.find("ws-create-session-btn").visible(),
+            "Workspace modal must show the Create starter workspace button"
+        );
+        // Verify starter workspace creation seeds <root>/<slug>/example.md, attaches, and opens it!
+        let starter_root = tmp_dir.join("starter_root");
+        app_entity.update(cx, |app, cx| {
+            app.create_session_workspace_in_dir(&starter_root, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).workspace.panel_open);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("example.md")
+        );
+        assert!(
+            app_entity.read(cx).doc.content.contains("## Quick Shortcuts"),
+            "Starter example.md must open with Quick Shortcuts guide"
+        );
+        assert!(
+            window.try_find("doc-create-workspace-btn").is_none(),
+            "doc-create-workspace-btn must hide once a workspace document is open"
+        );
+        // Add a second file and verify Alt+] / Alt+[ cycle through workspace documents via real keybindings!
+        std::fs::write(
+            app_entity.read(cx).workspace.dir.as_ref().unwrap().join("second.md"),
+            "# Second Doc\nBody\n",
+        )
+        .unwrap();
+        app_entity.update(cx, |app, _| app.refresh_workspace_files());
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-]"
+            } else {
+                "alt-]"
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("second.md"),
+            "Alt+] must advance to the next workspace document"
+        );
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-["
+            } else {
+                "alt-["
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some("example.md"),
+            "Alt+[ must step back to the previous workspace document"
         );
         app_entity.update(cx, |app, cx| {
             app.workspace.panel_open = false;

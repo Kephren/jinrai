@@ -420,10 +420,10 @@ pub const PLAYBOOKS: &[Playbook] = &[
         steps: &[
             "Enable **Diffusion** (`Ctrl+Shift+G`), then use `/draft <idea>` to refine a prompt without rendering, or `/draw <idea>` to draft & auto-render once.",
             "Switch to **Collage** layout (`Alt+Shift+D` — Top Header grid icon) so **Deck** sits above Document while Prompt stays on the bottom-left.",
-            "Run `/deck matrix seeds 4` or `/deck matrix workflows 1,2,3` (or use `Deck → Matrix`) to sweep variations, then inspect changed parameters side by side in `Deck → Compare` (`Alt+[ / ]` cycles views).",
+            "Run `/deck matrix seeds 4` or `/deck matrix workflows 1,2,3` (or use `Deck → Matrix`) to sweep variations, then inspect changed parameters side by side in `Deck → Compare` (`Alt+Shift+[ / ]` cycles views).",
         ],
         commands: &["/draft", "/draw", "/render", "/deck", "/collage"],
-        shortcuts: &["Ctrl+Shift+G", "Alt+Shift+D", "Alt+[ / ]", "Alt+G"],
+        shortcuts: &["Ctrl+Shift+G", "Alt+Shift+D", "Alt+Shift+[ / ]", "Alt+G"],
         aliases: "comfyui image diffusion render seed matrix batch compare ab gallery collage deck",
         actions: &[
             PlaybookAction { label: "Open Collage", target: "open:collage" },
@@ -442,7 +442,7 @@ pub const PLAYBOOKS: &[Playbook] = &[
             "Run `/mood <concept>` for a 3-frame storyboard and save winners to `moodboard.md` with `/board open` or `[+ Board]`.",
         ],
         commands: &["/diverge", "/spark", "/mood", "/board", "/deck"],
-        shortcuts: &["Alt+Shift+D", "Alt+[ / ]"],
+        shortcuts: &["Alt+Shift+D", "Alt+Shift+[ / ]"],
         aliases: "brainstorm ideation creative inspire spark constraint word-web constellation moodboard storyboard",
         actions: &[
             PlaybookAction { label: "Open Deck Spark", target: "open:deck:spark" },

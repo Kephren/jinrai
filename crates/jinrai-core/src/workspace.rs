@@ -114,6 +114,165 @@ pub fn create_empty_workspace_file(root: &Path, rel_path: &str) -> Result<(PathB
     Ok((target, rel_posix))
 }
 
+/// Returns the OS-appropriate default parent folder for Jinr.ai session workspaces:
+/// - macOS: `~/Documents/jinrai`
+/// - Linux: `$XDG_DOCUMENTS_DIR/jinrai` (typically `~/Documents/jinrai`)
+/// - Windows: `%USERPROFILE%\Documents\jinrai` (via Windows Known Folders API)
+pub fn default_workspaces_root() -> PathBuf {
+    if let Some(user_dirs) = directories::UserDirs::new() {
+        if let Some(docs) = user_dirs.document_dir() {
+            return docs.join("jinrai");
+        }
+        return user_dirs.home_dir().join("Documents").join("jinrai");
+    }
+    if let Some(base_dirs) = directories::BaseDirs::new() {
+        return base_dirs.data_local_dir().join("jinrai").join("workspaces");
+    }
+    std::env::temp_dir().join("jinrai")
+}
+
+/// Converts a session name into a clean, cross-platform folder slug safe on Linux, macOS, and Windows.
+pub fn sanitize_workspace_session_slug(session_name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in session_name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '_' {
+            slug.push('_');
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches(['-', '_', '.']).to_string();
+    let base = if trimmed.is_empty() {
+        "session".to_string()
+    } else {
+        trimmed.chars().take(64).collect()
+    };
+    let upper = base.to_ascii_uppercase();
+    let is_win_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_win_reserved {
+        format!("ws-{base}")
+    } else {
+        base
+    }
+}
+
+/// Returns the default OS-native workspace folder path for a given session name.
+pub fn default_session_workspace_dir(session_name: &str) -> PathBuf {
+    default_workspaces_root().join(sanitize_workspace_session_slug(session_name))
+}
+
+/// Starter `example.md` seeded when creating a fresh session workspace.
+pub fn build_starter_example_markdown(session_name: &str) -> String {
+    let title = if session_name.trim().is_empty() {
+        "Jinr.ai Workspace"
+    } else {
+        session_name.trim()
+    };
+    let (edit_k, yank_k, doc_cycle_k, deck_cycle_k, nav_k, insert_k, ai_k, approve_k, reject_k, send_k, zen_k) =
+        if cfg!(target_os = "macos") {
+            (
+                "⌘⌥E",
+                "⌘⌥⇧E",
+                "⌘⌥[ / ]",
+                "⌘⌥⇧[ / ]",
+                "⌘⌥←/→/↑/↓",
+                "⌘⌥.",
+                "⌘⌥I",
+                "⌘⌥Y",
+                "⌘⌥N",
+                "⌘Enter",
+                "⌘⇧Z",
+            )
+        } else {
+            (
+                "Alt+E",
+                "Alt+Shift+E",
+                "Alt+[ / ]",
+                "Alt+Shift+[ / ]",
+                "Alt+←/→/↑/↓",
+                "Alt+.",
+                "Alt+I",
+                "Alt+Y",
+                "Alt+N",
+                "Ctrl+Enter",
+                "Ctrl+Shift+Z",
+            )
+        };
+    format!(
+        "# {title}\n\n\
+Welcome to your Jinr.ai session workspace. Everything in this folder is live-indexed for quick navigation, surgical edits, and AI collaboration.\n\n\
+## Quick Shortcuts\n\n\
+- **Switch workspace files:** `{doc_cycle_k}` cycles through documents (`{deck_cycle_k}` cycles Deck views).\n\
+- **Edit this file in Prompt:** `{edit_k}` (or `/edit example.md`) — press `{send_k}` to save back to disk.\n\
+- **Yank just this section:** `{yank_k}` (or `/yank example.md::section[quick-shortcuts]`) — edits only this heading and splices cleanly back.\n\
+- **Navigate structure:** `{nav_k}` steps across files, headings, table sheets/rows/cells, or JSON/YAML/XML keys; `{insert_k}` inserts the focused path into the Prompt.\n\
+- **Open AI Drawer / Companion:** `{ai_k}` to chat about your draft or run `/proofread` without losing your place.\n\
+- **Focus / Zen Mode:** `{zen_k}` for distraction-free writing with side-by-side reference docs and word-level redline diffs.\n\n\
+## Working with AI & Files\n\n\
+- **Ask AI to edit a file:** Start with `/write` (e.g. `/write expand the next steps below`). In Approval mode, review the inline diff and press `{approve_k}` to approve or `{reject_k}` to reject.\n\
+- **Create new files:** Run `/new notes.md`, `/new budget.xlsx`, or `/scaffold story|business|novel`.\n\
+- **Export anytime:** Run `/export pdf`, `/export docx`, or `/export html`, or click the Export icon in the Document header.\n\
+- **Need all shortcuts?** Press `F1` or `Ctrl+/` (`⌘/` on macOS), or run `/guide <question>`.\n"
+    )
+}
+
+/// Creates `<base_root>/<slug>` and seeds `example.md` if it does not already exist.
+/// Returns `(canonical_workspace_dir, "example.md")`.
+pub fn create_session_starter_workspace_in(
+    base_root: &Path,
+    session_name: &str,
+) -> Result<(PathBuf, String)> {
+    let slug = sanitize_workspace_session_slug(session_name);
+    let ws_dir = base_root.join(&slug);
+    std::fs::create_dir_all(&ws_dir)
+        .with_context(|| format!("failed to create workspace folder {}", ws_dir.display()))?;
+    let canon = ws_dir
+        .canonicalize()
+        .with_context(|| format!("failed to canonicalize {}", ws_dir.display()))?;
+    let example_path = canon.join("example.md");
+    if !example_path.exists() {
+        let content = build_starter_example_markdown(session_name);
+        std::fs::write(&example_path, content)
+            .with_context(|| format!("failed to write starter {}", example_path.display()))?;
+    }
+    Ok((canon, "example.md".to_string()))
+}
+
+/// Creates `<Documents>/jinrai/<session_slug>` with a starter `example.md`.
+pub fn create_session_starter_workspace(session_name: &str) -> Result<(PathBuf, String)> {
+    create_session_starter_workspace_in(&default_workspaces_root(), session_name)
+}
+
 /// Conflict-free detection of whether a user prompt is asking the LLM to write/edit a Workspace document.
 /// - Immune to image-prompt / ComfyUI crafting chats.
 /// - Implicit section edits ("update the roadmap", "add a bullet") ONLY arm when Column 2 is open with an active doc.
@@ -1670,5 +1829,45 @@ mod tests {
         let rl_same = EditorialRedline::build(None, old, old);
         assert_eq!(rl_same.change_count, 0);
         assert_eq!(rl_same.materialize(), old);
+    }
+
+    #[test]
+    fn starter_workspace_sanitizes_slugs_and_seeds_example_without_clobber() {
+        assert_eq!(sanitize_workspace_session_slug("Session 1"), "session-1");
+        assert_eq!(
+            sanitize_workspace_session_slug("Q1: Budget / Notes? *2026*"),
+            "q1-budget-notes-2026"
+        );
+        assert_eq!(sanitize_workspace_session_slug("CON"), "ws-con");
+        assert_eq!(sanitize_workspace_session_slug("   ...   "), "session");
+
+        let root = default_workspaces_root();
+        assert_eq!(
+            root.file_name().and_then(|s| s.to_str()),
+            Some("jinrai"),
+            "default workspace root should end with jinrai: {}",
+            root.display()
+        );
+
+        let dir = TempDir::new().unwrap();
+        let (ws, starter) =
+            create_session_starter_workspace_in(dir.path(), "My Novel Draft").unwrap();
+        assert_eq!(starter, "example.md");
+        assert!(ws.ends_with("my-novel-draft"));
+        let ex_path = ws.join("example.md");
+        let body = std::fs::read_to_string(&ex_path).unwrap();
+        assert!(body.contains("# My Novel Draft"));
+        assert!(body.contains("## Quick Shortcuts"));
+        assert!(body.contains("/proofread"));
+
+        // Re-running on an existing folder must never overwrite user edits in example.md
+        std::fs::write(&ex_path, "# My Custom Notes\nKeep me!\n").unwrap();
+        let (ws2, _) =
+            create_session_starter_workspace_in(dir.path(), "My Novel Draft").unwrap();
+        assert_eq!(ws2, ws);
+        assert_eq!(
+            std::fs::read_to_string(&ex_path).unwrap(),
+            "# My Custom Notes\nKeep me!\n"
+        );
     }
 }

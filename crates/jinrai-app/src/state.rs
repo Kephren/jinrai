@@ -684,6 +684,7 @@ pub(crate) struct PromptState {
     pub(crate) grammar_checker: Arc<Mutex<JinraiGrammarChecker>>,
     pub(crate) grammar_debounce_seq: u64,
     pub(crate) grammar_nav_idx: usize,
+    pub(crate) grammar_hover: Option<(usize, Bounds<Pixels>)>,
     pub(crate) vim_enabled: bool,
     pub(crate) vim: VimEngine,
     pub(crate) vim_cmd_input: Entity<InputState>,

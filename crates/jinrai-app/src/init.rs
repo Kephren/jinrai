@@ -1308,6 +1308,7 @@ impl JinraiApp {
                 grammar_checker,
                 grammar_debounce_seq: 0,
                 grammar_nav_idx: 0,
+                grammar_hover: None,
                 vim_enabled,
                 vim: VimEngine::default(),
                 vim_cmd_input,

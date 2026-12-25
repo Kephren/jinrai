@@ -37,9 +37,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb, size,
 };
-use gpui_kit::base::input::{
-    Diagnostic, DiagnosticSeverity, Position, TextDecoration, TextDecorationCollection,
-};
+use gpui_kit::base::input::{TextDecoration, TextDecorationCollection};
 use gpui_kit::gpui::{StrikethroughStyle, UnderlineStyle};
 use jinrai_core::{
     BackupDiffPreview, BackupSource, BoardCommand, BrowserAuthKind, BrowserAuthOutcome,
@@ -85,7 +83,8 @@ use jinrai_core::{
     build_app_guide_catalog, build_chart_dataset_from_sheet, build_guide_llm_system_prompt,
     build_proofread_system_prompt, chat_once_provider, classify_prompt_intent, compute_column_stats_for_rows,
     compute_filtered_sorted_rows, compute_ghost_suggestion, control_tooltip, count_deck_trash,
-    create_empty_workspace_files, decode_guide_uri_component, default_chart_columns,
+    create_empty_workspace_files, create_session_starter_workspace_in, decode_guide_uri_component,
+    default_chart_columns, default_session_workspace_dir, default_workspaces_root,
     default_comfy_workflows_dir, default_diagrams_cache_dir, default_lexicon_db_path,
     default_thumbs_cache_dir, detect_style_guide_register, detect_workspace_write_intent,
     diagnose_error, diff_deck_items, diff_file_against_backup, diff_workspace_stamps,
@@ -188,6 +187,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleDocColumn,
         ToggleCollageLayout,
+        PrevWorkspaceDoc,
+        NextWorkspaceDoc,
         PrevDeckView,
         NextDeckView,
         ToggleWorkspacePanel,
@@ -451,6 +452,13 @@ impl Render for JinraiApp {
                     return;
                 }
                 let Some((kind, start_pos, start_size)) = this.layout.active_resize else {
+                    if ev.dragging() {
+                        if this.prompt.grammar_hover.take().is_some() {
+                            cx.notify();
+                        }
+                    } else {
+                        this.update_grammar_hover(ev.position, cx);
+                    }
                     return;
                 };
                 if !ev.dragging() {
@@ -723,6 +731,16 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
                 if !this.has_blocking_modal_overlay() {
                     this.toggle_collage_layout(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevWorkspaceDoc, window, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_workspace_doc(-1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextWorkspaceDoc, window, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.cycle_workspace_doc(1, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevDeckView, _, cx| {
@@ -1127,6 +1145,9 @@ impl Render for JinraiApp {
             })
             .when(self.deck.matrix_menu_open, |el| {
                 el.child(self.render_deck_matrix_multiselect_overlay(cx))
+            })
+            .when_some(self.prompt.grammar_hover, |el, (idx, bounds)| {
+                el.child(self.render_grammar_hover_popover(idx, bounds, cx))
             })
             .when_some(self.lexicon.resize_drag, |el, (edge, _, _, _)| {
                 el.child(

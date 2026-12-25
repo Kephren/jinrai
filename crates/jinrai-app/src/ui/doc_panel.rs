@@ -2556,18 +2556,40 @@ impl JinraiApp {
                                 )
                             })
                             .when(!has_active_ws_doc && self.doc.title.as_ref() == "No document open", |row| {
-                                let btn = Button::new("doc-select-workspace-btn")
+                                let target_path =
+                                    default_session_workspace_dir(&self.active_session_name());
+                                let create_tip = format!(
+                                    "Create starter workspace at {} with example.md",
+                                    target_path.display()
+                                );
+                                let select_btn = Button::new("doc-select-workspace-btn")
                                     .outline()
                                     .xsmall()
                                     .icon(Icon::new(IconName::FolderOpen))
-                                    .tooltip("Select a Workspace (Alt+W)")
+                                    .tooltip(if cfg!(target_os = "macos") {
+                                        "Select a Workspace (⌘⌥W)"
+                                    } else {
+                                        "Select a Workspace (Alt+W)"
+                                    })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_workspace_panel(cx);
                                     }));
-                                row.child(if self.workspace.panel_open {
-                                    btn.primary()
+                                row.when(self.workspace.dir.is_none(), |r| {
+                                    r.child(
+                                        Button::new("doc-create-workspace-btn")
+                                            .outline()
+                                            .xsmall()
+                                            .icon(Icon::new(IconName::FolderPlus))
+                                            .tooltip(create_tip)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.create_default_session_workspace(window, cx);
+                                            })),
+                                    )
+                                })
+                                .child(if self.workspace.panel_open {
+                                    select_btn.primary()
                                 } else {
-                                    btn
+                                    select_btn
                                 })
                             })
                             .when(!self.layout.collage_mode, |row| {

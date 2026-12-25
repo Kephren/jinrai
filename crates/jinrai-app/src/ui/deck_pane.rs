@@ -476,7 +476,7 @@ impl JinraiApp {
         let next = self.deck.view.cycle(delta);
         self.set_deck_view(next, cx);
         self.status_text = SharedString::from(format!(
-            "Deck: {} (Alt+[ / Alt+])",
+            "Deck: {} (Alt+Shift+[ / Alt+Shift+])",
             next.label()
         ));
         cx.notify();
@@ -1046,7 +1046,7 @@ impl JinraiApp {
                                 .outline()
                                 .xsmall()
                                 .icon(Icon::new(IconName::CircleQuestionMark))
-                                .tooltip("Deck & Creative Views Guide (F1 • Alt+[ / Alt+])")
+                                .tooltip("Deck & Creative Views Guide (F1 • Alt+Shift+[ / Alt+Shift+])")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.show_deck_help_doc(window, cx);
                                 })),
@@ -1631,7 +1631,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("← Gallery")
-                                    .tooltip("Return to Deck Gallery (Alt+[ / Alt+])")
+                                    .tooltip("Return to Deck Gallery (Alt+Shift+[ / Alt+Shift+])")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_deck_view(DeckViewMode::Grid, cx);
                                     })),
@@ -3894,7 +3894,7 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(IconName::CircleQuestionMark))
-                            .tooltip("Deck & Word-Web Guide (F1 • Alt+[ / Alt+])")
+                            .tooltip("Deck & Word-Web Guide (F1 • Alt+Shift+[ / Alt+Shift+])")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_deck_help_doc(window, cx);
                             })),

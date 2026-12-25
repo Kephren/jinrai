@@ -1834,6 +1834,8 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             app.run_grammar_check_now(false, cx);
         });
         window.render_frame(cx);
+        let issue_count = app_entity.read(cx).prompt.grammar_issues.len();
+        assert!(issue_count >= 2, "expected grammar issues, got {issue_count}");
         let diag_count = app_entity
             .read(cx)
             .prompt
@@ -1842,7 +1844,10 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
             .diagnostics()
             .map(|d| d.len())
             .unwrap_or(0);
-        assert!(diag_count >= 2, "expected native EditorState diagnostics, got {diag_count}");
+        assert_eq!(
+            diag_count, 0,
+            "native EditorState diagnostics must remain empty so in-flow DiagnosticPopover never shifts text"
+        );
         assert!(window.find("prompt-grammar-pill").visible());
 
         // Alt+Shift+M cycles Grammar mode directly (Standard -> Strict -> Light -> Standard)
@@ -1954,6 +1959,108 @@ fn phase24_quiet_grammar_toggle_modes_diagnostics_ctrl_space_and_commands(
         assert!(
             report_md.contains("Grammar Check") && report_md.contains("jinrai://grammar-ignore/"),
             "expected instant offline grammar report, got:\n{report_md}"
+        );
+
+        // 5b. Hovering over a grammar issue opens our truly floating `jinrai-grammar-hover-popover`
+        //     with ZERO layout shift on the wrapped text block (never triggers gpui-component's
+        //     in-flow DiagnosticPopover inside Editor's `h_flex().gap(gap_x)`).
+        let wrapped_para = "This is an test of a long wrapped paragraph inside the prompt editor that spans multiple visual lines so any horizontal width squeeze would immediately reflow the trailing words at the bottom of the text block.";
+        app_entity.update(cx, |app, cx| {
+            app.set_prompt_text_at(wrapped_para.to_string(), wrapped_para.len(), true, window, cx);
+            app.on_prompt_changed(cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .diagnostics()
+                .map(|d| d.len())
+                .unwrap_or(0),
+            0,
+            "native EditorState diagnostics must stay empty so gpui-component's in-flow DiagnosticPopover never shifts layout"
+        );
+        let issue_range = app_entity
+            .read(cx)
+            .prompt
+            .grammar_issues
+            .first()
+            .expect("expected grammar issue on 'an test'")
+            .byte_range
+            .clone();
+        let tail_start = wrapped_para.rfind("block.").unwrap();
+        let tail_range = tail_start..wrapped_para.len();
+        let wrap_before = window.find("jinrai-prompt-wrap").bounds();
+        let (issue_bounds_before, tail_bounds_before) = {
+            let ed = app_entity.read(cx).prompt.input.read(cx);
+            (
+                ed.range_to_bounds(&issue_range).expect("issue bounds"),
+                ed.range_to_bounds(&tail_range).expect("tail bounds"),
+            )
+        };
+        let hover_pt = point(
+            issue_bounds_before.origin.x + issue_bounds_before.size.width / 2.0,
+            issue_bounds_before.origin.y + issue_bounds_before.size.height / 2.0,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: hover_pt,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::none(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("jinrai-grammar-hover-popover").is_some(),
+            "hovering over a grammar issue must show the floating jinrai-grammar-hover-popover"
+        );
+        let wrap_during = window.find("jinrai-prompt-wrap").bounds();
+        let (issue_bounds_during, tail_bounds_during) = {
+            let ed = app_entity.read(cx).prompt.input.read(cx);
+            (
+                ed.range_to_bounds(&issue_range).expect("issue bounds during"),
+                ed.range_to_bounds(&tail_range).expect("tail bounds during"),
+            )
+        };
+        assert_eq!(
+            wrap_during, wrap_before,
+            "prompt wrapper bounds must not shift when grammar hover popover opens"
+        );
+        assert_eq!(
+            issue_bounds_during, issue_bounds_before,
+            "grammar issue text bounds must not shift when hover popover opens"
+        );
+        assert_eq!(
+            tail_bounds_during, tail_bounds_before,
+            "trailing wrapped text must not reflow or shift when grammar hover popover opens"
+        );
+        // Moving pointer away dismisses hover popover with zero shift
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(12.), px(12.)),
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::none(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("jinrai-grammar-hover-popover").is_none(),
+            "moving mouse off the grammar issue must dismiss jinrai-grammar-hover-popover"
+        );
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .range_to_bounds(&tail_range),
+            Some(tail_bounds_before),
+            "trailing wrapped text must remain rock-steady after hover popover closes"
         );
 
         // 6. Toggle OFF clears diagnostics cleanly

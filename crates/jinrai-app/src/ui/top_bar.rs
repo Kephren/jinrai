@@ -1496,7 +1496,7 @@ impl JinraiApp {
                                             .flex_shrink_0()
                                             .tooltip(|window, cx| {
                                                 gpui_kit::component::tooltip::Tooltip::new(
-                                                    "Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+[ / Alt+])",
+                                                    "Switch Deck view: Gallery • Inspect • Compare • Matrix • Word-Web • Spark (Alt+Shift+[ / Alt+Shift+])",
                                                 )
                                                 .build(window, cx)
                                             })

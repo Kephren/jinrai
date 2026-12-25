@@ -1242,6 +1242,7 @@ impl JinraiApp {
         self.prompt.grammar_debounce_seq = self.prompt.grammar_debounce_seq.wrapping_add(1);
         self.prompt.grammar_issues.clear();
         self.prompt.grammar_nav_idx = 0;
+        self.prompt.grammar_hover = None;
         if let Ok(mut shared) = self.prompt.grammar_issues_shared.lock() {
             shared.clear();
         }
@@ -1511,6 +1512,7 @@ impl JinraiApp {
         };
 
         self.prompt.grammar_issues = issues.clone();
+        self.prompt.grammar_hover = None;
         if self.prompt.grammar_nav_idx >= self.prompt.grammar_issues.len() {
             self.prompt.grammar_nav_idx = 0;
         }
@@ -1518,32 +1520,74 @@ impl JinraiApp {
             *shared = issues.clone();
         }
 
+        // Keep gpui-component's native EditorState diagnostics empty: its built-in DiagnosticPopover
+        // mounts as a non-absolute flex child inside Editor's `h_flex().gap(gap_x)`, shrinking the
+        // text viewport by `gap_x` on hover and causing the whole text block to reflow/shift.
+        // Instead, Jinrai paints wavy grammar underlines via `grammar_decorations` and renders its
+        // own truly floating `deferred(anchored(...))` grammar hover popover at the root layer.
         self.prompt.input.update(cx, |ed, cx| {
             let rope = ed.text().clone();
             if let Some(ds) = ed.diagnostics_mut() {
-                ds.reset(&rope);
-                for issue in &issues {
-                    let start_pos = byte_offset_to_lsp_position(&text, issue.byte_range.start);
-                    let end_pos = byte_offset_to_lsp_position(&text, issue.byte_range.end);
-                    let sev = match issue.severity {
-                        GrammarSeverity::Grammar => DiagnosticSeverity::Warning,
-                        GrammarSeverity::Style => DiagnosticSeverity::Info,
-                    };
-                    let mut msg = issue.message.clone();
-                    if let Some(first) = issue.suggestions.first() {
-                        msg.push_str(&format!("\nSuggestion: {}", first.label));
-                    }
-                    let diag = Diagnostic::new(start_pos..end_pos, msg)
-                        .with_severity(sev)
-                        .with_code(issue.rule_name.clone())
-                        .with_source(format!("Grammar ({})", self.prompt.grammar_mode.label()));
-                    ds.push(diag);
+                if !ds.is_empty() {
+                    ds.reset(&rope);
+                    cx.notify();
                 }
             }
-            cx.notify();
         });
         self.sync_editor_underlines(cx);
         cx.notify();
+    }
+
+    pub(crate) fn update_grammar_hover(
+        &mut self,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let suppress = !self.prompt.grammar_enabled
+            || self.prompt.grammar_issues.is_empty()
+            || self.has_blocking_modal_overlay()
+            || self.overlays.active_picker.is_some()
+            || self.doc.active_table_editor.is_some()
+            || self.prompt.predictive_popup_open
+            || self.prompt.history_popup_open
+            || !self.prompt.slash_matches.is_empty();
+        if suppress {
+            if self.prompt.grammar_hover.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
+
+        let next_hover: Option<(usize, Bounds<Pixels>)> = {
+            let ed = self.prompt.input.read(cx);
+            let (offset, _) = ed.index_for_mouse_position(pos);
+            let tol = px(3.);
+            self.prompt
+                .grammar_issues
+                .iter()
+                .enumerate()
+                .find_map(|(idx, issue)| {
+                    if offset < issue.byte_range.start || offset > issue.byte_range.end {
+                        return None;
+                    }
+                    let b = ed.range_to_bounds(&issue.byte_range)?;
+                    let hit = pos.x >= b.origin.x - tol
+                        && pos.x <= b.right() + tol
+                        && pos.y >= b.origin.y - tol
+                        && pos.y <= b.bottom() + tol;
+                    hit.then_some((idx, b))
+                })
+        };
+
+        let changed = match (self.prompt.grammar_hover, next_hover) {
+            (None, None) => false,
+            (Some((a, _)), Some((b, _))) => a != b,
+            _ => true,
+        };
+        if changed {
+            self.prompt.grammar_hover = next_hover;
+            cx.notify();
+        }
     }
 
     pub(crate) fn grammar_issue_at_offset(&self, offset: usize) -> Option<GrammarIssue> {
@@ -6810,19 +6854,4 @@ fn clamp_char_boundary(text: &str, mut byte_offset: usize) -> usize {
         byte_offset -= 1;
     }
     byte_offset
-}
-
-fn byte_offset_to_lsp_position(text: &str, byte_offset: usize) -> Position {
-    let clamped = clamp_char_boundary(text, byte_offset);
-    let mut line: u32 = 0;
-    let mut character: u32 = 0;
-    for ch in text[..clamped].chars() {
-        if ch == '\n' {
-            line += 1;
-            character = 0;
-        } else {
-            character += ch.len_utf16() as u32;
-        }
-    }
-    Position { line, character }
 }

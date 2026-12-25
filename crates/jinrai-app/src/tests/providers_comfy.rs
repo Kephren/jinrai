@@ -1865,15 +1865,37 @@ fn phase21_creative_diverge_spark_word_web_mood_strip_and_board(cx: &mut TestApp
         assert!(window.try_find("deck-spark-card-3").is_some());
         assert!(window.try_find("deck-help-btn").is_some());
 
-        // Alt+] / Alt+[ cycle Deck views cleanly (Spark -> Gallery -> Spark -> Word-Web)
-        app_entity.update(cx, |app, cx| {
-            app.cycle_deck_view(1, cx);
-            assert_eq!(app.deck.view, DeckViewMode::Grid);
-            app.cycle_deck_view(-1, cx);
-            assert_eq!(app.deck.view, DeckViewMode::Spark);
-            app.cycle_deck_view(-1, cx);
-            assert_eq!(app.deck.view, DeckViewMode::WordWeb);
-        });
+        // Alt+Shift+] / Alt+Shift+[ cycle Deck views cleanly through real keybindings (Spark -> Gallery -> Spark -> Word-Web)
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-shift-]"
+            } else {
+                "alt-shift-]"
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Grid);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-shift-["
+            } else {
+                "alt-shift-["
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Spark);
+        window.press(
+            if cfg!(target_os = "macos") {
+                "cmd-alt-shift-["
+            } else {
+                "alt-shift-["
+            },
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::WordWeb);
         window.render_frame(cx);
         window.click("deck-help-btn", cx);
         window.render_frame(cx);
@@ -2569,7 +2591,48 @@ fn image_lightbox_double_click_results_gallery_inspect_zoom_pan_and_dismiss(
         assert!(window.find("img-ctx-cmp-a").visible());
         assert!(window.find("img-ctx-cmp-b").visible());
         assert!(window.find("img-ctx-open-ext").visible());
+        assert!(window.find("img-ctx-copy-image").visible());
         assert!(window.find("img-ctx-trash").visible());
+        // Click "Copy Image" and verify actual image bytes land in the clipboard!
+        let copy_img_center = window.find("img-ctx-copy-image").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: copy_img_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+        let copied_item = cx
+            .read_from_clipboard()
+            .expect("Copy Image must write an image entry to clipboard");
+        let has_png_image = copied_item.entries().iter().any(|entry| {
+            matches!(
+                entry,
+                gpui_kit::ClipboardEntry::Image(img)
+                    if img.format == gpui_kit::ImageFormat::Png && !img.bytes.is_empty()
+            )
+        });
+        assert!(
+            has_png_image,
+            "Copy Image must place non-empty PNG ClipboardEntry::Image on clipboard"
+        );
+        // Re-open context menu to click "Inspect in Deck"
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: card_center,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
         // Click "Inspect in Deck" from the right-click context menu!
         let inspect_item_center = window.find("img-ctx-inspect").bounds().center();
         window.dispatch_event(

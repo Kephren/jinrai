@@ -559,6 +559,87 @@ pub(crate) fn open_external_target(url: &str) {
         .spawn();
 }
 
+impl JinraiApp {
+    /// Copies an image file's actual image bytes to the OS clipboard across macOS, Windows, and Linux.
+    /// Uses GPUI's native `ClipboardItem::new_image` everywhere, and on Linux also hands off to
+    /// `wl-copy` / `xclip` because `gpui_platform_linux 0.3.0`'s Wayland sender only serves text.
+    pub(crate) fn copy_image_file_to_clipboard(
+        &mut self,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => {
+                self.status_text = SharedString::from("Image file is empty");
+                cx.notify();
+                return;
+            }
+            Err(err) => {
+                self.status_text = SharedString::from(format!("Could not read image: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png")
+            .to_ascii_lowercase();
+        let format = match ext.as_str() {
+            "png" => gpui_kit::gpui::ImageFormat::Png,
+            "jpg" | "jpeg" => gpui_kit::gpui::ImageFormat::Jpeg,
+            "webp" => gpui_kit::gpui::ImageFormat::Webp,
+            "gif" => gpui_kit::gpui::ImageFormat::Gif,
+            "bmp" => gpui_kit::gpui::ImageFormat::Bmp,
+            "tif" | "tiff" => gpui_kit::gpui::ImageFormat::Tiff,
+            "svg" => gpui_kit::gpui::ImageFormat::Svg,
+            _ => gpui_kit::gpui::ImageFormat::Png,
+        };
+        let mime = format.mime_type();
+        let gpui_img = gpui_kit::gpui::Image::from_bytes(format, bytes.clone());
+        cx.write_to_clipboard(ClipboardItem::new_image(&gpui_img));
+
+        #[cfg(target_os = "linux")]
+        if !cfg!(test) {
+            let mime_owned = mime.to_string();
+            std::thread::spawn(move || {
+                use std::io::Write as _;
+                let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+                let mut spawned = if has_wayland {
+                    std::process::Command::new("wl-copy")
+                        .args(["--type", &mime_owned])
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .ok()
+                } else {
+                    None
+                };
+                if spawned.is_none() && std::env::var_os("DISPLAY").is_some() {
+                    spawned = std::process::Command::new("xclip")
+                        .args(["-selection", "clipboard", "-t", &mime_owned, "-i"])
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .ok();
+                }
+                if let Some(mut child) = spawned {
+                    if let Some(mut stdin) = child.stdin.take() {
+                        let _ = stdin.write_all(&bytes);
+                    }
+                    let _ = child.wait();
+                }
+            });
+        }
+        let _ = mime;
+        self.status_text = SharedString::from("Copied image to clipboard");
+        cx.notify();
+    }
+}
+
 
 /// Tight, single-line (`nowrap`), zero-truncation table styling for LLM-crafted Markdown tables
 /// in Results, Document Column Markdown/HTML/Slide Decks, and `Ctrl+I` Scratchpad.
