@@ -114,6 +114,10 @@ pub fn bundled_skills_dir() -> Option<PathBuf> {
         .find(|p| p.is_dir() && p.join("comfyui/SKILL.md").is_file())
 }
 
+/// Bundled feature skills that are auto-attached by feature toggles (Workspace / Diffusion / Online)
+/// rather than listed as manual toggleable skills in the Skills Manager.
+const AUTO_MANAGED_BUNDLED_SKILLS: &[&str] = &["workspace", "comfyui", "web-search", "image-search"];
+
 pub fn discover_user_skills() -> Vec<SkillEntry> {
     let mut dirs = Vec::new();
     if let Ok(cfg_dir) = JinraiConfig::default_config_dir() {
@@ -124,11 +128,41 @@ pub fn discover_user_skills() -> Vec<SkillEntry> {
         dirs.push(h.join(".agents/skills"));
         dirs.push(h.join(".config/ollama-gui/skills"));
     }
-    discover_skills_in_dirs(&dirs)
+    let mut found = discover_skills_in_dirs(&dirs);
+    let mut seen_names: HashSet<String> = found
+        .iter()
+        .map(|s| s.name.trim().to_ascii_lowercase())
+        .collect();
+
+    // Also include optional bundled skills packaged with Jinr.ai (e.g. moss, qwen-image, clean-markdown),
+    // skipping the 4 auto-managed feature skills and deferring to any user-overridden skill of the same name.
+    if let Some(bundled_dir) = bundled_skills_dir() {
+        for entry in discover_skills_in_dirs(&[bundled_dir]) {
+            let folder_key = entry
+                .path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let name_key = entry.name.trim().to_ascii_lowercase();
+            if AUTO_MANAGED_BUNDLED_SKILLS.contains(&folder_key.as_str())
+                || AUTO_MANAGED_BUNDLED_SKILLS.contains(&name_key.as_str())
+            {
+                continue;
+            }
+            if seen_names.insert(name_key) {
+                found.push(entry);
+            }
+        }
+        found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    }
+    found
 }
 
 pub fn discover_skills_in_dirs(dirs: &[PathBuf]) -> Vec<SkillEntry> {
     let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
     let mut found = Vec::new();
 
     for base in dirs {
@@ -151,6 +185,7 @@ pub fn discover_skills_in_dirs(dirs: &[PathBuf]) -> Vec<SkillEntry> {
                 let canon = std::fs::canonicalize(&p).unwrap_or(p.clone());
                 if seen.insert(canon)
                     && let Some(entry) = parse_skill_file(&p)
+                    && seen_names.insert(entry.name.trim().to_ascii_lowercase())
                 {
                     found.push(entry);
                 }
@@ -161,6 +196,7 @@ pub fn discover_skills_in_dirs(dirs: &[PathBuf]) -> Vec<SkillEntry> {
                         let canon = std::fs::canonicalize(&cand).unwrap_or(cand.clone());
                         if seen.insert(canon)
                             && let Some(entry) = parse_skill_file(&cand)
+                            && seen_names.insert(entry.name.trim().to_ascii_lowercase())
                         {
                             found.push(entry);
                         }
@@ -283,5 +319,31 @@ mod tests {
         assert!(sys_msg.contains("## Skill: custom-writer"));
         assert!(sys_msg.contains("Always be concise."));
         assert!(tok > 0);
+
+        // Optional bundled skills (moss, qwen-image, clean-markdown) are packaged and discoverable
+        // while the 4 auto-managed feature skills stay excluded from the manual toggle list.
+        let discovered = discover_user_skills();
+        let names: Vec<String> = discovered.iter().map(|s| s.name.clone()).collect();
+        assert!(
+            names.iter().any(|n| n == "moss-image-prompt-enhancer"),
+            "expected bundled moss skill in {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "qwen-image-prompt-enhancer"),
+            "expected bundled qwen-image skill in {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "clean-markdown"),
+            "expected bundled clean-markdown skill in {names:?}"
+        );
+        assert!(!names.iter().any(|n| n == "comfyui"));
+        assert!(!names.iter().any(|n| n == "workspace"));
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.as_str() == "moss-image-prompt-enhancer")
+                .count(),
+            1
+        );
     }
 }

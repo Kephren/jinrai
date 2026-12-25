@@ -386,6 +386,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-shift-d", ToggleCollageLayout, None),
         KeyBinding::new("cmd-alt-w", ToggleWorkspacePanel, None),
         KeyBinding::new("cmd-alt-l", OpenLexicon, None),
+        KeyBinding::new("cmd-alt-k", ToggleSkillsModal, None),
         KeyBinding::new("cmd-alt-[", PrevDeckView, None),
         KeyBinding::new("cmd-alt-]", NextDeckView, None),
         KeyBinding::new("cmd-l", ClearPrompt, None),
