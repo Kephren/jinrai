@@ -1182,15 +1182,15 @@ impl JinraiApp {
         let sidebar_width = active
             .sidebar_width
             .unwrap_or(config.ui.sidebar_width)
-            .clamp(160.0, 380.0);
+            .clamp(160.0, 1400.0);
         let doc_width = active
             .doc_width
             .unwrap_or(config.ui.doc_column_width)
-            .clamp(260.0, 920.0);
+            .clamp(240.0, 3200.0);
         let prompt_height = active
             .prompt_height
             .unwrap_or(config.ui.prompt_height)
-            .clamp(120.0, 560.0);
+            .clamp(96.0, 2200.0);
         let lexicon_width = config.ui.lexicon_width.clamp(480.0, 1120.0);
         let lexicon_height = config.ui.lexicon_height.clamp(320.0, 760.0);
 
@@ -1221,6 +1221,9 @@ impl JinraiApp {
                 doc_width,
                 prompt_height,
                 active_resize: None,
+                maximized_pane: None,
+                workspace_body_bounds: Rc::new(Cell::new(Bounds::default())),
+                zen_body_bounds: Rc::new(Cell::new(Bounds::default())),
                 zen_mode: false,
                 zen_preview_open: false,
                 zen_auto_opened_doc: false,
@@ -1437,6 +1440,9 @@ impl JinraiApp {
             },
             comfy: ComfyState {
                 diffusion_enabled: active.comfy_enabled,
+                busy: false,
+                cancel_flag: None,
+                queue: std::collections::VecDeque::new(),
                 edit_id: comfy_edit_id,
                 name_input: comfy_name_input,
                 auth_user_input: comfy_auth_user_input,
@@ -1588,7 +1594,6 @@ impl JinraiApp {
                 matrix_workflows: Vec::new(),
                 matrix_ars: vec!["1:1".to_string(), "3:2".to_string(), "16:9".to_string()],
                 matrix_menu_open: false,
-                inspect_menu_open: false,
                 inspect_zoom_path: None,
                 inspect_zoom: 1.0,
                 inspect_pan: (0.0, 0.0),
@@ -1603,6 +1608,8 @@ impl JinraiApp {
                 selects_dirty: true,
                 web_search_input: deck_web_search_input,
                 web_viewport_size: Rc::new(Cell::new((0.0, 0.0))),
+                grid_viewport_w: Rc::new(Cell::new(0.0)),
+                focus_handle: cx.focus_handle(),
                 collage_scroll: ScrollHandle::new(),
             },
             overlays: OverlaysState {
@@ -1616,6 +1623,8 @@ impl JinraiApp {
                 popover_resize_drag: None,
                 image_lightbox: None,
                 image_context_menu: None,
+                word_web_context_menu: None,
+                spark_context_menu: None,
                 last_image_click: None,
                 global_online_confirm_open: false,
                 skills_modal_open: false,

@@ -2840,6 +2840,7 @@ impl JinraiApp {
 
 
     pub(crate) fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.maximized_pane = None;
         if !self.layout.zen_mode {
             self.workspace.panel_open = false;
             self.comfy.modal_open = false;

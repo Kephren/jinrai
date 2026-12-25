@@ -198,21 +198,22 @@ impl JinraiApp {
 
 
     pub(crate) fn apply_session_layout(&mut self, sess: &SessionRecord) {
+        self.layout.maximized_pane = None;
         self.layout.sidebar_open = sess.sidebar_open.unwrap_or(self.config.ui.sidebar_open);
         self.layout.sidebar_width = sess
             .sidebar_width
             .unwrap_or(self.config.ui.sidebar_width)
-            .clamp(160.0, 380.0);
+            .clamp(160.0, 1400.0);
         self.layout.doc_col_open = sess.workspace_pane_open;
         self.layout.collage_mode = sess.collage_mode;
         self.layout.doc_width = sess
             .doc_width
             .unwrap_or(self.config.ui.doc_column_width)
-            .clamp(260.0, 920.0);
+            .clamp(240.0, 3200.0);
         self.layout.prompt_height = sess
             .prompt_height
             .unwrap_or(self.config.ui.prompt_height)
-            .clamp(120.0, 560.0);
+            .clamp(96.0, 2200.0);
     }
 
 
@@ -834,12 +835,7 @@ impl JinraiApp {
                 .map(|t| extract_structured_prompt_cards(&t.content, &self.comfy.workflows))
                 .unwrap_or_default();
             if !cards.is_empty() {
-                if self.llm.busy {
-                    self.status_text = SharedString::from("Busy — stop current run before rendering");
-                    cx.notify();
-                } else {
-                    self.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
-                }
+                self.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
             }
             return;
         }
@@ -1107,7 +1103,6 @@ impl JinraiApp {
         self.overlays.active_picker = None;
         self.overlays.image_context_menu = None;
         self.results.turn_actions_popover = None;
-        self.deck.inspect_menu_open = false;
         self.deck.matrix_menu_open = false;
         self.overlays.image_lightbox = Some(ImageLightboxState {
             path,
@@ -1206,7 +1201,8 @@ impl JinraiApp {
         let item = self.resolve_deck_item_for_path(&path);
         self.overlays.active_picker = None;
         self.results.turn_actions_popover = None;
-        self.deck.inspect_menu_open = false;
+        self.overlays.word_web_context_menu = None;
+        self.overlays.spark_context_menu = None;
         self.deck.matrix_menu_open = false;
         self.overlays.image_context_menu = Some(ImageContextMenuState {
             path,
@@ -1226,6 +1222,397 @@ impl JinraiApp {
                 self.focus_after_overlay(window, cx);
             }
             cx.notify();
+        }
+    }
+
+    pub(crate) fn open_word_web_context_menu(
+        &mut self,
+        word: String,
+        is_seed: bool,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.active_picker = None;
+        self.overlays.image_context_menu = None;
+        self.overlays.spark_context_menu = None;
+        self.overlays.word_web_context_menu = Some(WordWebContextMenuState {
+            word,
+            is_seed,
+            position,
+        });
+        self.root_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_word_web_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.word_web_context_menu.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_spark_context_menu(
+        &mut self,
+        card_idx: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.active_picker = None;
+        self.overlays.image_context_menu = None;
+        self.overlays.word_web_context_menu = None;
+        self.overlays.spark_context_menu = Some(SparkContextMenuState { card_idx, position });
+        self.root_focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_spark_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlays.spark_context_menu.take().is_some() {
+            self.focus_after_overlay(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_moodboard_doc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.dir.clone() else {
+            self.status_text = SharedString::from("Attach a Workspace folder first to open Moodboard");
+            cx.notify();
+            return;
+        };
+        if !root.join(MOODBOARD_FILENAME).is_file() {
+            self.status_text = SharedString::from("No moodboard.md yet — use 'Send to Moodboard' on any render first");
+            cx.notify();
+            return;
+        }
+        self.layout.doc_col_open = true;
+        if self.layout.maximized_pane == Some(MaximizedPane::Deck) {
+            self.layout.maximized_pane = None;
+        }
+        self.open_workspace_doc(MOODBOARD_FILENAME, Some(window), cx);
+    }
+
+    pub(crate) fn step_lightbox_image(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let Some(cur_path) = self.overlays.image_lightbox.as_ref().map(|lb| lb.path.clone()) else {
+            return false;
+        };
+        if self.deck.items.is_empty() {
+            return false;
+        }
+        let len = self.deck.items.len() as isize;
+        let cur_idx = self
+            .deck
+            .items
+            .iter()
+            .position(|it| it.path == cur_path)
+            .map(|i| i as isize)
+            .unwrap_or(0);
+        let next_idx = ((cur_idx + delta) % len + len) as usize % self.deck.items.len();
+        let next = self.deck.items[next_idx].clone();
+        self.deck.selected_idx = Some(next_idx);
+        let natural_size = if next.meta.width > 0 && next.meta.height > 0 {
+            Some((next.meta.width, next.meta.height))
+        } else {
+            jinrai_core::thumbs::read_image_dimensions(&next.path)
+        };
+        if let Some(lb) = self.overlays.image_lightbox.as_mut() {
+            lb.path = next.path;
+            lb.filename = next.filename;
+            lb.natural_size = natural_size;
+            lb.zoom = 1.0;
+            lb.pan = (0.0, 0.0);
+            lb.drag = None;
+        }
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn handle_lightbox_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ks = &ev.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return false;
+        }
+        let Some(lb_path) = self.overlays.image_lightbox.as_ref().map(|lb| lb.path.clone()) else {
+            return false;
+        };
+        match ks.key.as_str() {
+            "left" | "h" => self.step_lightbox_image(-1, cx),
+            "right" | "l" => self.step_lightbox_image(1, cx),
+            "=" | "+" => {
+                self.lightbox_zoom_at(1.25, None, cx);
+                true
+            }
+            "-" => {
+                self.lightbox_zoom_at(1.0 / 1.25, None, cx);
+                true
+            }
+            "0" => {
+                self.lightbox_reset_fit(cx);
+                true
+            }
+            "f" | "s" => {
+                let item = self.resolve_deck_item_for_path(&lb_path);
+                self.toggle_deck_star_by_key(&item.rel_key, cx);
+                true
+            }
+            "c" => {
+                self.copy_image_file_to_clipboard(&lb_path, cx);
+                true
+            }
+            "y" => {
+                let item = self.resolve_deck_item_for_path(&lb_path);
+                if !item.meta.prompt_text.trim().is_empty() {
+                    self.close_image_lightbox(window, cx);
+                    self.pull_deck_item_prompt(&item, window, cx);
+                }
+                true
+            }
+            "p" => {
+                let item = self.resolve_deck_item_for_path(&lb_path);
+                if !item.meta.prompt_text.trim().is_empty() {
+                    self.set_active_comfy_prompt(
+                        Some(item.meta.prompt_text),
+                        ActivePromptSource::User,
+                        cx,
+                    );
+                    self.status_text = SharedString::from("Set render as Active Image Prompt");
+                    cx.notify();
+                }
+                true
+            }
+            "i" => {
+                self.inspect_image_in_deck(lb_path, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn handle_deck_keydown(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ks = &ev.keystroke;
+        if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+            return false;
+        }
+        // Never hijack typing inside Deck's own text inputs (Matrix prompt or Word-Web search)!
+        if self.deck.matrix_prompt_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.deck.web_search_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        if ks.key == "escape" {
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return true;
+        }
+        match self.deck.view {
+            DeckViewMode::Spark => match ks.key.as_str() {
+                "r" => {
+                    self.roll_lexicon_spark_board(self.lexicon.spark_category, true, cx);
+                    true
+                }
+                "1" | "2" | "3" | "4" => {
+                    let idx = (ks.key.as_bytes()[0] - b'1') as usize;
+                    self.toggle_lexicon_spark_pin(idx, cx);
+                    true
+                }
+                "y" => {
+                    self.pull_lexicon_spark_selection(window, cx);
+                    true
+                }
+                _ => false,
+            },
+            DeckViewMode::WordWeb => match ks.key.as_str() {
+                "left" | "up" | "k" | "h" => {
+                    if !self.lexicon.web_nodes.is_empty() {
+                        let len = self.lexicon.web_nodes.len();
+                        self.lexicon.selected_idx = (self.lexicon.selected_idx + len - 1) % len;
+                        cx.notify();
+                    }
+                    true
+                }
+                "right" | "down" | "j" | "l" => {
+                    if !self.lexicon.web_nodes.is_empty() {
+                        let len = self.lexicon.web_nodes.len();
+                        self.lexicon.selected_idx = (self.lexicon.selected_idx + 1) % len;
+                        cx.notify();
+                    }
+                    true
+                }
+                "enter" => {
+                    if let Some(word) = self
+                        .lexicon
+                        .web_nodes
+                        .get(self.lexicon.selected_idx)
+                        .map(|n| n.word.clone())
+                    {
+                        self.lexicon.replace_span = false;
+                        self.apply_lexicon_word(&word, window, cx);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            DeckViewMode::Grid | DeckViewMode::Inspect | DeckViewMode::Compare | DeckViewMode::Matrix => {
+                if self.deck.view == DeckViewMode::Compare && ks.key == "x" {
+                    std::mem::swap(&mut self.deck.compare_a, &mut self.deck.compare_b);
+                    self.status_text = SharedString::from("Swapped Compare A ↔ B");
+                    cx.notify();
+                    return true;
+                }
+                let active_idx = self
+                    .deck
+                    .selected_idx
+                    .filter(|&i| i < self.deck.items.len())
+                    .or_else(|| (!self.deck.items.is_empty()).then_some(0));
+                match ks.key.as_str() {
+                    "left" | "h" | "up" | "k" => {
+                        if let Some(cur) = active_idx {
+                            let len = self.deck.items.len();
+                            let prev = (cur + len - 1) % len;
+                            self.deck.selected_idx = Some(prev);
+                            if self.deck.view == DeckViewMode::Inspect {
+                                self.select_deck_item_inspect(prev, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                        true
+                    }
+                    "right" | "l" | "down" | "j" => {
+                        if let Some(cur) = active_idx {
+                            let len = self.deck.items.len();
+                            let next = (cur + 1) % len;
+                            self.deck.selected_idx = Some(next);
+                            if self.deck.view == DeckViewMode::Inspect {
+                                self.select_deck_item_inspect(next, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                        true
+                    }
+                    "enter" | "space" | " " => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            self.open_image_lightbox(item.path, window, cx);
+                        }
+                        true
+                    }
+                    "i" => {
+                        if self.deck.view == DeckViewMode::Inspect {
+                            self.set_deck_view(DeckViewMode::Grid, cx);
+                        } else if let Some(idx) = active_idx {
+                            self.select_deck_item_inspect(idx, cx);
+                        }
+                        true
+                    }
+                    "f" | "s" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            self.toggle_deck_star_by_key(&item.rel_key, cx);
+                        }
+                        true
+                    }
+                    "y" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                            && !item.meta.prompt_text.trim().is_empty()
+                        {
+                            self.pull_deck_item_prompt(&item, window, cx);
+                        }
+                        true
+                    }
+                    "p" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                            && !item.meta.prompt_text.trim().is_empty()
+                        {
+                            self.set_active_comfy_prompt(
+                                Some(item.meta.prompt_text),
+                                ActivePromptSource::User,
+                                cx,
+                            );
+                            self.status_text =
+                                SharedString::from("Set render as Active Image Prompt");
+                            cx.notify();
+                        }
+                        true
+                    }
+                    "c" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            self.copy_image_file_to_clipboard(&item.path, cx);
+                        }
+                        true
+                    }
+                    "r" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned())
+                            && !item.in_trash
+                        {
+                            self.rerender_deck_item(&item, cx);
+                        }
+                        true
+                    }
+                    "a" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            self.set_deck_compare_slot(false, item.path, false, cx);
+                        }
+                        true
+                    }
+                    "b" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            self.set_deck_compare_slot(true, item.path, true, cx);
+                        }
+                        true
+                    }
+                    "delete" | "backspace" => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            if item.in_trash {
+                                self.restore_deck_item_path(&item.path, cx);
+                            } else {
+                                self.trash_deck_item_path(&item.path, cx);
+                            }
+                        }
+                        true
+                    }
+                    "=" | "+" if self.deck.view == DeckViewMode::Inspect => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            let nat = (item.meta.width > 0 && item.meta.height > 0)
+                                .then_some((item.meta.width, item.meta.height))
+                                .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
+                            self.inspect_zoom_at(&item.path, nat, 1.25, None, cx);
+                        }
+                        true
+                    }
+                    "-" if self.deck.view == DeckViewMode::Inspect => {
+                        if let Some(item) = active_idx.and_then(|i| self.deck.items.get(i).cloned()) {
+                            let nat = (item.meta.width > 0 && item.meta.height > 0)
+                                .then_some((item.meta.width, item.meta.height))
+                                .or_else(|| jinrai_core::thumbs::read_image_dimensions(&item.path));
+                            self.inspect_zoom_at(&item.path, nat, 1.0 / 1.25, None, cx);
+                        }
+                        true
+                    }
+                    "0" if self.deck.view == DeckViewMode::Inspect => {
+                        self.reset_inspect_zoom(cx);
+                        true
+                    }
+                    _ => false,
+                }
+            }
         }
     }
 
@@ -1641,6 +2028,7 @@ impl JinraiApp {
 
     pub(crate) fn set_collage_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.layout.collage_mode = enabled;
+        self.layout.maximized_pane = None;
         let _ = self
             .store
             .update_session_collage_mode(&self.active_session_id, enabled);
@@ -2080,6 +2468,12 @@ impl JinraiApp {
         } else if self.overlays.image_context_menu.is_some() {
             self.close_image_context_menu(window, cx);
             return;
+        } else if self.overlays.word_web_context_menu.is_some() {
+            self.close_word_web_context_menu(window, cx);
+            return;
+        } else if self.overlays.spark_context_menu.is_some() {
+            self.close_spark_context_menu(window, cx);
+            return;
         } else if self.overlays.image_lightbox.is_some() {
             self.close_image_lightbox(window, cx);
             return;
@@ -2087,10 +2481,6 @@ impl JinraiApp {
             self.close_negative_prompt_popover(window, cx);
             return;
         } else if self.results.turn_actions_popover.take().is_some() {
-            self.focus_after_overlay(window, cx);
-            changed = true;
-        } else if self.deck.inspect_menu_open {
-            self.deck.inspect_menu_open = false;
             self.focus_after_overlay(window, cx);
             changed = true;
         } else if self.deck.matrix_menu_open {
@@ -2255,7 +2645,7 @@ impl JinraiApp {
             self.sync_vim_cursor(cx);
             self.status_text = SharedString::from("-- NORMAL --");
             changed = true;
-        } else if self.llm.busy {
+        } else if self.llm.busy || self.comfy.busy || !self.comfy.queue.is_empty() {
             self.stop_generation(cx);
             return;
         }
@@ -3452,14 +3842,20 @@ impl JinraiApp {
             idx += 1;
         }
 
-        if self.llm.busy
-            && let Some(ref prog) = self.comfy.progress
-        {
+        if let Some(ref prog) = self.comfy.progress {
             let elapsed = self
                 .comfy.started_at
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(prog.elapsed_secs);
-            md.push_str(&format!("`[ComfyUI ({})]` *(rendering…)*\n\n", prog.workflow));
+            let q_note = if self.comfy.queue.is_empty() {
+                String::new()
+            } else {
+                format!(" • +{} queued", self.comfy.queue.len())
+            };
+            md.push_str(&format!(
+                "`[ComfyUI ({})]` *(rendering…{q_note})*\n\n",
+                prog.workflow
+            ));
             if self.comfy.is_remote
                 && elapsed >= 3
                 && prog.step.is_none()
@@ -3474,9 +3870,9 @@ impl JinraiApp {
             } else {
                 md.push_str(&format!("> *{}*\n", prog.format_status()));
             }
-        } else if self.llm.busy
+        }
+        if self.llm.busy
             && streaming_in_place_id.is_none()
-            && self.comfy.progress.is_none()
             && (self.llm.thinking_enabled
                 || !self.llm.streaming_thinking.is_empty()
                 || !self.llm.streaming_content.is_empty())

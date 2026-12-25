@@ -2268,7 +2268,8 @@ A serene golden-hour sunset with fiery vermillion horizon.
             let cards = sanitize_draw_render_cards(llm_reply, &app.comfy.workflows);
             assert_eq!(cards.len(), 2);
             app.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
-            assert!(app.llm.busy);
+            assert!(app.comfy.busy);
+            assert!(!app.llm.busy, "ComfyUI render must not lock LLM busy state");
         });
     })
     .unwrap();
@@ -2277,7 +2278,7 @@ A serene golden-hour sunset with fiery vermillion horizon.
     for _ in 0..200 {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(25));
-        let busy = cx.read(|cx| app_entity.read(cx).llm.busy);
+        let busy = cx.read(|cx| app_entity.read(cx).comfy.busy);
         if !busy {
             break;
         }
@@ -2285,7 +2286,7 @@ A serene golden-hour sunset with fiery vermillion horizon.
 
     cx.read(|cx| {
         let app = app_entity.read(cx);
-        assert!(!app.llm.busy, "multi-card render should complete");
+        assert!(!app.comfy.busy, "multi-card render should complete");
         let comfy_turns: Vec<&TurnRecord> = app
             .turns
             .iter()
@@ -2333,7 +2334,7 @@ A serene golden-hour sunset with fiery vermillion horizon.
         app_entity.update(cx, |app, cx| {
             let cards = sanitize_draw_render_cards(llm_reply, &app.comfy.workflows);
             app.render_prompt_cards_in_comfy(cards, RenderOverrides::default(), None, cx);
-            assert!(app.llm.busy);
+            assert!(app.comfy.busy);
             app.stop_generation(cx);
         });
     })
@@ -2341,14 +2342,14 @@ A serene golden-hour sunset with fiery vermillion horizon.
     for _ in 0..200 {
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let busy = cx.read(|cx| app_entity.read(cx).llm.busy);
+        let busy = cx.read(|cx| app_entity.read(cx).comfy.busy);
         if !busy {
             break;
         }
     }
     cx.read(|cx| {
         assert!(
-            !app_entity.read(cx).llm.busy,
+            !app_entity.read(cx).comfy.busy,
             "cancelled multi-card render must release busy state"
         );
     });
@@ -3618,6 +3619,776 @@ fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
         assert!(window.find("provider-locked-badge").visible());
     })
     .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase28_panel_expand_full_resize_unified_deck_menus_and_shortcuts(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_phase28_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let ws_dir = tmp_dir.join("workspace");
+    let out_dir = tmp_dir.join("renders");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(ws_dir.join("notes.md"), "# Notes\n\nDraft scene notes.\n").unwrap();
+    std::fs::write(
+        ws_dir.join(MOODBOARD_FILENAME),
+        "# Moodboard\n\nVisual references.\n",
+    )
+    .unwrap();
+
+    let svg1 = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#1e293b"/><circle cx="64" cy="64" r="36" fill="#f59e0b"/></svg>"##;
+    let svg2 = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="#0f172a"/><rect x="24" y="24" width="80" height="80" fill="#38bdf8"/></svg>"##;
+    let (png1, _, _) = rasterize_svg_to_png_bytes(svg1, 1.0).unwrap();
+    let (png2, _, _) = rasterize_svg_to_png_bytes(svg2, 1.0).unwrap();
+    let img1 = out_dir.join("phase28_a.png");
+    let img2 = out_dir.join("phase28_b.png");
+    std::fs::write(&img1, &png1).unwrap();
+    std::fs::write(&img2, &png2).unwrap();
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _s1 = store
+        .create_session("Phase28Flow", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.layout.sidebar_open = false;
+            app.workspace.dir_input.update(cx, |inp, cx| {
+                inp.set_value(ws_dir.to_string_lossy().to_string(), window, cx);
+            });
+            app.attach_workspace_from_input(window, cx);
+            app.set_collage_mode(true, cx);
+            app.deck.scope = DeckScope::All;
+            app.layout.doc_col_open = true;
+            app.open_workspace_doc("notes.md", Some(window), cx);
+            app.deck.items = vec![
+                DeckItem {
+                    path: img1.clone(),
+                    thumb_path: Some(img1.clone()),
+                    rel_key: "phase28_a.png".to_string(),
+                    filename: "phase28_a.png".to_string(),
+                    session_folder: String::new(),
+                    mtime_secs: 2,
+                    size_bytes: png1.len() as u64,
+                    starred: false,
+                    in_trash: false,
+                    meta_loaded: true,
+                    meta: PngComfyMeta {
+                        workflow: "sdxl-base".to_string(),
+                        prompt_text: "golden lantern over misty harbor".to_string(),
+                        width: 128,
+                        height: 128,
+                        ..PngComfyMeta::default()
+                    },
+                },
+                DeckItem {
+                    path: img2.clone(),
+                    thumb_path: Some(img2.clone()),
+                    rel_key: "phase28_b.png".to_string(),
+                    filename: "phase28_b.png".to_string(),
+                    session_folder: String::new(),
+                    mtime_secs: 1,
+                    size_bytes: png2.len() as u64,
+                    starred: false,
+                    in_trash: false,
+                    meta_loaded: true,
+                    meta: PngComfyMeta {
+                        workflow: "sdxl-base".to_string(),
+                        prompt_text: "cobalt lighthouse in rain".to_string(),
+                        width: 128,
+                        height: 128,
+                        ..PngComfyMeta::default()
+                    },
+                },
+            ];
+            app.deck.selected_idx = Some(0);
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        // 1. Expand / Contract Deck, Results, Document, Prompt + Alt+F restore with zero drift
+        let orig_doc_w = app_entity.read(cx).layout.doc_width;
+        let orig_prompt_h = app_entity.read(cx).layout.prompt_height;
+        let body_bounds = window.find("jinrai-workspace-body").bounds();
+
+        window.click("deck-expand-btn", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Deck)
+        );
+        let deck_max_bounds = window.find("jinrai-deck-pane").bounds();
+        assert!(
+            f32::from(deck_max_bounds.size.width) >= f32::from(body_bounds.size.width) - 4.0,
+            "Expanded Deck should fill workspace body width"
+        );
+        assert!(
+            app_entity.read(cx).deck_grid_cols() >= 4,
+            "Expanded Deck should reflow to 4+ columns"
+        );
+
+        // Alt+F restores exact split widths without drift
+        window.press("alt-f", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+        assert!((app_entity.read(cx).layout.doc_width - orig_doc_w).abs() < 0.5);
+        assert!((app_entity.read(cx).layout.prompt_height - orig_prompt_h).abs() < 0.5);
+
+        // Expand & restore Results, Document, and Prompt
+        window.click("results-expand-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Results)
+        );
+        window.press("alt-f", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        window.click("doc-expand-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Document)
+        );
+        window.press("alt-f", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        window.click("prompt-expand-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Prompt)
+        );
+        window.click("prompt-expand-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        // 2. Full-area drag resize past old 920px (doc_width) and 560px (prompt_height) caps
+        let doc_bar = window.find("doc-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: doc_bar,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(body_bounds.origin.x + px(140.), doc_bar.y),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(body_bounds.origin.x + px(140.), doc_bar.y),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.doc_width > 1000.0,
+            "doc_width should resize past old 920px cap, got {}",
+            app_entity.read(cx).layout.doc_width
+        );
+
+        // Restore comfortable width before testing Prompt vertical resize
+        app_entity.update(cx, |app, cx| {
+            app.layout.doc_width = 520.0;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        let prompt_bar = window.find("prompt-resize-bar").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: prompt_bar,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(prompt_bar.x, body_bounds.origin.y + px(100.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: point(prompt_bar.x, body_bounds.origin.y + px(100.)),
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.prompt_height > 580.0,
+            "prompt_height should resize past old 560px cap, got {}",
+            app_entity.read(cx).layout.prompt_height
+        );
+
+        app_entity.update(cx, |app, cx| {
+            app.layout.prompt_height = 170.0;
+            cx.notify();
+        });
+        window.render_frame(cx);
+
+        // 3. Streamlined Inspect `⋯` opens unified image context menu (with Copy Image, Set Active, Open Moodboard)
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Inspect, cx);
+        });
+        window.render_frame(cx);
+        window.click("deck-inspect-more", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-context-menu").visible());
+        assert!(window.find("img-ctx-copy-image").visible());
+        assert!(window.find("img-ctx-set-active").visible());
+        assert!(window.find("img-ctx-open-moodboard").visible());
+
+        // Click "Open Moodboard" -> opens moodboard.md in Document pane
+        window.click("img-ctx-open-moodboard", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+        assert_eq!(
+            app_entity.read(cx).workspace.active_doc.as_deref(),
+            Some(MOODBOARD_FILENAME)
+        );
+
+        // Compare Swap A ↔ B in unified context menu
+        app_entity.update(cx, |app, cx| {
+            app.deck.compare_a = Some(img1.clone());
+            app.deck.compare_b = Some(img2.clone());
+            app.set_deck_view(DeckViewMode::Compare, cx);
+            app.open_image_context_menu(img1.clone(), point(px(700.), px(260.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-cmp-swap").visible());
+        window.click("img-ctx-cmp-swap", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).deck.compare_a.as_ref(), Some(&img2));
+        assert_eq!(app_entity.read(cx).deck.compare_b.as_ref(), Some(&img1));
+
+        // Matrix recent renders strip supports right-click unified context menu
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Matrix, cx);
+        });
+        window.render_frame(cx);
+        let matrix_thumb_pt = window.find("deck-matrix-recent-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: matrix_thumb_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-context-menu").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_context_menu.is_none());
+
+        // 4. Word-Web right-click context menu inserts word into Prompt
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.open_word_in_deck_web("storm".to_string(), Some(window), cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let seed_pt = window.find("deck-web-seed-node").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: seed_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-wordweb-context-menu").visible());
+        window.click("ww-ctx-insert", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.word_web_context_menu.is_none());
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .to_lowercase()
+                .contains("storm"),
+            "ww-ctx-insert should insert the Word-Web word into Prompt"
+        );
+
+        // 5. Spark right-click context menu + Spark Deck-focused keyboard shortcuts (no bleed into Prompt!)
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| ed.set_value("", window, cx));
+            app.set_deck_view(DeckViewMode::Spark, cx);
+        });
+        window.render_frame(cx);
+        let spark_pt = window.find("deck-spark-card-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: spark_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-spark-context-menu").visible());
+        window.click("spark-ctx-pin", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.spark_pinned[0]);
+
+        // Focus Deck pane and press `2` -> pins Spark card 1 without leaking '2' into Prompt
+        app_entity.update(cx, |app, cx| {
+            app.deck.focus_handle.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("2", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).lexicon.spark_pinned[1]);
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value(), "");
+
+        // 6. Gallery & Lightbox single-key shortcuts (`f`, `right`, `enter`, `left`, `escape`)
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Grid, cx);
+            app.deck.selected_idx = Some(0);
+            app.deck.focus_handle.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).deck.stars.contains("phase28_a.png"));
+        assert_eq!(app_entity.read(cx).prompt.input.read(cx).value(), "");
+
+        let idx_before_right = app_entity.read(cx).deck.selected_idx.unwrap();
+        let len_items = app_entity.read(cx).deck.items.len();
+        assert_eq!(len_items, 2);
+        let expected_next_idx = (idx_before_right + 1) % len_items;
+        let expected_prev_path = app_entity.read(cx).deck.items[idx_before_right].path.clone();
+        let expected_next_path = app_entity.read(cx).deck.items[expected_next_idx].path.clone();
+
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).deck.selected_idx,
+            Some(expected_next_idx)
+        );
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.find("jinrai-image-lightbox").visible());
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .path,
+            expected_next_path
+        );
+
+        // Step to previous image inside Lightbox via `left`
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity
+                .read(cx)
+                .overlays
+                .image_lightbox
+                .as_ref()
+                .unwrap()
+                .path,
+            expected_prev_path
+        );
+
+        // Esc closes Lightbox
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.image_lightbox.is_none());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn comfy_render_queue_keeps_prompt_menus_matrix_active_and_drains_fifo(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_comfy_queue_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("workflows");
+    let out_dir = tmp_dir.join("renders");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let wf_json = serde_json::json!({
+        "3": { "class_type": "KSampler", "inputs": { "positive": ["6", 0], "seed": 1, "steps": 4, "cfg": 1.0 } },
+        "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "" } },
+        "9": { "class_type": "SaveImage", "inputs": { "images": ["3", 0] } }
+    })
+    .to_string();
+    std::fs::write(wf_dir.join("qwen-turbo.json"), &wf_json).unwrap();
+
+    let seed_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1e293b"/><circle cx="32" cy="32" r="20" fill="#38bdf8"/></svg>"##;
+    let (seed_png, _, _) = rasterize_svg_to_png_bytes(seed_svg, 1.0).unwrap();
+    let seed_img = out_dir.join("seed_render.png");
+    std::fs::write(&seed_img, &seed_png).unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let recorded_payloads: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gate_released = Arc::new(AtomicBool::new(false));
+    let first_started = Arc::new(AtomicBool::new(false));
+
+    let recorded_clone = recorded_payloads.clone();
+    let gate_clone = gate_released.clone();
+    let first_started_clone = first_started.clone();
+    let png_for_server = seed_png.clone();
+
+    let server_url = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut prompt_seq = 0usize;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let rec = recorded_clone.clone();
+                let gate = gate_clone.clone();
+                let started = first_started_clone.clone();
+                let png_bytes = png_for_server.clone();
+                prompt_seq += 1;
+                let seq = prompt_seq;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("POST /prompt") {
+                        let header_end = req.find("\r\n\r\n").unwrap_or(req.len());
+                        let body_str = if header_end + 4 <= req.len() {
+                            req[header_end + 4..].to_string()
+                        } else {
+                            String::new()
+                        };
+                        rec.lock().unwrap().push(body_str);
+                        let pid = format!("q-pid-{seq}");
+                        let resp_body = format!(r#"{{"prompt_id":"{pid}"}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /history/") {
+                        started.store(true, Ordering::Relaxed);
+                        while !gate.load(Ordering::Relaxed) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let pid = first_line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/history/x")
+                            .trim_start_matches("/history/");
+                        let fname = format!("queued_{pid}.png");
+                        let resp_body = format!(
+                            r#"{{"{pid}":{{"outputs":{{"9":{{"images":[{{"filename":"{fname}","subfolder":"","type":"output"}}]}}}}}}}}"#
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /view") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_bytes.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&png_bytes).await;
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    });
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.url = server_url.clone();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.comfy.diffusion_enabled = true;
+            app.comfy.active_workflow = Some("qwen-turbo".to_string());
+            app.set_collage_mode(true, cx);
+            app.deck.scope = DeckScope::All;
+            app.deck.items = vec![DeckItem {
+                path: seed_img.clone(),
+                thumb_path: Some(seed_img.clone()),
+                rel_key: "seed_render.png".to_string(),
+                filename: "seed_render.png".to_string(),
+                session_folder: String::new(),
+                mtime_secs: 1,
+                size_bytes: seed_png.len() as u64,
+                starred: false,
+                in_trash: false,
+                meta_loaded: true,
+                meta: PngComfyMeta {
+                    workflow: "qwen-turbo".to_string(),
+                    prompt_text: "queued-from-context-menu copper owl".to_string(),
+                    width: 64,
+                    height: 64,
+                    ..PngComfyMeta::default()
+                },
+            }];
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    // 1. Kick off render #1 via Prompt direct-comfy button
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.comfy.url_input.update(cx, |ed, cx| {
+                ed.set_value(server_url.clone(), window, cx);
+            });
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("render-one amber dragon", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        window.click("direct-comfy-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.busy);
+        assert!(!app_entity.read(cx).llm.busy);
+
+        // Prompt buttons STAY visible while ComfyUI is rendering (never removed!)
+        assert!(window.find("direct-comfy-btn").visible());
+        assert!(window.find("jinrai-intent-pill").visible());
+        assert!(window.find("send-btn").visible());
+        assert!(window.find("stop-btn").visible());
+
+        // 2. Queue render #2 directly from Prompt while render #1 is in flight!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("render-two silver wolf", window, cx);
+            });
+        });
+        window.render_frame(cx);
+        window.click("direct-comfy-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 1);
+        assert!(window.find("comfy-queue-badge").visible());
+
+        // 3. Queue render #3 from Image Context Menu ("Queue Re-render") while busy!
+        app_entity.update(cx, |app, cx| {
+            app.open_image_context_menu(seed_img.clone(), point(px(640.), px(240.)), false, window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("img-ctx-rerender").visible());
+        window.click("img-ctx-rerender", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 2);
+
+        // 4. Queue render #4 from Spark Context Menu ("Queue in ComfyUI") while busy!
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Spark, cx);
+        });
+        window.render_frame(cx);
+        let spark_pt = window.find("deck-spark-card-0").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: spark_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.find("spark-ctx-render").visible(),
+            "Spark context menu must keep Render/Queue in ComfyUI visible while rendering"
+        );
+        window.click("spark-ctx-render", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 3);
+
+        // 5. Matrix Run button stays enabled while ComfyUI is busy ("Queue Matrix")
+        app_entity.update(cx, |app, cx| {
+            app.set_deck_view(DeckViewMode::Matrix, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("deck-matrix-run-btn").visible());
+    })
+    .unwrap();
+
+    // Release mock server gate and let all 4 renders drain strictly sequentially in FIFO order!
+    gate_released.store(true, Ordering::Relaxed);
+    for _ in 0..300 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let done = cx.read(|cx| {
+            let app = app_entity.read(cx);
+            !app.comfy.busy && app.comfy.queue.is_empty()
+        });
+        if done {
+            break;
+        }
+    }
+
+    cx.read(|cx| {
+        let app = app_entity.read(cx);
+        assert!(!app.comfy.busy, "queue should finish draining");
+        assert!(app.comfy.queue.is_empty());
+        let comfy_turns: Vec<&TurnRecord> = app
+            .turns
+            .iter()
+            .filter(|t| t.kind == TurnKind::ComfyRender)
+            .collect();
+        assert_eq!(
+            comfy_turns.len(),
+            4,
+            "all 4 renders (1 active + 3 queued) should complete; got {}",
+            comfy_turns.len()
+        );
+    });
+
+    // Verify exact FIFO payload order received by the mock ComfyUI server!
+    let payloads = recorded_payloads.lock().unwrap().clone();
+    assert_eq!(payloads.len(), 4);
+    assert!(payloads[0].contains("render-one amber dragon"));
+    assert!(payloads[1].contains("render-two silver wolf"));
+    assert!(payloads[2].contains("queued-from-context-menu copper owl"));
+
+    // 6. Verify clicking `comfy-queue-badge` clears ONLY waiting queue items!
+    gate_released.store(false, Ordering::Relaxed);
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.render_in_comfy("batch-a".to_string(), RenderOverrides::default(), None, cx);
+            app.render_in_comfy("batch-b-clear-me".to_string(), RenderOverrides::default(), None, cx);
+        });
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.busy);
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 1);
+        assert!(window.find("comfy-queue-badge").visible());
+        window.click("comfy-queue-badge", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.busy, "clearing queue must keep active render running");
+        assert!(app_entity.read(cx).comfy.queue.is_empty());
+    })
+    .unwrap();
+
+    gate_released.store(true, Ordering::Relaxed);
+    for _ in 0..200 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if cx.read(|cx| !app_entity.read(cx).comfy.busy) {
+            break;
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

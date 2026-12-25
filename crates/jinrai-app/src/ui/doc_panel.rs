@@ -2592,7 +2592,33 @@ impl JinraiApp {
                                     select_btn
                                 })
                             })
-                            .when(!self.layout.collage_mode, |row| {
+                            .child({
+                                let doc_is_max =
+                                    self.layout.maximized_pane == Some(MaximizedPane::Document);
+                                let expand_k = if cfg!(target_os = "macos") {
+                                    "⌘⌥F"
+                                } else {
+                                    "Alt+F"
+                                };
+                                let btn = Button::new("doc-expand-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(if doc_is_max {
+                                        IconName::Minimize2
+                                    } else {
+                                        IconName::Maximize2
+                                    }))
+                                    .tooltip(if doc_is_max {
+                                        format!("Restore split layout ({expand_k})")
+                                    } else {
+                                        format!("Expand Document to full workspace ({expand_k})")
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_maximize_pane(MaximizedPane::Document, window, cx);
+                                    }));
+                                if doc_is_max { btn.primary() } else { btn }
+                            })
+                            .when(!self.layout.collage_mode && self.layout.maximized_pane != Some(MaximizedPane::Document), |row| {
                                 row.child(
                                     Button::new("close-doc")
                                         .outline()

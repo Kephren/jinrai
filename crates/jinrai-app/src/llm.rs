@@ -1821,9 +1821,18 @@ impl JinraiApp {
 
 
     pub(crate) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        let mut stopped_llm = false;
         if let Some(flag) = &self.llm.cancel_flag {
             flag.store(true, Ordering::Relaxed);
-            self.status_text = SharedString::from("Stopping generation…");
+            stopped_llm = true;
+        }
+        let stopped_comfy = self.stop_comfy_generation(cx);
+        if stopped_llm {
+            self.status_text = SharedString::from(if stopped_comfy {
+                "Stopping generation & ComfyUI queue…"
+            } else {
+                "Stopping generation…"
+            });
             cx.notify();
         }
     }

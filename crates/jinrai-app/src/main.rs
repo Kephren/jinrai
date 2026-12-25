@@ -187,6 +187,7 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleDocColumn,
         ToggleCollageLayout,
+        ExpandActivePane,
         PrevWorkspaceDoc,
         NextWorkspaceDoc,
         PrevDeckView,
@@ -283,13 +284,23 @@ impl Render for JinraiApp {
 
         let workspace_body = if self.layout.collage_mode {
             self.render_collage_workspace(cx).into_any_element()
+        } else if self.layout.maximized_pane == Some(MaximizedPane::Document) {
+            div()
+                .size_full()
+                .child(self.render_doc_column(cx))
+                .into_any_element()
         } else {
+            let show_doc = self.layout.doc_col_open
+                && !matches!(
+                    self.layout.maximized_pane,
+                    Some(MaximizedPane::Results | MaximizedPane::Prompt)
+                );
             div()
                 .size_full()
                 .flex()
                 .flex_row()
                 .child(div().flex_1().min_w_0().h_full().child(self.render_chat_column(cx)))
-                .when(self.layout.doc_col_open, |el| {
+                .when(show_doc, |el| {
                     el.child(
                         div()
                             .id("doc-resize-bar")
@@ -331,6 +342,7 @@ impl Render for JinraiApp {
                 .into_any_element()
         };
 
+        let body_bounds_cell = self.layout.workspace_body_bounds.clone();
         let right_column = div()
             .flex_1()
             .min_w_0()
@@ -342,7 +354,16 @@ impl Render for JinraiApp {
             .when(self.results.global_search_open, |el| {
                 el.child(self.render_global_search_panel(cx))
             })
-            .child(div().flex_1().min_h_0().w_full().child(workspace_body));
+            .child(
+                div()
+                    .id("jinrai-workspace-body")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_prepaint(move |b, _, _| body_bounds_cell.set(b))
+                    .child(workspace_body),
+            );
 
         let main_split = div()
             .size_full()
@@ -404,11 +425,22 @@ impl Render for JinraiApp {
                 if (this.lexicon.open
                     || this.overlays.help_modal.is_some()
                     || this.overlays.about_modal_open
-                    || this.comfy.negative_popover_open.is_some())
+                    || this.comfy.negative_popover_open.is_some()
+                    || this.overlays.image_context_menu.is_some()
+                    || this.overlays.word_web_context_menu.is_some()
+                    || this.overlays.spark_context_menu.is_some()
+                    || this.overlays.image_lightbox.is_some())
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
                 {
                     this.close_overlays(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.overlays.image_lightbox.is_some()
+                    && this.overlays.image_context_menu.is_none()
+                    && this.handle_lightbox_keydown(ev, window, cx)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -468,26 +500,57 @@ impl Render for JinraiApp {
                     return;
                 }
                 let cur = ev.position;
+                let body_b = this.layout.workspace_body_bounds.get();
+                let body_w: f32 = body_b.size.width.into();
+                let body_h: f32 = body_b.size.height.into();
+                let zen_b = this.layout.zen_body_bounds.get();
+                let zen_w: f32 = zen_b.size.width.into();
+                let safety_floor = 72.0_f32;
                 match kind {
                     ResizeKind::Sidebar => {
                         let dx: f32 = (cur.x - start_pos.x).into();
-                        this.layout.sidebar_width = (start_size + dx).clamp(160.0, 380.0);
+                        let max_sidebar = if body_w > 120.0 {
+                            (body_w + this.layout.sidebar_width - 200.0).max(420.0)
+                        } else {
+                            960.0
+                        };
+                        this.layout.sidebar_width = (start_size + dx).clamp(160.0, max_sidebar);
                     }
                     ResizeKind::Doc => {
                         let dx: f32 = (start_pos.x - cur.x).into();
-                        this.layout.doc_width = (start_size + dx).clamp(260.0, 920.0);
+                        let max_doc = if body_w > 120.0 {
+                            (body_w - safety_floor).max(320.0)
+                        } else {
+                            1600.0
+                        };
+                        this.layout.doc_width = (start_size + dx).clamp(240.0, max_doc);
                     }
                     ResizeKind::Prompt => {
                         let dy: f32 = (start_pos.y - cur.y).into();
-                        this.layout.prompt_height = (start_size + dy).clamp(120.0, 560.0);
+                        let max_prompt = if body_h > 120.0 {
+                            (body_h - safety_floor).max(240.0)
+                        } else {
+                            1200.0
+                        };
+                        this.layout.prompt_height = (start_size + dy).clamp(96.0, max_prompt);
                     }
                     ResizeKind::ZenCompanion => {
                         let dx: f32 = (cur.x - start_pos.x).into();
-                        this.layout.zen_companion_width = (start_size + dx).clamp(280.0, 820.0);
+                        let max_zen = if zen_w > 240.0 {
+                            (zen_w - safety_floor).max(420.0)
+                        } else {
+                            1400.0
+                        };
+                        this.layout.zen_companion_width = (start_size + dx).clamp(220.0, max_zen);
                     }
                     ResizeKind::ZenReference => {
                         let dx: f32 = (start_pos.x - cur.x).into();
-                        this.layout.zen_ref_width = (start_size + dx).clamp(280.0, 820.0);
+                        let max_zen = if zen_w > 240.0 {
+                            (zen_w - safety_floor).max(420.0)
+                        } else {
+                            1400.0
+                        };
+                        this.layout.zen_ref_width = (start_size + dx).clamp(220.0, max_zen);
                     }
                 }
                 cx.notify();
@@ -580,6 +643,8 @@ impl Render for JinraiApp {
             .capture_action(cx.listener(|this, _: &InputEscape, window, cx| {
                 let any_overlay = this.overlays.active_picker.is_some()
                     || this.overlays.image_context_menu.is_some()
+                    || this.overlays.word_web_context_menu.is_some()
+                    || this.overlays.spark_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.comfy.negative_popover_open.is_some()
                     || this.deck.matrix_menu_open
@@ -604,7 +669,9 @@ impl Render for JinraiApp {
                     || this.prompt.editing_turn.is_some()
                     || this.doc.active_table_editor.as_ref().is_some_and(|te| te.editing_cell)
                     || (this.prompt.vim_enabled && this.prompt.vim.mode != VimMode::Normal)
-                    || this.llm.busy;
+                    || this.llm.busy
+                    || this.comfy.busy
+                    || !this.comfy.queue.is_empty();
                 if any_overlay {
                     this.close_overlays(window, cx);
                     cx.stop_propagation();
@@ -731,6 +798,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleCollageLayout, _, cx| {
                 if !this.has_blocking_modal_overlay() {
                     this.toggle_collage_layout(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExpandActivePane, window, cx| {
+                if !this.has_blocking_modal_overlay() {
+                    this.expand_or_restore_active_pane(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PrevWorkspaceDoc, window, cx| {
@@ -1136,6 +1208,12 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.image_context_menu.as_ref(), |el, _| {
                 el.child(self.render_image_context_menu(cx))
+            })
+            .when_some(self.overlays.word_web_context_menu.as_ref(), |el, _| {
+                el.child(self.render_word_web_context_menu(cx))
+            })
+            .when_some(self.overlays.spark_context_menu.as_ref(), |el, _| {
+                el.child(self.render_spark_context_menu(cx))
             })
             .when(self.comfy.negative_popover_open.is_some(), |el| {
                 el.child(self.render_negative_prompt_popover(cx))

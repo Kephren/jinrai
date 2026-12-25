@@ -5306,7 +5306,7 @@ impl JinraiApp {
                                     .text_base()
                                     .text_color(muted_fg)
                                     .truncate()
-                                    .child("Scroll to zoom • Drag to pan • Double-click to toggle zoom • Right-click for actions • Esc or click outside to close"),
+                                    .child("←/→ Prev/Next • Scroll zoom • Drag pan • f Fav • c Copy • y Yank • Right-click menu • Esc close"),
                             )
                             .child(
                                 div()
@@ -5590,7 +5590,11 @@ impl JinraiApp {
                 make_row(
                     "img-ctx-rerender",
                     Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
-                    "Re-render".to_string(),
+                    if self.comfy.busy {
+                        "Queue Re-render".to_string()
+                    } else {
+                        "Re-render".to_string()
+                    },
                     fg,
                 )
                 .on_mouse_down(
@@ -5605,6 +5609,8 @@ impl JinraiApp {
             );
         }
         if !in_trash {
+            let show_compare_mgmt = self.deck.view == DeckViewMode::Compare
+                || (self.deck.compare_a.is_some() && self.deck.compare_b.is_some());
             card = card
                 .child(
                     make_row(
@@ -5660,6 +5666,46 @@ impl JinraiApp {
                         }),
                     ),
                 );
+            if show_compare_mgmt {
+                card = card
+                    .child(
+                        make_row(
+                            "img-ctx-cmp-swap",
+                            Icon::new(IconName::ArrowLeftRight)
+                                .small()
+                                .text_color(muted_fg),
+                            "Swap Compare A ↔ B".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                std::mem::swap(&mut this.deck.compare_a, &mut this.deck.compare_b);
+                                this.status_text = SharedString::from("Swapped Compare A ↔ B");
+                                this.close_image_context_menu(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                    .child(
+                        make_row(
+                            "img-ctx-cmp-clear",
+                            Icon::new(IconName::X).small().text_color(muted_fg),
+                            "Clear Compare".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.deck.compare_a = None;
+                                this.deck.compare_b = None;
+                                this.status_text = SharedString::from("Cleared Compare slots");
+                                this.close_image_context_menu(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+            }
         }
 
         card = card.child(make_sep());
@@ -5681,6 +5727,30 @@ impl JinraiApp {
                     }),
                 ),
             );
+            let has_moodboard = self
+                .workspace
+                .dir
+                .as_ref()
+                .is_some_and(|r| r.join(MOODBOARD_FILENAME).is_file());
+            if has_moodboard {
+                card = card.child(
+                    make_row(
+                        "img-ctx-open-moodboard",
+                        Icon::new(IconName::BookOpen).small().text_color(muted_fg),
+                        "Open Moodboard".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.overlays.image_context_menu = None;
+                            this.overlays.image_lightbox = None;
+                            this.open_moodboard_doc(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
         }
 
         card = card.child(
@@ -5830,6 +5900,393 @@ impl JinraiApp {
                 MouseButton::Middle,
                 cx.listener(|this, _, window, cx| {
                     this.close_image_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                anchored()
+                    .position(pos)
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
+    /// Phase 28: Cursor-anchored right-click context menu for Deck Word-Web constellation nodes.
+    pub(crate) fn render_word_web_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.word_web_context_menu.as_ref() else {
+            return div().id("jinrai-wordweb-ctx-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+
+        let pos = menu.position;
+        let is_seed = menu.is_seed;
+        let word_insert = menu.word.clone();
+        let word_recenter = menu.word.clone();
+        let word_copy = menu.word.clone();
+        let word_lexicon = menu.word.clone();
+
+        let make_row = |id: &'static str, icon: Icon, label: String| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_1p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .text_color(fg)
+                .hover(move |s| s.bg(pop_hover))
+                .child(icon)
+                .child(label)
+        };
+
+        let mut card = div()
+            .id("jinrai-wordweb-context-menu")
+            .test_support()
+            .occlude()
+            .w(px(230.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                make_row(
+                    "ww-ctx-insert",
+                    Icon::new(IconName::ArrowLeftFromLine)
+                        .small()
+                        .text_color(muted_fg),
+                    "Insert into Prompt".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.word_web_context_menu = None;
+                        this.lexicon.replace_span = false;
+                        this.apply_lexicon_word(&word_insert, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+        if !is_seed {
+            card = card.child(
+                make_row(
+                    "ww-ctx-recenter",
+                    Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
+                    "Re-center Word-Web".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.word_web_context_menu = None;
+                        this.open_word_in_deck_web(word_recenter.clone(), Some(window), cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        card = card
+            .child(
+                make_row(
+                    "ww-ctx-copy",
+                    Icon::new(IconName::Copy).small().text_color(muted_fg),
+                    "Copy Word".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(word_copy.clone()));
+                        this.status_text = SharedString::from(format!("Copied '{word_copy}'"));
+                        this.close_word_web_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .child(
+                make_row(
+                    "ww-ctx-lexicon",
+                    Icon::new(IconName::BookOpen).small().text_color(muted_fg),
+                    "Define in Lexicon".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.word_web_context_menu = None;
+                        this.lexicon.open = true;
+                        this.lexicon.mode = LexiconMode::Synonyms;
+                        this.lexicon.tab_full_def = true;
+                        this.lookup_lexicon_word_scratch(word_lexicon.clone(), false, window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .child(
+                make_row(
+                    "ww-ctx-spark",
+                    Icon::new(IconName::Sparkles).small().text_color(muted_fg),
+                    "Open Spark Board".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.overlays.word_web_context_menu = None;
+                        this.set_deck_view(DeckViewMode::Spark, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+        div()
+            .id("jinrai-wordweb-ctx-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_word_web_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_word_web_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.close_word_web_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                anchored()
+                    .position(pos)
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
+    /// Phase 28: Cursor-anchored right-click context menu for Deck Spark creative cards.
+    pub(crate) fn render_spark_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.spark_context_menu.as_ref() else {
+            return div().id("jinrai-spark-ctx-empty").into_any_element();
+        };
+        let Some(spark) = self.lexicon.spark_board.get(menu.card_idx).cloned() else {
+            return div().id("jinrai-spark-ctx-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let primary = theme.primary;
+
+        let pos = menu.position;
+        let idx = menu.card_idx;
+        let pinned = *self.lexicon.spark_pinned.get(idx).unwrap_or(&false);
+        let prompt_yank = spark.prompt_text();
+        let prompt_copy = spark.prompt_text();
+        let prompt_render = spark.prompt_text();
+        let can_render = self.comfy.diffusion_enabled;
+        let comfy_busy = self.comfy.busy;
+
+        let make_row = |id: &'static str, icon: Icon, label: String| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_1p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .text_color(fg)
+                .hover(move |s| s.bg(pop_hover))
+                .child(icon)
+                .child(label)
+        };
+
+        let mut card = div()
+            .id("jinrai-spark-context-menu")
+            .test_support()
+            .occlude()
+            .w(px(230.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .child(
+                make_row(
+                    "spark-ctx-pin",
+                    Icon::new(if pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    })
+                    .small()
+                    .text_color(if pinned { primary } else { muted_fg }),
+                    if pinned {
+                        "Unpin Card".to_string()
+                    } else {
+                        "Pin Card".to_string()
+                    },
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.toggle_lexicon_spark_pin(idx, cx);
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .child(
+                make_row(
+                    "spark-ctx-reroll",
+                    Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
+                    "Reroll This Card".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.reroll_lexicon_spark_slot(idx, cx);
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .child(
+                make_row(
+                    "spark-ctx-yank",
+                    Icon::new(IconName::ArrowLeftFromLine)
+                        .small()
+                        .text_color(muted_fg),
+                    "Yank Card into Prompt".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.spark_context_menu = None;
+                        this.pull_text_into_prompt(
+                            prompt_yank.clone(),
+                            "Yanked Spark into Prompt",
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }),
+                ),
+            )
+            .child(
+                make_row(
+                    "spark-ctx-copy",
+                    Icon::new(IconName::Copy).small().text_color(muted_fg),
+                    "Copy Card Text".to_string(),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(prompt_copy.clone()));
+                        this.status_text = SharedString::from("Copied Spark card to clipboard");
+                        this.close_spark_context_menu(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+
+        if can_render {
+            card = card.child(
+                make_row(
+                    "spark-ctx-render",
+                    Icon::new(IconName::Paintbrush).small().text_color(muted_fg),
+                    if comfy_busy {
+                        "Queue in ComfyUI".to_string()
+                    } else {
+                        "Render in ComfyUI".to_string()
+                    },
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.overlays.spark_context_menu = None;
+                        this.render_in_comfy(
+                            prompt_render.clone(),
+                            RenderOverrides::default(),
+                            None,
+                            cx,
+                        );
+                        this.focus_after_overlay(window, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
+            );
+        }
+
+        div()
+            .id("jinrai-spark-ctx-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_spark_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_spark_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.close_spark_context_menu(window, cx);
                     cx.stop_propagation();
                 }),
             )

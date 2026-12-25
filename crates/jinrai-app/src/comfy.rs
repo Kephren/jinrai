@@ -179,11 +179,6 @@ impl JinraiApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.llm.busy {
-            self.status_text = SharedString::from("Wait for generation to finish before retrying");
-            cx.notify();
-            return;
-        }
         let Some(target) = self
             .turns
             .iter()
@@ -601,6 +596,129 @@ impl JinraiApp {
     /// (`workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`)
     /// with explicit user overrides taking priority. Pressing Stop (`Esc`) cancels immediately
     /// while preserving any cards that already finished rendering.
+    pub(crate) fn clear_comfy_queue(&mut self, cx: &mut Context<Self>) {
+        let cleared = self.comfy.queue.len();
+        if cleared == 0 {
+            return;
+        }
+        self.comfy.queue.clear();
+        self.status_text = SharedString::from(format!(
+            "Cleared {cleared} queued ComfyUI {}",
+            if cleared == 1 { "render" } else { "renders" }
+        ));
+        self.sync_results_views(None, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn stop_comfy_generation(&mut self, cx: &mut Context<Self>) -> bool {
+        let had_queue = !self.comfy.queue.is_empty();
+        self.comfy.queue.clear();
+        if let Some(flag) = &self.comfy.cancel_flag {
+            flag.store(true, Ordering::Relaxed);
+            self.status_text = SharedString::from(if had_queue {
+                "Stopping ComfyUI render & clearing queue…"
+            } else {
+                "Stopping ComfyUI render…"
+            });
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return true;
+        }
+        if had_queue {
+            self.status_text = SharedString::from("Cleared ComfyUI render queue");
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn drain_comfy_queue(&mut self, cx: &mut Context<Self>) {
+        if self.comfy.busy {
+            return;
+        }
+        let Some(job) = self.comfy.queue.pop_front() else {
+            return;
+        };
+        match job {
+            QueuedComfyJob::Single {
+                session_id,
+                session_name,
+                prompt_text,
+                overrides,
+                in_place_user_turn_id,
+                active_workflow,
+                session_negative,
+            } => {
+                self.start_single_comfy_render(
+                    session_id,
+                    session_name,
+                    prompt_text,
+                    overrides,
+                    in_place_user_turn_id,
+                    active_workflow,
+                    session_negative,
+                    cx,
+                );
+            }
+            QueuedComfyJob::PromptCards {
+                session_id,
+                session_name,
+                cards,
+                explicit_overrides,
+                in_place_user_turn_id,
+                active_workflow,
+                session_negative,
+            } => {
+                self.start_prompt_cards_comfy_render(
+                    session_id,
+                    session_name,
+                    cards,
+                    explicit_overrides,
+                    in_place_user_turn_id,
+                    active_workflow,
+                    session_negative,
+                    cx,
+                );
+            }
+            QueuedComfyJob::Matrix {
+                session_id,
+                session_name,
+                spec,
+                prompt_text,
+                active_workflow,
+                session_negative,
+            } => {
+                self.start_deck_matrix_comfy_render(
+                    session_id,
+                    session_name,
+                    spec,
+                    prompt_text,
+                    active_workflow,
+                    session_negative,
+                    None,
+                    cx,
+                );
+            }
+            QueuedComfyJob::MoodStrip {
+                session_id,
+                session_name,
+                frames,
+                active_workflow,
+                session_negative,
+            } => {
+                self.start_mood_strip_comfy_render(
+                    session_id,
+                    session_name,
+                    frames,
+                    active_workflow,
+                    session_negative,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub(crate) fn render_prompt_cards_in_comfy(
         &mut self,
         cards: Vec<ParsedPromptCard>,
@@ -621,10 +739,53 @@ impl JinraiApp {
             self.render_in_comfy(card.prompt, merged, in_place_user_turn_id, cx);
             return;
         }
-        if self.llm.busy {
+        if self.comfy.busy {
+            let count = valid_cards.len();
+            self.comfy.queue.push_back(QueuedComfyJob::PromptCards {
+                session_id: self.active_session_id.clone(),
+                session_name: self.active_session_name(),
+                cards: valid_cards,
+                explicit_overrides,
+                in_place_user_turn_id,
+                active_workflow: self.comfy.active_workflow.clone(),
+                session_negative: self.comfy.active_negative.clone(),
+            });
+            let qlen = self.comfy.queue.len();
+            self.status_text = SharedString::from(format!(
+                "Queued {count}-card ComfyUI render (+{qlen} in queue)"
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
             return;
         }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let active_workflow = self.comfy.active_workflow.clone();
+        let session_negative = self.comfy.active_negative.clone();
+        self.start_prompt_cards_comfy_render(
+            session_id,
+            session_name,
+            valid_cards,
+            explicit_overrides,
+            in_place_user_turn_id,
+            active_workflow,
+            session_negative,
+            cx,
+        );
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn start_prompt_cards_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        valid_cards: Vec<ParsedPromptCard>,
+        explicit_overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         // Build bounded sequential job list across all cards (capped at MAX_AUTO_RENDER_IMAGES).
         struct QueuedCardJob {
             wf: ComfyWorkflowSummary,
@@ -636,7 +797,7 @@ impl JinraiApp {
         let mut jobs: Vec<QueuedCardJob> = Vec::new();
         let mut remaining = MAX_AUTO_RENDER_IMAGES;
         let mut was_capped = false;
-        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        let active_wf_req = active_workflow.as_deref().unwrap_or("");
 
         for card in valid_cards {
             if remaining == 0 {
@@ -650,16 +811,17 @@ impl JinraiApp {
             else {
                 let err_msg =
                     "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
-                let session_id = self.active_session_id.clone();
                 if let Ok(turn) =
                     self.store
                         .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+                    && self.active_session_id == session_id
                 {
                     self.turns.push(turn);
+                    self.sync_results_views(None, cx);
                 }
-                self.sync_results_views(None, cx);
                 self.status_text = SharedString::from(err_msg);
                 cx.notify();
+                self.drain_comfy_queue(cx);
                 return;
             };
             let requested_count = merged.batch_count.unwrap_or(1).max(1) as usize;
@@ -670,9 +832,10 @@ impl JinraiApp {
             remaining -= count_for_card;
 
             let clean_prompt = card.prompt.trim().to_string();
-            let resolved_neg = self.effective_negative_prompt_for_workflow(
+            let resolved_neg = self.effective_negative_prompt_for_workflow_with_session(
                 &wf.stem,
                 merged.negative_prompt.as_deref(),
+                session_negative.as_deref(),
             );
             let patch_opts = ComfyPatchOptions {
                 prompt: clean_prompt.clone(),
@@ -734,8 +897,6 @@ impl JinraiApp {
         }
         let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
-        let session_id = self.active_session_id.clone();
-        let session_name = self.active_session_name();
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
         let global_online = self.config.providers.global_online;
@@ -743,8 +904,8 @@ impl JinraiApp {
         let total_images: u8 = jobs.iter().map(|j| j.batch_count).sum();
         let first_wf_label = jobs[0].wf.stem.clone();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.llm.cancel_flag = Some(cancel.clone());
-        self.llm.busy = true;
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
         let is_remote_comfy = !is_local_or_lan_url(&comfy_url);
         self.comfy.started_at = Some(Instant::now());
         self.comfy.is_remote = is_remote_comfy;
@@ -777,7 +938,7 @@ impl JinraiApp {
                             let Some(ref prog) = app.comfy.progress else {
                                 return false;
                             };
-                            if !app.llm.busy || !app.comfy.is_remote {
+                            if !app.comfy.busy || !app.comfy.is_remote {
                                 return false;
                             }
                             let elapsed = app
@@ -895,6 +1056,7 @@ impl JinraiApp {
                             rendered_so_far += images.len();
                             let model_tag = format!("ComfyUI ({wf_stem})");
                             let md = format_rendered_images_markdown(&images, &prompt);
+                            let is_active = app.active_session_id == session_id;
                             if card_idx == 0
                                 && let Some(ref uid) = in_place_user_turn_id
                             {
@@ -905,10 +1067,12 @@ impl JinraiApp {
                                     "",
                                     &model_tag,
                                 );
-                                app.turns = app
-                                    .store
-                                    .list_turns(&session_id)
-                                    .unwrap_or_default();
+                                if is_active {
+                                    app.turns = app
+                                        .store
+                                        .list_turns(&session_id)
+                                        .unwrap_or_default();
+                                }
                             } else if let Ok(turn) = app.store.append_turn_with_kind(
                                 &session_id,
                                 "assistant",
@@ -916,16 +1080,21 @@ impl JinraiApp {
                                 "",
                                 &model_tag,
                                 TurnKind::ComfyRender,
-                            ) {
+                            ) && is_active
+                            {
                                 app.turns.push(turn);
                             }
-                            app.refresh_predictive_sources();
+                            if is_active {
+                                app.refresh_predictive_sources();
+                            }
                             if app.layout.collage_mode {
                                 app.refresh_deck_items_async(cx);
                             }
-                            app.sync_results_views(None, cx);
-                            if app.results.autoscroll {
-                                app.results.scroll.scroll_to_bottom();
+                            if is_active {
+                                app.sync_results_views(None, cx);
+                                if app.results.autoscroll {
+                                    app.results.scroll.scroll_to_bottom();
+                                }
                             }
                             cx.notify();
                         }
@@ -938,11 +1107,12 @@ impl JinraiApp {
             let res = handle.await;
             let was_cancelled = cancel.load(Ordering::Relaxed);
             let _ = this.update(cx, |app, cx| {
-                app.llm.busy = false;
-                app.llm.cancel_flag = None;
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
                 app.comfy.progress = None;
                 app.comfy.started_at = None;
                 app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
                 match res {
                     Ok(Ok(total_done)) => {
                         let done = total_done.max(rendered_so_far);
@@ -976,12 +1146,15 @@ impl JinraiApp {
                             &err_str,
                             "",
                             &model_tag,
-                        ) {
+                        ) && is_active
+                        {
                             app.turns.push(turn);
                         }
-                        app.sync_results_views(None, cx);
-                        if app.results.autoscroll {
-                            app.results.scroll.scroll_to_bottom();
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
                         }
                         app.status_text = SharedString::from(format!(
                             "{}: {}",
@@ -992,6 +1165,12 @@ impl JinraiApp {
                         app.status_text =
                             SharedString::from(format!("ComfyUI task error: {join_err}"));
                     }
+                }
+                if is_active {
+                    app.sync_results_views(None, cx);
+                }
+                if !was_cancelled {
+                    app.drain_comfy_queue(cx);
                 }
                 cx.notify();
             });
@@ -1007,38 +1186,87 @@ impl JinraiApp {
         in_place_user_turn_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.llm.busy {
-            return;
-        }
         let clean_prompt = prompt_text.trim().to_string();
         if clean_prompt.is_empty() {
             self.status_text = SharedString::from("Image prompt cannot be empty");
             cx.notify();
             return;
         }
+        if self.comfy.busy {
+            self.comfy.queue.push_back(QueuedComfyJob::Single {
+                session_id: self.active_session_id.clone(),
+                session_name: self.active_session_name(),
+                prompt_text: clean_prompt,
+                overrides,
+                in_place_user_turn_id,
+                active_workflow: self.comfy.active_workflow.clone(),
+                session_negative: self.comfy.active_negative.clone(),
+            });
+            let qlen = self.comfy.queue.len();
+            self.status_text = SharedString::from(format!(
+                "Queued ComfyUI render (+{qlen} in queue)"
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let active_workflow = self.comfy.active_workflow.clone();
+        let session_negative = self.comfy.active_negative.clone();
+        self.start_single_comfy_render(
+            session_id,
+            session_name,
+            clean_prompt,
+            overrides,
+            in_place_user_turn_id,
+            active_workflow,
+            session_negative,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_single_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        clean_prompt: String,
+        overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let wf_req = overrides
             .workflow
             .as_deref()
-            .or(self.comfy.active_workflow.as_deref())
+            .or(active_workflow.as_deref())
             .unwrap_or("");
         let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, wf_req) else {
             let err_msg =
                 "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)";
-            let session_id = self.active_session_id.clone();
+            let is_active = self.active_session_id == session_id;
             if let Some(ref uid) = in_place_user_turn_id {
                 let _ = self
                     .store
                     .replace_error_note_for_user_turn(&session_id, uid, err_msg, "ComfyUI");
-                self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                if is_active {
+                    self.turns = self.store.list_turns(&session_id).unwrap_or_default();
+                }
             } else if let Ok(turn) =
                 self.store
                     .append_turn(&session_id, "error", err_msg, "", "ComfyUI")
+                && is_active
             {
                 self.turns.push(turn);
             }
-            self.sync_results_views(None, cx);
+            if is_active {
+                self.sync_results_views(None, cx);
+            }
             self.status_text = SharedString::from(err_msg);
             cx.notify();
+            self.drain_comfy_queue(cx);
             return;
         };
 
@@ -1049,23 +1277,22 @@ impl JinraiApp {
         }
         let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
-        let session_id = self.active_session_id.clone();
-        let session_name = self.active_session_name();
         let batch_count = overrides
             .batch_count
             .unwrap_or(self.config.comfyui.batch_count)
             .clamp(1, 4);
         let thumb_px = self.config.comfyui.thumb_px;
-        if !clean_prompt.trim().is_empty() {
+        if !clean_prompt.trim().is_empty() && self.active_session_id == session_id {
             self.set_active_comfy_prompt(
                 Some(clean_prompt.clone()),
                 ActivePromptSource::User,
                 cx,
             );
         }
-        let resolved_neg = self.effective_negative_prompt_for_workflow(
+        let resolved_neg = self.effective_negative_prompt_for_workflow_with_session(
             &wf.stem,
             overrides.negative_prompt.as_deref(),
+            session_negative.as_deref(),
         );
         let patch_opts = ComfyPatchOptions {
             prompt: clean_prompt.clone(),
@@ -1095,8 +1322,8 @@ impl JinraiApp {
         };
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.llm.cancel_flag = Some(cancel.clone());
-        self.llm.busy = true;
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
         let is_remote_comfy = !is_local_or_lan_url(&comfy_url);
         self.comfy.started_at = Some(Instant::now());
         self.comfy.is_remote = is_remote_comfy;
@@ -1135,7 +1362,7 @@ impl JinraiApp {
                             let Some(ref prog) = app.comfy.progress else {
                                 return false;
                             };
-                            if !app.llm.busy || !app.comfy.is_remote {
+                            if !app.comfy.busy || !app.comfy.is_remote {
                                 return false;
                             }
                             let elapsed = app
@@ -1173,6 +1400,7 @@ impl JinraiApp {
 
         let auth_hdr = self.active_comfy_auth_header();
         let global_online = self.config.providers.global_online;
+        let cancel_check = cancel.clone();
         let handle = rt.spawn(async move {
             let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
             client
@@ -1207,12 +1435,14 @@ impl JinraiApp {
                 }
             }
             let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
             let _ = this.update(cx, |app, cx| {
-                app.llm.busy = false;
-                app.llm.cancel_flag = None;
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
                 app.comfy.progress = None;
                 app.comfy.started_at = None;
                 app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
                 let model_tag = format!("ComfyUI ({wf_label})");
                 let mut comfy_fail_msg: Option<String> = None;
                 match res {
@@ -1228,26 +1458,34 @@ impl JinraiApp {
                                 "",
                                 &model_tag,
                             );
-                            app.turns = app
-                                .store
-                                .list_turns(&session_id)
-                                .unwrap_or_default();
-                        } else if let Ok(turn) = app.store.append_turn(
+                            if is_active {
+                                app.turns = app
+                                    .store
+                                    .list_turns(&session_id)
+                                    .unwrap_or_default();
+                            }
+                        } else if let Ok(turn) = app.store.append_turn_with_kind(
                             &session_id,
                             "assistant",
                             &md,
                             "",
                             &model_tag,
-                        ) {
+                            TurnKind::ComfyRender,
+                        ) && is_active
+                        {
                             app.turns.push(turn);
                         }
-                        app.refresh_predictive_sources();
+                        if is_active {
+                            app.refresh_predictive_sources();
+                        }
                         if app.layout.collage_mode {
                             app.refresh_deck_items_async(cx);
                         }
-                        app.sync_results_views(None, cx);
-                        if !was_in_place && app.results.autoscroll {
-                            app.results.scroll.scroll_to_bottom();
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                            if !was_in_place && app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
                         }
                         app.status_text = SharedString::from(format!(
                             "ComfyUI ({wf_label}): {} {count} {}",
@@ -1256,7 +1494,13 @@ impl JinraiApp {
                         ));
                     }
                     Ok(Ok(_)) => {
-                        comfy_fail_msg = Some("ComfyUI finished without producing any images".to_string());
+                        if was_cancelled {
+                            app.status_text = SharedString::from(format!(
+                                "ComfyUI ({wf_label}): stopped"
+                            ));
+                        } else {
+                            comfy_fail_msg = Some("ComfyUI finished without producing any images".to_string());
+                        }
                     }
                     Ok(Err(err)) => {
                         comfy_fail_msg = Some(err.to_string());
@@ -1274,24 +1518,35 @@ impl JinraiApp {
                             &err_str,
                             &model_tag,
                         );
-                        app.turns = app.store.list_turns(&session_id).unwrap_or_default();
+                        if is_active {
+                            app.turns = app.store.list_turns(&session_id).unwrap_or_default();
+                        }
                     } else if let Ok(turn) = app.store.append_turn(
                         &session_id,
                         "error",
                         &err_str,
                         "",
                         &model_tag,
-                    ) {
+                    ) && is_active
+                    {
                         app.turns.push(turn);
                     }
-                    app.sync_results_views(None, cx);
-                    if in_place_user_turn_id.is_none() && app.results.autoscroll {
-                        app.results.scroll.scroll_to_bottom();
+                    if is_active {
+                        app.sync_results_views(None, cx);
+                        if in_place_user_turn_id.is_none() && app.results.autoscroll {
+                            app.results.scroll.scroll_to_bottom();
+                        }
                     }
                     app.status_text = SharedString::from(format!(
                         "{}: {}",
                         model_tag, diag.headline
                     ));
+                }
+                if is_active {
+                    app.sync_results_views(None, cx);
+                }
+                if !was_cancelled {
+                    app.drain_comfy_queue(cx);
                 }
                 cx.notify();
             });
@@ -1378,9 +1633,6 @@ impl JinraiApp {
 
 
     pub(crate) fn send_direct_comfy_from_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.llm.busy {
-            return;
-        }
         if !self.comfy.diffusion_enabled {
             self.status_text = SharedString::from(
                 "Enable Diffusion (Ctrl+Shift+G) first to send directly to ComfyUI (Alt+Enter)",
@@ -1454,11 +1706,6 @@ impl JinraiApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if self.llm.busy || self.comfy.progress.is_some() {
-            self.status_text = SharedString::from("Wait for current generation to finish before starting Matrix");
-            cx.notify();
-            return;
-        }
         if !self.comfy.diffusion_enabled {
             self.status_text =
                 SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to run a Matrix sweep");
@@ -1472,14 +1719,63 @@ impl JinraiApp {
             cx.notify();
             return;
         };
+        if self.comfy.busy {
+            let axis_lbl = spec.axis.label();
+            self.comfy.queue.push_back(QueuedComfyJob::Matrix {
+                session_id: self.active_session_id.clone(),
+                session_name: self.active_session_name(),
+                spec,
+                prompt_text: clean_prompt,
+                active_workflow: self.comfy.active_workflow.clone(),
+                session_negative: self.comfy.active_negative.clone(),
+            });
+            let qlen = self.comfy.queue.len();
+            self.status_text = SharedString::from(format!(
+                "Queued Matrix ({axis_lbl}) sweep (+{qlen} in queue)"
+            ));
+            self.sync_results_views(window, cx);
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let active_workflow = self.comfy.active_workflow.clone();
+        let session_negative = self.comfy.active_negative.clone();
+        self.start_deck_matrix_comfy_render(
+            session_id,
+            session_name,
+            spec,
+            clean_prompt,
+            active_workflow,
+            session_negative,
+            window,
+            cx,
+        );
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn start_deck_matrix_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        spec: MatrixRunSpec,
+        clean_prompt: String,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         // Build sequential job list: (ComfyWorkflowSummary, ComfyPatchOptions)
         let mut jobs: Vec<(ComfyWorkflowSummary, ComfyPatchOptions)> = Vec::new();
-        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        let active_wf_req = active_workflow.as_deref().unwrap_or("");
         let base_opts = |wf_stem: &str, ar_override: Option<String>, clean_cache: Option<bool>| {
             ComfyPatchOptions {
                 prompt: clean_prompt.clone(),
-                negative_prompt: self.effective_negative_prompt_for_workflow(wf_stem, None),
+                negative_prompt: self.effective_negative_prompt_for_workflow_with_session(
+                    wf_stem,
+                    None,
+                    session_negative.as_deref(),
+                ),
                 seed: None,
                 megapixels: self.config.comfyui.megapixels.map(f64::from),
                 aspect_ratio: ar_override.or_else(|| self.config.comfyui.aspect_ratio.clone()),
@@ -1551,8 +1847,6 @@ impl JinraiApp {
         }
         let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
-        let session_id = self.active_session_id.clone();
-        let session_name = self.active_session_name();
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
         let global_online = self.config.providers.global_online;
@@ -1565,14 +1859,15 @@ impl JinraiApp {
         if let Ok(turn) = self
             .store
             .append_turn(&session_id, "user", &summary_cmd, "", "")
+            && self.active_session_id == session_id
         {
             self.turns.push(turn);
             self.sync_results_views(window, cx);
         }
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.llm.cancel_flag = Some(cancel.clone());
-        self.llm.busy = true;
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
         self.comfy.started_at = Some(Instant::now());
         self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
         let total_jobs = jobs.len() as u8;
@@ -1592,6 +1887,7 @@ impl JinraiApp {
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<(ComfyProgress, bool)>();
         let rt = self.rt.clone();
         let axis_label = spec.axis.label();
+        let cancel_check = cancel.clone();
 
         let handle = rt.spawn(async move {
             let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
@@ -1654,34 +1950,45 @@ impl JinraiApp {
                 }
             }
             let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
             let _ = this.update(cx, |app, cx| {
-                app.llm.busy = false;
-                app.llm.cancel_flag = None;
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
                 app.comfy.progress = None;
                 app.comfy.started_at = None;
                 app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
                 let model_tag = format!("ComfyUI Matrix ({axis_label})");
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
                         let md = format_rendered_images_markdown(&images, &clean_prompt);
-                        if let Ok(turn) =
-                            app.store
-                                .append_turn(&session_id, "assistant", &md, "", &model_tag)
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            &model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
                         {
                             app.turns.push(turn);
                         }
-                        app.refresh_predictive_sources();
+                        if is_active {
+                            app.refresh_predictive_sources();
+                        }
                         app.refresh_deck_items_async(cx);
-                        if images.len() >= 2 {
+                        if images.len() >= 2 && is_active {
                             app.deck.compare_a = Some(images[0].path.clone());
                             app.deck.compare_b = Some(images[1].path.clone());
                             app.deck.view = DeckViewMode::Compare;
                             app.deck.selects_dirty = true;
                         }
-                        app.sync_results_views(None, cx);
-                        if app.results.autoscroll {
-                            app.results.scroll.scroll_to_bottom();
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
                         }
                         app.status_text = SharedString::from(format!(
                             "Matrix ({axis_label}): rendered {count} images — loaded A/B Compare in Deck"
@@ -1697,10 +2004,13 @@ impl JinraiApp {
                         if let Ok(turn) =
                             app.store
                                 .append_turn(&session_id, "error", &err_str, "", &model_tag)
+                            && is_active
                         {
                             app.turns.push(turn);
                         }
-                        app.sync_results_views(None, cx);
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                        }
                         app.status_text =
                             SharedString::from(format!("{model_tag}: {}", diag.headline));
                     }
@@ -1708,6 +2018,12 @@ impl JinraiApp {
                         app.status_text =
                             SharedString::from(format!("Matrix task error: {join_err}"));
                     }
+                }
+                if is_active {
+                    app.sync_results_views(None, cx);
+                }
+                if !was_cancelled {
+                    app.drain_comfy_queue(cx);
                 }
                 cx.notify();
             });
@@ -1723,29 +2039,66 @@ impl JinraiApp {
         frames: Vec<MoodFrame>,
         cx: &mut Context<Self>,
     ) {
-        if self.llm.busy || self.comfy.progress.is_some() {
-            self.status_text = SharedString::from("Wait for current generation to finish first");
-            cx.notify();
-            return;
-        }
         if !self.comfy.diffusion_enabled {
             self.status_text =
                 SharedString::from("Enable Diffusion (Ctrl+Shift+G) first to render a Mood Strip");
             cx.notify();
             return;
         }
-        let active_wf_req = self.comfy.active_workflow.as_deref().unwrap_or("");
+        let frames: Vec<MoodFrame> = frames.into_iter().take(4).collect();
+        if frames.is_empty() {
+            return;
+        }
+        if self.comfy.busy {
+            let n = frames.len();
+            self.comfy.queue.push_back(QueuedComfyJob::MoodStrip {
+                session_id: self.active_session_id.clone(),
+                session_name: self.active_session_name(),
+                frames,
+                active_workflow: self.comfy.active_workflow.clone(),
+                session_negative: self.comfy.active_negative.clone(),
+            });
+            let qlen = self.comfy.queue.len();
+            self.status_text = SharedString::from(format!(
+                "Queued {n}-frame Mood Strip (+{qlen} in queue)"
+            ));
+            self.sync_results_views(None, cx);
+            cx.notify();
+            return;
+        }
+        let session_id = self.active_session_id.clone();
+        let session_name = self.active_session_name();
+        let active_workflow = self.comfy.active_workflow.clone();
+        let session_negative = self.comfy.active_negative.clone();
+        self.start_mood_strip_comfy_render(
+            session_id,
+            session_name,
+            frames,
+            active_workflow,
+            session_negative,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_mood_strip_comfy_render(
+        &mut self,
+        session_id: String,
+        session_name: String,
+        frames: Vec<MoodFrame>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let active_wf_req = active_workflow.as_deref().unwrap_or("");
         let Some(wf) = resolve_comfy_workflow(&self.comfy.workflows, active_wf_req) else {
             self.status_text = SharedString::from(
                 "No ComfyUI workflow JSON found in ~/.config/jinrai/comfy-workflows (Alt+G)",
             );
             cx.notify();
+            self.drain_comfy_queue(cx);
             return;
         };
-        let frames: Vec<MoodFrame> = frames.into_iter().take(4).collect();
-        if frames.is_empty() {
-            return;
-        }
 
         if !self.layout.collage_mode {
             self.set_collage_mode(true, cx);
@@ -1758,14 +2111,16 @@ impl JinraiApp {
         }
         let comfy_url = self.config.comfyui.url.clone();
         let out_root = expand_tilde_path(&self.config.comfyui.output_dir);
-        let session_id = self.active_session_id.clone();
-        let session_name = self.active_session_name();
         let thumb_px = self.config.comfyui.thumb_px;
         let auth_hdr = self.active_comfy_auth_header();
         let global_online = self.config.providers.global_online;
 
         let total_jobs = frames.len() as u8;
-        let mood_neg = self.effective_negative_prompt_for_workflow(&wf.stem, None);
+        let mood_neg = self.effective_negative_prompt_for_workflow_with_session(
+            &wf.stem,
+            None,
+            session_negative.as_deref(),
+        );
         let jobs: Vec<(String, ComfyPatchOptions)> = frames
             .iter()
             .enumerate()
@@ -1797,8 +2152,8 @@ impl JinraiApp {
             .join("\n");
 
         let cancel = Arc::new(AtomicBool::new(false));
-        self.llm.cancel_flag = Some(cancel.clone());
-        self.llm.busy = true;
+        self.comfy.cancel_flag = Some(cancel.clone());
+        self.comfy.busy = true;
         self.comfy.started_at = Some(Instant::now());
         self.comfy.is_remote = !is_local_or_lan_url(&comfy_url);
         let init_prog = ComfyProgress {
@@ -1818,6 +2173,7 @@ impl JinraiApp {
         let rt = self.rt.clone();
         let wf_path = wf.path.clone();
         let wf_stem = wf.stem.clone();
+        let cancel_check = cancel.clone();
 
         let handle = rt.spawn(async move {
             let client = ComfyClient::with_auth(comfy_url, auth_hdr, global_online)?;
@@ -1880,28 +2236,39 @@ impl JinraiApp {
                 }
             }
             let res = handle.await;
+            let was_cancelled = cancel_check.load(Ordering::Relaxed);
             let _ = this.update(cx, |app, cx| {
-                app.llm.busy = false;
-                app.llm.cancel_flag = None;
+                app.comfy.busy = false;
+                app.comfy.cancel_flag = None;
                 app.comfy.progress = None;
                 app.comfy.started_at = None;
                 app.comfy.is_remote = false;
+                let is_active = app.active_session_id == session_id;
                 let model_tag = "ComfyUI Mood Strip";
                 match res {
                     Ok(Ok(images)) if !images.is_empty() => {
                         let count = images.len();
                         let md = format_rendered_images_markdown(&images, &combined_prompt);
-                        if let Ok(turn) =
-                            app.store
-                                .append_turn(&session_id, "assistant", &md, "", model_tag)
+                        if let Ok(turn) = app.store.append_turn_with_kind(
+                            &session_id,
+                            "assistant",
+                            &md,
+                            "",
+                            model_tag,
+                            TurnKind::ComfyRender,
+                        ) && is_active
                         {
                             app.turns.push(turn);
                         }
-                        app.refresh_predictive_sources();
+                        if is_active {
+                            app.refresh_predictive_sources();
+                        }
                         app.refresh_deck_items_async(cx);
-                        app.sync_results_views(None, cx);
-                        if app.results.autoscroll {
-                            app.results.scroll.scroll_to_bottom();
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                            if app.results.autoscroll {
+                                app.results.scroll.scroll_to_bottom();
+                            }
                         }
                         app.status_text = SharedString::from(format!(
                             "Mood Strip rendered {count} frames — open in Deck"
@@ -1917,10 +2284,13 @@ impl JinraiApp {
                         if let Ok(turn) =
                             app.store
                                 .append_turn(&session_id, "error", &err_str, "", model_tag)
+                            && is_active
                         {
                             app.turns.push(turn);
                         }
-                        app.sync_results_views(None, cx);
+                        if is_active {
+                            app.sync_results_views(None, cx);
+                        }
                         app.status_text =
                             SharedString::from(format!("{model_tag}: {}", diag.headline));
                     }
@@ -1928,6 +2298,12 @@ impl JinraiApp {
                         app.status_text =
                             SharedString::from(format!("Mood Strip task error: {join_err}"));
                     }
+                }
+                if is_active {
+                    app.sync_results_views(None, cx);
+                }
+                if !was_cancelled {
+                    app.drain_comfy_queue(cx);
                 }
                 cx.notify();
             });
@@ -2023,16 +2399,30 @@ impl JinraiApp {
     /// 2. Session override (`self.comfy.active_negative`)
     /// 3. Per-workflow saved profile baseline (`config.comfyui.negative_prompt` / `workflow_profiles`)
     /// 4. `None` (leaves workflow JSON's built-in default `✦` untouched)
+    #[cfg(test)]
     pub(crate) fn effective_negative_prompt_for_workflow(
         &self,
         workflow_stem: &str,
         card_override: Option<&str>,
     ) -> Option<String> {
+        self.effective_negative_prompt_for_workflow_with_session(
+            workflow_stem,
+            card_override,
+            self.comfy.active_negative.as_deref(),
+        )
+    }
+
+    pub(crate) fn effective_negative_prompt_for_workflow_with_session(
+        &self,
+        workflow_stem: &str,
+        card_override: Option<&str>,
+        session_negative: Option<&str>,
+    ) -> Option<String> {
         if let Some(card_neg) = card_override {
             return Some(card_neg.trim().to_string());
         }
-        if let Some(ref sess_neg) = self.comfy.active_negative {
-            return Some(sess_neg.clone());
+        if let Some(sess_neg) = session_negative {
+            return Some(sess_neg.to_string());
         }
         let is_active = self
             .comfy

@@ -638,6 +638,94 @@ impl JinraiApp {
         self.status_text = SharedString::from("Copied image to clipboard");
         cx.notify();
     }
+
+    pub(crate) fn toggle_maximize_pane(
+        &mut self,
+        pane: MaximizedPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.maximized_pane == Some(pane) {
+            self.layout.maximized_pane = None;
+            self.status_text = SharedString::from("Restored split layout");
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            self.layout.maximized_pane = Some(pane);
+            let name = match pane {
+                MaximizedPane::Results => {
+                    self.root_focus_handle.focus(window, cx);
+                    "Results"
+                }
+                MaximizedPane::Deck => {
+                    self.deck.focus_handle.focus(window, cx);
+                    "Deck"
+                }
+                MaximizedPane::Document => {
+                    self.root_focus_handle.focus(window, cx);
+                    "Document"
+                }
+                MaximizedPane::Prompt => {
+                    self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    "Prompt"
+                }
+                MaximizedPane::ZenCompanion => {
+                    self.ai_drawer.input.update(cx, |ed, cx| ed.focus(window, cx));
+                    "Writing Companion"
+                }
+                MaximizedPane::ZenReference => {
+                    self.root_focus_handle.focus(window, cx);
+                    "Reference & Preview"
+                }
+            };
+            self.status_text = SharedString::from(format!(
+                "Expanded {name} ({} to restore)",
+                if cfg!(target_os = "macos") {
+                    "⌘⌥F"
+                } else {
+                    "Alt+F"
+                }
+            ));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn expand_or_restore_active_pane(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.maximized_pane.is_some() {
+            self.layout.maximized_pane = None;
+            self.status_text = SharedString::from("Restored split layout");
+            self.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let target = if self.layout.zen_mode {
+            if self.ai_drawer.open && self.ai_drawer.input.read(cx).focus_handle(cx).is_focused(window) {
+                MaximizedPane::ZenCompanion
+            } else if self.layout.zen_preview_open {
+                MaximizedPane::ZenReference
+            } else if self.ai_drawer.open {
+                MaximizedPane::ZenCompanion
+            } else {
+                return;
+            }
+        } else if self.layout.collage_mode && self.deck.focus_handle.contains_focused(window, cx) {
+            MaximizedPane::Deck
+        } else if self.prompt.input.read(cx).focus_handle(cx).is_focused(window)
+            && (self.workspace.editing_file.is_some() || self.doc.active_table_editor.is_some())
+        {
+            MaximizedPane::Prompt
+        } else if self.layout.collage_mode {
+            MaximizedPane::Deck
+        } else if self.layout.doc_col_open {
+            MaximizedPane::Document
+        } else {
+            MaximizedPane::Results
+        };
+        self.toggle_maximize_pane(target, window, cx);
+    }
 }
 
 

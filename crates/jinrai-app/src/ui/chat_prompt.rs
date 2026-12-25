@@ -1352,7 +1352,17 @@ impl JinraiApp {
         let border = cx.theme().border;
         let muted_fg = cx.theme().muted_foreground;
         let busy = self.llm.busy;
-        let prompt_h = self.layout.prompt_height;
+        let prompt_is_max = self.layout.maximized_pane == Some(MaximizedPane::Prompt);
+        let prompt_h = if prompt_is_max {
+            let body_h: f32 = self.layout.workspace_body_bounds.get().size.height.into();
+            if body_h > 120.0 {
+                body_h
+            } else {
+                self.layout.prompt_height.max(480.0)
+            }
+        } else {
+            self.layout.prompt_height
+        };
         let vim_bar_h = if self.prompt.vim_enabled { 24.0 } else { 0.0 };
         let ws_edit_bar_h = if self.workspace.editing_file.is_some() {
             28.0
@@ -1369,8 +1379,9 @@ impl JinraiApp {
             && self.doc.active_table_editor.is_none()
             && (self.comfy.active_prompt.is_some() || self.comfy.active_negative.is_some());
         let active_prompt_bar_h = if show_active_prompt_bar { 32.0 } else { 0.0 };
-        let editor_h = (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h - active_prompt_bar_h)
-            .clamp(56.0, 520.0);
+        let editor_h =
+            (prompt_h - 86.0 - vim_bar_h - ws_edit_bar_h - pin_bar_h - active_prompt_bar_h)
+                .max(56.0);
         let prompt_panel = div()
             .size_full()
             .px_3()
@@ -1554,7 +1565,32 @@ impl JinraiApp {
                                     false,
                                     cx,
                                 )),
-                            ),
+                            )
+                            .child({
+                                let btn = Button::new("prompt-expand-btn")
+                                    .outline()
+                                    .xsmall()
+                                    .icon(Icon::new(if prompt_is_max {
+                                        IconName::Minimize2
+                                    } else {
+                                        IconName::Maximize2
+                                    }))
+                                    .tooltip(if prompt_is_max {
+                                        format!(
+                                            "Restore split layout ({})",
+                                            if cfg!(target_os = "macos") { "⌘⌥F" } else { "Alt+F" }
+                                        )
+                                    } else {
+                                        format!(
+                                            "Expand Prompt to full workspace ({})",
+                                            if cfg!(target_os = "macos") { "⌘⌥F" } else { "Alt+F" }
+                                        )
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_maximize_pane(MaximizedPane::Prompt, window, cx);
+                                    }));
+                                if prompt_is_max { btn.primary() } else { btn }
+                            }),
                     ),
             )
             .when(show_active_prompt_bar, |el| {
@@ -2228,6 +2264,42 @@ impl JinraiApp {
                                     )
                                 },
                             )
+                            .when(!self.comfy.queue.is_empty(), |el| {
+                                let qlen = self.comfy.queue.len();
+                                let primary = cx.theme().primary;
+                                el.child(
+                                    div()
+                                        .id("comfy-queue-badge")
+                                        .test_support()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .bg(primary.opacity(0.14))
+                                        .border_1()
+                                        .border_color(primary.opacity(0.45))
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(primary)
+                                        .hover(move |s| s.bg(primary.opacity(0.24)))
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(format!(
+                                                "{qlen} ComfyUI {} waiting in queue — click to clear waiting queue (active render keeps running)",
+                                                if qlen == 1 { "render" } else { "renders" }
+                                            ))
+                                            .build(window, cx)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.clear_comfy_queue(cx);
+                                                cx.stop_propagation();
+                                            }),
+                                        )
+                                        .child(format!("+{qlen} queued ×")),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("jinrai-status")
@@ -2309,14 +2381,25 @@ impl JinraiApp {
                             .flex_wrap()
                             .items_center()
                             .gap_1p5()
-                            .when(busy, |el| {
+                            .when(busy || self.comfy.busy || !self.comfy.queue.is_empty(), |el| {
+                                let comfy_only = !busy && (self.comfy.busy || !self.comfy.queue.is_empty());
+                                let stop_tip = if comfy_only && !self.comfy.queue.is_empty() {
+                                    format!(
+                                        "Stop active ComfyUI render & clear {} queued (Ctrl+.)",
+                                        self.comfy.queue.len()
+                                    )
+                                } else if comfy_only {
+                                    "Stop active ComfyUI render (Ctrl+.)".to_string()
+                                } else {
+                                    "Stop LLM generation or ComfyUI render (Ctrl+.)".to_string()
+                                };
                                 el.child(
                                     Button::new("stop-btn")
                                         .danger()
                                         .large().h(px(28.)).px_2()
                                         .icon(Icon::new(IconName::Square))
                                         .label("Stop")
-                                        .tooltip("Stop LLM generation or ComfyUI render (Ctrl+.)")
+                                        .tooltip(stop_tip)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stop_generation(cx);
                                         })),
@@ -2357,14 +2440,19 @@ impl JinraiApp {
                                 },
                             )
                             .when(
-                                !busy && self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
+                                self.workspace.editing_file.is_none() && self.comfy.diffusion_enabled,
                                 |el| {
                                     let alt_comfy = self.prompt.alt_held
                                         && self.doc.active_table_editor.is_none();
+                                    let comfy_busy = self.comfy.busy;
                                     let btn = Button::new("direct-comfy-btn")
                                         .xsmall()
                                         .icon(Icon::new(IconName::Paintbrush))
-                                        .tooltip("Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)")
+                                        .tooltip(if comfy_busy {
+                                            "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
+                                        } else {
+                                            "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                        })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.send_direct_comfy_from_prompt(window, cx);
                                         }));
@@ -2404,8 +2492,13 @@ impl JinraiApp {
                                     );
                                     let forced = self.prompt.intent_override != IntentOverride::Auto;
                                     let alt_comfy = self.prompt.alt_held && self.comfy.diffusion_enabled;
+                                    let comfy_busy = self.comfy.busy;
                                     let lbl = if alt_comfy {
-                                        "Comfy".to_string()
+                                        if comfy_busy {
+                                            "Queue Comfy".to_string()
+                                        } else {
+                                            "Comfy".to_string()
+                                        }
                                     } else {
                                         live_intent.pill_label(forced)
                                     };
@@ -2413,7 +2506,11 @@ impl JinraiApp {
                                         .large().h(px(28.)).px_2()
                                         .label(lbl)
                                         .tooltip(if alt_comfy {
-                                            "Alt held: press Enter to send directly to ComfyUI (skips LLM)"
+                                            if comfy_busy {
+                                                "Alt held: press Enter to queue directly for ComfyUI (runs after current render)"
+                                            } else {
+                                                "Alt held: press Enter to send directly to ComfyUI (skips LLM)"
+                                            }
                                         } else {
                                             "Live pre-send trigger preview — click to override (Auto -> Chat -> Edit -> Render -> Web)"
                                         })
@@ -2450,6 +2547,7 @@ impl JinraiApp {
                                     && !busy
                                     && self.workspace.editing_file.is_none()
                                     && self.doc.active_table_editor.is_none();
+                                let comfy_busy = self.comfy.busy;
                                 Button::new("send-btn")
                                     .primary()
                                     .large().h(px(28.)).px_2()
@@ -2466,7 +2564,7 @@ impl JinraiApp {
                                         IconName::Send
                                     }))
                                     .label(if alt_comfy {
-                                        "Comfy"
+                                        if comfy_busy { "Queue Comfy" } else { "Comfy" }
                                     } else if self.workspace.editing_file.is_some() {
                                         "Commit"
                                     } else if self.prompt.editing_turn.is_some() {
@@ -2475,7 +2573,11 @@ impl JinraiApp {
                                         "Send"
                                     })
                                     .tooltip(if alt_comfy {
-                                        "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                        if comfy_busy {
+                                            "Queue exact prompt for ComfyUI — runs after current render (Alt+Enter)"
+                                        } else {
+                                            "Send exact prompt directly to ComfyUI — skips LLM (Alt+Enter)"
+                                        }
                                     } else if self.workspace.editing_file.is_some() {
                                         "Commit file changes to disk & return to chat (Ctrl+Enter)"
                                     } else if self.prompt.editing_turn.is_some() {
@@ -2635,30 +2737,46 @@ impl JinraiApp {
     /// Standard Conversation layout left column (Results over Prompt + Pin Tray).
     pub(crate) fn render_chat_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prompt_h = self.layout.prompt_height;
+        let max_pane = self.layout.maximized_pane;
+        let only_results = max_pane == Some(MaximizedPane::Results);
+        let only_prompt = max_pane == Some(MaximizedPane::Prompt);
         div()
             .id("jinrai-chat-column")
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .child(div().flex_1().min_h_0().w_full().child(self.render_results_pane(cx)))
-            .child(self.render_prompt_resize_bar(cx))
-            .when(!self.workspace.pinned_context.is_empty(), |el| {
+            .when(!only_prompt, |el| {
+                el.child(div().flex_1().min_h_0().w_full().child(self.render_results_pane(cx)))
+            })
+            .when(!only_results && !only_prompt, |el| {
+                el.child(self.render_prompt_resize_bar(cx))
+            })
+            .when(!only_results && !self.workspace.pinned_context.is_empty(), |el| {
                 el.child(self.render_context_pin_tray(cx))
             })
-            .child(div().w_full().h(px(prompt_h)).child(self.render_prompt_panel_body(cx)))
+            .when(!only_results, |el| {
+                el.child(
+                    div()
+                        .w_full()
+                        .map(|d| if only_prompt { d.flex_1().min_h_0() } else { d.h(px(prompt_h)) })
+                        .child(self.render_prompt_panel_body(cx)),
+                )
+            })
             .when(
-                self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
+                !only_results && self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_history_popup(cx)),
             )
             .when(
-                self.prompt.predictive_popup_open
+                !only_results
+                    && self.prompt.predictive_popup_open
                     && !self.prompt.history_popup_open
                     && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_predictive_popup(cx)),
             )
             .when(
-                !self.prompt.history_popup_open
+                !only_results
+                    && !self.prompt.history_popup_open
                     && !self.prompt.predictive_popup_open
                     && !self.prompt.slash_matches.is_empty()
                     && !self.has_blocking_modal_overlay(),
@@ -2676,10 +2794,12 @@ impl JinraiApp {
         let muted_fg = cx.theme().muted_foreground;
         let doc_w = self.layout.doc_width;
         let prompt_h = self.layout.prompt_height;
+        let max_pane = self.layout.maximized_pane;
 
         let mk_v_bar = |id: &'static str, cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .test_support()
                 .h_full()
                 .w(px(6.))
                 .bg(bg)
@@ -2714,65 +2834,113 @@ impl JinraiApp {
                 )
         };
 
-        let top_row = div()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .flex()
-            .flex_row()
-            .child(
-                div()
+        let body_content: AnyElement = match max_pane {
+            Some(MaximizedPane::Results) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_results_pane(cx))
+                .into_any_element(),
+            Some(MaximizedPane::Deck) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_deck_pane(cx))
+                .into_any_element(),
+            Some(MaximizedPane::Document) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_doc_column(cx))
+                .into_any_element(),
+            Some(MaximizedPane::Prompt) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .when(!self.workspace.pinned_context.is_empty(), |el| {
+                    el.child(self.render_context_pin_tray(cx))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.render_prompt_panel_body(cx)),
+                )
+                .into_any_element(),
+            _ => {
+                let top_row = div()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_results_pane(cx)),
-            )
-            .child(mk_v_bar("doc-resize-bar", cx))
-            .child(
-                div()
-                    .w(px(doc_w))
-                    .h_full()
-                    .child(self.render_deck_pane(cx)),
-            );
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_results_pane(cx)),
+                    )
+                    .child(mk_v_bar("doc-resize-bar", cx))
+                    .child(
+                        div()
+                            .w(px(doc_w))
+                            .h_full()
+                            .child(self.render_deck_pane(cx)),
+                    );
 
-        let bottom_row = div()
-            .w_full()
-            .h(px(prompt_h))
-            .flex()
-            .flex_row()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
+                let bottom_row = div()
+                    .w_full()
+                    .h(px(prompt_h))
                     .flex()
-                    .flex_col()
-                    .when(!self.workspace.pinned_context.is_empty(), |el| {
-                        el.child(self.render_context_pin_tray(cx))
-                    })
+                    .flex_row()
                     .child(
                         div()
                             .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(self.render_prompt_panel_body(cx)),
-                    ),
-            )
-            .child(mk_v_bar("doc-resize-bar-bottom", cx))
-            .child(
-                div()
-                    .w(px(doc_w))
-                    .h_full()
-                    .flex()
-                    .flex_col()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .when(!self.workspace.pinned_context.is_empty(), |el| {
+                                el.child(self.render_context_pin_tray(cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(self.render_prompt_panel_body(cx)),
+                            ),
+                    )
+                    .child(mk_v_bar("doc-resize-bar-bottom", cx))
                     .child(
                         div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(self.render_doc_column(cx)),
-                    ),
-            );
+                            .w(px(doc_w))
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(self.render_doc_column(cx)),
+                            ),
+                    );
+
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(top_row)
+                    .child(self.render_prompt_resize_bar(cx))
+                    .child(bottom_row)
+                    .into_any_element()
+            }
+        };
 
         div()
             .id("jinrai-collage-workspace")
@@ -2781,9 +2949,7 @@ impl JinraiApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(top_row)
-            .child(self.render_prompt_resize_bar(cx))
-            .child(bottom_row)
+            .child(body_content)
             .when(
                 self.prompt.history_popup_open && !self.has_blocking_modal_overlay(),
                 |el| el.child(self.render_history_popup(cx)),
@@ -3506,18 +3672,47 @@ impl JinraiApp {
                     .child(drag_handle);
             }
 
-            div()
-                .id("jinrai-zen-canvas")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .flex_row()
-                .child(left_slot)
-                .child(writing_column)
-                .child(right_slot)
-                .into_any_element()
+            let zen_bounds_cell = self.layout.zen_body_bounds.clone();
+            let zen_max = self.layout.maximized_pane;
+            if zen_max == Some(MaximizedPane::ZenReference) && self.layout.zen_preview_open {
+                div()
+                    .id("jinrai-zen-canvas")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_prepaint(move |b, _, _| zen_bounds_cell.set(b))
+                    .child(self.render_zen_reference_pane(
+                        doc_px,
+                        doc_font_override.clone(),
+                        cx,
+                    ))
+                    .into_any_element()
+            } else if zen_max == Some(MaximizedPane::ZenCompanion) && self.ai_drawer.open {
+                div()
+                    .id("jinrai-zen-canvas")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .on_prepaint(move |b, _, _| zen_bounds_cell.set(b))
+                    .child(self.render_zen_companion_pane(cx))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("jinrai-zen-canvas")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .on_prepaint(move |b, _, _| zen_bounds_cell.set(b))
+                    .child(left_slot)
+                    .child(writing_column)
+                    .child(right_slot)
+                    .into_any_element()
+            }
         };
 
         div()
@@ -4089,6 +4284,27 @@ impl JinraiApp {
                                 this.refresh_active_zen_reference(cx);
                             })),
                     )
+                    .child({
+                        let ref_max =
+                            self.layout.maximized_pane == Some(MaximizedPane::ZenReference);
+                        let btn = Button::new("zen-ref-expand-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(if ref_max {
+                                IconName::Minimize2
+                            } else {
+                                IconName::Maximize2
+                            }))
+                            .tooltip(if ref_max {
+                                "Restore Zen split layout"
+                            } else {
+                                "Expand Reference & Preview to full Zen workspace"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_maximize_pane(MaximizedPane::ZenReference, window, cx);
+                            }));
+                        if ref_max { btn.primary() } else { btn }
+                    })
                     .child(
                         Button::new("zen-ref-close-btn")
                             .outline()
@@ -4096,6 +4312,9 @@ impl JinraiApp {
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close Reference & Preview pane (Alt+D)")
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.layout.maximized_pane == Some(MaximizedPane::ZenReference) {
+                                    this.layout.maximized_pane = None;
+                                }
                                 this.layout.zen_preview_open = false;
                                 cx.notify();
                             })),
@@ -4393,6 +4612,27 @@ impl JinraiApp {
                             )
                         },
                     )
+                    .child({
+                        let comp_max =
+                            self.layout.maximized_pane == Some(MaximizedPane::ZenCompanion);
+                        let btn = Button::new("zen-comp-expand-btn")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(if comp_max {
+                                IconName::Minimize2
+                            } else {
+                                IconName::Maximize2
+                            }))
+                            .tooltip(if comp_max {
+                                "Restore Zen split layout"
+                            } else {
+                                "Expand Writing Companion to full Zen workspace"
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_maximize_pane(MaximizedPane::ZenCompanion, window, cx);
+                            }));
+                        if comp_max { btn.primary() } else { btn }
+                    })
                     .child(
                         Button::new("zen-comp-close-btn")
                             .outline()
@@ -4400,6 +4640,9 @@ impl JinraiApp {
                             .icon(Icon::new(IconName::X))
                             .tooltip("Close Companion pane (Alt+I while focused here)")
                             .on_click(cx.listener(|this, _, window, cx| {
+                                if this.layout.maximized_pane == Some(MaximizedPane::ZenCompanion) {
+                                    this.layout.maximized_pane = None;
+                                }
                                 this.ai_drawer.open = false;
                                 this.ai_drawer.slash_matches.clear();
                                 this.prompt.input.update(cx, |ed, cx| ed.focus(window, cx));

@@ -1361,6 +1361,32 @@ impl JinraiApp {
                 )
             });
 
+        let results_is_max = self.layout.maximized_pane == Some(MaximizedPane::Results);
+        let expand_shortcut = if cfg!(target_os = "macos") {
+            "⌘⌥F"
+        } else {
+            "Alt+F"
+        };
+        let results_expand_btn = {
+            let btn = Button::new("results-expand-btn")
+                .outline()
+                .xsmall()
+                .icon(Icon::new(if results_is_max {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                }))
+                .tooltip(if results_is_max {
+                    format!("Restore split layout ({expand_shortcut})")
+                } else {
+                    format!("Expand Results to full workspace ({expand_shortcut})")
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_maximize_pane(MaximizedPane::Results, window, cx);
+                }));
+            if results_is_max { btn.primary() } else { btn }
+        };
+
         let results_header = div()
             .id("jinrai-results-header")
             .test_support()
@@ -1412,9 +1438,20 @@ impl JinraiApp {
                         cx,
                     )),
             )
-            .child(results_right_group);
+            .child(results_right_group.child(results_expand_btn));
 
         let doc_w = self.layout.doc_width;
+        let max_pane = self.layout.maximized_pane;
+        let show_results_hdr = !matches!(
+            max_pane,
+            Some(MaximizedPane::Deck | MaximizedPane::Document | MaximizedPane::Prompt)
+        );
+        let show_right_hdr = !matches!(
+            max_pane,
+            Some(MaximizedPane::Results | MaximizedPane::Prompt)
+        );
+        let deck_is_max = max_pane == Some(MaximizedPane::Deck);
+        let doc_is_max = max_pane == Some(MaximizedPane::Document);
         div()
             .flex_shrink_0()
             .w_full()
@@ -1424,8 +1461,9 @@ impl JinraiApp {
             .bg(secondary)
             .border_b_1()
             .border_color(border)
-            .child(results_header)
-            .child(if self.layout.collage_mode {
+            .when(show_results_hdr, |row| row.child(results_header))
+            .when(show_right_hdr, |row| {
+                row.child(if self.layout.collage_mode && !doc_is_max {
                 let deck_refresh_btn = Button::new("deck-refresh-btn")
                     .outline()
                     .xsmall()
@@ -1434,29 +1472,54 @@ impl JinraiApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.refresh_deck_items_async(cx);
                     }));
+                let deck_expand_btn = {
+                    let btn = Button::new("deck-expand-btn")
+                        .outline()
+                        .xsmall()
+                        .icon(Icon::new(if deck_is_max {
+                            IconName::Minimize2
+                        } else {
+                            IconName::Maximize2
+                        }))
+                        .tooltip(if deck_is_max {
+                            format!("Restore split layout ({expand_shortcut})")
+                        } else {
+                            format!("Expand Deck to full workspace ({expand_shortcut})")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_maximize_pane(MaximizedPane::Deck, window, cx);
+                        }));
+                    if deck_is_max { btn.primary() } else { btn }
+                };
 
                 div()
-                    .flex_shrink_0()
+                    .map(|d| if deck_is_max { d.flex_1().min_w_0() } else { d.flex_shrink_0() })
                     .flex()
                     .items_stretch()
-                    .child(
-                        div()
-                            .id("doc-header-double-border")
-                            .test_support()
-                            .w(px(6.))
-                            .bg(bg)
-                            .border_l_1()
-                            .border_color(border),
-                    )
+                    .when(!deck_is_max, |el| {
+                        el.child(
+                            div()
+                                .id("doc-header-double-border")
+                                .test_support()
+                                .w(px(6.))
+                                .bg(bg)
+                                .border_l_1()
+                                .border_color(border),
+                        )
+                    })
                     .child(
                         div()
                             .id("jinrai-deck-header-bar")
                             .test_support()
-                            .w(px(doc_w))
+                            .map(|d| {
+                                if deck_is_max {
+                                    d.flex_1().min_w_0()
+                                } else {
+                                    d.w(px(doc_w)).border_l_1().border_color(border)
+                                }
+                            })
                             .px_2()
                             .py_1()
-                            .border_l_1()
-                            .border_color(border)
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -1545,33 +1608,40 @@ impl JinraiApp {
                                                 .text_color(muted_fg)
                                                 .child(count_lbl),
                                         )
-                                    }),
+                                    })
+                                    .child(deck_expand_btn),
                             ),
                     )
                     .into_any_element()
-            } else if self.layout.doc_col_open {
+            } else if self.layout.doc_col_open || doc_is_max {
                 div()
-                    .flex_shrink_0()
+                    .map(|d| if doc_is_max { d.flex_1().min_w_0() } else { d.flex_shrink_0() })
                     .flex()
                     .items_stretch()
-                    .child(
-                        div()
-                            .id("doc-header-double-border")
-                            .test_support()
-                            .w(px(6.))
-                            .bg(bg)
-                            .border_l_1()
-                            .border_color(border),
-                    )
+                    .when(!doc_is_max, |el| {
+                        el.child(
+                            div()
+                                .id("doc-header-double-border")
+                                .test_support()
+                                .w(px(6.))
+                                .bg(bg)
+                                .border_l_1()
+                                .border_color(border),
+                        )
+                    })
                     .child(
                         div()
                             .id("jinrai-doc-breadcrumb-bar")
                             .test_support()
-                            .w(px(doc_w))
+                            .map(|d| {
+                                if doc_is_max {
+                                    d.flex_1().min_w_0()
+                                } else {
+                                    d.w(px(doc_w)).border_l_1().border_color(border)
+                                }
+                            })
                             .px_2()
                             .py_1()
-                            .border_l_1()
-                            .border_color(border)
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -1583,6 +1653,7 @@ impl JinraiApp {
                     .into_any_element()
             } else {
                 div().into_any_element()
+            })
             })
     }
 

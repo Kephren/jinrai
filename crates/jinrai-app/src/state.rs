@@ -588,6 +588,16 @@ pub(crate) enum ModelBarMode {
     Comfy,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MaximizedPane {
+    Results,
+    Deck,
+    Document,
+    Prompt,
+    ZenCompanion,
+    ZenReference,
+}
+
 pub(crate) struct LayoutState {
     pub(crate) sidebar_open: bool,
     pub(crate) doc_col_open: bool,
@@ -598,6 +608,9 @@ pub(crate) struct LayoutState {
     pub(crate) doc_width: f32,
     pub(crate) prompt_height: f32,
     pub(crate) active_resize: Option<(ResizeKind, Point<Pixels>, f32)>,
+    pub(crate) maximized_pane: Option<MaximizedPane>,
+    pub(crate) workspace_body_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) zen_body_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) zen_mode: bool,
     pub(crate) zen_preview_open: bool,
     pub(crate) zen_auto_opened_doc: bool,
@@ -838,8 +851,48 @@ pub(crate) struct LlmState {
     pub(crate) unavailable_models: std::collections::HashSet<(String, String)>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum QueuedComfyJob {
+    Single {
+        session_id: String,
+        session_name: String,
+        prompt_text: String,
+        overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+    },
+    PromptCards {
+        session_id: String,
+        session_name: String,
+        cards: Vec<ParsedPromptCard>,
+        explicit_overrides: RenderOverrides,
+        in_place_user_turn_id: Option<String>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+    },
+    Matrix {
+        session_id: String,
+        session_name: String,
+        spec: MatrixRunSpec,
+        prompt_text: String,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+    },
+    MoodStrip {
+        session_id: String,
+        session_name: String,
+        frames: Vec<MoodFrame>,
+        active_workflow: Option<String>,
+        session_negative: Option<String>,
+    },
+}
+
 pub(crate) struct ComfyState {
     pub(crate) diffusion_enabled: bool,
+    pub(crate) busy: bool,
+    pub(crate) cancel_flag: Option<Arc<AtomicBool>>,
+    pub(crate) queue: std::collections::VecDeque<QueuedComfyJob>,
     pub(crate) edit_id: String,
     pub(crate) name_input: Entity<InputState>,
     pub(crate) auth_user_input: Entity<InputState>,
@@ -1050,7 +1103,6 @@ pub(crate) struct DeckState {
     pub(crate) matrix_workflows: Vec<String>,
     pub(crate) matrix_ars: Vec<String>,
     pub(crate) matrix_menu_open: bool,
-    pub(crate) inspect_menu_open: bool,
     pub(crate) inspect_zoom_path: Option<PathBuf>,
     pub(crate) inspect_zoom: f32,
     pub(crate) inspect_pan: (f32, f32),
@@ -1065,7 +1117,20 @@ pub(crate) struct DeckState {
     pub(crate) selects_dirty: bool,
     pub(crate) web_search_input: Entity<InputState>,
     pub(crate) web_viewport_size: Rc<Cell<(f32, f32)>>,
+    pub(crate) grid_viewport_w: Rc<Cell<f32>>,
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) collage_scroll: ScrollHandle,
+}
+
+pub(crate) struct WordWebContextMenuState {
+    pub(crate) word: String,
+    pub(crate) is_seed: bool,
+    pub(crate) position: Point<Pixels>,
+}
+
+pub(crate) struct SparkContextMenuState {
+    pub(crate) card_idx: usize,
+    pub(crate) position: Point<Pixels>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1106,6 +1171,8 @@ pub(crate) struct OverlaysState {
         Option<(PopoverResizeKind, LexiconResizeEdge, Point<Pixels>, f32, f32)>,
     pub(crate) image_lightbox: Option<ImageLightboxState>,
     pub(crate) image_context_menu: Option<ImageContextMenuState>,
+    pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
+    pub(crate) spark_context_menu: Option<SparkContextMenuState>,
     pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
     pub(crate) global_online_confirm_open: bool,
     pub(crate) skills_modal_open: bool,

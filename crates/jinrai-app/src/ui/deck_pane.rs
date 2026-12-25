@@ -280,7 +280,9 @@ impl JinraiApp {
     }
 
     pub(crate) fn deck_grid_cols(&self) -> usize {
-        if self.layout.doc_width >= 600.0 { 3 } else { 2 }
+        let gw = self.deck.grid_viewport_w.get();
+        let w = if gw > 120.0 { gw } else { self.layout.doc_width };
+        ((w / 210.0).floor() as usize).clamp(2, 6)
     }
 
     /// Computes the right-justified `[first_visible-last_visible]/<total>` indicator shown in
@@ -440,9 +442,6 @@ impl JinraiApp {
         self.deck.view = view;
         if view != DeckViewMode::Matrix {
             self.deck.matrix_menu_open = false;
-        }
-        if view != DeckViewMode::Inspect {
-            self.deck.inspect_menu_open = false;
         }
         if view == DeckViewMode::Inspect && self.deck.selected_idx.is_none() && !self.deck.items.is_empty() {
             self.deck.selected_idx = Some(0);
@@ -1025,6 +1024,7 @@ impl JinraiApp {
         div()
             .id("jinrai-deck-pane")
             .test_support()
+            .track_focus(&self.deck.focus_handle)
             .relative()
             .size_full()
             .flex()
@@ -1032,6 +1032,21 @@ impl JinraiApp {
             .bg(bg)
             .border_l_1()
             .border_color(border)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.deck.matrix_prompt_input.read(cx).focus_handle(cx).is_focused(window)
+                        && !this.deck.web_search_input.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        this.deck.focus_handle.focus(window, cx);
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.handle_deck_keydown(ev, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(body)
             .when(show_floating_help, |el| {
                 el.child(
@@ -1201,13 +1216,22 @@ impl JinraiApp {
         let visible_count = total_items.min(self.deck.visible_limit);
         let visible_items = &self.deck.items[..visible_count];
         let vp_cell = self.deck.grid_viewport_h.clone();
+        let vw_cell = self.deck.grid_viewport_w.clone();
         let mut grid_rows = div()
             .id("jinrai-deck-grid-scroll")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.deck.scroll)
-            .on_prepaint(move |bounds, _window, _cx| {
+            .on_prepaint(move |bounds, window, _cx| {
+                let prev_w = vw_cell.get();
+                let new_w = f32::from(bounds.size.width);
                 vp_cell.set(f32::from(bounds.size.height));
+                vw_cell.set(new_w);
+                let prev_cols = ((prev_w / 210.0).floor() as usize).clamp(2, 6);
+                let new_cols = ((new_w / 210.0).floor() as usize).clamp(2, 6);
+                if prev_w > 10.0 && prev_cols != new_cols {
+                    window.refresh();
+                }
             })
             .on_scroll(cx.listener(|this, _ev: &ScrollEvent, _, cx| {
                 this.sync_deck_scroll_state(cx);
@@ -1521,21 +1545,14 @@ impl JinraiApp {
         };
 
         let rel_key = item.rel_key.clone();
-        let path_a = item.path.clone();
-        let path_b = item.path.clone();
         let path_lb = item.path.clone();
         let path_ctx = item.path.clone();
+        let path_more = item.path.clone();
         let path_z_in = item.path.clone();
         let path_z_out = item.path.clone();
         let path_z_wheel = item.path.clone();
-        let path_open = item.path.to_string_lossy().to_string();
-        let path_trash = item.path.clone();
         let path_restore = item.path.clone();
         let item_for_pull = item.clone();
-        let item_for_rerender = item.clone();
-        let item_for_board = item.clone();
-        let path_copy = item.path.to_string_lossy().to_string();
-        let prompt_for_copy = item.meta.prompt_text.clone();
         let summary = item.summary_line();
         let prompt_text = item.meta.prompt_text.clone();
         let inspect_natural = if item.meta.width > 0 && item.meta.height > 0 {
@@ -1572,10 +1589,11 @@ impl JinraiApp {
         let inspect_bounds = self.deck.inspect_stage_bounds.get();
         let inspect_sw: f32 = inspect_bounds.size.width.into();
         let inspect_sh: f32 = inspect_bounds.size.height.into();
-        let menu_open = self.deck.inspect_menu_open && !item.in_trash;
-        let has_ws = self.workspace.dir.is_some();
-        let pop_bg = theme.popover;
-        let pop_hover = theme.accent;
+        let ctx_menu_open = self
+            .overlays
+            .image_context_menu
+            .as_ref()
+            .is_some_and(|m| m.from_inspect && m.path == item.path);
 
         div()
             .id("jinrai-deck-inspect")
@@ -1605,7 +1623,7 @@ impl JinraiApp {
                 }),
             )
             .child(
-                // Compact Inspect action bar
+                // Streamlined Inspect action bar — core essentials + unified ⋯ menu
                 div()
                     .px_2()
                     .py_1p5()
@@ -1631,7 +1649,7 @@ impl JinraiApp {
                                     .h(px(28.))
                                     .px_2()
                                     .label("← Gallery")
-                                    .tooltip("Return to Deck Gallery (Alt+Shift+[ / Alt+Shift+])")
+                                    .tooltip("Return to Deck Gallery (i • Alt+Shift+[ / Alt+Shift+])")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_deck_view(DeckViewMode::Grid, cx);
                                     })),
@@ -1671,74 +1689,12 @@ impl JinraiApp {
                                             }),
                                         )
                                         .tooltip(if item.starred {
-                                            "Remove from Favorites"
+                                            "Remove from Favorites (f)"
                                         } else {
-                                            "Favorite render"
+                                            "Favorite render (f)"
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_deck_star_by_key(&rel_key, cx);
-                                        })),
-                                )
-                                .child({
-                                    let is_a = self.deck.compare_a.as_ref() == Some(&item.path);
-                                    let btn = Button::new("deck-inspect-set-a")
-                                        .outline()
-                                        .xsmall()
-                                        .compact()
-                                        .w_5()
-                                        .p_0()
-                                        .child(div().text_base().line_height(px(16.)).child("a"))
-                                        .tooltip("Assign this render as A/B Compare slot A")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_deck_compare_slot(
-                                                false,
-                                                path_a.clone(),
-                                                false,
-                                                cx,
-                                            );
-                                        }));
-                                    if is_a { btn.primary() } else { btn }
-                                })
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .line_height(px(16.))
-                                        .text_color(muted_fg.opacity(0.45))
-                                        .child("|"),
-                                )
-                                .child({
-                                    let is_b = self.deck.compare_b.as_ref() == Some(&item.path);
-                                    let btn = Button::new("deck-inspect-set-b")
-                                        .outline()
-                                        .xsmall()
-                                        .compact()
-                                        .w_5()
-                                        .p_0()
-                                        .child(div().text_base().line_height(px(16.)).child("b"))
-                                        .tooltip("Assign this render as A/B Compare slot B and open Compare")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_deck_compare_slot(
-                                                true,
-                                                path_b.clone(),
-                                                true,
-                                                cx,
-                                            );
-                                        }));
-                                    if is_b { btn.primary() } else { btn }
-                                })
-                                .child(
-                                    Button::new("deck-inspect-rerender")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Paintbrush))
-                                        .tooltip("Generate a new render from this prompt with a fresh seed (keeps original)")
-                                        .disabled(self.llm.busy || self.comfy.progress.is_some())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.deck.inspect_menu_open = false;
-                                            this.rerender_deck_item(
-                                                &item_for_rerender,
-                                                cx,
-                                            );
                                         })),
                                 )
                                 .child(
@@ -1746,21 +1702,9 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::ArrowLeftFromLine))
-                                        .tooltip("Yank this render's ComfyUI prompt into Prompt")
+                                        .tooltip("Yank this render's ComfyUI prompt into Prompt (y)")
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.deck.inspect_menu_open = false;
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("deck-inspect-trash")
-                                        .outline()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Trash))
-                                        .tooltip("Move render to Deck Trash (recoverable)")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.deck.inspect_menu_open = false;
-                                            this.trash_deck_item_path(&path_trash, cx);
                                         })),
                                 )
                                 .child({
@@ -1768,12 +1712,17 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .icon(Icon::new(IconName::Ellipsis))
-                                        .tooltip("More actions (Send to Moodboard, Open External, Copy Prompt, Copy Path) • or right-click image")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.deck.inspect_menu_open = !this.deck.inspect_menu_open;
-                                            cx.notify();
+                                        .tooltip("All image actions (Copy Image, Set Active Prompt, Compare A/B, Re-render, Moodboard, Trash) • or right-click image")
+                                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                            this.open_image_context_menu(
+                                                path_more.clone(),
+                                                ev.position(),
+                                                true,
+                                                window,
+                                                cx,
+                                            );
                                         }));
-                                    if menu_open { btn.primary() } else { btn }
+                                    if ctx_menu_open { btn.primary() } else { btn }
                                 })
                             })
                             .when(item.in_trash, |row| {
@@ -1803,15 +1752,6 @@ impl JinraiApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if this.deck.inspect_menu_open {
-                                this.deck.inspect_menu_open = false;
-                                cx.notify();
-                            }
-                        }),
-                    )
                     .child({
                         let inspect_img_el = if let Some(src) = preview_src {
                             if inspect_sw > 20.0 && inspect_sh > 20.0 {
@@ -1913,10 +1853,6 @@ impl JinraiApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    if this.deck.inspect_menu_open {
-                                        this.deck.inspect_menu_open = false;
-                                        cx.notify();
-                                    }
                                     if ev.click_count >= 2 {
                                         this.open_image_lightbox(path_lb.clone(), window, cx);
                                         cx.stop_propagation();
@@ -1978,7 +1914,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::ZoomOut))
-                                            .tooltip("Zoom Out (Scroll Down)")
+                                            .tooltip("Zoom Out (Scroll Down • -)")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.inspect_zoom_at(
                                                     &path_z_out,
@@ -1994,7 +1930,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::ZoomIn))
-                                            .tooltip("Zoom In (Scroll Up)")
+                                            .tooltip("Zoom In (Scroll Up • +)")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.inspect_zoom_at(
                                                     &path_z_in,
@@ -2010,7 +1946,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .icon(Icon::new(IconName::Frame))
-                                            .tooltip("Fit to Frame")
+                                            .tooltip("Fit to Frame (0)")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.reset_inspect_zoom(cx);
                                             })),
@@ -2047,145 +1983,6 @@ impl JinraiApp {
                         )
                     }),
             )
-            .when(menu_open, |root| {
-                let has_prompt = !prompt_for_copy.trim().is_empty();
-                root.child(
-                    div()
-                        .id("jinrai-deck-inspect-menu")
-                        .test_support()
-                        .absolute()
-                        .top(px(40.))
-                        .right(px(10.))
-                        .w(px(230.))
-                        .p_1()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .rounded_md()
-                        .bg(pop_bg)
-                        .border_1()
-                        .border_color(border)
-                        .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .when(has_ws, |m| {
-                            m.child(
-                                div()
-                                    .id("deck-inspect-menu-board")
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_base()
-                                    .text_color(fg)
-                                    .hover(move |s| s.bg(pop_hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.deck.inspect_menu_open = false;
-                                            this.add_deck_item_to_moodboard(
-                                                &item_for_board,
-                                                Some(window),
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(Icon::new(IconName::Grid2x2Plus).small().text_color(muted_fg))
-                                    .child("Send to Moodboard"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("deck-inspect-menu-open")
-                                .px_2()
-                                .py_1p5()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_base()
-                                .text_color(fg)
-                                .hover(move |s| s.bg(pop_hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.deck.inspect_menu_open = false;
-                                        open_external_target(&path_open);
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(Icon::new(IconName::ExternalLink).small().text_color(muted_fg))
-                                .child("Open External"),
-                        )
-                        .when(has_prompt, |m| {
-                            m.child(
-                                div()
-                                    .id("deck-inspect-menu-copy-prompt")
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_base()
-                                    .text_color(fg)
-                                    .hover(move |s| s.bg(pop_hover))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.deck.inspect_menu_open = false;
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                prompt_for_copy.clone(),
-                                            ));
-                                            this.status_text = SharedString::from(
-                                                "Copied render prompt to clipboard",
-                                            );
-                                            cx.notify();
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                                    .child(Icon::new(IconName::Copy).small().text_color(muted_fg))
-                                    .child("Copy Prompt"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("deck-inspect-menu-copy-path")
-                                .px_2()
-                                .py_1p5()
-                                .rounded_sm()
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_base()
-                                .text_color(fg)
-                                .hover(move |s| s.bg(pop_hover))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.deck.inspect_menu_open = false;
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            path_copy.clone(),
-                                        ));
-                                        this.status_text =
-                                            SharedString::from("Copied image path to clipboard");
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(Icon::new(IconName::Copy).small().text_color(muted_fg))
-                                .child("Copy Image Path"),
-                        ),
-                )
-            })
     }
 
     fn render_deck_compare(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2527,7 +2324,7 @@ impl JinraiApp {
         let primary = theme.primary;
         let secondary = theme.secondary;
         let prompt_src = self.deck_matrix_prompt_source(cx);
-        let busy = self.llm.busy || self.comfy.progress.is_some();
+        let comfy_busy = self.comfy.busy;
         let menu_open = self.deck.matrix_menu_open;
         let bounds_cell = self.deck.matrix_trigger_bounds.clone();
 
@@ -2749,9 +2546,17 @@ impl JinraiApp {
                                 .h(px(28.))
                                 .px_2()
                                 .icon(Icon::new(IconName::Paintbrush))
-                                .label("Run Matrix")
-                                .tooltip("Queue ComfyUI batch sweep for the selected axis (/deck matrix)")
-                                .disabled(busy || prompt_src.is_none())
+                                .label(if comfy_busy {
+                                    "Queue Matrix"
+                                } else {
+                                    "Run Matrix"
+                                })
+                                .tooltip(if comfy_busy {
+                                    "Queue ComfyUI batch sweep to run after current render (/deck matrix)"
+                                } else {
+                                    "Run ComfyUI batch sweep for the selected axis (/deck matrix)"
+                                })
+                                .disabled(prompt_src.is_none())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.deck.matrix_menu_open = false;
                                     match this.current_deck_matrix_spec() {
@@ -2903,9 +2708,97 @@ impl JinraiApp {
                         .border_color(primary.opacity(0.4))
                         .text_base()
                         .text_color(primary)
-                        .child(format!("Rendering: {}", prog.stage)),
+                        .child(if self.comfy.queue.is_empty() {
+                            format!("Rendering: {}", prog.stage)
+                        } else {
+                            format!(
+                                "Rendering: {} (+{} queued)",
+                                prog.stage,
+                                self.comfy.queue.len()
+                            )
+                        }),
                 )
             })
+            .when(
+                self.deck.items.iter().any(|it| !it.in_trash),
+                |col| {
+                    let recent: Vec<DeckItem> = self
+                        .deck
+                        .items
+                        .iter()
+                        .filter(|it| !it.in_trash)
+                        .take(6)
+                        .cloned()
+                        .collect();
+                    let mut strip = div()
+                        .id("deck-matrix-recent-strip")
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5();
+                    for (ri, item) in recent.into_iter().enumerate() {
+                        let p_lb = item.path.clone();
+                        let p_ctx = item.path.clone();
+                        let src = item.thumb_path.clone().unwrap_or_else(|| item.path.clone());
+                        strip = strip.child(
+                            div()
+                                .id(SharedString::from(format!("deck-matrix-recent-{ri}")))
+                                .test_support()
+                                .w(px(64.))
+                                .h(px(64.))
+                                .rounded_sm()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(border)
+                                .hover(|s| s.border_color(primary))
+                                .cursor_pointer()
+                                .bg(theme.background)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        if ev.click_count >= 2 {
+                                            this.open_image_lightbox(p_lb.clone(), window, cx);
+                                            cx.stop_propagation();
+                                        }
+                                    }),
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        this.open_image_context_menu(
+                                            p_ctx.clone(),
+                                            ev.position,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .child(
+                                    img(src)
+                                        .size_full()
+                                        .object_fit(gpui_kit::gpui::ObjectFit::Cover),
+                                ),
+                        );
+                    }
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .text_color(muted_fg)
+                                    .child("Recent Renders (Double-click popover • Right-click menu)"),
+                            )
+                            .child(strip),
+                    )
+                },
+            )
     }
 
     /// Floating multi-select checklist overlay anchored beneath the Deck → Matrix dropdown trigger
@@ -3418,7 +3311,7 @@ impl JinraiApp {
         let canvas_w = if meas_w > 120.0 {
             meas_w
         } else {
-            (self.layout.doc_width - 24.0).clamp(360.0, 960.0)
+            (self.layout.doc_width - 24.0).clamp(360.0, 1600.0)
         };
         let canvas_h = if meas_h > 120.0 { meas_h } else { 320.0 };
         let ui_px: f32 = cx.theme().font_size.into();
@@ -3601,6 +3494,7 @@ impl JinraiApp {
             for lf in &sp.leaves {
                 let is_sel = lf.flat_idx == self.lexicon.selected_idx;
                 let word_click = lf.word.clone();
+                let word_ctx = lf.word.clone();
                 let word_hover = lf.word.clone();
                 let gloss_hover = lf.gloss.clone();
                 let via_hover = lf.via.clone();
@@ -3659,6 +3553,19 @@ impl JinraiApp {
                                 cx.stop_propagation();
                             }),
                         )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                this.open_word_web_context_menu(
+                                    word_ctx.clone(),
+                                    false,
+                                    ev.position,
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        )
                         .child(
                             div()
                                 .text_base()
@@ -3678,6 +3585,7 @@ impl JinraiApp {
         for sp in &positioned_spokes {
             let is_sel = sp.flat_idx == self.lexicon.selected_idx;
             let word_click = sp.word.clone();
+            let word_ctx = sp.word.clone();
             let word_hover = sp.word.clone();
             let gloss_hover = sp.gloss.clone();
             let flat_idx = sp.flat_idx;
@@ -3730,6 +3638,19 @@ impl JinraiApp {
                             cx.stop_propagation();
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                            this.open_word_web_context_menu(
+                                word_ctx.clone(),
+                                false,
+                                ev.position,
+                                window,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .text_base()
@@ -3749,6 +3670,7 @@ impl JinraiApp {
         let seed_w = layout.seed_w;
         let seed_h = layout.seed_h;
         let seed_insert = seed_word.clone();
+        let seed_ctx = seed_word.clone();
         let seed_gloss = constellation.seed_gloss.clone();
         field = field.child(
             div()
@@ -3787,6 +3709,19 @@ impl JinraiApp {
                     cx.listener(move |this, _, window, cx| {
                         this.lexicon.replace_span = false;
                         this.apply_lexicon_word(&seed_insert, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.open_word_web_context_menu(
+                            seed_ctx.clone(),
+                            true,
+                            ev.position,
+                            window,
+                            cx,
+                        );
                         cx.stop_propagation();
                     }),
                 )
@@ -4026,6 +3961,13 @@ impl JinraiApp {
                 .flex()
                 .flex_col()
                 .gap_1p5()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.open_spark_context_menu(idx, ev.position, window, cx);
+                        cx.stop_propagation();
+                    }),
+                )
                 .child(
                     div()
                         .w_full()
