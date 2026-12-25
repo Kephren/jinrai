@@ -1387,16 +1387,18 @@ impl JinraiApp {
                         .id("jinrai-ws-edit-bar")
                         .flex_shrink_0()
                         .w_full()
-                        .h(px(26.))
+                        .min_h(px(26.))
                         .px_2()
+                        .py_0p5()
                         .rounded_sm()
                         .bg(title_bar)
                         .border_1()
                         .border_color(primary)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap_1p5()
                         .child(
                             Button::new("ws-edit-open-ext")
                                 .ghost()
@@ -1473,16 +1475,20 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .h(px(26.))
+                    .min_h(px(26.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_4()
+                            .gap_x_3()
+                            .gap_y_1()
                             .child({
                                 let caps = provider_capabilities(
                                     &self.active_llm_provider(),
@@ -2161,11 +2167,13 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .h(px(28.))
+                    .min_h(px(28.))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .child(
                         div()
                             .flex_1()
@@ -2297,8 +2305,9 @@ impl JinraiApp {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .when(busy, |el| {
                                 el.child(
                                     Button::new("stop-btn")
@@ -2367,7 +2376,7 @@ impl JinraiApp {
                                     el.child(
                                         Button::new("direct-search-btn")
                                             .outline()
-                                            .small()
+                                            .xsmall()
                                             .icon(Icon::new(IconName::Search))
                                             .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
                                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3521,11 +3530,14 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .px_4()
+                    .py_1()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_3()
+                    .gap_x_3()
+                    .gap_y_1()
                     .bg(secondary.opacity(0.45))
                     .border_b_1()
                     .border_color(border.opacity(0.5))
@@ -3646,10 +3658,12 @@ impl JinraiApp {
                     div()
                         .id("jinrai-zen-approval-bar")
                         .test_support()
+                        .flex_shrink_0()
                         .w_full()
                         .px_4()
                         .py_2()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap_2()
@@ -3720,12 +3734,15 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .h(px(32.))
+                    .min_h(px(32.))
                     .px_4()
+                    .py_1()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap_x_3()
+                    .gap_y_1()
                     .bg(secondary.opacity(0.55))
                     .border_t_1()
                     .border_color(border.opacity(0.55))
@@ -3979,10 +3996,12 @@ impl JinraiApp {
         let has_ref_tabs = !self.workspace.zen_ref_tabs.is_empty();
 
         let header = div()
-            .h(px(36.))
+            .min_h(px(36.))
             .px_2p5()
+            .py_1()
             .flex_shrink_0()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_1p5()
@@ -3992,7 +4011,7 @@ impl JinraiApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(140.))
                     .child(self.render_picker_trigger(
                         PickerKind::ZenReferenceDoc,
                         "zen-ref-doc-select",
@@ -4316,10 +4335,12 @@ impl JinraiApp {
         };
 
         let header = div()
-            .h(px(36.))
+            .min_h(px(36.))
             .px_2p5()
+            .py_1()
             .flex_shrink_0()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
             .gap_1p5()
@@ -4329,6 +4350,7 @@ impl JinraiApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .child(tab_pill(

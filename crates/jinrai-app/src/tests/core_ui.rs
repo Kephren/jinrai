@@ -2113,3 +2113,109 @@ fn global_shortcuts_survive_popover_close_modal_close_and_focus_loss(cx: &mut Te
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn narrow_viewport_headers_wrap_without_overflow_and_comfy_server_dropdown_readable(
+    cx: &mut TestAppContext,
+) {
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-narrow-wrap-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("LaptopWidth", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_w = 1024.0_f32;
+    let window_handle = cx.open_window(size(px(window_w), px(768.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.layout.sidebar_open = false;
+            app.layout.doc_col_open = true;
+            app.layout.doc_width = 420.0;
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let _app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // 1. Main top bar & LLM bar stay strictly within the 1024px window without right-edge overflow.
+        let top_bar_b = window.find("jinrai-top-bar").bounds();
+        assert!(top_bar_b.right() <= px(window_w + 1.0));
+        assert!(window.find("toggle-theme").bounds().right() <= px(window_w + 1.0));
+        assert!(window.find("model-bar-mode-btn").bounds().right() <= px(window_w + 1.0));
+
+        // 2. Results header wraps cleanly within its narrow column when Document Column is open.
+        let res_hdr_b = window.find("jinrai-results-header").bounds();
+        let ctx_bar_b = window.find("jinrai-ctx-bar").bounds();
+        assert!(
+            ctx_bar_b.right() <= res_hdr_b.right() + px(1.0),
+            "Results header right cluster ({:?}) must wrap inside Results header ({:?}) instead of overflowing",
+            ctx_bar_b.right(),
+            res_hdr_b.right()
+        );
+
+        // 3. Switch to Comfy bar: server dropdown is wide enough to read (>= 185px) and controls wrap
+        //    onto multiple rows instead of overflowing off the right edge of a 1024px screen!
+        window.click("model-bar-mode-btn", cx);
+        window.render_frame(cx);
+
+        let comfy_bar_b = window.find("jinrai-comfy-bar").bounds();
+        let comfy_srv_b = window.find("comfy-bar-select-wrap").bounds();
+        let comfy_neg_b = window.find("comfy-neg-btn").bounds();
+        let swap_btn_b = window.find("model-bar-mode-btn").bounds();
+
+        assert!(
+            comfy_srv_b.size.width >= px(185.0),
+            "ComfyUI server dropdown must be readable (>= 185px), got {:?}",
+            comfy_srv_b.size.width
+        );
+        assert!(
+            comfy_bar_b.size.height > px(44.0),
+            "Comfy bar should wrap onto a second line at 1024px wide (height={:?})",
+            comfy_bar_b.size.height
+        );
+        assert!(
+            comfy_neg_b.right() <= px(window_w + 1.0),
+            "Wrapped Comfy controls must stay inside window width (neg right={:?})",
+            comfy_neg_b.right()
+        );
+        assert!(
+            swap_btn_b.right() <= px(window_w + 1.0),
+            "Swap button must stay visible inside window width (swap right={:?})",
+            swap_btn_b.right()
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

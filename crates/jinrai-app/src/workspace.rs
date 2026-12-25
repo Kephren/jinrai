@@ -286,6 +286,8 @@ impl JinraiApp {
         self.workspace.editing_file = None;
         self.workspace.editing_snippet = None;
         self.doc.active_table = None;
+        self.doc.active_table_error = None;
+        self.doc.pending_table_action = None;
         self.doc.active_table_sheet = 0;
         self.doc.active_table_selected_col = None;
         self.doc.active_table_selected_row = None;
@@ -484,6 +486,8 @@ impl JinraiApp {
         }
         if let Ok((norm_rel, content)) = read_workspace_file(&root, rel) {
             self.doc.active_table = None;
+            self.doc.active_table_error = None;
+            self.doc.pending_table_action = None;
             self.doc.active_table_loading = false;
             self.doc.active_pdf = None;
             self.doc.active_pdf_loading = false;
@@ -536,6 +540,8 @@ impl JinraiApp {
         match read_workspace_file(&root, rel) {
             Ok((norm_rel, content)) => {
                 self.doc.active_table = None;
+                self.doc.active_table_error = None;
+                self.doc.pending_table_action = None;
                 self.doc.active_table_sheet = 0;
                 self.doc.active_table_selected_col = None;
                 self.doc.active_table_selected_row = None;
@@ -571,6 +577,9 @@ impl JinraiApp {
                 }
                 self.workspace.active_doc = Some(norm_rel.clone());
                 self.doc.title = SharedString::from(norm_rel.clone());
+                if self.workspace.dataspace_depth == 0 {
+                    self.workspace.dataspace_depth = 1;
+                }
                 self.refresh_active_structured_from_doc(&norm_rel, &content);
                 if switching_doc {
                     self.doc.active_md_section = None;
@@ -849,10 +858,17 @@ impl JinraiApp {
                     ));
                     cx.notify();
                 }
-            } else {
+            } else if self.doc.active_table_loading {
+                self.doc.pending_table_action = Some(PendingTableAction::OpenEditor);
                 self.status_text = SharedString::from(
-                    "Wait for table to finish loading, then press Alt+E to open the Prompt Table Editor",
+                    "Loading table off-thread — Prompt Table Editor will open automatically…",
                 );
+                cx.notify();
+            } else {
+                let msg = self.doc.active_table_error.clone().unwrap_or_else(|| {
+                    format!("Could not load table '{rel}' for editing")
+                });
+                self.status_text = SharedString::from(msg);
                 cx.notify();
             }
             return;

@@ -37,11 +37,17 @@ impl JinraiApp {
         self.doc.active_deck_loading = false;
         self.workspace.active_doc = Some(norm_rel.clone());
         self.doc.title = SharedString::from(norm_rel.clone());
+        self.doc.active_table_error = None;
+        if self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         if open_column && !self.layout.zen_mode {
             self.layout.doc_col_open = true;
         }
         self.clear_pending_ws_approvals();
         if !same_doc {
+            self.doc.active_table = None;
+            self.doc.pending_table_action = None;
             self.doc.active_table_sheet = 0;
             self.doc.active_table_selected_col = None;
             self.doc.active_table_selected_row = None;
@@ -74,9 +80,14 @@ impl JinraiApp {
                     self.apply_loaded_workbook(wb, &canon, window, cx);
                 }
                 Err(err) => {
+                    let msg = format!("Table parse failed ({norm_rel}): {err}");
                     self.doc.active_table = None;
                     self.doc.active_table_loading = false;
-                    self.status_text = SharedString::from(format!("Table parse failed: {err}"));
+                    self.doc.active_table_error = Some(msg.clone());
+                    self.doc.pending_table_action = None;
+                    self.doc.content = SharedString::from(msg.clone());
+                    self.sync_doc_views(window, cx);
+                    self.status_text = SharedString::from(msg);
                     cx.notify();
                 }
             }
@@ -94,31 +105,77 @@ impl JinraiApp {
         let rel_bg = norm_rel.clone();
         let handle = rt.spawn_blocking(move || load_workbook_file(&canon_bg, &rel_bg, cfg_override));
 
-        cx.spawn(async move |this, cx| {
-            let res = handle.await;
-            let _ = this.update(cx, |app, cx| {
-                if app.doc.active_table_load_seq != my_seq {
-                    return;
-                }
-                app.doc.active_table_loading = false;
-                match res {
-                    Ok(Ok(wb)) => {
-                        app.apply_loaded_workbook(wb, &canon, None, cx);
+        if let Some(win) = window {
+            cx.spawn_in(win, async move |this, cx| {
+                let res = handle.await;
+                let _ = this.update_in(cx, |app, win, cx| {
+                    if app.doc.active_table_load_seq != my_seq {
+                        return;
                     }
-                    Ok(Err(err)) => {
-                        app.doc.active_table = None;
-                        app.status_text =
-                            SharedString::from(format!("Table parse failed: {err}"));
+                    app.doc.active_table_loading = false;
+                    match res {
+                        Ok(Ok(wb)) => {
+                            app.apply_loaded_workbook(wb, &canon, Some(win), cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = format!("Table parse failed ({norm_rel}): {err}");
+                            app.doc.active_table = None;
+                            app.doc.active_table_error = Some(msg.clone());
+                            app.doc.pending_table_action = None;
+                            app.doc.content = SharedString::from(msg.clone());
+                            app.sync_doc_views(Some(win), cx);
+                            app.status_text = SharedString::from(msg);
+                        }
+                        Err(e) => {
+                            let msg = format!("Table worker error ({norm_rel}): {e}");
+                            app.doc.active_table = None;
+                            app.doc.active_table_error = Some(msg.clone());
+                            app.doc.pending_table_action = None;
+                            app.doc.content = SharedString::from(msg.clone());
+                            app.sync_doc_views(Some(win), cx);
+                            app.status_text = SharedString::from(msg);
+                        }
                     }
-                    Err(e) => {
-                        app.doc.active_table = None;
-                        app.status_text = SharedString::from(format!("Table worker error: {e}"));
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            cx.spawn(async move |this, cx| {
+                let res = handle.await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.doc.active_table_load_seq != my_seq {
+                        return;
                     }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                    app.doc.active_table_loading = false;
+                    match res {
+                        Ok(Ok(wb)) => {
+                            app.apply_loaded_workbook(wb, &canon, None, cx);
+                        }
+                        Ok(Err(err)) => {
+                            let msg = format!("Table parse failed ({norm_rel}): {err}");
+                            app.doc.active_table = None;
+                            app.doc.active_table_error = Some(msg.clone());
+                            app.doc.pending_table_action = None;
+                            app.doc.content = SharedString::from(msg.clone());
+                            app.sync_doc_views(None, cx);
+                            app.status_text = SharedString::from(msg);
+                        }
+                        Err(e) => {
+                            let msg = format!("Table worker error ({norm_rel}): {e}");
+                            app.doc.active_table = None;
+                            app.doc.active_table_error = Some(msg.clone());
+                            app.doc.pending_table_action = None;
+                            app.doc.content = SharedString::from(msg.clone());
+                            app.sync_doc_views(None, cx);
+                            app.status_text = SharedString::from(msg);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
 
@@ -126,22 +183,23 @@ impl JinraiApp {
         &mut self,
         wb: LoadedWorkbook,
         canon: &std::path::Path,
-        window: Option<&mut Window>,
+        mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let rel = wb.rel_path.clone();
+        self.doc.active_table_error = None;
         if let Some(cfg) = wb.delimited {
             self.doc.table_delim_configs.insert(rel.clone(), cfg);
         }
         if wb.kind.is_delimited() && wb.total_bytes <= 1_048_576 {
             if let Ok(raw) = std::fs::read_to_string(canon) {
                 self.doc.content = SharedString::from(raw);
-                self.sync_doc_views(window, cx);
+                self.sync_doc_views(window.as_deref_mut(), cx);
             }
         } else {
             let summary = build_table_context_for_llm(&wb, 0, "", 20, false);
             self.doc.content = SharedString::from(summary);
-            self.sync_doc_views(window, cx);
+            self.sync_doc_views(window.as_deref_mut(), cx);
         }
         if self.doc.active_table_sheet >= wb.sheets.len() {
             self.doc.active_table_sheet = 0;
@@ -198,6 +256,7 @@ impl JinraiApp {
         let ms = wb.parse_ms;
         self.doc.active_table = Some(wb);
         self.doc.active_table_loading = false;
+        self.doc.active_table_error = None;
         self.refresh_predictive_sources();
         if self.workspace.editing_file.is_none() {
             self.on_prompt_changed(cx);
@@ -205,6 +264,18 @@ impl JinraiApp {
         self.status_text = SharedString::from(format!(
             "Loaded {rel} ({rows} rows × {cols} cols • {ms:.1} ms)"
         ));
+        if let Some(pending) = self.doc.pending_table_action.take() {
+            match pending {
+                PendingTableAction::OpenEditor => {
+                    if let Some(win) = window {
+                        self.start_table_editor_in_prompt(&rel, win, cx);
+                    }
+                }
+                PendingTableAction::Navigate { raw, pluck } => {
+                    self.navigate_to_dataspace_address(&raw, pluck, window, cx);
+                }
+            }
+        }
         cx.notify();
     }
 

@@ -365,6 +365,7 @@ impl JinraiApp {
                             this.doc.active_table_selected_col = Some(ci);
                             this.doc.active_table_selected_row = None;
                             this.doc.active_table_selected_cell = None;
+                            this.workspace.dataspace_depth = 2;
                             if editor_on_this_sheet {
                                 this.table_editor_select_cell(None, ci, false, Some(window), cx);
                             } else {
@@ -489,6 +490,7 @@ impl JinraiApp {
                                         } else {
                                             this.doc.active_table_selected_row = Some(data_row_idx);
                                             this.doc.active_table_selected_cell = None;
+                                            this.workspace.dataspace_depth = 2;
                                         }
                                         cx.notify();
                                     }
@@ -533,6 +535,7 @@ impl JinraiApp {
                                 this.doc.active_table_selected_row = Some(data_row_idx);
                                 this.doc.active_table_selected_col = Some(ci);
                                 this.doc.active_table_selected_cell = Some((data_row_idx, ci));
+                                this.workspace.dataspace_depth = 3;
                                 if editor_on_this_sheet {
                                     this.table_editor_select_cell(
                                         Some(data_row_idx),
@@ -736,12 +739,15 @@ impl JinraiApp {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .overflow_x_scroll()
                     .track_scroll(&self.doc.table_h_scroll)
                     .child(
                         div()
                             .min_w(px(total_grid_w))
-                            .h_full()
+                            .flex_1()
+                            .min_h_0()
                             .flex()
                             .flex_col()
                             .child(header_row)
@@ -2177,12 +2183,15 @@ impl JinraiApp {
                     div()
                         .id("jinrai-collage-doc-breadcrumb-bar")
                         .test_support()
-                        .h(px(32.))
+                        .flex_shrink_0()
+                        .min_h(px(32.))
                         .px_2()
+                        .py_1()
                         .bg(secondary)
                         .border_b_1()
                         .border_color(border)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap_1p5()
@@ -2192,9 +2201,14 @@ impl JinraiApp {
             })
             .child(
                 div()
-                    .h(px(36.))
+                    .id("jinrai-doc-header-bar")
+                    .test_support()
+                    .flex_shrink_0()
+                    .min_h(px(36.))
                     .px_2()
+                    .py_1()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_1p5()
@@ -2274,8 +2288,9 @@ impl JinraiApp {
                         };
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(140.))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_1()
                             .child(file_crumb)
@@ -2291,8 +2306,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(156.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(110.))
+                                        .max_w(px(160.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::TableSheet,
                                             "table-sheet-select",
@@ -2314,8 +2330,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(210.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(120.))
+                                        .max_w(px(210.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::StructuredPath,
                                             "structured-path-select",
@@ -2337,8 +2354,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(148.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(108.))
+                                        .max_w(px(152.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::PdfPage,
                                             "pdf-page-select",
@@ -2360,8 +2378,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(196.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(120.))
+                                        .max_w(px(196.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::HtmlSection,
                                             "html-section-select",
@@ -2383,8 +2402,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(196.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(120.))
+                                        .max_w(px(196.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::WordSection,
                                             "word-section-select",
@@ -2406,8 +2426,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(164.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(116.))
+                                        .max_w(px(164.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::DeckSlide,
                                             "deck-slide-select",
@@ -2429,8 +2450,9 @@ impl JinraiApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(210.))
-                                        .flex_shrink_0()
+                                        .flex_1()
+                                        .min_w(px(120.))
+                                        .max_w(px(210.))
                                         .child(self.render_picker_trigger(
                                             PickerKind::MarkdownSection,
                                             "md-section-select",
@@ -2442,12 +2464,14 @@ impl JinraiApp {
                             })
                     })
                     .child({
-                        let show_table_tools = self.doc.active_table.is_some()
-                            && self.workspace.pending_approvals.is_empty()
-                            && self.results.markdown_formatted;
+                        let show_table_tools = self.doc.active_table.as_ref().is_some_and(|wb| {
+                            self.workspace.pending_approvals.is_empty()
+                                && (self.results.markdown_formatted || wb.kind.is_excel())
+                        });
                         let is_filtered = !self.doc.table_filter_query.trim().is_empty();
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_1()
                             .flex_shrink_0()
@@ -2789,14 +2813,43 @@ impl JinraiApp {
                         .text_color(fg.opacity(0.75))
                         .child("Parsing slide deck off-thread…")
                         .into_any_element()
-                } else if self.doc.active_table.is_some()
+                } else if let Some(err_msg) = self.doc.active_table_error.as_ref()
                     && self.workspace.pending_approvals.is_empty()
-                    && self.results.markdown_formatted
                 {
+                    div()
+                        .id("jinrai-table-error")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(cx.theme().danger)
+                                .child("Could not render spreadsheet"),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(fg.opacity(0.85))
+                                .child(err_msg.clone()),
+                        )
+                        .into_any_element()
+                } else if self.doc.active_table.as_ref().is_some_and(|wb| {
+                    self.workspace.pending_approvals.is_empty()
+                        && (self.results.markdown_formatted || wb.kind.is_excel())
+                }) {
                     div()
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .flex()
+                        .flex_col()
                         .child(self.render_table_viewer(doc_px, cx))
                         .into_any_element()
                 } else if self.doc.active_structured.is_some()
@@ -2807,6 +2860,8 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .flex()
+                        .flex_col()
                         .child(self.render_structured_viewer(doc_px, cx))
                         .into_any_element()
                 } else if self.doc.active_pdf.is_some()
@@ -2817,6 +2872,8 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .flex()
+                        .flex_col()
                         .child(self.render_pdf_viewer(doc_px, doc_view, cx))
                         .into_any_element()
                 } else if self.doc.active_deck.is_some()
@@ -2827,6 +2884,8 @@ impl JinraiApp {
                         .flex_1()
                         .min_h_0()
                         .w_full()
+                        .flex()
+                        .flex_col()
                         .child(self.render_deck_viewer(doc_px, doc_font_override, doc_view, cx))
                         .into_any_element()
                 } else if let Some(word) = self.doc.active_word.as_ref()
@@ -3108,10 +3167,13 @@ impl JinraiApp {
             })
             .child(
                 div()
-                    .h(px(30.))
+                    .flex_shrink_0()
+                    .min_h(px(30.))
                     .px_3()
+                    .py_1()
                     .gap_2()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .bg(secondary)

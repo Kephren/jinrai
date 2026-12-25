@@ -1507,6 +1507,8 @@ impl JinraiApp {
                 raw_state: doc_raw_state,
                 raw_dirty: true,
                 active_table: None,
+                active_table_error: None,
+                pending_table_action: None,
                 active_table_sheet: 0,
                 active_table_selected_col: None,
                 active_table_selected_row: None,

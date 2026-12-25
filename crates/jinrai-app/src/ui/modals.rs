@@ -72,57 +72,106 @@ impl JinraiApp {
                     && (item == current_label
                         || (kind == PickerKind::ComfyAspect
                             && compact_aspect_ratio_label(&item) == current_label.as_ref()));
-                let row_bg = if selected {
+                let is_online = self.is_picker_item_online_only(kind, item.as_ref());
+                let is_locked_offline = is_online && !self.config.providers.global_online;
+                let online_amber: Hsla = rgb(0xf59e0b).into();
+                let row_bg = if is_locked_offline {
+                    if selected {
+                        theme.muted
+                    } else {
+                        theme.background
+                    }
+                } else if selected {
                     theme.primary
                 } else {
                     theme.background
                 };
-                let text_fg = if selected {
+                let text_fg = if is_locked_offline {
+                    theme.muted_foreground.opacity(0.55)
+                } else if selected {
                     theme.primary_foreground
                 } else {
                     theme.foreground
                 };
-                rows = rows.child(
-                    div()
-                        .id(SharedString::from(format!("picker-hit-{idx}")))
-                        .test_support()
-                        .flex_shrink_0()
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(row_bg)
-                        .hover(|s| {
-                            if selected {
-                                s
-                            } else {
-                                s.bg(theme.list_hover)
-                            }
-                        })
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.confirm_picker_item(kind, item_click.clone(), window, cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_base()
-                                .truncate()
-                                .text_color(text_fg)
-                                .child(item),
-                        )
-                        .when(is_current, |el| {
-                            el.child(Icon::new(IconName::Check).xsmall().text_color(text_fg))
+                let globe_color = if is_locked_offline {
+                    theme.muted_foreground.opacity(0.55)
+                } else if selected {
+                    theme.primary_foreground
+                } else {
+                    online_amber
+                };
+                let online_tip = if is_locked_offline {
+                    "Online-only — toggle Global Online ON (top-left) to use"
+                } else {
+                    "Online-only cloud model / remote server"
+                };
+                let mut row = div()
+                    .id(SharedString::from(format!("picker-hit-{idx}")))
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .bg(row_bg)
+                    .hover(move |s| {
+                        if is_locked_offline {
+                            s.bg(theme.muted.opacity(0.65))
+                        } else if selected {
+                            s
+                        } else {
+                            s.bg(theme.list_hover)
+                        }
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.confirm_picker_item(kind, item_click.clone(), window, cx);
+                            cx.stop_propagation();
                         }),
+                    );
+                row = if is_locked_offline {
+                    row.cursor_not_allowed()
+                } else {
+                    row.cursor_pointer()
+                };
+                if is_online {
+                    row = row.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(online_tip).build(window, cx)
+                    });
+                }
+                rows = rows.child(
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .truncate()
+                            .text_color(text_fg)
+                            .child(item),
+                    )
+                    .when(is_online, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("picker-online-icon-{idx}")))
+                                .test_support()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Icon::new(IconName::Globe)
+                                        .xsmall()
+                                        .text_color(globe_color),
+                                ),
+                        )
+                    })
+                    .when(is_current, |el| {
+                        el.child(Icon::new(IconName::Check).xsmall().text_color(text_fg))
+                    }),
                 );
             }
         }

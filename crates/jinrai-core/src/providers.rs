@@ -1305,6 +1305,25 @@ pub async fn probe_provider_models_batch(
     out
 }
 
+/// Enforces the Global Online privacy gate for both external provider hosts AND Ollama Cloud models.
+pub fn enforce_model_online_gate(
+    provider: &LlmProviderConfig,
+    model: &str,
+    global_online: bool,
+) -> Result<()> {
+    enforce_global_online_gate(&provider.base_url, global_online, &provider.name)?;
+    if !global_online
+        && provider.protocol == LlmProtocol::Ollama
+        && crate::ollama::is_ollama_cloud_model(model, None)
+    {
+        return Err(anyhow!(
+            "Global Online is OFF — '{}' is an online-only cloud model. Toggle Global Online ON (top-left) to use it.",
+            model.trim()
+        ));
+    }
+    Ok(())
+}
+
 /// Lists available models from any configured LLM provider, enforcing the Global Online gate.
 pub async fn list_provider_models(
     provider: &LlmProviderConfig,
@@ -1349,6 +1368,7 @@ pub async fn list_provider_models(
                             size_bytes: 0,
                             parameter_size: None,
                             quantization_level: None,
+                            is_cloud: !provider.is_local(),
                         })
                         .collect()
                 })
@@ -1390,6 +1410,7 @@ pub async fn list_provider_models(
                             size_bytes: 0,
                             parameter_size: None,
                             quantization_level: None,
+                            is_cloud: true,
                         })
                         .collect()
                 })
@@ -1405,6 +1426,7 @@ pub async fn list_provider_models(
                         size_bytes: 0,
                         parameter_size: None,
                         quantization_level: None,
+                        is_cloud: true,
                     });
                 }
             }
@@ -1462,6 +1484,7 @@ pub async fn list_provider_models(
                                 size_bytes: 0,
                                 parameter_size: None,
                                 quantization_level: None,
+                                is_cloud: true,
                             })
                         })
                         .collect()
@@ -1487,7 +1510,7 @@ pub async fn stream_provider_chat(
     cancel: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<StreamDelta>,
 ) {
-    if let Err(err) = enforce_global_online_gate(&provider.base_url, global_online, &provider.name) {
+    if let Err(err) = enforce_model_online_gate(provider, &model, global_online) {
         let _ = tx.send(StreamDelta::Error(err.to_string()));
         return;
     }
@@ -1529,7 +1552,7 @@ pub async fn chat_once_provider(
     think: Option<bool>,
     options: ChatOptions,
 ) -> Result<String> {
-    enforce_global_online_gate(&provider.base_url, global_online, &provider.name)?;
+    enforce_model_online_gate(provider, &model, global_online)?;
     if provider.protocol == LlmProtocol::Ollama {
         let client = OllamaClient::new(provider.base_url.clone())?;
         let opt_ref = (!options.is_empty()).then_some(&options);

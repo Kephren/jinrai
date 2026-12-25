@@ -105,7 +105,7 @@ use jinrai_core::{
     format_rendered_images_markdown, format_structured_document, format_table_patch_json,
     format_web_search_context_for_llm, format_wikimedia_photos_markdown, has_pdftoppm,
     index_markdown_sections, install_lexicon_with_options, is_deck_path, is_html_path,
-    is_local_or_lan_url,
+    is_local_or_lan_url, is_ollama_cloud_model,
     is_manuscript_workspace, is_pdf_path, is_readonly_doc_path, is_structured_path, is_table_path,
     is_tls_cert_error, is_unusable_model_error, is_word_doc_path, join_dataspace_segment,
     layout_word_web_constellation,

@@ -1305,49 +1305,95 @@ pub fn load_workbook_file(
         return load_delimited_str(rel_path, &raw, kind, config_override);
     }
 
-    // Excel / ODS via pure-Rust calamine
-    let mut wb = open_workbook_auto(path)
-        .with_context(|| format!("failed to open spreadsheet {}", path.display()))?;
+    // Excel / ODS via pure-Rust calamine (fallback to direct typed reader if auto-detection misses uppercase/unusual extensions)
+    let mut wb = match open_workbook_auto(path) {
+        Ok(wb) => wb,
+        Err(auto_err) => match kind {
+            TableFileKind::Xlsx => calamine::open_workbook::<calamine::Xlsx<_>, _>(path)
+                .map(calamine::Sheets::Xlsx)
+                .with_context(|| {
+                    format!("failed to open Excel .xlsx {} ({auto_err})", path.display())
+                })?,
+            TableFileKind::Xls => calamine::open_workbook::<calamine::Xls<_>, _>(path)
+                .map(calamine::Sheets::Xls)
+                .with_context(|| {
+                    format!("failed to open Excel .xls {} ({auto_err})", path.display())
+                })?,
+            TableFileKind::Ods => calamine::open_workbook::<calamine::Ods<_>, _>(path)
+                .map(calamine::Sheets::Ods)
+                .with_context(|| {
+                    format!("failed to open ODS {} ({auto_err})", path.display())
+                })?,
+            _ => {
+                return Err(anyhow!(
+                    "failed to open spreadsheet {}: {auto_err}",
+                    path.display()
+                ));
+            }
+        },
+    };
     let sheet_names = wb.sheet_names().to_vec();
     let mut sheets = Vec::with_capacity(sheet_names.len());
+    let mut first_sheet_err: Option<String> = None;
 
     for sname in sheet_names {
-        let Ok(range) = wb.worksheet_range(&sname) else {
-            continue;
+        let range = match wb.worksheet_range(&sname) {
+            Ok(r) => r,
+            Err(err) => {
+                if first_sheet_err.is_none() {
+                    first_sheet_err = Some(format!("sheet '{sname}': {err}"));
+                }
+                continue;
+            }
         };
         let formula_range = wb.worksheet_formula(&sname).ok();
-        let (start_r, start_c) = range.start().unwrap_or((0, 0));
-        let (h, w) = range.get_size();
-        let mut raw_rows: Vec<Vec<CellValue>> = Vec::with_capacity(h);
-        for r in 0..h {
-            let abs_r = start_r + r as u32;
-            let mut row = Vec::with_capacity(w);
-            for c in 0..w {
-                let abs_c = start_c + c as u32;
-                let data_cell = range.get((r, c)).unwrap_or(&Data::Empty);
-                let formula_expr = formula_range
-                    .as_ref()
-                    .and_then(|fr| fr.get_value((abs_r, abs_c)))
-                    .map(String::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                let val = if let Some(expr) = formula_expr {
-                    let normalized = if expr.starts_with('=') {
-                        expr.to_string()
-                    } else {
-                        format!("={expr}")
-                    };
-                    CellValue::Formula {
-                        expr: normalized,
-                        cached: calamine_data_to_cell(data_cell).display(),
-                    }
-                } else {
-                    calamine_data_to_cell(data_cell)
-                };
-                row.push(val);
+        let data_bounds = range.start().zip(range.end());
+        let formula_bounds = formula_range
+            .as_ref()
+            .and_then(|fr| fr.start().zip(fr.end()));
+        let combined_bounds = match (data_bounds, formula_bounds) {
+            (Some(_), None) => data_bounds,
+            (None, Some(_)) => formula_bounds,
+            (Some(((sr1, sc1), (er1, ec1))), Some(((sr2, sc2), (er2, ec2)))) => {
+                Some(((sr1.min(sr2), sc1.min(sc2)), (er1.max(er2), ec1.max(ec2))))
             }
-            if !row.iter().all(CellValue::is_empty) {
-                raw_rows.push(row);
+            (None, None) => None,
+        };
+        let mut raw_rows: Vec<Vec<CellValue>> = Vec::new();
+        if let Some(((start_r, start_c), (end_r, end_c))) = combined_bounds {
+            let h = (end_r - start_r) as usize + 1;
+            let w = (end_c - start_c) as usize + 1;
+            raw_rows.reserve(h);
+            for r in 0..h {
+                let abs_r = start_r + r as u32;
+                let mut row = Vec::with_capacity(w);
+                for c in 0..w {
+                    let abs_c = start_c + c as u32;
+                    let data_cell = range.get_value((abs_r, abs_c)).unwrap_or(&Data::Empty);
+                    let formula_expr = formula_range
+                        .as_ref()
+                        .and_then(|fr| fr.get_value((abs_r, abs_c)))
+                        .map(String::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let val = if let Some(expr) = formula_expr {
+                        let normalized = if expr.starts_with('=') {
+                            expr.to_string()
+                        } else {
+                            format!("={expr}")
+                        };
+                        CellValue::Formula {
+                            expr: normalized,
+                            cached: calamine_data_to_cell(data_cell).display(),
+                        }
+                    } else {
+                        calamine_data_to_cell(data_cell)
+                    };
+                    row.push(val);
+                }
+                if !row.iter().all(CellValue::is_empty) {
+                    raw_rows.push(row);
+                }
             }
         }
         let has_header = config_override
@@ -1357,6 +1403,9 @@ pub fn load_workbook_file(
     }
 
     if sheets.is_empty() {
+        if let Some(err) = first_sheet_err {
+            return Err(anyhow!("failed to read worksheet in {rel_path}: {err}"));
+        }
         sheets.push(TableSheet::from_raw_rows("Sheet1".to_string(), Vec::new(), true));
     }
 

@@ -178,6 +178,9 @@ impl JinraiApp {
         let valid_idx = section_idx.filter(|&i| i < self.doc.active_md_sections.len());
         let changed = self.doc.active_md_section != valid_idx;
         self.doc.active_md_section = valid_idx;
+        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.sync_doc_views(window, cx);
         if changed {
             self.reset_doc_md_scroll(cx);
@@ -254,6 +257,9 @@ impl JinraiApp {
             })
             .unwrap_or_else(|| (String::new(), 1));
         self.doc.active_structured_node = node_idx;
+        if node_idx.is_some() && self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.scroll_structured_line_into_view(line, span_lines, true);
         self.status_text = SharedString::from(format!("Jumped to L{line}{node_label}"));
         cx.notify();
@@ -291,6 +297,9 @@ impl JinraiApp {
                         && n.entry_start == node.entry_start
                 });
                 self.doc.active_structured_node = idx;
+                if idx.is_some() && self.workspace.dataspace_depth == 0 {
+                    self.workspace.dataspace_depth = 1;
+                }
                 let span_lines = node.line_end.saturating_sub(node.line_start) + 1;
                 self.scroll_structured_line_into_view(node.line_start, span_lines, true);
                 self.status_text = SharedString::from(format!(
@@ -327,6 +336,7 @@ impl JinraiApp {
                 self.doc.active_table_selected_row = None;
                 self.doc.active_table_selected_col = None;
                 self.doc.active_table_selected_cell = None;
+                self.workspace.dataspace_depth = 1;
                 self.doc.table_scroll.scroll_to_item(0);
                 self.doc.table_h_scroll.set_offset(point(px(0.), px(0.)));
                 self.doc.pending_table_scroll = None;
@@ -344,11 +354,13 @@ impl JinraiApp {
                         self.doc.active_table_selected_col = Some(*col_idx);
                         self.doc.active_table_selected_row = None;
                         self.doc.active_table_selected_cell = None;
+                        self.workspace.dataspace_depth = 2;
                         self.scroll_table_row_col_into_view(None, Some(*col_idx), false);
                     }
                     TableSnippetTarget::Row { row_idx, .. } => {
                         self.doc.active_table_selected_row = Some(*row_idx);
                         self.doc.active_table_selected_cell = None;
+                        self.workspace.dataspace_depth = 2;
                         self.scroll_table_row_col_into_view(Some(*row_idx), None, true);
                     }
                     TableSnippetTarget::Cell {
@@ -357,6 +369,7 @@ impl JinraiApp {
                         self.doc.active_table_selected_col = Some(*col_idx);
                         self.doc.active_table_selected_row = *row_idx;
                         self.doc.active_table_selected_cell = row_idx.map(|r| (r, *col_idx));
+                        self.workspace.dataspace_depth = 3;
                         self.scroll_table_row_col_into_view(*row_idx, Some(*col_idx), true);
                     }
                     TableSnippetTarget::Range { c1, .. } => {
@@ -364,6 +377,7 @@ impl JinraiApp {
                         let focus_r = target.focus_data_row(&wb);
                         self.doc.active_table_selected_row = focus_r;
                         self.doc.active_table_selected_cell = focus_r.map(|r| (r, *c1));
+                        self.workspace.dataspace_depth = 3;
                         self.scroll_table_row_col_into_view(focus_r, Some(*c1), true);
                     }
                 }
@@ -778,6 +792,9 @@ impl JinraiApp {
         let page_num = doc.pages[clamped].page_num;
         let total = doc.pages.len();
         self.doc.active_pdf_page = clamped;
+        if self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.doc.active_pdf_page_image = None;
         self.doc.pdf_scroll.scroll_to_item(0);
         self.doc.content = SharedString::from(md);
@@ -878,6 +895,9 @@ impl JinraiApp {
             .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
         let changed = self.doc.active_html_section != valid_idx;
         self.doc.active_html_section = valid_idx;
+        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         if changed {
@@ -982,6 +1002,9 @@ impl JinraiApp {
             .unwrap_or_else(|| format!("All sections ({})", doc.sections.len()));
         let changed = self.doc.active_word_section != valid_idx;
         self.doc.active_word_section = valid_idx;
+        if valid_idx.is_some() && self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         if changed {
@@ -1331,6 +1354,9 @@ impl JinraiApp {
             .unwrap_or_else(|| format!("Slide {} / {total}", clamped + 1));
         let changed = self.doc.active_deck_slide != clamped;
         self.doc.active_deck_slide = clamped;
+        if self.workspace.dataspace_depth == 0 {
+            self.workspace.dataspace_depth = 1;
+        }
         self.doc.content = SharedString::from(md);
         self.sync_doc_views(window, cx);
         if changed {
@@ -1380,6 +1406,24 @@ impl JinraiApp {
             return false;
         }
 
+        // 0. Bare workspace filename without `::` (e.g. `/yank budget.xlsx` or `/go notes.md`)
+        if !q.contains("::")
+            && let Some(resolved_file) = self.resolve_workspace_rel_by_name(q)
+        {
+            if self.workspace.active_doc.as_deref() != Some(resolved_file.as_str()) {
+                if pluck_into_editor {
+                    let _ = self.stash_active_editor_if_dirty(cx);
+                }
+                self.open_workspace_doc(&resolved_file, window.as_deref_mut(), cx);
+            }
+            if pluck_into_editor
+                && let Some(win) = window
+            {
+                self.start_edit_ws_file_in_prompt(Some(resolved_file), win, cx);
+            }
+            return true;
+        }
+
         let parsed = DataspaceAddress::parse(q);
         // 1. If a `file::` anchor is present, switch Document Column (auto-stashing if yanking!)
         if let Some(ref addr) = parsed
@@ -1394,6 +1438,17 @@ impl JinraiApp {
                 }
                 self.open_workspace_doc(&resolved_file, window.as_deref_mut(), cx);
             }
+            if self.doc.active_table_loading {
+                self.doc.pending_table_action = Some(if addr.segments.is_empty() && pluck_into_editor {
+                    PendingTableAction::OpenEditor
+                } else {
+                    PendingTableAction::Navigate {
+                        raw: q.to_string(),
+                        pluck: pluck_into_editor,
+                    }
+                });
+                return true;
+            }
             if addr.segments.is_empty() {
                 if pluck_into_editor
                     && let Some(win) = window
@@ -1402,6 +1457,13 @@ impl JinraiApp {
                 }
                 return true;
             }
+        }
+        if self.doc.active_table_loading {
+            self.doc.pending_table_action = Some(PendingTableAction::Navigate {
+                raw: q.to_string(),
+                pluck: pluck_into_editor,
+            });
+            return true;
         }
 
         // 2. Translate canonical address into the active document's native target query
@@ -1936,16 +1998,7 @@ impl JinraiApp {
                     tail
                 }
             };
-            if self.workspace.dataspace_depth == 1 && include_sheet && self.doc.active_table_selected_cell.is_none() {
-                Some(sh_ident)
-            } else if self.workspace.dataspace_depth == 2
-                && let Some(r) = self.doc.active_table_selected_row
-            {
-                Some(prefix(format!("row[{}]", r + 1)))
-            } else if let (Some(r), Some(c)) = (
-                self.doc.active_table_selected_row,
-                self.doc.active_table_selected_col,
-            ) {
+            if let Some((r, c)) = self.doc.active_table_selected_cell {
                 let coord = format!(
                     "{}{}",
                     excel_col_letter(c),
@@ -1954,6 +2007,8 @@ impl JinraiApp {
                 Some(prefix(format!("cell[{coord}]")))
             } else if let Some(r) = self.doc.active_table_selected_row {
                 Some(prefix(format!("row[{}]", r + 1)))
+            } else if self.workspace.dataspace_depth == 1 && include_sheet {
+                Some(sh_ident)
             } else if let Some(c) = self.doc.active_table_selected_col {
                 if let Some(col) = sh.columns.get(c) {
                     Some(prefix(format!("col[{}]", col.key)))
@@ -2508,15 +2563,25 @@ impl JinraiApp {
             return (addr, tip);
         }
         if let Some(addr) = self.focused_dataspace_address(true) {
-            let tip = format!(
-                "/go {addr} — Click to insert • Alt+←/→ breadth • Alt+↑/↓ depth • Alt+. concise path"
-            );
+            let tip = if cfg!(target_os = "macos") {
+                format!(
+                    "/go {addr} — Click to insert • ⌘⌥←/→ breadth • ⌘⌥↑/↓ depth • ⌘⌥. concise path"
+                )
+            } else {
+                format!(
+                    "/go {addr} — Click to insert • Alt+←/→ breadth • Alt+↑/↓ depth • Alt+. concise path"
+                )
+            };
             return (addr, tip);
         }
         (
             self.doc.title.to_string(),
-            "Document preview — attach a Workspace (Alt+W) or press Ctrl+P to open files"
-                .to_string(),
+            if cfg!(target_os = "macos") {
+                "Document preview — attach a Workspace (⌘⌥W) or press ⌘P to open files".to_string()
+            } else {
+                "Document preview — attach a Workspace (Alt+W) or press Ctrl+P to open files"
+                    .to_string()
+            },
         )
     }
 

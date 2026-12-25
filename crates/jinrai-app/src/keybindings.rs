@@ -111,13 +111,13 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
                 ("Alt + W", "Open Workspace Manager modal"),
                 ("Ctrl + P", "Open Workspace file switcher"),
                 ("Alt + Shift + P", "Pick Zen Reference document (side-by-side read-only)"),
-                ("Alt + E", "Edit active Workspace file or open Prompt Table Editor"),
-                ("Alt + Shift + E", "Yank focused snippet (MD section, Table row/col/cell, or key/value)"),
+                ("Alt + E", "Edit active Workspace file or open Prompt Table Editor (macOS: Cmd+Opt+E)"),
+                ("Alt + Shift + E", "Yank focused snippet (MD section, Table row/col/cell, or key/value; macOS: Cmd+Opt+Shift+E)"),
                 ("Alt + ← / →", "Dataspace Breadth: prev/next sibling (File, Sheet, Slide, Page, Section, Key)"),
                 ("Alt + ↑ / ↓", "Dataspace Depth: ascend parent / descend child (macOS: Cmd+Opt+Arrows)"),
-                ("Alt + Y", "Approve inline Workspace diff"),
-                ("Alt + Shift + Y", "Approve all queued inline Workspace diffs"),
-                ("Alt + N", "Reject inline Workspace diff"),
+                ("Alt + Y", "Approve inline Workspace diff (macOS: Cmd+Opt+Y)"),
+                ("Alt + Shift + Y", "Approve all queued inline Workspace diffs (macOS: Cmd+Opt+Shift+Y)"),
+                ("Alt + N", "Reject inline Workspace diff (macOS: Cmd+Opt+N)"),
                 ("/", "Open live slash-command menu (/go, /yank, /edit, /draft, /export…)"),
                 ("F1", "Open & cycle Help (Shortcuts → Vim → Lexicon → Guides)"),
                 ("Ctrl + /", "Toggle Keyboard Shortcuts cheatsheet"),
@@ -364,7 +364,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 
     // Native macOS Command (⌘) keybindings alongside Ctrl+ so Mac users get expected ⌘ shortcuts
-    // while keeping Option+Arrows native for macOS word/paragraph navigation & Ctrl+Arrows for Mission Control.
+    // while avoiding macOS Option dead keys (Option+E = ´, Option+N = ˜, Option+I = ˆ) and keeping
+    // Option+Arrows native for macOS word/paragraph navigation & Ctrl+Arrows for Mission Control.
     #[cfg(target_os = "macos")]
     cx.bind_keys([
         KeyBinding::new("cmd-alt-left", DataspaceBreadthPrev, None),
@@ -376,6 +377,18 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt->", InsertFullDataspacePath, None),
         KeyBinding::new("cmd-alt-shift-up", MoveSessionUp, None),
         KeyBinding::new("cmd-alt-shift-down", MoveSessionDown, None),
+        KeyBinding::new("cmd-alt-e", EditActiveWorkspaceDoc, None),
+        KeyBinding::new("cmd-alt-shift-e", EditActiveStructuredSnippet, None),
+        KeyBinding::new("cmd-alt-y", ApproveWorkspaceEdit, None),
+        KeyBinding::new("cmd-alt-shift-y", ApproveAllWorkspaceEdits, None),
+        KeyBinding::new("cmd-alt-n", RejectWorkspaceEdit, None),
+        KeyBinding::new("cmd-alt-d", ToggleDocColumn, None),
+        KeyBinding::new("cmd-alt-shift-d", ToggleCollageLayout, None),
+        KeyBinding::new("cmd-alt-w", ToggleWorkspacePanel, None),
+        KeyBinding::new("cmd-alt-l", OpenLexicon, None),
+        KeyBinding::new("cmd-alt-[", PrevDeckView, None),
+        KeyBinding::new("cmd-alt-]", NextDeckView, None),
+        KeyBinding::new("cmd-l", ClearPrompt, None),
         KeyBinding::new("cmd-enter", SendPrompt, None),
         KeyBinding::new("cmd-shift-enter", SendDirectSearch, None),
         KeyBinding::new("cmd-.", StopGeneration, None),

@@ -2247,6 +2247,51 @@ impl JinraiApp {
     }
 
 
+    pub(crate) fn is_model_online_only(&self, model_name: &str) -> bool {
+        let name = model_name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        if !self.active_llm_provider().is_local() {
+            return true;
+        }
+        if self
+            .llm
+            .models
+            .iter()
+            .find(|m| m.name == name)
+            .is_some_and(|m| m.is_cloud)
+        {
+            return true;
+        }
+        is_ollama_cloud_model(name, None)
+    }
+
+    pub(crate) fn is_picker_item_online_only(&self, kind: PickerKind, item: &str) -> bool {
+        match kind {
+            PickerKind::Model => self.is_model_online_only(item),
+            PickerKind::Provider => {
+                let name = item.split(" [").next().unwrap_or(item).trim();
+                self.config
+                    .providers
+                    .llm
+                    .iter()
+                    .find(|p| p.name == name)
+                    .is_some_and(|p| !p.is_local())
+            }
+            PickerKind::ComfyBar => {
+                let name = item.split(" [").next().unwrap_or(item).trim();
+                self.config
+                    .providers
+                    .comfy
+                    .iter()
+                    .find(|p| p.name == name)
+                    .is_some_and(|p| !p.is_local())
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn picker_display_label(&self, kind: PickerKind) -> SharedString {
         match kind {
             PickerKind::Session => SharedString::from(self.active_session_name()),
@@ -3584,6 +3629,13 @@ impl JinraiApp {
                 }
             }
             PickerKind::Model => {
+                if self.is_model_online_only(chosen.as_ref()) && !self.config.providers.global_online {
+                    self.status_text = SharedString::from(format!(
+                        "Global Online is OFF — toggle Online ON (top-left) to use online-only model '{}'",
+                        chosen
+                    ));
+                    return;
+                }
                 self.llm.selected_model = chosen.to_string();
                 self.persist_active_session_model();
                 self.apply_model_profile_for_active_model();

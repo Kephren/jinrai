@@ -1747,3 +1747,260 @@ fn phase22_charts_diagrams_table_filter_sort_and_backup_history(cx: &mut TestApp
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[gpui_kit::gpui::test]
+fn xlsx_rendering_breadcrumbs_and_edit_yank_regression(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let _guard = rt.enter();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_xlsx_mac_reg_{}_{}",
+        std::process::id(),
+        ts
+    ));
+    let ws_dir = tmp_dir.join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+
+    // Build a real multi-sheet .xlsx with a sheet name containing spaces and `/` plus live formulas
+    let wb = LoadedWorkbook {
+        rel_path: "budget.xlsx".to_string(),
+        kind: TableFileKind::Xlsx,
+        delimited: None,
+        sheets: vec![
+            TableSheet::from_raw_rows(
+                "Q1 2026 Budget".to_string(),
+                vec![
+                    vec![
+                        CellValue::Text("Item".into()),
+                        CellValue::Text("Cost".into()),
+                        CellValue::Text("Revenue".into()),
+                        CellValue::Text("Profit".into()),
+                    ],
+                    vec![
+                        CellValue::Text("Alpha".into()),
+                        CellValue::Number(1200.0),
+                        CellValue::Number(3500.0),
+                        CellValue::Formula {
+                            expr: "=C2-B2".into(),
+                            cached: "2300".into(),
+                        },
+                    ],
+                    vec![
+                        CellValue::Text("Beta".into()),
+                        CellValue::Number(800.0),
+                        CellValue::Number(2400.0),
+                        CellValue::Formula {
+                            expr: "=C3-B3".into(),
+                            cached: "1600".into(),
+                        },
+                    ],
+                ],
+                true,
+            ),
+            TableSheet::from_raw_rows(
+                "Summary".to_string(),
+                vec![
+                    vec![CellValue::Text("Metric".into()), CellValue::Text("Value".into())],
+                    vec![CellValue::Text("Status".into()), CellValue::Text("Green".into())],
+                ],
+                true,
+            ),
+        ],
+        total_bytes: 0,
+        parse_ms: 0.0,
+    };
+    let xlsx_bytes = jinrai_core::write_workbook_xlsx_bytes(&wb).unwrap();
+    std::fs::write(ws_dir.join("budget.xlsx"), xlsx_bytes).unwrap();
+    std::fs::write(ws_dir.join("broken.xlsx"), b"not-a-valid-zip-xlsx").unwrap();
+
+    let db_path = tmp_dir.join("jinrai.db");
+    let cfg_path = tmp_dir.join("config.toml");
+    let store = JinraiStore::open(&db_path).unwrap();
+    let cfg = JinraiConfig::default();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(rt, cfg, Some(cfg_path.clone()), store, false, window, cx)
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.run_until_parked();
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        app_entity.update(cx, |app, cx| {
+            app.workspace.dir = Some(ws_dir.clone());
+            app.refresh_workspace_files();
+            app.open_workspace_doc("budget.xlsx", Some(window), cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+
+        // 1. XLSX viewer renders with real non-zero geometry, even when Rich is toggled OFF
+        assert!(window.find("jinrai-table-viewer").visible());
+        let rows_bounds = window.find("jinrai-table-rows").bounds();
+        assert!(
+            f32::from(rows_bounds.size.height) > 100.0 && f32::from(rows_bounds.size.width) > 200.0,
+            "XLSX table grid must have non-zero viewport bounds, got {rows_bounds:?}"
+        );
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+        assert!(
+            !app_entity.read(cx).results.markdown_formatted,
+            "Rich toggle should now be OFF"
+        );
+        assert!(
+            window.find("jinrai-table-viewer").visible(),
+            "Binary .xlsx must remain rendered in Table Viewer even when Rich is OFF"
+        );
+        assert!(
+            window.try_find("table-pluck-btn").is_some(),
+            "Table Yank button must remain visible for .xlsx even when Rich is OFF"
+        );
+        window.press("ctrl-shift-r", cx);
+        window.render_frame(cx);
+
+        // 2. Header breadcrumb renders cleanly and updates live on row/col clicks (even from depth 0!)
+        let bar_b = window.find("jinrai-doc-breadcrumb-bar").bounds();
+        let trig_b = window.find("jinrai-doc-breadcrumb-trigger").bounds();
+        assert!(
+            f32::from(trig_b.size.width) >= 120.0 && trig_b.right() <= bar_b.right() + px(1.0),
+            "Header breadcrumb trigger must have readable width inside bar: trig={trig_b:?}, bar={bar_b:?}"
+        );
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_address().0,
+            r#"budget.xlsx::["Q1 2026 Budget"]"#
+        );
+
+        // Click row #1 -> breadcrumb must immediately reflect row[1] (not stay stuck on sheet name!)
+        window.click("table-row-num-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_address().0,
+            r#"budget.xlsx::["Q1 2026 Budget"].row[1]"#
+        );
+
+        // Click column header Cost -> breadcrumb must reflect col[cost]
+        window.click("table-col-hdr-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_address().0,
+            r#"budget.xlsx::["Q1 2026 Budget"].col[cost]"#
+        );
+
+        // Even if dataspace_depth was 0, clicking a row immediately restores breadcrumb visibility
+        app_entity.update(cx, |app, _| {
+            app.workspace.dataspace_depth = 0;
+        });
+        window.click("table-row-num-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).doc_breadcrumb_address().0,
+            r#"budget.xlsx::["Q1 2026 Budget"].row[1]"#
+        );
+
+        // 3. Bare `/yank` yanks the currently focused row into Prompt!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/yank", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_some(),
+            "Bare `/yank` must yank the focused table row into Prompt"
+        );
+        assert!(
+            app_entity.read(cx).prompt.input.read(cx).value().contains("Alpha"),
+            "Yanked row must contain Alpha"
+        );
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+
+        // 4. `/yank budget.xlsx` (bare filename without `::`) opens the Prompt Table Editor!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("/yank budget.xlsx", window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).doc.active_table_editor.is_some(),
+            "`/yank budget.xlsx` must open the Prompt Table Editor"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.cancel_table_editor(Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // 5. `/edit ["Q1 / Q2 Budget"]` (quoted sheet name containing `/`) opens Table Editor instead of failing!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(r#"/edit ["Q1 2026 Budget"]"#, window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).doc.active_table_editor.is_some(),
+            "`/edit [\"Q1 / Q2 Budget\"]` must recognize quoted sheet name with `/` and open Table Editor"
+        );
+        app_entity.update(cx, |app, cx| {
+            app.cancel_table_editor(Some(window), cx);
+        });
+        window.render_frame(cx);
+
+        // 6. `/yank budget.xlsx::["Q1 / Q2 Budget"].row[2]` jumps & yanks row 2 cleanly!
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value(r#"/yank budget.xlsx::["Q1 2026 Budget"].row[2]"#, window, cx);
+                ed.focus(window, cx);
+            });
+            app.on_prompt_changed(cx);
+        });
+        window.press("ctrl-enter", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).workspace.editing_snippet.is_some()
+                && app_entity.read(cx).prompt.input.read(cx).value().contains("Beta"),
+            "`/yank budget.xlsx::[\"Q1 / Q2 Budget\"].row[2]` must yank row 2 (Beta)"
+        );
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+
+        // 7. Corrupt `.xlsx` shows a visible diagnostic error banner instead of blank/stale doc!
+        app_entity.update(cx, |app, cx| {
+            app.open_workspace_doc("broken.xlsx", Some(window), cx);
+        });
+        window.render_frame(cx);
+        assert!(
+            window.try_find("jinrai-table-error").is_some(),
+            "Corrupt .xlsx must show visible jinrai-table-error banner"
+        );
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -22,6 +22,31 @@ pub struct OllamaModelInfo {
     pub size_bytes: u64,
     pub parameter_size: Option<String>,
     pub quantization_level: Option<String>,
+    /// True when the model is hosted remotely/online-only (external cloud provider OR Ollama Cloud `*:cloud`/`*-cloud`/`remote_host`).
+    #[serde(default)]
+    pub is_cloud: bool,
+}
+
+/// Returns `true` when an Ollama model routes traffic to an online/cloud host rather than running
+/// locally (either `/api/tags` reported `remote_host`/`remote_model`, or the model tag ends with
+/// `:cloud` / `-cloud`).
+pub fn is_ollama_cloud_model(name: &str, remote_host: Option<&str>) -> bool {
+    if let Some(host) = remote_host.map(str::trim).filter(|s| !s.is_empty())
+        && !crate::providers::is_local_or_lan_url(host)
+    {
+        return true;
+    }
+    let low = name.trim().to_ascii_lowercase();
+    if low.ends_with(":cloud") || low.ends_with("-cloud") {
+        return true;
+    }
+    if let Some((_, tag)) = low.split_once(':') {
+        return tag == "cloud"
+            || tag.ends_with("-cloud")
+            || tag.starts_with("cloud-")
+            || tag.contains("-cloud-");
+    }
+    false
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -83,6 +108,10 @@ struct RawTagModel {
     name: String,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    remote_host: Option<String>,
+    #[serde(default)]
+    remote_model: Option<String>,
     #[serde(default)]
     details: Option<RawModelDetails>,
 }
@@ -180,14 +209,23 @@ impl OllamaClient {
         let mut out: Vec<OllamaModelInfo> = parsed
             .models
             .into_iter()
-            .map(|m| OllamaModelInfo {
-                name: m.name,
-                size_bytes: m.size,
-                parameter_size: m.details.as_ref().and_then(|d| d.parameter_size.clone()),
-                quantization_level: m
-                    .details
-                    .as_ref()
-                    .and_then(|d| d.quantization_level.clone()),
+            .map(|m| {
+                let has_remote_model = m
+                    .remote_model
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                let is_cloud =
+                    is_ollama_cloud_model(&m.name, m.remote_host.as_deref()) || has_remote_model;
+                OllamaModelInfo {
+                    name: m.name,
+                    size_bytes: m.size,
+                    parameter_size: m.details.as_ref().and_then(|d| d.parameter_size.clone()),
+                    quantization_level: m
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.quantization_level.clone()),
+                    is_cloud,
+                }
             })
             .collect();
         out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -489,5 +527,31 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].role, "system");
         assert!(msgs[1].content.contains("Plan our Rust migration"));
+    }
+
+    #[test]
+    fn detects_ollama_cloud_models_and_enforces_online_gate() {
+        assert!(is_ollama_cloud_model("qwen3-coder:480b-cloud", None));
+        assert!(is_ollama_cloud_model("glm-4.6:cloud", None));
+        assert!(is_ollama_cloud_model("deepseek-v3.1:671b-cloud", None));
+        assert!(is_ollama_cloud_model("custom-model", Some("https://ollama.com")));
+        assert!(!is_ollama_cloud_model("gemma4:26b", None));
+        assert!(!is_ollama_cloud_model("qwen3:32b", Some("http://192.168.1.50:11434")));
+
+        let local_ollama = crate::LlmProviderConfig::preset_ollama(DEFAULT_OLLAMA_URL);
+        assert!(
+            crate::enforce_model_online_gate(&local_ollama, "gemma4:26b", false).is_ok(),
+            "Local Ollama model must be allowed when Global Online is OFF"
+        );
+        assert!(
+            crate::enforce_model_online_gate(&local_ollama, "qwen3-coder:480b-cloud", false)
+                .is_err(),
+            "Ollama Cloud model must be blocked when Global Online is OFF"
+        );
+        assert!(
+            crate::enforce_model_online_gate(&local_ollama, "qwen3-coder:480b-cloud", true)
+                .is_ok(),
+            "Ollama Cloud model must be allowed when Global Online is ON"
+        );
     }
 }

@@ -110,7 +110,7 @@ pub use manuscript::{
 };
 pub use ollama::{
     ChatMessage, ChatOptions, OllamaClient, OllamaModelInfo, RunningModelPs, StreamDelta,
-    build_compaction_messages,
+    build_compaction_messages, is_ollama_cloud_model,
 };
 pub use online::{
     OnlineClient, WEB_FETCH_MAX_CHARS, WebSearchResult, WikimediaPhoto, build_search_query,
@@ -138,7 +138,8 @@ pub use providers::{
     BrowserAuthKind, BrowserAuthOutcome, BrowserAuthStart, ComfyAuthMode, ComfyProviderConfig,
     DEFAULT_LOCAL_COMFY_ID, DEFAULT_LOCAL_PROVIDER_ID, LlmProtocol, LlmProviderConfig,
     ModelProbeOutcome, OAuthTokenRecord, ProvidersConfig, SecretsStore, api_key_fingerprint,
-    chat_once_provider, enforce_global_online_gate, ensure_fresh_oauth_credential,
+    chat_once_provider, enforce_global_online_gate, enforce_model_online_gate,
+    ensure_fresh_oauth_credential,
     format_provider_http_error, gemini_model_sort_key, generate_pkce_pair,
     is_chat_capable_gemini_model, is_chat_capable_openai_model, is_local_or_lan_url,
     is_unusable_model_error, list_provider_models, openai_model_sort_key, pkce_challenge_s256,

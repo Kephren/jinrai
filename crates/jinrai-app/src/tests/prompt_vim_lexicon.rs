@@ -750,18 +750,21 @@ fn unified_searchable_pickers_and_global_search_keyboard_nav(cx: &mut TestAppCon
                     size_bytes: 0,
                     parameter_size: None,
                     quantization_level: None,
+                    is_cloud: false,
                 },
                 OllamaModelInfo {
                     name: "qwen3:32b".into(),
                     size_bytes: 0,
                     parameter_size: None,
                     quantization_level: None,
+                    is_cloud: false,
                 },
                 OllamaModelInfo {
                     name: "llama3.3:70b".into(),
                     size_bytes: 0,
                     parameter_size: None,
                     quantization_level: None,
+                    is_cloud: false,
                 },
             ];
             app

@@ -903,6 +903,12 @@ pub(crate) struct WorkspaceState {
     pub(crate) zen_ref_active: Option<usize>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum PendingTableAction {
+    OpenEditor,
+    Navigate { raw: String, pluck: bool },
+}
+
 pub(crate) struct DocViewState {
     pub(crate) title: SharedString,
     pub(crate) content: SharedString,
@@ -910,6 +916,8 @@ pub(crate) struct DocViewState {
     pub(crate) raw_state: Entity<TextareaState>,
     pub(crate) raw_dirty: bool,
     pub(crate) active_table: Option<LoadedWorkbook>,
+    pub(crate) active_table_error: Option<String>,
+    pub(crate) pending_table_action: Option<PendingTableAction>,
     pub(crate) active_table_sheet: usize,
     pub(crate) active_table_selected_col: Option<usize>,
     pub(crate) active_table_selected_row: Option<usize>,

@@ -3443,6 +3443,122 @@ fn phase27_active_prompt_context_folding_negative_prompt_matrix_yank_and_alt_pre
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[gpui_kit::test]
+fn online_only_models_gray_out_when_offline_show_globe_and_unlock_online(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-online-models-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.providers.global_online = false;
+    cfg.save(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("CloudModels", DEFAULT_OLLAMA_URL, "gemma4:26b")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app = JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            );
+            app.llm.models = vec![
+                OllamaModelInfo {
+                    name: "gemma4:26b".into(),
+                    size_bytes: 16_000_000_000,
+                    parameter_size: Some("26B".into()),
+                    quantization_level: Some("Q4_K_M".into()),
+                    is_cloud: false,
+                },
+                OllamaModelInfo {
+                    name: "qwen3-coder:480b-cloud".into(),
+                    size_bytes: 0,
+                    parameter_size: Some("480B".into()),
+                    quantization_level: None,
+                    is_cloud: true,
+                },
+            ];
+            app.llm.selected_model = "gemma4:26b".to_string();
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        // Local model selected: no online globe on trigger, no Online OFF badge
+        assert!(window.try_find("model-select-online-icon").is_none());
+        assert!(window.try_find("provider-locked-badge").is_none());
+
+        // Open Model dropdown: local model has NO globe; cloud model has Globe icon & is blocked offline!
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("picker-online-icon-0").is_none());
+        assert!(window.find("picker-online-icon-1").visible());
+
+        // Clicking grayed-out online-only model while Global Online is OFF keeps local model active
+        window.click("picker-hit-1", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).llm.selected_model, "gemma4:26b");
+        assert!(app_entity.read(cx).status_text.contains("Global Online is OFF"));
+
+        // Enable Global Online -> cloud model stays marked with Globe and can now be selected!
+        app_entity.update(cx, |app, cx| {
+            app.confirm_global_online(cx);
+        });
+        window.render_frame(cx);
+        window.click("model-select", cx);
+        window.render_frame(cx);
+        assert!(window.find("picker-online-icon-1").visible());
+        window.click("picker-hit-1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).llm.selected_model,
+            "qwen3-coder:480b-cloud"
+        );
+        assert!(window.find("model-select-online-icon").visible());
+        assert!(window.try_find("provider-locked-badge").is_none());
+
+        // Flip Global Online OFF while cloud model is selected -> trigger shows Globe + grayed label + Online OFF badge!
+        app_entity.update(cx, |app, cx| {
+            app.config.providers.global_online = false;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("model-select-online-icon").visible());
+        assert!(window.find("provider-locked-badge").visible());
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 
 
 

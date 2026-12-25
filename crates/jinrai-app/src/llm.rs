@@ -1267,6 +1267,21 @@ impl JinraiApp {
             return;
         }
         let global_online = self.config.providers.global_online;
+        if self.is_model_online_only(&self.llm.selected_model) {
+            self.status_text = SharedString::from(if global_online {
+                format!(
+                    "'{}' is an online-only cloud model — no local VRAM preload needed",
+                    self.llm.selected_model
+                )
+            } else {
+                format!(
+                    "Global Online is OFF — toggle Online ON (top-left) to use online-only model '{}'",
+                    self.llm.selected_model
+                )
+            });
+            cx.notify();
+            return;
+        }
         if let Err(err) = enforce_global_online_gate(&prov.base_url, global_online, &prov.name) {
             self.status_text = SharedString::from(err.to_string());
             cx.notify();

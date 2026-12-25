@@ -370,12 +370,18 @@ impl JinraiApp {
                                 self.start_edit_ws_file_in_prompt(Some(known_rel), window, cx);
                                 return None;
                             }
+                            let unquoted_sheet = arg
+                                .trim()
+                                .trim_start_matches("[\"")
+                                .trim_end_matches("\"]")
+                                .trim_matches('"')
+                                .trim_end_matches(['/', '!', '.']);
                             let is_active_target = self
                                 .doc.active_structured
                                 .as_ref()
                                 .is_some_and(|d| d.find_node_by_target(&arg).is_some())
                                 || self.doc.active_table.as_ref().is_some_and(|wb| {
-                                    wb.sheet_index_by_name(arg.trim()).is_some()
+                                    wb.sheet_index_by_name(unquoted_sheet).is_some()
                                         || parse_table_snippet_target(
                                             wb,
                                             self.doc.active_table_sheet,
@@ -386,17 +392,21 @@ impl JinraiApp {
                                 || (!self.doc.active_md_sections.is_empty()
                                     && find_markdown_section(&self.doc.active_md_sections, &arg)
                                         .is_some());
-                            let looks_like_file_path = arg.contains('/')
-                                || arg.ends_with(".md")
-                                || arg.ends_with(".txt")
-                                || arg.ends_with(".json")
-                                || arg.ends_with(".yaml")
-                                || arg.ends_with(".yml")
-                                || arg.ends_with(".toml")
-                                || arg.ends_with(".xml")
-                                || arg.ends_with(".csv")
-                                || arg.ends_with(".tsv")
-                                || arg.ends_with(".xlsx");
+                            let is_bracket_or_xml_target = arg.trim_start().starts_with('[')
+                                || arg.trim_start().starts_with('/')
+                                || arg.contains("[\"");
+                            let looks_like_file_path = !is_bracket_or_xml_target
+                                && (arg.contains('/')
+                                    || arg.ends_with(".md")
+                                    || arg.ends_with(".txt")
+                                    || arg.ends_with(".json")
+                                    || arg.ends_with(".yaml")
+                                    || arg.ends_with(".yml")
+                                    || arg.ends_with(".toml")
+                                    || arg.ends_with(".xml")
+                                    || arg.ends_with(".csv")
+                                    || arg.ends_with(".tsv")
+                                    || arg.ends_with(".xlsx"));
                             if is_active_target
                                 || (!looks_like_file_path
                                     && (self.doc.active_structured.is_some()
@@ -664,7 +674,11 @@ impl JinraiApp {
                             return None;
                         }
                         "/yank" => {
-                            self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                            if arg.trim().is_empty() {
+                                self.start_edit_ws_snippet_in_prompt(None, window, cx);
+                            } else {
+                                self.navigate_to_dataspace_address(&arg, true, Some(window), cx);
+                            }
                             return None;
                         }
                         "/manuscript" => {

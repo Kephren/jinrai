@@ -80,18 +80,26 @@ impl JinraiApp {
         let online_amber: Hsla = rgb(0xf59e0b).into();
 
         div()
+            .id("jinrai-top-bar")
+            .test_support()
+            .flex_shrink_0()
             .w_full()
-            .h(px(44.))
+            .min_h(px(44.))
             .px_3()
+            .py_1p5()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_x_3()
+            .gap_y_1p5()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child({
@@ -240,6 +248,7 @@ impl JinraiApp {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child({
@@ -390,7 +399,30 @@ impl JinraiApp {
             .cloned()
             .unwrap_or_else(|| Rc::new(Cell::new(Bounds::default())));
 
-        let tip = kind.tooltip();
+        let is_online_trigger = !is_empty
+            && match kind {
+                PickerKind::Model => self.is_model_online_only(&self.llm.selected_model),
+                PickerKind::Provider => !self.active_llm_provider().is_local(),
+                PickerKind::ComfyBar => !self
+                    .config
+                    .providers
+                    .active_comfy(&self.comfy.edit_id)
+                    .is_local(),
+                _ => false,
+            };
+        let is_locked_offline = is_online_trigger && !self.config.providers.global_online;
+        let online_amber: Hsla = rgb(0xf59e0b).into();
+
+        let tip: SharedString = if is_locked_offline {
+            SharedString::from(format!(
+                "{} — Online-only (toggle Global Online ON at top-left to use)",
+                kind.tooltip()
+            ))
+        } else if is_online_trigger {
+            SharedString::from(format!("{} — Online-only cloud model / server", kind.tooltip()))
+        } else {
+            SharedString::from(kind.tooltip())
+        };
         div()
             .id(trigger_id)
             .test_support()
@@ -408,7 +440,7 @@ impl JinraiApp {
             .justify_between()
             .gap_1p5()
             .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_prepaint(move |bounds, _window, _cx| {
                 bounds_cell.set(bounds);
@@ -416,6 +448,23 @@ impl JinraiApp {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_picker(kind, window, cx);
             }))
+            .when(is_online_trigger, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{trigger_id}-online-icon")))
+                        .test_support()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(Icon::new(IconName::Globe).xsmall().text_color(
+                            if is_locked_offline {
+                                theme.muted_foreground.opacity(0.55)
+                            } else {
+                                online_amber
+                            },
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -424,6 +473,8 @@ impl JinraiApp {
                     .truncate()
                     .text_color(if is_empty {
                         theme.muted_foreground
+                    } else if is_locked_offline {
+                        theme.muted_foreground.opacity(0.60)
                     } else {
                         theme.foreground
                     })
@@ -555,6 +606,13 @@ impl JinraiApp {
         };
 
         if is_comfy_bar {
+            let active_comfy = self.config.providers.active_comfy(&self.comfy.edit_id);
+            let comfy_srv_tip = format!(
+                "ComfyUI server: {} [{}]\n{} (configure: Alt+G)",
+                active_comfy.name,
+                active_comfy.scope_badge(),
+                active_comfy.url
+            );
             let wf_tip = self
                 .active_comfy_workflow_summary()
                 .map(|w| format!("Workflow defaults ({AUTO_SYMBOL}): {}", w.info.summary_line()))
@@ -562,9 +620,11 @@ impl JinraiApp {
             return div()
                 .id("jinrai-comfy-bar")
                 .test_support()
+                .flex_shrink_0()
                 .w_full()
-                .h(px(38.))
+                .min_h(px(38.))
                 .px_3()
+                .py_1()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -577,8 +637,10 @@ impl JinraiApp {
                         .flex_1()
                         .min_w_0()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .gap_1p5()
+                        .gap_x_2()
+                        .gap_y_1()
                         .child(
                             Button::new("comfy-bar-reload-btn")
                                 .outline()
@@ -590,22 +652,32 @@ impl JinraiApp {
                                 })),
                         )
                         .child(
-                            div().w(px(116.)).flex_shrink_0().child(
-                                self.render_picker_trigger(
+                            div()
+                                .id("comfy-bar-select-wrap")
+                                .test_support()
+                                .flex_1()
+                                .min_w(px(190.))
+                                .max_w(px(280.))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        comfy_srv_tip.clone(),
+                                    )
+                                    .build(window, cx)
+                                })
+                                .child(self.render_picker_trigger(
                                     PickerKind::ComfyBar,
                                     "comfy-bar-select",
                                     "ComfyUI…",
                                     false,
                                     cx,
-                                ),
-                            ),
+                                )),
                         )
                         .child(
                             div()
                                 .id("comfy-bar-wf-wrap")
                                 .flex_1()
-                                .min_w(px(100.))
-                                .max_w(px(190.))
+                                .min_w(px(170.))
+                                .max_w(px(280.))
                                 .tooltip(move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(wf_tip.clone())
                                         .build(window, cx)
@@ -900,13 +972,15 @@ impl JinraiApp {
         div()
             .id("jinrai-llm-bar")
             .test_support()
+            .flex_shrink_0()
             .w_full()
-            .h(px(38.))
+            .min_h(px(38.))
             .px_3()
+            .py_1()
             .flex()
             .items_center()
             .justify_between()
-            .gap_3()
+            .gap_2()
             .bg(theme.background)
             .border_b_1()
             .border_color(theme.border)
@@ -916,8 +990,10 @@ impl JinraiApp {
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .child(
                         Button::new("refresh-models")
                             .outline()
@@ -941,7 +1017,7 @@ impl JinraiApp {
                         )
                     })
                     .child(
-                        div().w(px(128.)).flex_shrink_0().child(
+                        div().min_w(px(150.)).max_w(px(220.)).flex_shrink_0().child(
                             self.render_picker_trigger(
                                 PickerKind::Provider,
                                 "provider-select",
@@ -952,7 +1028,7 @@ impl JinraiApp {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w(px(120.)).max_w(px(300.)).child(
+                        div().flex_1().min_w(px(160.)).max_w(px(320.)).child(
                             self.render_picker_trigger(
                                 PickerKind::Model,
                                 "model-select",
@@ -963,7 +1039,9 @@ impl JinraiApp {
                         ),
                     )
                     .when(
-                        !active_prov.is_local() && !self.config.providers.global_online,
+                        (!active_prov.is_local()
+                            || self.is_model_online_only(&self.llm.selected_model))
+                            && !self.config.providers.global_online,
                         |el| {
                             el.child(
                                 div()
@@ -1215,6 +1293,7 @@ impl JinraiApp {
 
         let results_right_group = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1p5()
             .child(find_btn)
@@ -1283,19 +1362,25 @@ impl JinraiApp {
             });
 
         let results_header = div()
+            .id("jinrai-results-header")
+            .test_support()
             .flex_1()
             .min_w_0()
-            .h_full()
             .px_3()
+            .py_1()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
+            .gap_x_2()
+            .gap_y_1()
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap_4()
+                    .gap_x_3()
+                    .gap_y_1()
                     .child(self.render_toggle_switch(
                         "toggle-markdown",
                         IconName::FileText,
@@ -1331,10 +1416,11 @@ impl JinraiApp {
 
         let doc_w = self.layout.doc_width;
         div()
+            .flex_shrink_0()
             .w_full()
-            .h(px(36.))
+            .min_h(px(36.))
             .flex()
-            .items_center()
+            .items_stretch()
             .bg(secondary)
             .border_b_1()
             .border_color(border)
@@ -1350,15 +1436,14 @@ impl JinraiApp {
                     }));
 
                 div()
-                    .h_full()
+                    .flex_shrink_0()
                     .flex()
-                    .items_center()
+                    .items_stretch()
                     .child(
                         div()
                             .id("doc-header-double-border")
                             .test_support()
                             .w(px(6.))
-                            .h_full()
                             .bg(bg)
                             .border_l_1()
                             .border_color(border),
@@ -1368,11 +1453,12 @@ impl JinraiApp {
                             .id("jinrai-deck-header-bar")
                             .test_support()
                             .w(px(doc_w))
-                            .h_full()
                             .px_2()
+                            .py_1()
                             .border_l_1()
                             .border_color(border)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap_1p5()
@@ -1381,6 +1467,7 @@ impl JinraiApp {
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_1p5()
                                     .child(
@@ -1464,15 +1551,14 @@ impl JinraiApp {
                     .into_any_element()
             } else if self.layout.doc_col_open {
                 div()
-                    .h_full()
+                    .flex_shrink_0()
                     .flex()
-                    .items_center()
+                    .items_stretch()
                     .child(
                         div()
                             .id("doc-header-double-border")
                             .test_support()
                             .w(px(6.))
-                            .h_full()
                             .bg(bg)
                             .border_l_1()
                             .border_color(border),
@@ -1482,11 +1568,12 @@ impl JinraiApp {
                             .id("jinrai-doc-breadcrumb-bar")
                             .test_support()
                             .w(px(doc_w))
-                            .h_full()
                             .px_2()
+                            .py_1()
                             .border_l_1()
                             .border_color(border)
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .gap_1p5()
@@ -1515,12 +1602,22 @@ impl JinraiApp {
             || self.doc.active_deck.is_some();
         let no_approvals = self.workspace.pending_approvals.is_empty();
 
-        // Table Copy & Yank (when a table is open in Rich view)
+        // Table Copy & Yank (always available for Excel/ODS; Rich view for CSV/TSV)
+        let yank_key = if cfg!(target_os = "macos") {
+            "⌘⌥⇧E"
+        } else {
+            "Alt+Shift+E"
+        };
+        let edit_key = if cfg!(target_os = "macos") {
+            "⌘⌥E"
+        } else {
+            "Alt+E"
+        };
         let table_actions = self
             .doc
             .active_table
             .as_ref()
-            .filter(|_| no_approvals && self.results.markdown_formatted)
+            .filter(|wb| no_approvals && (self.results.markdown_formatted || wb.kind.is_excel()))
             .and_then(|wb| {
                 let sheet = wb.active_sheet(self.doc.active_table_sheet)?;
                 let copy_tip = if let Some((r, c)) = self.doc.active_table_selected_cell {
@@ -1548,18 +1645,18 @@ impl JinraiApp {
                     .or_else(|| (!sheet.columns.is_empty()).then_some(0));
                 let yank_tip = if let Some((r, c)) = self.doc.active_table_selected_cell {
                     format!(
-                        "Yank cell {}{} into Prompt (Alt+Shift+E • /yank)",
+                        "Yank cell {}{} into Prompt ({yank_key} • /yank)",
                         excel_col_letter(c),
                         if sheet.has_header { r + 2 } else { r + 1 }
                     )
                 } else if let Some(r) = self.doc.active_table_selected_row {
-                    format!("Yank row {} into Prompt as raw values & =formulas (Alt+Shift+E • /yank)", r + 1)
+                    format!("Yank row {} into Prompt as raw values & =formulas ({yank_key} • /yank)", r + 1)
                 } else if let Some(ci) = selected_col_idx
                     && let Some(col) = sheet.columns.get(ci)
                 {
-                    format!("Yank column {} ({}) into Prompt (Alt+Shift+E • /yank)", col.excel_col, col.header)
+                    format!("Yank column {} ({}) into Prompt ({yank_key} • /yank)", col.excel_col, col.header)
                 } else {
-                    "Yank selected row/column/cell into Prompt (Alt+Shift+E • /yank)".to_string()
+                    format!("Yank selected row/column/cell into Prompt ({yank_key} • /yank)")
                 };
                 Some((copy_tip, yank_tip, wb.kind.is_writable()))
             });
@@ -1643,7 +1740,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowLeftFromLine))
-                    .tooltip("Yank highlighted key/value/node into Prompt — Ctrl+Enter validates & splices back (Alt+Shift+E • /yank)")
+                    .tooltip(format!("Yank highlighted key/value/node into Prompt — validates & splices back ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                     }));
@@ -1658,7 +1755,7 @@ impl JinraiApp {
                     .outline()
                     .xsmall()
                     .icon(Icon::new(IconName::ArrowLeftFromLine))
-                    .tooltip("Yank focused Markdown section into Prompt (Alt+Shift+E • /yank)")
+                    .tooltip(format!("Yank focused Markdown section into Prompt ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
                     }));
@@ -1670,9 +1767,9 @@ impl JinraiApp {
             })
             .when(has_active_ws_doc && !is_readonly, |row| {
                 let tip = if self.doc.active_table.is_some() {
-                    "Yank full table into Prompt Table Editor (Alt+E)"
+                    format!("Yank full table into Prompt Table Editor ({edit_key})")
                 } else {
-                    "Yank document into Prompt editor (Alt+E)"
+                    format!("Yank document into Prompt editor ({edit_key})")
                 };
                 let edit_btn = Button::new("ws-doc-edit-btn")
                     .outline()
@@ -1715,8 +1812,9 @@ impl JinraiApp {
                 .text_base()
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .max_w(px(160.))
+                        .flex_shrink(1.0)
+                        .min_w(px(36.))
+                        .max_w(px(140.))
                         .text_color(muted_fg)
                         .whitespace_nowrap()
                         .truncate()
@@ -1732,7 +1830,7 @@ impl JinraiApp {
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(48.))
                         .text_color(fg)
                         .font_medium()
                         .whitespace_nowrap()
@@ -1758,7 +1856,7 @@ impl JinraiApp {
             .id("jinrai-doc-breadcrumb-trigger")
             .test_support()
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.))
             .px_1()
             .py_0p5()
             .flex()
