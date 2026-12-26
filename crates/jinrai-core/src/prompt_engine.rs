@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 
 use crate::TurnRecord;
 
-/// A single slash command definition matching `ollama-gui` parity.
+/// A single slash command definition surfaced in the `/` command menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
     pub cmd: &'static str,
+    pub category: &'static str,
     pub description: &'static str,
     pub needs_arg: bool,
 }
@@ -14,237 +15,296 @@ pub struct SlashCommandSpec {
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         cmd: "/render",
+        category: "Comfy",
         description: "Render latest snippet in ComfyUI (optional: 2mp, 16:9, x4, workflow)",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/comfy",
+        category: "Comfy",
         description: "Send exact literal text directly to ComfyUI (skips LLM)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/draw",
+        category: "Comfy",
         description: "Ask AI to craft & render an image once in ComfyUI",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/draft",
+        category: "Comfy",
         description: "Draft/refine an image snippet only (ComfyUI locked off)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/pic",
-        description: "Look up real photos on Wikipedia/Wikimedia (never draws)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
         cmd: "/web",
+        category: "Web",
         description: "Search the live web & read pages (never draws)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/ws",
-        description: "Open/toggle session Workspace & Document column (Alt+D / Alt+W)",
-        needs_arg: false,
+        cmd: "/pic",
+        category: "Web",
+        description: "Look up real photos on Wikipedia/Wikimedia (never draws)",
+        needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/write",
+        category: "Workspace",
         description: "Ask AI to edit/update the active Workspace doc once (/write <change>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/new",
+        category: "Workspace",
         description: "Create one or more empty Workspace files (/new a.md b.csv)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/read",
-        description: "Discuss a Workspace document with AI (/read <file>)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
         cmd: "/edit",
+        category: "Workspace",
         description: "Open a file or yank an address into the editor (/edit <file | address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/yank",
+        category: "Dataspace",
         description: "Jump to a dataspace address and yank it straight into the editor (/yank <address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/save",
+        category: "Workspace",
         description: "Save latest reply straight to Workspace (/save <file.md>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/open",
+        category: "Workspace",
         description: "Open a Workspace document in default OS editor (/open <file>)",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/table",
-        description: "Inspect/configure active CSV/Excel table (/table [delim|header|quotes|sheet|export])",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/validate",
-        description: "Validate active JSON/YAML/TOML/XML file & report exact line:col errors",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/format",
-        description: "Pretty-format active JSON/YAML/TOML/XML file via Approval Queue",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
         cmd: "/go",
+        category: "Dataspace",
         description: "Universal dataspace jump: file::path, key, cell/row/col/sheet, section, page, or slide (/go <address>)",
         needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/pin",
-        description: "Pin active file/node or an address into the Context Pin Tray (/pin [file::node])",
+        category: "Workspace",
+        description: "Pin or clear items in the Context Pin Tray (/pin [file::node | off <target> | clear])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/unpin",
-        description: "Remove a pinned context item or clear all pins (/unpin [target | all])",
+        cmd: "/format",
+        category: "Dataspace",
+        description: "Pretty-format or validate active JSON/YAML/TOML/XML file (/format [check])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/collage",
-        description: "Toggle Conversation vs Collage layout (Results + Deck over Prompt + Document — Alt+Shift+D)",
+        cmd: "/table",
+        category: "Tables",
+        description: "Inspect/configure active CSV/Excel table (/table [delim|header|quotes|sheet|export])",
         needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/deck",
-        description: "Open Deck view or run matrix (/deck [gallery | inspect | compare | matrix ... | trash])",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/diverge",
-        description: "Generate 4 contrasting creative lenses (/diverge [--story|--visual|--product] <idea>)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
-        cmd: "/spark",
-        description: "Offline creative spark / constraint / palette (/spark [constraint|visual|story|palette|all])",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/mood",
-        description: "Draft a 3-frame visual mood strip storyboard (/mood [--go] <concept>)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
-        cmd: "/board",
-        description: "Open or add to Workspace Mood/Idea Board (/board [open|add <note>|palette #hex,...|pin])",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/manuscript",
-        description: "Show manuscript stats & chapter overview",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/scaffold",
-        description: "Scaffold workspace template (/scaffold story | business | novel)",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
-        cmd: "/radar",
-        description: "Run zero-token Prose Radar on active doc (echoes, filters, adverbs, cadence)",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/summarize",
-        description: "Summarize active chapter into outline/summaries.md for continuity",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/continuity",
-        description: "Search a name, item, or phrase across every chapter & bible file",
-        needs_arg: true,
-    },
-    SlashCommandSpec {
-        cmd: "/export",
-        description: "Export active doc or project (`all`) to DOCX, PDF, HTML, or MD (/export <docx|pdf|html|md> [preset] [out])",
-        needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/chart",
+        category: "Tables",
         description: "Render interactive/SVG chart from active table (/chart [bar|line|area|pie|scatter] [x] [y])",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/filter",
+        category: "Tables",
         description: "Filter active table rows non-destructively (/filter <query> | clear)",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/history",
-        description: "Browse .jinrai-backups/ snapshots & time-travel diff for active file",
+        category: "Workspace",
+        description: "Browse .jinrai-backups/ snapshots or revert latest edit (/history [undo])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/undo-edit",
-        description: "Restore latest .jinrai-backups/ snapshot for active file (undoable)",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/copy",
-        description: "Copy latest snippet (or last reply) to clipboard",
-        needs_arg: false,
-    },
-    SlashCommandSpec {
-        cmd: "/workflow",
-        description: "Switch active session's ComfyUI workflow preset",
+        cmd: "/export",
+        category: "Workspace",
+        description: "Export active doc or project (`all`) to DOCX, PDF, HTML, or MD (/export <docx|pdf|html|md> [preset] [out])",
         needs_arg: true,
     },
     SlashCommandSpec {
-        cmd: "/compact",
-        description: "Compact older context messages now (Ctrl+Shift+K)",
+        cmd: "/deck",
+        category: "Creative",
+        description: "Open Deck view or run matrix (/deck [gallery | inspect | compare | matrix ... | web | spark | trash])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/guide",
-        description: "Ask Jinrai how to use any feature or browse interactive workflows (/guide [--fast] [question])",
+        cmd: "/diverge",
+        category: "Creative",
+        description: "Generate 4 contrasting creative lenses (/diverge [--story|--visual|--product] <idea>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/spark",
+        category: "Creative",
+        description: "Offline creative spark / constraint / palette (/spark [constraint|visual|story|palette|all])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/font",
-        description: "Open Typography & Font settings (UI, Prompt/Mono, Document font & scale)",
+        cmd: "/mood",
+        category: "Creative",
+        description: "Draft a 3-frame visual mood strip storyboard (/mood [--go] <concept>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/board",
+        category: "Creative",
+        description: "Open or add to Workspace Mood/Idea Board (/board [open|add <note>|palette #hex,...|pin])",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/zen",
-        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)",
+        cmd: "/scaffold",
+        category: "Writing",
+        description: "Scaffold workspace template (/scaffold story | business | novel)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/radar",
+        category: "Writing",
+        description: "Run zero-token Prose Radar on active doc (echoes, filters, adverbs, cadence)",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/vim",
-        description: "Toggle Vim mode in Prompt (Esc=Normal, i=Insert, ?=Help)",
+        cmd: "/summarize",
+        category: "Writing",
+        description: "Summarize active chapter into outline/summaries.md for continuity",
         needs_arg: false,
     },
     SlashCommandSpec {
-        cmd: "/spell",
-        description: "Toggle live spellcheck in Prompt",
-        needs_arg: false,
+        cmd: "/continuity",
+        category: "Writing",
+        description: "Search a name, item, or phrase across every chapter & bible file",
+        needs_arg: true,
     },
     SlashCommandSpec {
         cmd: "/grammar",
+        category: "Writing",
         description: "Offline grammar check & modes (/grammar [doc|light|standard|strict|off|--ai])",
         needs_arg: false,
     },
     SlashCommandSpec {
         cmd: "/proofread",
+        category: "Writing",
         description: "Voice-preserving collaborative AI flow & clarity review (/proofread [focus])",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/compact",
+        category: "App",
+        description: "Compact older context messages now (Ctrl+Shift+K)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/zen",
+        category: "App",
+        description: "Toggle distraction-free Focus / Zen Writing Mode (Ctrl+Shift+Z / F11)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/guide",
+        category: "App",
+        description: "Ask Jinrai how to use any feature or browse interactive workflows (/guide [--fast] [question])",
         needs_arg: false,
     },
 ];
 
-/// Parses a leading known slash command (e.g. `/compact`, `/write add summary`).
+/// Backwards-compatible silent slash command aliases trimmed from the `/` autocomplete popup
+/// in Phase 29. Typing any of these commands directly (or via Vim `:cmd`) continues to work.
+pub const SLASH_COMMAND_ALIASES: &[SlashCommandSpec] = &[
+    SlashCommandSpec {
+        cmd: "/unpin",
+        category: "Workspace",
+        description: "Alias for /pin off|clear",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/undo-edit",
+        category: "Workspace",
+        description: "Alias for /history undo",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/validate",
+        category: "Dataspace",
+        description: "Alias for /format check",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/workflow",
+        category: "Comfy",
+        description: "Switch active session's ComfyUI workflow preset",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/collage",
+        category: "Creative",
+        description: "Toggle Conversation vs Collage layout (Alt+Shift+D)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/ws",
+        category: "Workspace",
+        description: "Open/toggle session Workspace & Document column (Alt+D / Alt+W)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/copy",
+        category: "App",
+        description: "Copy latest snippet (or last reply) to clipboard (Ctrl+Shift+C)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/read",
+        category: "Workspace",
+        description: "Discuss a Workspace document with AI (/read <file>)",
+        needs_arg: true,
+    },
+    SlashCommandSpec {
+        cmd: "/vim",
+        category: "Writing",
+        description: "Toggle Vim mode in Prompt (Alt+Shift+V)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/spell",
+        category: "Writing",
+        description: "Toggle live spellcheck in Prompt (Alt+Shift+S)",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/font",
+        category: "App",
+        description: "Open Typography & Font settings",
+        needs_arg: false,
+    },
+    SlashCommandSpec {
+        cmd: "/manuscript",
+        category: "Writing",
+        description: "Show manuscript stats & chapter overview",
+        needs_arg: false,
+    },
+];
+
+/// Returns true if `cmd` (e.g. `"/pin"` or silent alias `"/unpin"`) is a recognized slash command.
+pub fn is_known_slash_command(cmd: &str) -> bool {
+    SLASH_COMMANDS
+        .iter()
+        .chain(SLASH_COMMAND_ALIASES.iter())
+        .any(|spec| spec.cmd == cmd)
+}
+
+/// Parses a leading known slash command (including backwards-compatible silent aliases).
 pub fn parse_slash_command(raw: &str) -> Option<(&'static SlashCommandSpec, String)> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('/') {
@@ -255,6 +315,7 @@ pub fn parse_slash_command(raw: &str) -> Option<(&'static SlashCommandSpec, Stri
     let arg = parts.next().unwrap_or("").trim().to_string();
     SLASH_COMMANDS
         .iter()
+        .chain(SLASH_COMMAND_ALIASES.iter())
         .find(|spec| spec.cmd == head)
         .map(|spec| (spec, arg))
 }
@@ -1238,11 +1299,26 @@ mod tests {
     fn slash_command_filter_and_parse() {
         let all = filter_slash_commands("/");
         assert_eq!(all.len(), SLASH_COMMANDS.len());
+        assert_eq!(SLASH_COMMANDS.len(), 34);
+        assert!(all.iter().all(|s| !s.category.is_empty()));
 
         let co = filter_slash_commands("/co");
         assert!(co.iter().any(|s| s.cmd == "/compact"));
         assert!(co.iter().any(|s| s.cmd == "/comfy"));
-        assert!(co.iter().any(|s| s.cmd == "/copy"));
+        assert!(co.iter().any(|s| s.cmd == "/continuity"));
+        assert!(!co.iter().any(|s| s.cmd == "/copy"));
+
+        // Trimmed aliases remain hidden from `/` autocomplete yet parse & execute cleanly
+        for alias in SLASH_COMMAND_ALIASES {
+            assert!(
+                !all.iter().any(|s| s.cmd == alias.cmd),
+                "alias {} should be trimmed from visible `/` menu",
+                alias.cmd
+            );
+            assert!(is_known_slash_command(alias.cmd));
+            let parsed = parse_slash_command(alias.cmd).expect("alias parses");
+            assert_eq!(parsed.0.cmd, alias.cmd);
+        }
 
         // Fuzzy subsequence on command name & description matching
         let gmr = filter_slash_commands("/gmr");

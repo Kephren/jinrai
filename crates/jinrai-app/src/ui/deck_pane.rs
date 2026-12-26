@@ -1701,7 +1701,7 @@ impl JinraiApp {
                                     Button::new("deck-inspect-pull")
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .icon(Icon::new(IconName::HandGrab))
                                         .tooltip("Yank this render's ComfyUI prompt into Prompt (y)")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&item_for_pull, window, cx);
@@ -2088,7 +2088,7 @@ impl JinraiApp {
                                         )))
                                         .outline()
                                         .xsmall()
-                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .icon(Icon::new(IconName::HandGrab))
                                         .tooltip(format!("Yank slot {slot_lbl} prompt into Prompt"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.pull_deck_item_prompt(&it_pull, window, cx);
@@ -2619,7 +2619,7 @@ impl JinraiApp {
                                             .outline()
                                             .xsmall()
                                             .disabled(fallback_src.is_none())
-                                            .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                            .icon(Icon::new(IconName::HandGrab))
                                             .tooltip(if let Some((_, src)) = fallback_src.as_ref() {
                                                 format!("Yank {src} into Matrix prompt editor")
                                             } else {
@@ -3917,7 +3917,7 @@ impl JinraiApp {
                             Button::new("deck-spark-pull")
                                 .outline()
                                 .xsmall()
-                                .icon(Icon::new(IconName::SquareArrowLeft))
+                                .icon(Icon::new(IconName::HandGrab))
                                 .tooltip(pull_all_tip)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.pull_lexicon_spark_selection(window, cx);
@@ -4029,7 +4029,7 @@ impl JinraiApp {
                                     )))
                                     .outline()
                                     .xsmall()
-                                    .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                    .icon(Icon::new(IconName::HandGrab))
                                     .tooltip("Yank just this card into Prompt")
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.pull_text_into_prompt(

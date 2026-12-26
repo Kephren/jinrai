@@ -2563,6 +2563,19 @@ impl JinraiApp {
         (None, "Default ✦")
     }
 
+    /// Swaps the top configuration bar between LLM Model controls and ComfyUI Render controls (`Alt+X` / `⌘⌥X`).
+    pub(crate) fn toggle_config_bar_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.model_bar_mode = match self.layout.model_bar_mode {
+            ModelBarMode::Llm => {
+                self.sync_comfy_param_selects(window, cx);
+                self.comfy.params_dirty = false;
+                ModelBarMode::Comfy
+            }
+            ModelBarMode::Comfy => ModelBarMode::Llm,
+        };
+        cx.notify();
+    }
+
     /// Opens the unified Negative Prompt popover in `Workflow` or `Session` scope.
     pub(crate) fn open_negative_prompt_popover(
         &mut self,

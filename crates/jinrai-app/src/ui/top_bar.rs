@@ -229,7 +229,7 @@ impl JinraiApp {
                     .child({
                         let btn = Button::new("providers-btn")
                             .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::Server))
+                            .icon(Icon::new(IconName::PlugZap))
                             .label("Providers")
                             .tooltip(control_tooltip("providers-btn"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -252,7 +252,7 @@ impl JinraiApp {
                     .child({
                         let btn = Button::new("skills-btn")
                             .large().h(px(28.)).px_2()
-                            .icon(Icon::new(IconName::Sparkles))
+                            .icon(Icon::new(IconName::Puzzle))
                             .label("Skills")
                             .tooltip(control_tooltip("skills-btn"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -324,7 +324,7 @@ impl JinraiApp {
                             .icon(Icon::new(if self.layout.zen_mode {
                                 IconName::Minimize2
                             } else {
-                                IconName::Maximize2
+                                IconName::Leaf
                             }))
                             .tooltip(if self.layout.zen_mode {
                                 "Return from Zen Mode (Ctrl+Shift+Z / F11)"
@@ -337,7 +337,7 @@ impl JinraiApp {
                         let doc_btn = Button::new("toggle-doc")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(IconName::FileText))
+                            .icon(Icon::new(IconName::PanelRight))
                             .tooltip(control_tooltip("toggle-doc"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_doc_column(cx);
@@ -618,9 +618,9 @@ impl JinraiApp {
         let is_comfy_bar = self.layout.model_bar_mode == ModelBarMode::Comfy;
         let mode_flip_btn = {
             let tip = if is_comfy_bar {
-                "Switch bar back to LLM Model controls (Provider, Model, Ctx, Temp, Rep)"
+                "Switch bar back to LLM Model controls (Alt+X • Provider, Model, Ctx, Temp, Rep)"
             } else {
-                "Switch bar to ComfyUI render controls (Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler)"
+                "Switch bar to ComfyUI render controls (Alt+X • Workflow, AR, MP, Batch, Steps, CFG, Sampler, Scheduler)"
             };
             Button::new("model-bar-mode-btn")
                 .outline()
@@ -628,15 +628,7 @@ impl JinraiApp {
                 .icon(Icon::new(IconName::ArrowLeftRight))
                 .tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.layout.model_bar_mode = match this.layout.model_bar_mode {
-                        ModelBarMode::Llm => {
-                            this.sync_comfy_param_selects(window, cx);
-                            this.comfy.params_dirty = false;
-                            ModelBarMode::Comfy
-                        }
-                        ModelBarMode::Comfy => ModelBarMode::Llm,
-                    };
-                    cx.notify();
+                    this.toggle_config_bar_mode(window, cx);
                 }))
         };
 
@@ -964,12 +956,12 @@ impl JinraiApp {
                             let has_override = self.config.comfyui.negative_prompt.is_some()
                                 || self.comfy.active_negative.is_some();
                             let neg_tip = if !neg_supported {
-                                "Negative prompt — active workflow has no negative input (click to inspect)".to_string()
+                                "Negative prompt (Alt+Shift+N) — active workflow has no negative input (click to inspect)".to_string()
                             } else if let Some(ref neg) = eff_neg {
                                 let preview: String = neg.chars().take(80).collect();
-                                format!("Negative prompt ({neg_src}) — click to edit\n{preview}")
+                                format!("Negative prompt ({neg_src} • Alt+Shift+N) — click to edit\n{preview}")
                             } else {
-                                "Negative prompt (Default ✦) — click to set workflow baseline or session override".to_string()
+                                "Negative prompt (Default ✦ • Alt+Shift+N) — click to set workflow baseline or session override".to_string()
                             };
                             let btn = Button::new("comfy-neg-btn")
                                 .xsmall()
@@ -1444,7 +1436,7 @@ impl JinraiApp {
                     .gap_y_1()
                     .child(self.render_toggle_switch(
                         "toggle-markdown",
-                        IconName::FileText,
+                        IconName::Eye,
                         "Rich",
                         self.results.markdown_formatted,
                         false,
@@ -1454,7 +1446,7 @@ impl JinraiApp {
                     ))
                     .child(self.render_toggle_switch(
                         "toggle-brief",
-                        IconName::Minimize2,
+                        IconName::FoldVertical,
                         "Brief",
                         self.results.brief_mode,
                         !md_on,
@@ -1829,7 +1821,7 @@ impl JinraiApp {
                     let btn = Button::new("table-pluck-btn")
                         .outline()
                         .xsmall()
-                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                        .icon(Icon::new(IconName::HandGrab))
                         .tooltip(yank_tip)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1845,7 +1837,7 @@ impl JinraiApp {
                 let btn = Button::new("structured-pluck-btn")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::ArrowLeftFromLine))
+                    .icon(Icon::new(IconName::HandGrab))
                     .tooltip(format!("Yank highlighted key/value/node into Prompt — validates & splices back ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1860,7 +1852,7 @@ impl JinraiApp {
                 let btn = Button::new("md-pluck-btn")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::ArrowLeftFromLine))
+                    .icon(Icon::new(IconName::HandGrab))
                     .tooltip(format!("Yank focused Markdown section into Prompt ({yank_key} • /yank)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_snippet_in_prompt(None, window, cx);
@@ -1880,7 +1872,7 @@ impl JinraiApp {
                 let edit_btn = Button::new("ws-doc-edit-btn")
                     .outline()
                     .xsmall()
-                    .icon(Icon::new(IconName::SquareArrowLeft))
+                    .icon(Icon::new(IconName::FilePen))
                     .tooltip(tip)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.start_edit_ws_file_in_prompt(None, window, cx);

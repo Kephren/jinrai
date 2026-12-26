@@ -641,7 +641,14 @@ impl JinraiApp {
                             return None;
                         }
                         "/format" => {
-                            self.format_active_structured_doc(cx);
+                            let sub = arg.trim();
+                            if sub.eq_ignore_ascii_case("check")
+                                || sub.eq_ignore_ascii_case("validate")
+                            {
+                                self.validate_active_structured_doc_to_results(Some(window), cx);
+                            } else {
+                                self.format_active_structured_doc(cx);
+                            }
                             return None;
                         }
                         "/go" => {
@@ -890,7 +897,11 @@ impl JinraiApp {
                             return None;
                         }
                         "/history" => {
-                            self.open_doc_history(Some(window), cx);
+                            if arg.trim().eq_ignore_ascii_case("undo") {
+                                self.undo_last_doc_edit(Some(window), cx);
+                            } else {
+                                self.open_doc_history(Some(window), cx);
+                            }
                             return None;
                         }
                         "/undo-edit" => {

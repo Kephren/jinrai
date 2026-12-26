@@ -106,6 +106,7 @@ pub(crate) enum ZenCompanionTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActivePopover {
     Picker,
+    HelpModal,
     GlobalSearch,
     Lexicon,
     SessionRename,
@@ -203,6 +204,16 @@ impl HelpModalKind {
             Self::Lexicon => Self::Guides,
             Self::Guides => Self::WhatsNew,
             Self::WhatsNew => Self::Shortcuts,
+        }
+    }
+
+    pub(crate) fn prev(self) -> Self {
+        match self {
+            Self::Shortcuts => Self::WhatsNew,
+            Self::Vim => Self::Shortcuts,
+            Self::Lexicon => Self::Vim,
+            Self::Guides => Self::Lexicon,
+            Self::WhatsNew => Self::Guides,
         }
     }
 }

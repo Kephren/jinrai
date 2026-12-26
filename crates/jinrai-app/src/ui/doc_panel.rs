@@ -952,7 +952,7 @@ impl JinraiApp {
                         Button::new("tbl-ed-ai-popup")
                             .large().h(px(28.)).px_2()
                             .outline()
-                            .icon(Icon::new(IconName::Sparkles))
+                            .icon(Icon::new(IconName::MessageSquareText))
                             .label("AI (Alt+I)")
                             .tooltip("Open Command & AI Popup while keeping your table grid open (Alt+I • macOS: Cmd+Opt+I)")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1549,7 +1549,7 @@ impl JinraiApp {
                 Button::new("structured-format-btn")
                     .large().h(px(28.)).px_2()
                     .outline()
-                    .icon(Icon::new(IconName::Sparkles))
+                    .icon(Icon::new(IconName::Code))
                     .label("Format")
                     .tooltip("Pretty-format active structured file (/format — respects Approval/YOLO)")
                     .on_click(cx.listener(|this, _, _, cx| {

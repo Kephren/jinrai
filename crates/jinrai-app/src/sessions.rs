@@ -2434,6 +2434,26 @@ impl JinraiApp {
             "find" => self.open_find_bar(cx),
             "compact" => self.compact_session(cx),
             "sidebar" => self.toggle_sidebar(cx),
+            "timeline" => {
+                if !self.layout.zen_mode {
+                    self.toggle_timeline(Some(window), cx);
+                }
+            }
+            "comfy_bar" => {
+                if !self.layout.zen_mode {
+                    self.toggle_config_bar_mode(window, cx);
+                }
+            }
+            "negative_prompt" => {
+                if !self.layout.zen_mode {
+                    let scope = if self.layout.model_bar_mode == ModelBarMode::Comfy {
+                        NegativePromptScope::Workflow
+                    } else {
+                        NegativePromptScope::Session
+                    };
+                    self.open_negative_prompt_popover(scope, window, cx);
+                }
+            }
             "help:guides" => {
                 self.overlays.help_modal = Some(HelpModalKind::Guides);
                 self.overlays.help_search_input.update(cx, |inp, cx| {
@@ -2441,6 +2461,9 @@ impl JinraiApp {
                     inp.focus(window, cx);
                 });
                 cx.notify();
+            }
+            "help:whats_new" => {
+                self.show_whats_new_modal(window, cx);
             }
             "help:shortcuts" => {
                 self.overlays.help_modal = Some(HelpModalKind::Shortcuts);

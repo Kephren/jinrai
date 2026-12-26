@@ -1146,7 +1146,7 @@ impl JinraiApp {
                                                             Button::new(SharedString::from(format!("turn-mood-yank-{fi}")))
                                                                 .outline()
                                                                 .xsmall()
-                                                                .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                                                .icon(Icon::new(IconName::HandGrab))
                                                                 .tooltip("Yank frame prompt into Prompt")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                                     this.results.turn_actions_popover = None;
@@ -1228,7 +1228,7 @@ impl JinraiApp {
                                                             Button::new(SharedString::from(format!("turn-div-yank-{ci}")))
                                                                 .outline()
                                                                 .xsmall()
-                                                                .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                                                .icon(Icon::new(IconName::HandGrab))
                                                                 .tooltip("Yank this angle into Prompt")
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                                     this.results.turn_actions_popover = None;
@@ -1533,7 +1533,7 @@ impl JinraiApp {
                             ))
                             .child(self.render_toggle_switch(
                                 "toggle-online",
-                                IconName::Search,
+                                IconName::Compass,
                                 "Search",
                                 self.llm.online_enabled,
                                 false,
@@ -1643,7 +1643,7 @@ impl JinraiApp {
                 } else if let Some(ref neg) = eff_neg {
                     format!("Session Negative Prompt ({neg_src}): {neg}")
                 } else {
-                    "Set session negative prompt override (inherits workflow baseline)".to_string()
+                    "Set session negative prompt override (Alt+Shift+N • inherits workflow baseline)".to_string()
                 };
                 let has_active_prompt = self.comfy.active_prompt.is_some();
                 let neg_btn = {
@@ -1728,7 +1728,7 @@ impl JinraiApp {
                                         .outline()
                                         .xsmall()
                                         .disabled(!has_active_prompt)
-                                        .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                        .icon(Icon::new(IconName::HandGrab))
                                         .tooltip("Yank Active Image Prompt into Prompt editor")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.yank_active_comfy_prompt_to_editor(window, cx);
@@ -2481,7 +2481,7 @@ impl JinraiApp {
                                         Button::new("direct-search-btn")
                                             .outline()
                                             .xsmall()
-                                            .icon(Icon::new(IconName::Search))
+                                            .icon(Icon::new(IconName::Compass))
                                             .tooltip("Direct web search + AI summary (Ctrl+Shift+Enter)")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send_direct_search_from_prompt(window, cx);
@@ -3517,8 +3517,8 @@ impl JinraiApp {
             let btn = Button::new("zen-ai-btn")
                 .outline()
                 .xsmall()
-                .icon(Icon::new(IconName::Sparkles))
-                .tooltip("Toggle docked AI Writing Companion & Creative tools (Alt+I • macOS: Cmd+Opt+I)")
+                .icon(Icon::new(IconName::MessageSquareText))
+                .tooltip("Toggle docked AI Writing Companion & Creative tools (Alt+I)")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_ai_drawer(window, cx);
                 }));
@@ -4794,7 +4794,7 @@ impl JinraiApp {
                                         Button::new("zen-comp-insert-btn")
                                             .outline()
                                             .xsmall()
-                                            .icon(Icon::new(IconName::ArrowLeftFromLine))
+                                            .icon(Icon::new(IconName::CornerDownLeft))
                                             .tooltip("Insert latest AI reply at writing cursor")
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.insert_ai_drawer_at_cursor(window, cx);

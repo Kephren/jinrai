@@ -734,8 +734,8 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
             });
         });
         window.render_frame(cx);
-        assert!(window.find("help-row-Focus, Zoom & App  (Ctrl)-0").visible());
-        assert!(window.try_find("help-row-Sessions & Search-0").is_none());
+        assert!(window.find("help-row-Focus, Zoom & App-0").visible());
+        assert!(window.try_find("help-row-Sessions, Search & Timeline-0").is_none());
 
         // Fuzzy & misspelled queries ("thesauras", "pluk", "csz") match cleanly!
         assert!(help_row_matches_fuzzy(
@@ -776,7 +776,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(
             window
-                .find("help-row-Model Bar, Server & Modals  (Alt)-12")
+                .find("help-row-Model Bar, ComfyUI & Modals-11")
                 .visible()
         );
 
@@ -822,7 +822,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::WhatsNew));
         window.render_frame(cx);
         assert!(window.find("help-whats-new-scroll").visible());
-        assert!(window.find("whats-new-release-0.28.248").visible());
+        assert!(window.try_find("whats-new-release-0.28.248").is_some());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
@@ -843,12 +843,11 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         assert!(!app_entity.read(cx).overlays.about_modal_open);
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::WhatsNew));
         assert!(window.find("help-whats-new-scroll").visible());
-        assert!(window.find("whats-new-release-0.28.248").visible());
 
         // Live search filters What's New cards cleanly
         app_entity.update(cx, |app, cx| {
             app.overlays.help_search_input.update(cx, |inp, cx| {
-                inp.set_value("Timeline", window, cx);
+                inp.set_value("playhead", window, cx);
             });
             cx.notify();
         });
@@ -2267,6 +2266,232 @@ fn narrow_viewport_headers_wrap_without_overflow_and_comfy_server_dropdown_reada
         );
     })
     .unwrap();
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase29_shortcuts_trimmed_slash_help_tab_nav_and_platform_combos(cx: &mut TestAppContext) {
+    // 1. Platform-native shortcut formatter maps macOS badges cleanly without Linux/Windows drift
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + X", false),
+        "Alt + X"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + X", true),
+        "⌘⌥X"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + Shift + N", true),
+        "⌘⌥⇧N"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Shift + B", true),
+        "⌘⇧B"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Ctrl + Space", true),
+        "⌃Space"
+    );
+    assert_eq!(
+        crate::keybindings::format_combo_for_platform("Alt + Enter", true),
+        "⌥Enter"
+    );
+
+    let _ = cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai-phase29-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+
+    let cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    let store = JinraiStore::open(&db_path).unwrap();
+    let _ = store
+        .create_session("Phase29", DEFAULT_OLLAMA_URL, "qwen3:latest")
+        .unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| {
+            JinraiApp::new(
+                rt.clone(),
+                cfg,
+                Some(cfg_path.clone()),
+                store,
+                false,
+                window,
+                cx,
+            )
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+
+            // Seed prompt draft to assert negative invariant (shortcuts never mutate prompt text)
+            app_entity.update(cx, |app, cx| {
+                app.prompt.input.update(cx, |ed, cx| {
+                    ed.set_value("keep my prompt intact", window, cx);
+                    ed.focus(window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            // 2. Real Alt+X swaps LLM <-> ComfyUI top config bar while Prompt stays intact
+            assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+            #[cfg(target_os = "macos")]
+            window.press("cmd-alt-x", cx);
+            #[cfg(not(target_os = "macos"))]
+            window.press("alt-x", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Comfy);
+            assert!(window.find("jinrai-comfy-bar").visible());
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+                "keep my prompt intact"
+            );
+
+            // 3. Real Alt+Shift+N opens Negative Prompt popover in Workflow scope (Comfy bar active)
+            //    and toggles closed cleanly on repeat press
+            #[cfg(target_os = "macos")]
+            window.press("cmd-alt-shift-n", cx);
+            #[cfg(not(target_os = "macos"))]
+            window.press("alt-shift-n", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.negative_popover_open,
+                Some(NegativePromptScope::Workflow)
+            );
+            assert!(window.find("jinrai-negative-prompt-popover").visible());
+
+            #[cfg(target_os = "macos")]
+            window.press("cmd-alt-shift-n", cx);
+            #[cfg(not(target_os = "macos"))]
+            window.press("alt-shift-n", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
+
+            // Swap back to LLM bar -> Alt+Shift+N opens Session scope, Esc closes immediately
+            #[cfg(target_os = "macos")]
+            window.press("cmd-alt-x", cx);
+            #[cfg(not(target_os = "macos"))]
+            window.press("alt-x", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).layout.model_bar_mode, ModelBarMode::Llm);
+
+            #[cfg(target_os = "macos")]
+            window.press("cmd-alt-shift-n", cx);
+            #[cfg(not(target_os = "macos"))]
+            window.press("alt-shift-n", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).comfy.negative_popover_open,
+                Some(NegativePromptScope::Session)
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).comfy.negative_popover_open.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+                "keep my prompt intact"
+            );
+
+            // 4. Help modal Tab / Shift+Tab cycles across all 5 tabs and Esc closes immediately
+            //    even when a search filter is non-empty!
+            window.press("ctrl-/", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.help_modal,
+                Some(HelpModalKind::Shortcuts)
+            );
+            app_entity.update(cx, |app, cx| {
+                app.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.set_value("playhead", window, cx);
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+
+            window.press("tab", cx);
+            window.render_frame(cx);
+            assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Vim));
+            assert_eq!(
+                app_entity.read(cx).overlays.help_search_input.read(cx).value().as_str(),
+                "playhead"
+            );
+
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.help_modal,
+                Some(HelpModalKind::Shortcuts)
+            );
+
+            window.press("shift-tab", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                app_entity.read(cx).overlays.help_modal,
+                Some(HelpModalKind::WhatsNew)
+            );
+            assert!(window.find("whats-new-release-0.28.248").visible());
+
+            // Immediate Esc closes Help even with non-empty filter, leaving Prompt untouched
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(app_entity.read(cx).overlays.help_modal.is_none());
+            assert_eq!(
+                app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+                "keep my prompt intact"
+            );
+
+            // 5. `/` opens the trimmed categorized slash menu (34 canonical commands, aliases hidden)
+            app_entity.update(cx, |app, cx| {
+                app.set_prompt_text_at_end("/".into(), true, window, cx);
+                app.on_prompt_changed(cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("jinrai-slash-popup").visible());
+            assert!(window.find("slash-hit-0").visible());
+            {
+                let app = app_entity.read(cx);
+                assert_eq!(app.prompt.slash_matches.len(), 34);
+                assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/unpin"));
+                assert!(!app.prompt.slash_matches.iter().any(|s| s.cmd == "/undo-edit"));
+            }
+
+            app_entity.update(cx, |app, cx| {
+                app.send_prompt_from_text("/guide --fast timeline".to_string(), true, window, cx);
+            });
+            window.render_frame(cx);
+            let latest_reply = app_entity
+                .read(cx)
+                .turns
+                .last()
+                .map(|t| t.content.clone())
+                .unwrap_or_default();
+            assert!(
+                latest_reply.contains("Timeline") && latest_reply.contains("Ctrl+Shift+B"),
+                "expected /guide --fast timeline to mention Timeline & Ctrl+Shift+B, got: {latest_reply}"
+            );
+        })
+        .unwrap();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

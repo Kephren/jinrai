@@ -417,10 +417,7 @@ impl VimEngine {
         let mut parts = s.splitn(2, char::is_whitespace);
         let head = format!("/{}", parts.next().unwrap_or("").to_lowercase());
         let arg = parts.next().unwrap_or("").trim().to_string();
-        if crate::prompt_engine::SLASH_COMMANDS
-            .iter()
-            .any(|spec| spec.cmd == head)
-        {
+        if crate::prompt_engine::is_known_slash_command(&head) {
             return vec![VimEffect::ExAction(VimExAction::DelegateSlash(head, arg))];
         }
         self.status_msg = format!("Unknown Ex command: :{s}");

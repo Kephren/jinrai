@@ -683,7 +683,7 @@ impl JinraiApp {
                             .flex()
                             .items_center()
                             .gap_1p5()
-                            .child(Icon::new(IconName::Sparkles).xsmall().text_color(theme.primary))
+                            .child(Icon::new(IconName::Wand).xsmall().text_color(theme.primary))
                             .child(
                                 div()
                                     .text_base()
@@ -851,6 +851,31 @@ impl JinraiApp {
                             .font_semibold()
                             .text_color(cmd_fg)
                             .child(spec.cmd),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_1p5()
+                            .py(px(0.5))
+                            .rounded_sm()
+                            .bg(if selected {
+                                theme.primary_foreground.opacity(0.16)
+                            } else {
+                                theme.secondary
+                            })
+                            .border_1()
+                            .border_color(if selected {
+                                theme.primary_foreground.opacity(0.35)
+                            } else {
+                                theme.border
+                            })
+                            .text_base()
+                            .text_color(if selected {
+                                theme.primary_foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(spec.category),
                     )
                     .child(
                         div()
@@ -1118,7 +1143,7 @@ impl JinraiApp {
                             Button::new(SharedString::from(format!("ws-file-edit-{idx}")))
                                 .outline()
                                 .xsmall()
-                                .icon(Icon::new(IconName::SquareArrowLeft))
+                                .icon(Icon::new(IconName::FilePen))
                                 .tooltip("Yank document into Prompt (Alt+E)")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.workspace.panel_open = false;
@@ -1574,7 +1599,7 @@ impl JinraiApp {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        Icon::new(IconName::Server)
+                                        Icon::new(IconName::PlugZap)
                                             .small()
                                             .text_color(theme.primary),
                                     )
@@ -1633,7 +1658,7 @@ impl JinraiApp {
                             .child({
                                 let b = Button::new("providers-tab-llm")
                                     .large().h(px(28.)).px_2()
-                                    .icon(Icon::new(IconName::Server))
+                                    .icon(Icon::new(IconName::PlugZap))
                                     .label("LLM Providers")
                                     .tooltip("Configure Ollama, OpenAI, Anthropic, Gemini & OpenRouter (Alt+A)")
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -2497,7 +2522,7 @@ impl JinraiApp {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        Icon::new(IconName::Sparkles)
+                                        Icon::new(IconName::Puzzle)
                                             .small()
                                             .text_color(theme.primary),
                                     )
@@ -2967,7 +2992,9 @@ impl JinraiApp {
             if !has_query {
                 return true;
             }
+            let platform_combo = crate::keybindings::format_platform_combo(combo);
             help_row_matches_fuzzy(card_title, combo, desc, &query)
+                || help_row_matches_fuzzy(card_title, &platform_combo, desc, &query)
         };
 
         let count_cols = |cols: &[&[HelpCardSpec]; 3]| -> (usize, usize) {
@@ -3012,7 +3039,8 @@ impl JinraiApp {
             }
             let mut body = div().flex().flex_col().gap(px(1.5));
             for (row_idx, (combo, desc)) in filtered {
-                let tip = SharedString::from(format!("{combo} — {desc}"));
+                let display_combo = crate::keybindings::format_platform_combo(combo);
+                let tip = SharedString::from(format!("{display_combo} — {desc}"));
                 body = body.child(
                     div()
                         .id(SharedString::from(format!("help-row-{card_title}-{row_idx}")))
@@ -3046,7 +3074,7 @@ impl JinraiApp {
                                 .font_family(mono_font.clone())
                                 .font_semibold()
                                 .text_color(fg)
-                                .child(combo),
+                                .child(display_combo),
                         )
                         .child(
                             div()
@@ -3113,28 +3141,28 @@ impl JinraiApp {
         let (title, subtitle, icon) = match kind {
             HelpModalKind::Shortcuts => (
                 "Keyboard Shortcuts",
-                "Unified keyboard layout — Ctrl, Ctrl+Shift, Alt & F1 Help",
+                "Tab / Shift+Tab switches tabs • Type to filter • Esc closes",
                 None,
             ),
             HelpModalKind::Vim => (
                 "Prompt Vim Reference",
-                "Block cursor = Normal • Bar cursor = Insert • Ctrl+Enter always submits",
+                "Block cursor = Normal • Bar cursor = Insert • Tab / Shift+Tab switches tabs",
                 Some(IconName::Terminal),
             ),
             HelpModalKind::Lexicon => (
                 "Lexicon Guide",
-                "Search-first lookup • Ctrl+1/2/3 Modes • 2D Constellation & 2×2 Spark Board",
+                "Search-first lookup • 2D Constellation & 2×2 Spark Board • Tab / Shift+Tab switches tabs",
                 Some(IconName::BookOpen),
             ),
             HelpModalKind::Guides => (
                 "Workflow Guides",
-                "Interactive SQLite FTS5 playbooks • Click any action to yank or jump • Or ask /guide <question>",
+                "Interactive SQLite FTS5 playbooks • Click any action to yank or jump • /guide <question>",
                 Some(IconName::CircleQuestionMark),
             ),
             HelpModalKind::WhatsNew => (
                 "What's New",
-                "Release highlights, features, and fixes — filter any version or capability above",
-                Some(IconName::Sparkles),
+                "Release highlights, features, and fixes — Tab / Shift+Tab switches tabs",
+                Some(IconName::Newspaper),
             ),
         };
 
@@ -3942,6 +3970,7 @@ impl JinraiApp {
             .child(
                 div()
                     .id("jinrai-help-panel")
+                    .key_context("HelpModal")
                     .w(gpui_kit::relative(0.95))
                     .max_w(px(1480.))
                     .max_h(gpui_kit::relative(0.92))
@@ -4157,7 +4186,7 @@ impl JinraiApp {
                                             .large().h(px(28.)).px_2()
                                             .icon(Icon::new(IconName::CircleQuestionMark))
                                             .label(switch_label)
-                                            .tooltip("Cycle to the next Help guide tab (F1)")
+                                            .tooltip("Cycle to the next Help tab (Tab / F1 • Shift+Tab goes back)")
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.overlays.help_modal = Some(next_tab);
                                                 this.overlays.help_search_input
@@ -4566,7 +4595,7 @@ impl JinraiApp {
                                     .gap_2()
                                     .min_w_0()
                                     .child(
-                                        Icon::new(IconName::Sparkles)
+                                        Icon::new(IconName::MessageSquareText)
                                             .small()
                                             .text_color(theme.primary),
                                     )
@@ -4745,6 +4774,19 @@ impl JinraiApp {
                                             .font_semibold()
                                             .text_color(theme.primary)
                                             .child(spec.cmd),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py(px(0.5))
+                                            .rounded_sm()
+                                            .bg(theme.background)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_base()
+                                            .text_color(theme.muted_foreground)
+                                            .child(spec.category),
                                     )
                                     .child(
                                         div()
@@ -5850,7 +5892,7 @@ impl JinraiApp {
                 .child(
                     make_row(
                         "img-ctx-yank",
-                        Icon::new(IconName::ArrowLeftFromLine)
+                        Icon::new(IconName::HandGrab)
                             .small()
                             .text_color(muted_fg),
                         "Yank Prompt".to_string(),
@@ -6253,7 +6295,7 @@ impl JinraiApp {
             .child(
                 make_row(
                     "ww-ctx-insert",
-                    Icon::new(IconName::ArrowLeftFromLine)
+                    Icon::new(IconName::CornerDownLeft)
                         .small()
                         .text_color(muted_fg),
                     "Insert into Prompt".to_string(),
@@ -6480,7 +6522,7 @@ impl JinraiApp {
             .child(
                 make_row(
                     "spark-ctx-yank",
-                    Icon::new(IconName::ArrowLeftFromLine)
+                    Icon::new(IconName::HandGrab)
                         .small()
                         .text_color(muted_fg),
                     "Yank Card into Prompt".to_string(),
@@ -6706,7 +6748,7 @@ impl JinraiApp {
                     card = card.child(
                         make_row(
                             "tl-ctx-restore-prompt",
-                            Icon::new(IconName::ArrowLeftFromLine)
+                            Icon::new(IconName::HandGrab)
                                 .small()
                                 .text_color(muted_fg),
                             "Restore Prompt & Settings".to_string(),
@@ -6824,7 +6866,7 @@ impl JinraiApp {
                     card = card.child(
                         make_row(
                             "tl-ctx-q-bump",
-                            Icon::new(IconName::ArrowUp).small().text_color(muted_fg),
+                            Icon::new(IconName::ArrowUpToLine).small().text_color(muted_fg),
                             "Move to #1 Up Next".to_string(),
                             fg,
                         )
@@ -6842,7 +6884,7 @@ impl JinraiApp {
                     .child(
                         make_row(
                             "tl-ctx-q-yank",
-                            Icon::new(IconName::ArrowLeftFromLine)
+                            Icon::new(IconName::HandGrab)
                                 .small()
                                 .text_color(muted_fg),
                             "Yank Prompt into Editor".to_string(),

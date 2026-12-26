@@ -2,101 +2,157 @@ use crate::*;
 
 pub(crate) type HelpCardSpec = (&'static str, &'static [(&'static str, &'static str)]);
 
+/// Formats a canonical shortcut label from `SHORTCUTS_COLS` / `VIM_COLS` / `LEXICON_COLS`
+/// into platform-native modifier badges (`⌘` / `⌥` / `⌃` on macOS, `Ctrl` / `Alt` on Linux & Windows).
+pub(crate) fn format_platform_combo(combo: &str) -> String {
+    format_combo_for_platform(combo, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn format_combo_for_platform(combo: &str, is_macos: bool) -> String {
+    if !is_macos {
+        return combo.to_string();
+    }
+    // Shortcuts that intentionally remain Control-based on macOS (readline / terminal / popup nav)
+    const MAC_CTRL_EXCEPTIONS: &[&str] = &[
+        "Ctrl + Space",
+        "Ctrl + R",
+        "Ctrl + ↑",
+        "Ctrl + ↓",
+        "Ctrl + J",
+        "Ctrl + K",
+        "Ctrl + J / K",
+        "Ctrl + W",
+        "Ctrl + U",
+        "Ctrl + [",
+        "Ctrl + Tab",
+        "Ctrl + PgUp",
+        "Ctrl + PgDn",
+    ];
+    if MAC_CTRL_EXCEPTIONS.contains(&combo) {
+        return combo.replace("Ctrl + ", "⌃");
+    }
+    // Alt + Enter / Alt + Shift + Enter stay Option-based on macOS
+    if combo == "Alt + Enter" {
+        return "⌥Enter".to_string();
+    }
+    if combo == "Alt + Shift + Enter" {
+        return "⌥⇧Enter".to_string();
+    }
+    // Compound " / " or " • " combos: transform each side independently
+    if let Some((left, right)) = combo.split_once(" / ")
+        && (right.starts_with("Ctrl + ")
+            || right.starts_with("Alt + ")
+            || right.starts_with("Shift + "))
+    {
+        return format!(
+            "{} / {}",
+            format_combo_for_platform(left, true),
+            format_combo_for_platform(right, true)
+        );
+    }
+    if let Some(rest) = combo.strip_prefix("Ctrl + Shift + ") {
+        return format!("⌘⇧{rest}");
+    }
+    if let Some(rest) = combo.strip_prefix("Ctrl + ") {
+        return format!("⌘{rest}");
+    }
+    if let Some(rest) = combo.strip_prefix("Alt + Shift + ") {
+        return format!("⌘⌥⇧{rest}");
+    }
+    if let Some(rest) = combo.strip_prefix("Alt + ") {
+        return format!("⌘⌥{rest}");
+    }
+    combo.to_string()
+}
+
 pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
     &[
         (
-            "Prompt, Send & History  (Ctrl)",
+            "Prompt, Send & History",
             &[
                 ("Ctrl + Enter", "Send prompt / Commit doc / Update entry"),
-                ("Ctrl + Shift + Enter", "Direct web search + summary (Online)"),
+                ("Ctrl + Shift + Enter", "Direct web search + summary (Search)"),
                 ("Alt + Enter", "Direct ComfyUI render (skips LLM)"),
                 ("Alt + Shift + Enter", "Render latest snippet in ComfyUI"),
                 ("Ctrl + .", "Stop generation or interrupt ComfyUI"),
-                ("Esc", "Close popup / Vim Normal / stop stream"),
+                ("Esc", "Close overlay / Vim Normal / stop stream"),
                 ("Ctrl + [", "Alias for Esc (Vim Normal / close)"),
                 ("Ctrl + L", "Clear prompt (twice restores; :q! edit)"),
                 ("Ctrl + W", "Delete previous word (Insert mode)"),
                 ("Ctrl + U", "Delete to start of line (Insert mode)"),
                 ("Ctrl + R", "History search (Insert) / Redo (Vim Normal)"),
-                ("Ctrl + ↑", "Recall previous prompt in history"),
-                ("Ctrl + ↓", "Recall next prompt in history"),
-                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix (incl. recent typo)"),
+                ("Ctrl + ↑ / ↓", "Recall previous / next prompt in history"),
+                ("Ctrl + Space", "Predictive menu & Spelling/Grammar Quick-Fix"),
                 ("F8 / Shift + F8", "Jump to next / previous Spelling or Grammar note"),
-                ("Ctrl + J", "Next item in active popup / picker / search"),
-                ("Ctrl + K", "Prev item in active popup / picker / search"),
-                ("Tab", "Accept ghost, slash, or predictive item"),
-                ("→", "Accept Fish ghost at end of line"),
+                ("Ctrl + J / K", "Next / prev item in active popup or search"),
+                ("Tab / →", "Accept ghost, slash, or predictive item"),
                 ("Ctrl + Shift + V", "Paste into Prompt or input"),
             ],
         ),
         (
-            "Focus, Zoom & App  (Ctrl)",
+            "Focus, Zoom & App",
             &[
                 ("Ctrl + Shift + Z", "Toggle Focus / Zen Mode (or F11)"),
                 ("Ctrl + S", "Save active file or snippet in place (:w)"),
-                ("Ctrl + =", "Zoom font in"),
-                ("Ctrl + -", "Zoom font out"),
-                ("Ctrl + 0", "Reset font zoom"),
+                ("Ctrl + = / - / 0", "Zoom UI & editor font in / out / reset"),
+                ("F1", "Open & cycle Help (Tab / Shift+Tab switches tabs)"),
+                ("Ctrl + /", "Toggle Keyboard Shortcuts cheatsheet"),
                 ("Ctrl + Q", "Quit Jinr.ai"),
             ],
         ),
     ],
     &[
         (
-            "Toggles & Latest Result  (Ctrl + Shift)",
+            "Toggles & Latest Result",
             &[
                 ("Ctrl + Shift + R", "Toggle Rich (Formatted / Grid / Structured) vs Raw"),
                 ("Ctrl + Shift + H", "Toggle Brief mode (collapse thinking)"),
                 ("Ctrl + Shift + I", "Toggle inline Images"),
                 ("Ctrl + Shift + T", "Toggle Thinking mode"),
                 ("Ctrl + Shift + G", "Toggle Diffusion / ComfyUI"),
-                ("Ctrl + Shift + W", "Toggle Online web & photos"),
+                ("Ctrl + Shift + W", "Toggle Search (/web & /pic, independent of Global Online)"),
                 ("Ctrl + Shift + L", "Toggle Dark / Light theme"),
                 ("Ctrl + Shift + E", "Edit last user entry in place"),
                 ("Ctrl + Shift + C", "Copy selection (or latest snippet / reply)"),
-                ("Ctrl + Shift + Y", "Yank latest snippet or reply"),
-                ("Ctrl + Shift + ↑", "Yank latest snippet or reply into Prompt"),
+                ("Ctrl + Shift + Y", "Yank latest snippet or reply into Prompt"),
                 ("Ctrl + Shift + ↓", "Jump Results to bottom & resume autoscroll"),
                 ("Ctrl + Shift + K", "Compact older context (/compact)"),
             ],
         ),
         (
-            "Sessions & Search",
+            "Sessions, Search & Timeline",
             &[
                 ("Ctrl + B", "Toggle Sessions sidebar"),
-                ("Ctrl + Shift + B", "Toggle bottom Timeline & Queue strip"),
+                ("Ctrl + Shift + B", "Toggle bottom Timeline & Queue strip (←/→ / h/l / Home/End)"),
                 ("Alt + S", "Open Session picker dropdown"),
                 ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
-                ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
+                ("Ctrl + Shift + F", "Global Search (Workspace, Sessions, Metadata & Guide)"),
                 ("Ctrl + Shift + N", "New session"),
                 ("Ctrl + Shift + D", "Duplicate active session"),
                 ("Ctrl + Shift + BkSp", "Delete active session"),
                 ("F2", "Rename active session inline"),
-                ("Ctrl + Shift + [", "Switch to previous session (or Ctrl+PgUp)"),
-                ("Ctrl + Shift + ]", "Switch to next session (or Ctrl+PgDn)"),
-                ("Alt + Shift + ↑", "Move session up in sidebar"),
-                ("Alt + Shift + ↓", "Move session down in sidebar"),
+                ("Ctrl + Shift + [ / ]", "Switch previous / next session (or Ctrl+PgUp/PgDn)"),
+                ("Alt + Shift + ↑ / ↓", "Move session up / down in sidebar"),
             ],
         ),
     ],
     &[
         (
-            "Model Bar, Server & Modals  (Alt)",
+            "Model Bar, ComfyUI & Modals",
             &[
-                ("Alt + A", "Focus API URL input"),
-                ("Alt + M", "Focus Model dropdown"),
+                ("Alt + X", "Swap LLM ↔ ComfyUI top configuration bar"),
+                ("Alt + A", "Open Providers modal (LLM tab)"),
+                ("Alt + G", "Open Providers modal (ComfyUI tab)"),
+                ("Alt + Shift + N", "Open Negative Prompt popover (Workflow / Session)"),
+                ("Alt + M", "Open Model dropdown"),
                 ("Alt + P", "Preload active model into VRAM"),
                 ("F5", "Refresh models & GPU VRAM"),
-                ("Alt + C", "Cycle Context size (Ctx)"),
-                ("Alt + Shift + C", "Reset Context size to Auto"),
-                ("Alt + T", "Cycle Temperature (Temp)"),
-                ("Alt + Shift + T", "Reset Temperature to Auto"),
-                ("Alt + R", "Cycle Repeat penalty (Rep)"),
-                ("Alt + Shift + R", "Reset Repeat penalty to Auto"),
+                ("Alt + C / Alt + Shift + C", "Cycle Context size (Ctx) / Reset to Auto"),
+                ("Alt + T / Alt + Shift + T", "Cycle Temperature (Temp) / Reset to Auto"),
+                ("Alt + R / Alt + Shift + R", "Cycle Repeat penalty (Rep) / Reset to Auto"),
                 ("Alt + K", "Open Skills Manager modal"),
-                ("Alt + G", "Open ComfyUI Settings modal"),
                 ("Alt + L", "Dictionary & Thesaurus (Vim Normal: K)"),
-                ("Alt + I", "Toggle AI Companion / Drawer (macOS: Cmd+Opt+I)"),
+                ("Alt + I", "Toggle AI Companion / Command Drawer"),
                 ("Alt + Shift + V", "Toggle Prompt Vim mode ON / OFF"),
                 ("Alt + Shift + S", "Toggle live Hunspell Spellcheck ON / OFF"),
                 ("Alt + Shift + G", "Toggle quiet local Grammar check ON / OFF"),
@@ -104,26 +160,24 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
             ],
         ),
         (
-            "Workspace, Docs & Help",
+            "Workspace, Dataspace & Panels",
             &[
-                ("Alt + D", "Toggle Document"),
-                ("Alt + Shift + D", "Toggle Collage layout (whole right panel: Deck + Document)"),
-                ("Alt + F", "Expand / Restore active pane to full workspace (macOS: Cmd+Opt+F)"),
-                ("Alt + [ / ]", "Cycle Workspace documents (prev / next file; macOS: Cmd+Opt+[ / ])"),
-                ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Word-Web • Spark; macOS: Cmd+Opt+Shift+[ / ])"),
+                ("Alt + D", "Toggle Document panel"),
+                ("Alt + Shift + D", "Toggle Collage layout (Results + Deck over Prompt + Doc)"),
+                ("Alt + F", "Expand / Restore active pane to full workspace"),
+                ("Alt + [ / ]", "Cycle Workspace documents (prev / next file)"),
+                ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Web • Spark)"),
                 ("Alt + W", "Open Workspace Manager modal"),
                 ("Ctrl + P", "Open Workspace file switcher"),
                 ("Alt + Shift + P", "Pick Zen Reference document (side-by-side read-only)"),
-                ("Alt + E", "Edit active Workspace file or open Prompt Table Editor (macOS: Cmd+Opt+E)"),
-                ("Alt + Shift + E", "Yank focused snippet (MD section, Table row/col/cell, or key/value; macOS: Cmd+Opt+Shift+E)"),
-                ("Alt + ← / →", "Dataspace Breadth: prev/next sibling (File, Sheet, Slide, Page, Section, Key)"),
-                ("Alt + ↑ / ↓", "Dataspace Depth: ascend parent / descend child (macOS: Cmd+Opt+Arrows)"),
-                ("Alt + Y", "Approve inline Workspace diff (macOS: Cmd+Opt+Y)"),
-                ("Alt + Shift + Y", "Approve all queued inline Workspace diffs (macOS: Cmd+Opt+Shift+Y)"),
-                ("Alt + N", "Reject inline Workspace diff (macOS: Cmd+Opt+N)"),
-                ("/", "Open live slash-command menu (/go, /yank, /edit, /draft, /export…)"),
-                ("F1", "Open & cycle Help (Shortcuts → Vim → Lexicon → Guides)"),
-                ("Ctrl + /", "Toggle Keyboard Shortcuts cheatsheet"),
+                ("Alt + E", "Edit active Workspace file or Prompt Table Editor"),
+                ("Alt + Shift + E", "Yank focused slice (section, table row/col/cell, or key)"),
+                ("Alt + ← / →", "Dataspace Breadth: prev / next sibling node"),
+                ("Alt + ↑ / ↓", "Dataspace Depth: ascend parent / descend child"),
+                ("Alt + . / Alt + Shift + .", "Insert focused node / full file::node address"),
+                ("Alt + Y / Alt + Shift + Y", "Approve inline Workspace diff / Approve all"),
+                ("Alt + N", "Reject inline Workspace diff"),
+                ("/", "Open categorized slash-command menu (/go, /yank, /edit, /export…)"),
             ],
         ),
     ],
@@ -240,8 +294,8 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
             ("Spark", "2×2 multi-category board (Pin • ↻ Roll • → Yank)"),
             ("Gallery / Inspect", "Image renders & ComfyUI metadata inspection"),
             ("Compare / Matrix", "Side-by-side A/B diff & batch sweeps"),
-            ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Word-Web • Spark)"),
-            ("Alt + F", "Expand / Restore active pane to full workspace (macOS: Cmd+Opt+F)"),
+            ("Alt + Shift + [ / ]", "Cycle Deck views (Gallery • Inspect • Compare • Matrix • Web • Spark)"),
+            ("Alt + F", "Expand / Restore active pane to full workspace"),
             ("Deck / Lightbox Keys", "←/→ step • Enter Lightbox • i Inspect • f Fav • y Yank • p Active • c Copy Img • r Re-render • a/b Compare • Del Trash • +/-/0 Zoom"),
             ("Spark Keys (focused)", "r Reroll unpinned • 1–4 Pin/Unpin card • y Yank cards • Right-click card for menu"),
             ("/deck web [word]", "Open Deck directly in Word-Web on a seed word"),
@@ -251,17 +305,18 @@ pub(crate) const LEXICON_COLS: [&[HelpCardSpec]; 3] = [
     &[(
         "Cross-App Flow",
         &[
-            ("Word-Web ↗", "Hand off active word from Alt+L straight into Deck Word-Web"),
+            ("Word-Web ↗", "Hand off active word from Lexicon straight into Deck Word-Web"),
             ("Click node", "Re-center Word-Web constellation on that word"),
             ("2× Click node", "Insert or replace that word directly in Prompt"),
             ("Hover node", "Preview definition & bridge path below constellation"),
-            ("Drag Top / Right", "Resize Alt+L popover (bottom-left stays locked)"),
-            ("Rank / Nuance", "AI sentence ranking & usage nuance inside Alt+L footer"),
+            ("Drag Top / Right", "Resize Lexicon popover (bottom-left stays locked)"),
+            ("Rank / Nuance", "AI sentence ranking & usage nuance inside Lexicon footer"),
         ],
     )],
 ];
 
 pub(crate) fn bind_keys(cx: &mut App) {
+    // Shared cross-platform bindings (Control-based editing/history/navigation + Function keys + Option/Alt+Enter)
     cx.bind_keys([
         KeyBinding::new("ctrl-enter", SendPrompt, None),
         KeyBinding::new("ctrl-shift-enter", SendDirectSearch, None),
@@ -275,63 +330,29 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-up", PullLastResult, None),
         KeyBinding::new("ctrl-shift-down", JumpResultsBottom, None),
         KeyBinding::new("ctrl-shift-v", InputPaste, Some("Input")),
-        KeyBinding::new("alt-k", ToggleSkillsModal, None),
         KeyBinding::new("ctrl-shift-k", CompactSession, None),
-        KeyBinding::new("alt-a", FocusApiInput, None),
-        KeyBinding::new("alt-m", FocusModelSelect, None),
-        KeyBinding::new("alt-s", FocusSessionSelect, None),
-        KeyBinding::new("alt-c", CycleCtx, None),
-        KeyBinding::new("alt-shift-c", ResetCtx, None),
-        KeyBinding::new("alt-t", CycleTemp, None),
-        KeyBinding::new("alt-shift-t", ResetTemp, None),
-        KeyBinding::new("alt-r", CycleRepeat, None),
-        KeyBinding::new("alt-shift-r", ResetRepeat, None),
         KeyBinding::new("ctrl-f", OpenFindBar, None),
         KeyBinding::new("ctrl-shift-f", OpenGlobalSearch, None),
         KeyBinding::new("ctrl-r", OpenHistorySearch, None),
         KeyBinding::new("ctrl-up", HistoryPrev, None),
         KeyBinding::new("ctrl-down", HistoryNext, None),
         KeyBinding::new("ctrl-space", OpenPredictive, None),
-        KeyBinding::new("alt-l", OpenLexicon, None),
         KeyBinding::new("ctrl-j", PopupNavDown, None),
         KeyBinding::new("ctrl-k", PopupNavUp, None),
         KeyBinding::new("tab", AcceptSuggestion, None),
+        KeyBinding::new("tab", AcceptSuggestion, Some("HelpModal")),
+        KeyBinding::new("shift-tab", HelpPrevTab, Some("HelpModal")),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-[", CloseOverlay, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("ctrl-shift-b", ToggleTimeline, None),
-        KeyBinding::new("alt-d", ToggleDocColumn, None),
-        KeyBinding::new("alt-shift-d", ToggleCollageLayout, None),
-        KeyBinding::new("alt-f", ExpandActivePane, None),
-        KeyBinding::new("alt-f", ExpandActivePane, Some("Editor")),
-        KeyBinding::new("alt-f", ExpandActivePane, Some("Input")),
-        KeyBinding::new("alt-[", PrevWorkspaceDoc, None),
-        KeyBinding::new("alt-]", NextWorkspaceDoc, None),
-        KeyBinding::new("alt-shift-[", PrevDeckView, None),
-        KeyBinding::new("alt-shift-{", PrevDeckView, None),
-        KeyBinding::new("alt-{", PrevDeckView, None),
-        KeyBinding::new("alt-shift-]", NextDeckView, None),
-        KeyBinding::new("alt-shift-}", NextDeckView, None),
-        KeyBinding::new("alt-}", NextDeckView, None),
-        KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
         KeyBinding::new("ctrl-p", OpenWorkspaceFiles, None),
-        KeyBinding::new("alt-shift-p", OpenZenReferencePicker, None),
-        KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
-        KeyBinding::new("alt-shift-e", EditActiveStructuredSnippet, None),
-        KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
-        KeyBinding::new("alt-shift-y", ApproveAllWorkspaceEdits, None),
-        KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
         KeyBinding::new("ctrl-shift-r", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-shift-h", ToggleBriefMode, None),
         KeyBinding::new("ctrl-shift-i", ToggleImagesMode, None),
         KeyBinding::new("ctrl-shift-t", ToggleThinking, None),
         KeyBinding::new("ctrl-shift-g", ToggleDiffusion, None),
         KeyBinding::new("ctrl-shift-w", ToggleOnline, None),
-        KeyBinding::new("alt-g", ToggleComfyModal, None),
-        KeyBinding::new("alt-shift-v", ToggleVimMode, None),
-        KeyBinding::new("alt-shift-s", ToggleSpellcheck, None),
-        KeyBinding::new("alt-shift-g", ToggleGrammar, None),
-        KeyBinding::new("alt-shift-m", CycleGrammarMode, None),
         KeyBinding::new("f8", NextWritingIssue, None),
         KeyBinding::new("shift-f8", PrevWritingIssue, None),
         KeyBinding::new("alt-enter", SendDirectComfy, None),
@@ -348,7 +369,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-}", NextSession, None),
         KeyBinding::new("ctrl-}", NextSession, None),
         KeyBinding::new("ctrl-pagedown", NextSession, None),
-        KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("f5", RefreshModels, None),
         KeyBinding::new("ctrl-shift-l", ToggleThemeMode, None),
         KeyBinding::new("ctrl-=", ZoomIn, None),
@@ -363,10 +383,52 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-q", Quit, None),
     ]);
 
-    // Phase 15 Option 1 + Default B: 2D Multidimensional Dataspace Navigation (Linux / Windows)
-    // Left/Right = Breadth (siblings), Up/Down = Depth (parent <-> child); Session reorder moved to Alt+Shift+Up/Down.
+    // Linux & Windows Alt-tier bindings (Model bar, Modals, Workspace, 2D Dataspace, Panels)
     #[cfg(not(target_os = "macos"))]
     cx.bind_keys([
+        KeyBinding::new("alt-x", ToggleConfigBarMode, None),
+        KeyBinding::new("alt-x", ToggleConfigBarMode, Some("Editor")),
+        KeyBinding::new("alt-x", ToggleConfigBarMode, Some("Input")),
+        KeyBinding::new("alt-shift-n", ToggleNegativePromptPopover, None),
+        KeyBinding::new("alt-shift-n", ToggleNegativePromptPopover, Some("Editor")),
+        KeyBinding::new("alt-shift-n", ToggleNegativePromptPopover, Some("Input")),
+        KeyBinding::new("alt-k", ToggleSkillsModal, None),
+        KeyBinding::new("alt-a", FocusApiInput, None),
+        KeyBinding::new("alt-m", FocusModelSelect, None),
+        KeyBinding::new("alt-s", FocusSessionSelect, None),
+        KeyBinding::new("alt-c", CycleCtx, None),
+        KeyBinding::new("alt-shift-c", ResetCtx, None),
+        KeyBinding::new("alt-t", CycleTemp, None),
+        KeyBinding::new("alt-shift-t", ResetTemp, None),
+        KeyBinding::new("alt-r", CycleRepeat, None),
+        KeyBinding::new("alt-shift-r", ResetRepeat, None),
+        KeyBinding::new("alt-l", OpenLexicon, None),
+        KeyBinding::new("alt-d", ToggleDocColumn, None),
+        KeyBinding::new("alt-shift-d", ToggleCollageLayout, None),
+        KeyBinding::new("alt-f", ExpandActivePane, None),
+        KeyBinding::new("alt-f", ExpandActivePane, Some("Editor")),
+        KeyBinding::new("alt-f", ExpandActivePane, Some("Input")),
+        KeyBinding::new("alt-[", PrevWorkspaceDoc, None),
+        KeyBinding::new("alt-]", NextWorkspaceDoc, None),
+        KeyBinding::new("alt-shift-[", PrevDeckView, None),
+        KeyBinding::new("alt-shift-{", PrevDeckView, None),
+        KeyBinding::new("alt-{", PrevDeckView, None),
+        KeyBinding::new("alt-shift-]", NextDeckView, None),
+        KeyBinding::new("alt-shift-}", NextDeckView, None),
+        KeyBinding::new("alt-}", NextDeckView, None),
+        KeyBinding::new("alt-w", ToggleWorkspacePanel, None),
+        KeyBinding::new("alt-shift-p", OpenZenReferencePicker, None),
+        KeyBinding::new("alt-e", EditActiveWorkspaceDoc, None),
+        KeyBinding::new("alt-shift-e", EditActiveStructuredSnippet, None),
+        KeyBinding::new("alt-y", ApproveWorkspaceEdit, None),
+        KeyBinding::new("alt-shift-y", ApproveAllWorkspaceEdits, None),
+        KeyBinding::new("alt-n", RejectWorkspaceEdit, None),
+        KeyBinding::new("alt-g", ToggleComfyModal, None),
+        KeyBinding::new("alt-shift-v", ToggleVimMode, None),
+        KeyBinding::new("alt-shift-s", ToggleSpellcheck, None),
+        KeyBinding::new("alt-shift-g", ToggleGrammar, None),
+        KeyBinding::new("alt-shift-m", CycleGrammarMode, None),
+        KeyBinding::new("alt-p", PreloadModel, None),
         KeyBinding::new("alt-left", DataspaceBreadthPrev, None),
         KeyBinding::new("alt-right", DataspaceBreadthNext, None),
         KeyBinding::new("alt-up", DataspaceDepthAscend, None),
@@ -379,11 +441,33 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-i", ToggleAiDrawer, None),
     ]);
 
-    // Native macOS Command (⌘) keybindings alongside Ctrl+ so Mac users get expected ⌘ shortcuts
-    // while avoiding macOS Option dead keys (Option+E = ´, Option+N = ˜, Option+I = ˆ) and keeping
-    // Option+Arrows native for macOS word/paragraph navigation & Ctrl+Arrows for Mission Control.
+    // Standardized macOS Command (⌘) & Command+Option (⌘⌥) keybindings:
+    // Every Alt-tier app shortcut uses `cmd-alt-*` on macOS to completely avoid Option dead keys
+    // (´, ˜, ˆ) and accented character collisions inside editors while keeping Option+Arrows native.
     #[cfg(target_os = "macos")]
     cx.bind_keys([
+        KeyBinding::new("cmd-alt-x", ToggleConfigBarMode, None),
+        KeyBinding::new("cmd-alt-x", ToggleConfigBarMode, Some("Editor")),
+        KeyBinding::new("cmd-alt-x", ToggleConfigBarMode, Some("Input")),
+        KeyBinding::new("cmd-alt-shift-n", ToggleNegativePromptPopover, None),
+        KeyBinding::new("cmd-alt-shift-n", ToggleNegativePromptPopover, Some("Editor")),
+        KeyBinding::new("cmd-alt-shift-n", ToggleNegativePromptPopover, Some("Input")),
+        KeyBinding::new("cmd-alt-a", FocusApiInput, None),
+        KeyBinding::new("cmd-alt-m", FocusModelSelect, None),
+        KeyBinding::new("cmd-alt-s", FocusSessionSelect, None),
+        KeyBinding::new("cmd-alt-c", CycleCtx, None),
+        KeyBinding::new("cmd-alt-shift-c", ResetCtx, None),
+        KeyBinding::new("cmd-alt-t", CycleTemp, None),
+        KeyBinding::new("cmd-alt-shift-t", ResetTemp, None),
+        KeyBinding::new("cmd-alt-r", CycleRepeat, None),
+        KeyBinding::new("cmd-alt-shift-r", ResetRepeat, None),
+        KeyBinding::new("cmd-alt-g", ToggleComfyModal, None),
+        KeyBinding::new("cmd-alt-p", PreloadModel, None),
+        KeyBinding::new("cmd-alt-shift-p", OpenZenReferencePicker, None),
+        KeyBinding::new("cmd-alt-shift-v", ToggleVimMode, None),
+        KeyBinding::new("cmd-alt-shift-s", ToggleSpellcheck, None),
+        KeyBinding::new("cmd-alt-shift-g", ToggleGrammar, None),
+        KeyBinding::new("cmd-alt-shift-m", CycleGrammarMode, None),
         KeyBinding::new("cmd-alt-left", DataspaceBreadthPrev, None),
         KeyBinding::new("cmd-alt-right", DataspaceBreadthNext, None),
         KeyBinding::new("cmd-alt-up", DataspaceDepthAscend, None),
@@ -469,7 +553,7 @@ pub(crate) fn harvest_all_shortcuts() -> Vec<HarvestedShortcut> {
                 for &(combo, description) in rows {
                     out.push(HarvestedShortcut {
                         section: section.to_string(),
-                        combo: combo.to_string(),
+                        combo: format_platform_combo(combo),
                         description: description.to_string(),
                     });
                 }

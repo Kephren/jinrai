@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Pre
 
 ## [Unreleased]
 
+## [0.29.250] — 2026-12-25
+
+### Highlights
+- **Holistic Shortcuts, Commands & Help Ergonomics Audit (Phase 29):** Trimmed the `/` command popup from 46 → 34 categorized commands (keeping all 12 retired commands working as silent aliases), standardized every macOS `Alt` shortcut onto `⌘⌥` with platform-native Help badges, added missing ComfyUI Bar & Negative Prompt shortcuts, and refreshed iconography across the entire app.
+
+### Added
+- **ComfyUI Bar Swap (`Alt+X` / `⌘⌥X`):** Instantly flip the top configuration bar between LLM Model controls and ComfyUI Render controls from anywhere.
+- **Negative Prompt Shortcut (`Alt+Shift+N` / `⌘⌥⇧N`):** Toggle the Negative Prompt popover directly (opening in `Workflow` scope when the ComfyUI bar is active, or `Session` scope otherwise).
+- **Help Tab Switching (`Tab` / `Shift+Tab`):** Cycle forward and backward across all 5 Help tabs (`Shortcuts`, `Vim`, `Lexicon`, `Guides`, `What's New`) with `Tab` / `Shift+Tab` while keeping immediate `Esc` dismissal.
+- **Categorized `/` Command Menu & Expanded Subcommands:** Added category badges (`Comfy`, `Web`, `Workspace`, `Dataspace`, `Tables`, `Creative`, `Writing`, `App`) to the `/` command popup and folded `/pin clear|off`, `/history undo`, and `/format check` directly into their parent commands.
+
+### Changed
+- **Standardized macOS Keybindings & Platform-Native Help Badges:** Moved all remaining macOS `Alt+*` shortcuts to `⌘⌥*` to prevent Option dead-key conflicts, and rendered clean `⌘` / `⌥` / `⌃` badges on macOS vs. `Ctrl` / `Alt` on Linux and Windows (removing inline `(macOS: ...)` clutter).
+- **Updated `/guide` & Help Knowledge Registry:** Registered LLM/Comfy Bar Swap, Active Image Prompt, Negative Prompt, Expand Pane (`Alt+F`), Timeline & Queue Strip (`Ctrl+Shift+B`), and What's New in the FTS5 App Knowledge Index and fixed drifted shortcut descriptions (`Alt+A`, `Ctrl+Shift+W`, `Ctrl+Shift+F`, `F1`).
+- **Whole-App Iconography Audit & Refresh:** Replaced overloaded and ambiguous symbols across the entire UI—**Providers** (`PlugZap`), **Skills** (`Puzzle`), **Yank** (`HandGrab`) vs. **Edit Full File/Table** (`FilePen`), **Zen Mode** (`Leaf`), **Document Panel** (`PanelRight` completing the `PanelLeft` / `PanelBottom` / `PanelRight` / `Grid2x2` spatial family), **Rich** (`Eye`), **Brief** (`FoldVertical`), **Web Search** (`Compass`), **Timeline Queue controls** (`Play` / `Pause` / `SkipForward` / `LocateFixed` / `ArrowUpToLine`), **Structured Format** (`Code`), **AI Companion/Drawer** (`MessageSquareText`), and **What's New** (`Newspaper`)—reserving `Sparkles` exclusively for Creative Sparks.
+
 ## [0.28.249] — 2026-12-25
 
 ### Highlights

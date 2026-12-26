@@ -602,7 +602,7 @@ impl JinraiApp {
                         Button::new("timeline-jump-now-btn")
                             .outline()
                             .xsmall()
-                            .icon(Icon::new(IconName::Clock))
+                            .icon(Icon::new(IconName::LocateFixed))
                             .tooltip("Jump to NOW playhead & Queue (End)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.layout.timeline_focus.focus(window, cx);
@@ -625,7 +625,7 @@ impl JinraiApp {
                             Button::new("timeline-skip-btn")
                                 .outline()
                                 .xsmall()
-                                .icon(Icon::new(IconName::Square))
+                                .icon(Icon::new(IconName::SkipForward))
                                 .tooltip(
                                     "Skip current ComfyUI render only (keeps waiting queue running)",
                                 )
@@ -640,9 +640,9 @@ impl JinraiApp {
                             .outline()
                             .xsmall()
                             .icon(Icon::new(if paused {
-                                IconName::RotateCcw
+                                IconName::Play
                             } else {
-                                IconName::CircleMinus
+                                IconName::Pause
                             }))
                             .tooltip(if paused {
                                 "Resume ComfyUI queue"
@@ -939,7 +939,7 @@ impl JinraiApp {
                                         .gap_1()
                                         .min_w_0()
                                         .child(
-                                            Icon::new(IconName::Sparkles)
+                                            Icon::new(IconName::MessageSquareText)
                                                 .xsmall()
                                                 .text_color(primary),
                                         )
@@ -1308,7 +1308,7 @@ impl JinraiApp {
                             Button::new("timeline-playhead-skip")
                                 .outline()
                                 .xsmall()
-                                .icon(Icon::new(IconName::Square))
+                                .icon(Icon::new(IconName::SkipForward))
                                 .tooltip("Skip active render only (advance queue)")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.skip_current_comfy_render(cx);
@@ -1482,7 +1482,7 @@ impl JinraiApp {
                                                 )))
                                                 .outline()
                                                 .xsmall()
-                                                .icon(Icon::new(IconName::ArrowUp))
+                                                .icon(Icon::new(IconName::ArrowUpToLine))
                                                 .tooltip("Move to #1 Up Next")
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.bump_queued_comfy_job_next(job_id, cx);

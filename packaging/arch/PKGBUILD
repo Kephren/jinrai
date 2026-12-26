@@ -1,6 +1,6 @@
 # Maintainer: Kephren <kephren@jinr.ai>
 pkgname=jinrai
-pkgver=0.28.249
+pkgver=0.29.250
 pkgrel=1
 pkgdesc="Jinr.ai (迅雷) — Lightning-fast, local-first native Rust + GPUI workstation for Ollama, Workspaces, and ComfyUI"
 arch=('x86_64' 'aarch64')

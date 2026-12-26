@@ -129,6 +129,8 @@ impl JinraiApp {
     ) -> Option<ActivePopover> {
         if self.overlays.active_picker.is_some() {
             Some(ActivePopover::Picker)
+        } else if self.overlays.help_modal.is_some() {
+            Some(ActivePopover::HelpModal)
         } else if self.results.global_search_open {
             Some(ActivePopover::GlobalSearch)
         } else if self.lexicon.open {
@@ -206,6 +208,7 @@ impl JinraiApp {
                 }
                 true
             }
+            ActivePopover::HelpModal => false,
             ActivePopover::GlobalSearch => {
                 let len = self.global_search_total_len();
                 if len > 0 {
@@ -332,6 +335,7 @@ impl JinraiApp {
                 self.confirm_selected_picker_item(window, cx);
                 true
             }
+            ActivePopover::HelpModal => false,
             ActivePopover::GlobalSearch => {
                 self.accept_selected_global_search(window, cx);
                 true
@@ -415,6 +419,16 @@ impl JinraiApp {
                 self.confirm_selected_picker_item(window, cx);
                 true
             }
+            ActivePopover::HelpModal => {
+                if let Some(cur) = self.overlays.help_modal {
+                    self.overlays.help_modal = Some(cur.next());
+                    self.overlays.help_search_input.update(cx, |inp, cx| {
+                        inp.focus(window, cx);
+                    });
+                    cx.notify();
+                }
+                true
+            }
             ActivePopover::GlobalSearch => {
                 self.accept_selected_global_search(window, cx);
                 true
@@ -459,6 +473,24 @@ impl JinraiApp {
                 true
             }
         }
+    }
+
+    pub(crate) fn route_popover_shift_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.active_keyboard_popover(window, cx) == Some(ActivePopover::HelpModal) {
+            if let Some(cur) = self.overlays.help_modal {
+                self.overlays.help_modal = Some(cur.prev());
+                self.overlays.help_search_input.update(cx, |inp, cx| {
+                    inp.focus(window, cx);
+                });
+                cx.notify();
+            }
+            return true;
+        }
+        false
     }
 
     /// Rebuilds the gated predictive sources for all assets in the active session:

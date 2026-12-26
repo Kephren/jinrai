@@ -3174,6 +3174,19 @@ impl JinraiApp {
 
     pub(crate) fn handle_pin_slash_command(&mut self, arg: &str, cx: &mut Context<Self>) {
         let trimmed = arg.trim();
+        if trimmed.eq_ignore_ascii_case("clear") || trimmed.eq_ignore_ascii_case("all") {
+            self.clear_workspace_pins(cx);
+            return;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("off")
+            .or_else(|| trimmed.strip_prefix("remove"))
+            .or_else(|| trimmed.strip_prefix("rm"))
+            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        {
+            self.handle_unpin_slash_command(rest.trim(), cx);
+            return;
+        }
         let target = if trimmed.is_empty() {
             match self.current_focus_workspace_pin() {
                 Some(p) => p,
@@ -3189,7 +3202,9 @@ impl JinraiApp {
             match WorkspacePin::parse(trimmed) {
                 Some(p) => p,
                 None => {
-                    self.status_text = SharedString::from("Usage: /pin [file.md | file.md::node]");
+                    self.status_text = SharedString::from(
+                        "Usage: /pin [file.md | file.md::node | off <target> | clear]",
+                    );
                     cx.notify();
                     return;
                 }

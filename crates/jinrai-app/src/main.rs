@@ -213,6 +213,8 @@ gpui_kit::actions!(
         ToggleDiffusion,
         ToggleOnline,
         ToggleComfyModal,
+        ToggleConfigBarMode,
+        ToggleNegativePromptPopover,
         RenderLatestPrompt,
         SendDirectComfy,
         OpenFindBar,
@@ -223,6 +225,7 @@ gpui_kit::actions!(
         OpenPredictive,
         OpenLexicon,
         AcceptSuggestion,
+        HelpPrevTab,
         CloseOverlay,
         PopupNavDown,
         PopupNavUp,
@@ -986,6 +989,23 @@ impl Render for JinraiApp {
                     this.open_providers_modal(ProvidersModalTab::ComfyUi, Some(window), cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleConfigBarMode, window, cx| {
+                if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
+                    this.toggle_config_bar_mode(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleNegativePromptPopover, window, cx| {
+                if this.comfy.negative_popover_open.is_some() {
+                    this.close_overlays(window, cx);
+                } else if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
+                    let scope = if this.layout.model_bar_mode == ModelBarMode::Comfy {
+                        NegativePromptScope::Workflow
+                    } else {
+                        NegativePromptScope::Session
+                    };
+                    this.open_negative_prompt_popover(scope, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &RenderLatestPrompt, window, cx| {
                 if !this.has_blocking_modal_overlay() {
                     this.render_latest_prompt_card("", None, window, cx);
@@ -1034,6 +1054,11 @@ impl Render for JinraiApp {
                     let keep_edit = te.editing_cell;
                     this.table_editor_move(0, 1, true, keep_edit, window, cx);
                 } else if !this.accept_active_suggestion(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &HelpPrevTab, window, cx| {
+                if !this.route_popover_shift_tab(window, cx) {
                     cx.propagate();
                 }
             }))
