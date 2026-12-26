@@ -7,6 +7,7 @@ pub(crate) enum ResizeKind {
     Doc,
     ZenCompanion,
     ZenReference,
+    Timeline,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -589,6 +590,27 @@ pub(crate) enum ModelBarMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TimelineFilter {
+    All,
+    Renders,
+    Prompts,
+    Files,
+    Queue,
+}
+
+impl TimelineFilter {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Renders => "Renders",
+            Self::Prompts => "Prompts",
+            Self::Files => "Files",
+            Self::Queue => "Queue",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MaximizedPane {
     Results,
     Deck,
@@ -596,6 +618,7 @@ pub(crate) enum MaximizedPane {
     Prompt,
     ZenCompanion,
     ZenReference,
+    Timeline,
 }
 
 pub(crate) struct LayoutState {
@@ -616,6 +639,13 @@ pub(crate) struct LayoutState {
     pub(crate) zen_auto_opened_doc: bool,
     pub(crate) zen_companion_width: f32,
     pub(crate) zen_ref_width: f32,
+    pub(crate) timeline_open: bool,
+    pub(crate) timeline_height: f32,
+    pub(crate) timeline_filter: TimelineFilter,
+    pub(crate) timeline_scroll: ScrollHandle,
+    pub(crate) timeline_scroll_to_end: Rc<Cell<bool>>,
+    pub(crate) timeline_focus: FocusHandle,
+    pub(crate) timeline_selected_key: Option<String>,
 }
 
 pub(crate) struct ResultsState {
@@ -888,11 +918,106 @@ pub(crate) enum QueuedComfyJob {
     },
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct QueuedComfyEntry {
+    pub(crate) id: u64,
+    pub(crate) created_at: String,
+    pub(crate) job: QueuedComfyJob,
+}
+
+impl QueuedComfyEntry {
+    pub(crate) fn kind_badge(&self) -> String {
+        match &self.job {
+            QueuedComfyJob::Single { overrides, .. } => {
+                let n = overrides.batch_count.unwrap_or(1);
+                if n > 1 {
+                    format!("Render ×{n}")
+                } else {
+                    "Render".to_string()
+                }
+            }
+            QueuedComfyJob::PromptCards { cards, .. } => format!("Cards ×{}", cards.len()),
+            QueuedComfyJob::Matrix { spec, .. } => format!("Matrix · {}", spec.axis.label()),
+            QueuedComfyJob::MoodStrip { frames, .. } => format!("Mood ×{}", frames.len()),
+        }
+    }
+
+    pub(crate) fn workflow_label(&self, fallback: &str) -> String {
+        match &self.job {
+            QueuedComfyJob::Single {
+                overrides,
+                active_workflow,
+                ..
+            } => overrides
+                .workflow
+                .as_deref()
+                .or(active_workflow.as_deref())
+                .unwrap_or(fallback)
+                .to_string(),
+            QueuedComfyJob::PromptCards {
+                explicit_overrides,
+                active_workflow,
+                ..
+            } => explicit_overrides
+                .workflow
+                .as_deref()
+                .or(active_workflow.as_deref())
+                .unwrap_or(fallback)
+                .to_string(),
+            QueuedComfyJob::Matrix {
+                active_workflow, ..
+            }
+            | QueuedComfyJob::MoodStrip {
+                active_workflow, ..
+            } => active_workflow.as_deref().unwrap_or(fallback).to_string(),
+        }
+    }
+
+    pub(crate) fn raw_prompt(&self) -> String {
+        match &self.job {
+            QueuedComfyJob::Single { prompt_text, .. }
+            | QueuedComfyJob::Matrix { prompt_text, .. } => prompt_text.clone(),
+            QueuedComfyJob::PromptCards { cards, .. } => cards
+                .first()
+                .map(|c| c.prompt.clone())
+                .unwrap_or_default(),
+            QueuedComfyJob::MoodStrip { frames, .. } => frames
+                .first()
+                .map(|f| f.prompt.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn prompt_preview(&self, max_chars: usize) -> String {
+        let one_line: String = self
+            .raw_prompt()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let chars: Vec<char> = one_line.chars().collect();
+        if chars.len() > max_chars {
+            format!(
+                "{}…",
+                chars[..max_chars.saturating_sub(1)]
+                    .iter()
+                    .collect::<String>()
+            )
+        } else if one_line.is_empty() {
+            self.kind_badge()
+        } else {
+            one_line
+        }
+    }
+}
+
 pub(crate) struct ComfyState {
     pub(crate) diffusion_enabled: bool,
     pub(crate) busy: bool,
     pub(crate) cancel_flag: Option<Arc<AtomicBool>>,
-    pub(crate) queue: std::collections::VecDeque<QueuedComfyJob>,
+    pub(crate) next_queue_id: u64,
+    pub(crate) queue: std::collections::VecDeque<QueuedComfyEntry>,
+    pub(crate) queue_paused: bool,
+    pub(crate) skip_current_only: bool,
     pub(crate) edit_id: String,
     pub(crate) name_input: Entity<InputState>,
     pub(crate) auth_user_input: Entity<InputState>,
@@ -1133,6 +1258,29 @@ pub(crate) struct SparkContextMenuState {
     pub(crate) position: Point<Pixels>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum TimelineMenuTarget {
+    PastTurn {
+        turn_id: String,
+        prompt_text: String,
+        image_path: Option<PathBuf>,
+        workflow: Option<String>,
+        is_render: bool,
+    },
+    FileBackup {
+        rel_path: String,
+        backup_idx: usize,
+    },
+    QueuedJob {
+        job_id: u64,
+    },
+}
+
+pub(crate) struct TimelineContextMenuState {
+    pub(crate) target: TimelineMenuTarget,
+    pub(crate) position: Point<Pixels>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PopoverResizeKind {
     History,
@@ -1173,6 +1321,7 @@ pub(crate) struct OverlaysState {
     pub(crate) image_context_menu: Option<ImageContextMenuState>,
     pub(crate) word_web_context_menu: Option<WordWebContextMenuState>,
     pub(crate) spark_context_menu: Option<SparkContextMenuState>,
+    pub(crate) timeline_context_menu: Option<TimelineContextMenuState>,
     pub(crate) last_image_click: Option<(PathBuf, std::time::Instant, Point<Pixels>)>,
     pub(crate) global_online_confirm_open: bool,
     pub(crate) skills_modal_open: bool,

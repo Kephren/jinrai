@@ -676,6 +676,11 @@ impl JinraiApp {
                     self.root_focus_handle.focus(window, cx);
                     "Reference & Preview"
                 }
+                MaximizedPane::Timeline => {
+                    self.layout.timeline_open = true;
+                    self.layout.timeline_focus.focus(window, cx);
+                    "Timeline & Queue"
+                }
             };
             self.status_text = SharedString::from(format!(
                 "Expanded {name} ({} to restore)",

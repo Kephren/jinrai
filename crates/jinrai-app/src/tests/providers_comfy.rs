@@ -4363,7 +4363,7 @@ fn comfy_render_queue_keeps_prompt_menus_matrix_active_and_drains_fifo(
     assert!(payloads[1].contains("render-two silver wolf"));
     assert!(payloads[2].contains("queued-from-context-menu copper owl"));
 
-    // 6. Verify clicking `comfy-queue-badge` clears ONLY waiting queue items!
+    // 6. Verify clicking `comfy-queue-badge` opens Timeline strip (non-destructive!) and `timeline-clear-queue-btn` clears ONLY waiting queue items!
     gate_released.store(false, Ordering::Relaxed);
     cx.update_window(window_handle.into(), |_, window, cx| {
         app_entity.update(cx, |app, cx| {
@@ -4373,8 +4373,14 @@ fn comfy_render_queue_keeps_prompt_menus_matrix_active_and_drains_fifo(
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.busy);
         assert_eq!(app_entity.read(cx).comfy.queue.len(), 1);
+        assert!(!app_entity.read(cx).layout.timeline_open, "Timeline must stay folded when queueing (zero CLS)");
         assert!(window.find("comfy-queue-badge").visible());
         window.click("comfy-queue-badge", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.timeline_open, "Clicking +N queued opens Timeline & Queue strip");
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 1, "Opening Timeline must not wipe the queue");
+        assert!(window.find("jinrai-timeline-strip").visible());
+        window.click("timeline-clear-queue-btn", cx);
         window.render_frame(cx);
         assert!(app_entity.read(cx).comfy.busy, "clearing queue must keep active render running");
         assert!(app_entity.read(cx).comfy.queue.is_empty());
@@ -4389,6 +4395,422 @@ fn comfy_render_queue_keeps_prompt_menus_matrix_active_and_drains_fifo(
             break;
         }
     }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn phase28b_foldable_timeline_strip_granular_queue_and_fork_branching(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    cx.background_executor.allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        apply_jinrai_theme(true, false, 14.0, None, cx);
+        bind_keys(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "jinrai_phase28b_timeline_test_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let wf_dir = tmp_dir.join("workflows");
+    let out_dir = tmp_dir.join("renders");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let wf_json = serde_json::json!({
+        "3": { "class_type": "KSampler", "inputs": { "positive": ["6", 0], "seed": 1, "steps": 4, "cfg": 1.0 } },
+        "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "" } },
+        "9": { "class_type": "SaveImage", "inputs": { "images": ["3", 0] } }
+    })
+    .to_string();
+    std::fs::write(wf_dir.join("qwen-turbo.json"), &wf_json).unwrap();
+
+    let seed_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1e293b"/><circle cx="32" cy="32" r="20" fill="#f59e0b"/></svg>"##;
+    let (seed_png, _, _) = rasterize_svg_to_png_bytes(seed_svg, 1.0).unwrap();
+
+    let rt = Arc::new(tokio::runtime::Runtime::new().unwrap());
+    let recorded_payloads: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let gate_released = Arc::new(AtomicBool::new(false));
+
+    let recorded_clone = recorded_payloads.clone();
+    let gate_clone = gate_released.clone();
+    let png_for_server = seed_png.clone();
+
+    let server_url = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut prompt_seq = 0usize;
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let rec = recorded_clone.clone();
+                let gate = gate_clone.clone();
+                let png_bytes = png_for_server.clone();
+                prompt_seq += 1;
+                let seq = prompt_seq;
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let first_line = req.lines().next().unwrap_or("");
+                    if first_line.starts_with("POST /prompt") {
+                        let header_end = req.find("\r\n\r\n").unwrap_or(req.len());
+                        let body_str = if header_end + 4 <= req.len() {
+                            req[header_end + 4..].to_string()
+                        } else {
+                            String::new()
+                        };
+                        rec.lock().unwrap().push(body_str);
+                        let pid = format!("tl-pid-{seq}");
+                        let resp_body = format!(r#"{{"prompt_id":"{pid}"}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /history/") {
+                        while !gate.load(Ordering::Relaxed) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let pid = first_line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/history/x")
+                            .trim_start_matches("/history/");
+                        let fname = format!("tl_{pid}.png");
+                        let resp_body = format!(
+                            r#"{{"{pid}":{{"outputs":{{"9":{{"images":[{{"filename":"{fname}","subfolder":"","type":"output"}}]}}}}}}}}"#
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    } else if first_line.starts_with("GET /view") {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_bytes.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&png_bytes).await;
+                    } else {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+        format!("http://{addr}")
+    });
+
+    let cfg_path = tmp_dir.join("config.toml");
+    let db_path = tmp_dir.join("jinrai.db");
+    let mut cfg = JinraiConfig::load_or_create(&cfg_path).unwrap();
+    cfg.comfyui.url = server_url.clone();
+    cfg.comfyui.output_dir = out_dir.to_string_lossy().to_string();
+    let store = JinraiStore::open(&db_path).unwrap();
+
+    let mut app_entity: Option<Entity<JinraiApp>> = None;
+    let window_handle = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let view = cx.new(|cx| {
+            let mut app =
+                JinraiApp::new(rt.clone(), cfg, Some(cfg_path.clone()), store, false, window, cx);
+            app.comfy.workflows_dir = Some(wf_dir.clone());
+            app.reload_comfy_workflows(cx);
+            app.comfy.diffusion_enabled = true;
+            app.comfy.active_workflow = Some("qwen-turbo".to_string());
+            let sid = app.active_session_id.clone();
+            let _ = app.store.append_turn(&sid, "user", "Draw an amber fox in mist", "", "");
+            let _ = app.store.append_turn_with_kind(
+                &sid,
+                "assistant",
+                "```prompt\namber fox standing on mossy stone in mist\n```",
+                "",
+                "qwen3:latest",
+                TurnKind::DrawPrompt,
+            );
+            app.turns = app.store.list_turns(&sid).unwrap_or_default();
+            app
+        });
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app_entity = app_entity.unwrap();
+
+    cx.update_window(window_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("toggle-timeline").visible());
+        assert!(!app_entity.read(cx).layout.timeline_open);
+        assert!(window.try_find("jinrai-timeline-strip").is_none());
+
+        // 1. Queue 3 renders (1 active + 2 waiting) while Timeline stays folded (zero CLS!)
+        let (q1_id, q2_id) = app_entity.update(cx, |app, cx| {
+            app.comfy.url_input.update(cx, |ed, cx| {
+                ed.set_value(server_url.clone(), window, cx);
+            });
+            app.render_in_comfy("active-render-alpha".to_string(), RenderOverrides::default(), None, cx);
+            app.render_in_comfy("queued-render-beta".to_string(), RenderOverrides::default(), None, cx);
+            app.render_in_comfy("queued-render-gamma".to_string(), RenderOverrides::default(), None, cx);
+            (app.comfy.queue[0].id, app.comfy.queue[1].id)
+        });
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.timeline_open);
+        assert!(window.find("comfy-queue-badge").visible());
+        let results_md = app_entity.read(cx).build_transcript_markdown();
+        assert!(results_md.contains("Up Next (2):"));
+        assert!(results_md.contains(&format!("jinrai://comfy-queue-drop/{q1_id}")));
+        assert!(results_md.contains(&format!("jinrai://comfy-queue-bump/{q2_id}")));
+
+        // 2. Toggle open via real keyboard shortcut Ctrl+Shift+B!
+        window.press("ctrl-shift-b", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).layout.timeline_open);
+        assert!(window.find("jinrai-timeline-strip").visible());
+        assert!(window.find("timeline-scroll-left-btn").visible());
+        assert!(window.find("timeline-jump-now-btn").visible());
+        assert!(window.find("timeline-scroll-right-btn").visible());
+        assert!(window.find("jinrai-timeline-playhead").visible());
+        assert!(window.find(SharedString::from(format!("timeline-queue-{q1_id}"))).visible());
+        assert!(window.find(SharedString::from(format!("timeline-queue-{q2_id}"))).visible());
+
+        // Vertical bounds check: cards & playhead must fit cleanly inside track above the horizontal scrollbar
+        let track_b = window.find("jinrai-timeline-track").bounds();
+        let ph_b = window.find("jinrai-timeline-playhead").bounds();
+        let q1_b = window
+            .find(SharedString::from(format!("timeline-queue-{q1_id}")))
+            .bounds();
+        assert!(
+            ph_b.size.height >= px(80.) && ph_b.bottom() <= track_b.bottom() - px(8.),
+            "Playhead card must fit vertically inside track above scrollbar (card={ph_b:?}, track={track_b:?})"
+        );
+        assert!(
+            q1_b.size.height >= px(80.) && q1_b.bottom() <= track_b.bottom() - px(8.),
+            "Queue card must fit vertically inside track above scrollbar (card={q1_b:?}, track={track_b:?})"
+        );
+
+        // 3. Per-item Bump to Next (#2 -> #1) via real button click!
+        window.click(SharedString::from(format!("timeline-q-bump-{q2_id}")), cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy.queue[0].id, q2_id);
+        assert_eq!(app_entity.read(cx).comfy.queue[1].id, q1_id);
+
+        // 4. Per-item Drop removes ONLY q1_id (leaves q2_id & active render intact!)
+        window.click(SharedString::from(format!("timeline-q-drop-{q1_id}")), cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).comfy.queue.len(), 1);
+        assert_eq!(app_entity.read(cx).comfy.queue[0].id, q2_id);
+        assert!(app_entity.read(cx).comfy.busy);
+
+        // 5. Filter pills filter Past Milestones cleanly
+        window.click("timeline-filter-queue", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("timeline-past-0").is_none());
+        assert!(window.find(SharedString::from(format!("timeline-queue-{q2_id}"))).visible());
+
+        window.click("timeline-filter-all", cx);
+        window.render_frame(cx);
+        assert!(window.find("timeline-past-0").visible());
+        assert!(window.find("timeline-past-1").visible());
+
+        // 6. Pause queue toggle
+        window.click("timeline-pause-btn", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).comfy.queue_paused);
+        window.click("timeline-pause-btn", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).comfy.queue_paused);
+
+        // 7. Right-click past milestone -> non-destructive Restore Prompt & Fork Session!
+        let orig_sid = app_entity.read(cx).active_session_id.clone();
+        let orig_session_count = app_entity.read(cx).sessions.len();
+        let past_pt = window.find("timeline-past-1").bounds().center();
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: past_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("jinrai-timeline-context-menu").visible());
+        window.click("tl-ctx-restore-prompt", cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity
+                .read(cx)
+                .prompt
+                .input
+                .read(cx)
+                .value()
+                .contains("amber fox standing on mossy stone")
+        );
+
+        // Right-click again and Fork Session from Here (non-destructive branch!)
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: past_pt,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("tl-ctx-fork", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).sessions.len(), orig_session_count + 1);
+        assert_ne!(app_entity.read(cx).active_session_id, orig_sid);
+
+        // 8. Horizontal scrolling + click-to-jump (scrolls Results & opens Deck/Doc without clobbering Prompt!)
+        let render_img_path = out_dir.join("timeline_jump_render.png");
+        std::fs::write(&render_img_path, &seed_png).unwrap();
+        let render_md = format!(
+            "![render](file://{})\n\n> *lantern in winter fog*",
+            render_img_path.to_string_lossy()
+        );
+        app_entity.update(cx, |app, cx| {
+            app.layout.collage_mode = false;
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("my unsent draft — do not clobber", window, cx);
+            });
+            let sid = app.active_session_id.clone();
+            for n in 1..=12 {
+                let _ = app.store.append_turn(
+                    &sid,
+                    "user",
+                    &format!("Milestone turn #{n} with several words of context for scrolling"),
+                    "",
+                    "",
+                );
+            }
+            let _ = app.store.append_turn_with_kind(
+                &sid,
+                "assistant",
+                &render_md,
+                "",
+                "ComfyUI (qwen-turbo)",
+                TurnKind::ComfyRender,
+            );
+            app.turns = app.store.list_turns(&sid).unwrap_or_default();
+            app.sync_results_views(Some(window), cx);
+            app.layout.timeline_scroll_to_end.set(true);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let max_x: f32 = app_entity.read(cx).layout.timeline_scroll.max_offset().x.into();
+        assert!(
+            max_x > 100.0,
+            "12+ timeline cards in 1440px window must have horizontal scroll range (got max_x={max_x})"
+        );
+        let x_at_end: f32 = app_entity.read(cx).layout.timeline_scroll.offset().x.into();
+        assert!(
+            x_at_end < -50.0,
+            "Opening/updating timeline should auto-scroll near NOW playhead (got x={x_at_end})"
+        );
+
+        // Click the ComfyRender milestone (last past card) -> opens Collage + Deck Inspect automatically
+        // AND preserves the unsent Prompt draft!
+        let render_card_idx = app_entity.read(cx).turns.len() - 1;
+        window.click(SharedString::from(format!("timeline-past-{render_card_idx}")), cx);
+        window.render_frame(cx);
+        assert!(
+            app_entity.read(cx).layout.collage_mode,
+            "Clicking a render milestone must open Collage / Deck automatically"
+        );
+        assert_eq!(app_entity.read(cx).deck.view, DeckViewMode::Inspect);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "my unsent draft — do not clobber",
+            "Clicking a timeline card must never clobber the Prompt editor"
+        );
+
+        window.click("timeline-scroll-left-btn", cx);
+        window.render_frame(cx);
+        let x_after_left: f32 = app_entity.read(cx).layout.timeline_scroll.offset().x.into();
+        assert!(
+            x_after_left > x_at_end,
+            "Clicking scroll-left button should move offset toward 0 (was {x_at_end}, now {x_after_left})"
+        );
+        window.press("home", cx);
+        window.render_frame(cx);
+        let x_home: f32 = app_entity.read(cx).layout.timeline_scroll.offset().x.into();
+        assert!(x_home.abs() < 1.0, "Home key should jump to oldest milestone (x=0), got {x_home}");
+
+        // Click Milestone #0 (oldest turn) -> scrolls Results to top without clobbering Prompt!
+        window.click("timeline-past-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_ref(),
+            "my unsent draft — do not clobber"
+        );
+        assert!(
+            f32::from(app_entity.read(cx).results.scroll.offset().y).abs() < 2.0,
+            "Clicking Turn #1 milestone must scroll Results to the top"
+        );
+
+        window.click("timeline-jump-now-btn", cx);
+        window.render_frame(cx);
+        let x_jump_now: f32 = app_entity.read(cx).layout.timeline_scroll.offset().x.into();
+        assert!(
+            x_jump_now < -50.0,
+            "Jump-to-NOW button should scroll back to NOW & Queue (got {x_jump_now})"
+        );
+
+        // 9. Expand & restore Timeline strip + fold with Ctrl+Shift+B
+        window.click("timeline-expand-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app_entity.read(cx).layout.maximized_pane,
+            Some(MaximizedPane::Timeline)
+        );
+        window.press("alt-f", cx);
+        window.render_frame(cx);
+        assert_eq!(app_entity.read(cx).layout.maximized_pane, None);
+
+        window.press("ctrl-shift-b", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).layout.timeline_open);
+    })
+    .unwrap();
+
+    // Release gate so alpha + gamma (bumped, beta dropped!) drain cleanly in order
+    gate_released.store(true, Ordering::Relaxed);
+    for _ in 0..300 {
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        if cx.read(|cx| {
+            let app = app_entity.read(cx);
+            !app.comfy.busy && app.comfy.queue.is_empty()
+        }) {
+            break;
+        }
+    }
+
+    let payloads = recorded_payloads.lock().unwrap().clone();
+    assert_eq!(payloads.len(), 2, "beta was dropped; only alpha & gamma should render");
+    assert!(payloads[0].contains("active-render-alpha"));
+    assert!(payloads[1].contains("queued-render-gamma"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

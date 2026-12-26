@@ -6300,6 +6300,338 @@ impl JinraiApp {
             .into_any_element()
     }
 
+    /// Phase 28B: Cursor-anchored right-click context menu for horizontal Timeline & Queue cards.
+    pub(crate) fn render_timeline_context_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.overlays.timeline_context_menu.as_ref() else {
+            return div().id("jinrai-timeline-ctx-empty").into_any_element();
+        };
+        let theme = cx.theme();
+        let pop_bg = theme.popover;
+        let pop_hover = theme.accent;
+        let border = theme.border;
+        let fg = theme.foreground;
+        let muted_fg = theme.muted_foreground;
+        let danger = theme.danger;
+
+        let pos = menu.position;
+        let target = menu.target.clone();
+
+        let make_row = |id: &'static str, icon: Icon, label: String, text_col: Hsla| {
+            div()
+                .id(id)
+                .test_support()
+                .px_2()
+                .py_1p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .text_color(text_col)
+                .hover(move |s| s.bg(pop_hover))
+                .child(icon)
+                .child(label)
+        };
+
+        let mut card = div()
+            .id("jinrai-timeline-context-menu")
+            .test_support()
+            .occlude()
+            .w(px(244.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .rounded_md()
+            .bg(pop_bg)
+            .border_1()
+            .border_color(border)
+            .shadow_xl()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation());
+
+        match target {
+            TimelineMenuTarget::PastTurn {
+                turn_id,
+                prompt_text,
+                image_path,
+                workflow,
+                is_render,
+            } => {
+                let has_prompt = !prompt_text.trim().is_empty();
+                let tid_jump = turn_id.clone();
+                card = card.child(
+                    make_row(
+                        "tl-ctx-jump-results",
+                        Icon::new(IconName::CornerDownLeft)
+                            .small()
+                            .text_color(muted_fg),
+                        "Jump to Turn in Results".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.scroll_results_to_turn(&tid_jump, cx);
+                            this.close_timeline_context_menu(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+                if let Some(img_p) = image_path {
+                    let img_inspect = img_p.clone();
+                    card = card
+                        .child(
+                            make_row(
+                                "tl-ctx-inspect-deck",
+                                Icon::new(IconName::Eye).small().text_color(muted_fg),
+                                "Inspect in Deck".to_string(),
+                                fg,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.overlays.timeline_context_menu = None;
+                                    this.inspect_image_in_deck(img_inspect.clone(), cx);
+                                    this.focus_after_overlay(window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        )
+                        .child(
+                            make_row(
+                                "tl-ctx-lightbox",
+                                Icon::new(IconName::Expand).small().text_color(muted_fg),
+                                "Open Popover".to_string(),
+                                fg,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.overlays.timeline_context_menu = None;
+                                    this.open_image_lightbox(img_p.clone(), window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        );
+                }
+                if has_prompt {
+                    let p_restore = prompt_text.clone();
+                    let wf_restore = workflow.clone();
+                    card = card.child(
+                        make_row(
+                            "tl-ctx-restore-prompt",
+                            Icon::new(IconName::ArrowLeftFromLine)
+                                .small()
+                                .text_color(muted_fg),
+                            "Restore Prompt & Settings".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.overlays.timeline_context_menu = None;
+                                this.restore_timeline_turn_prompt(
+                                    &p_restore,
+                                    wf_restore.as_deref(),
+                                    window,
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+                    if self.comfy.diffusion_enabled || is_render {
+                        let p_rerender = prompt_text.clone();
+                        let wf_rerender = workflow.clone();
+                        let lbl = if self.comfy.busy {
+                            "Queue Re-render (Keep Original)".to_string()
+                        } else {
+                            "Re-render (Keep Original)".to_string()
+                        };
+                        card = card.child(
+                            make_row(
+                                "tl-ctx-rerender",
+                                Icon::new(IconName::RefreshCw).small().text_color(muted_fg),
+                                lbl,
+                                fg,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.overlays.timeline_context_menu = None;
+                                    let ov = RenderOverrides {
+                                        workflow: wf_rerender.clone(),
+                                        ..Default::default()
+                                    };
+                                    this.render_in_comfy(p_rerender.clone(), ov, None, cx);
+                                    this.focus_after_overlay(window, cx);
+                                    cx.stop_propagation();
+                                }),
+                            ),
+                        );
+                    }
+                    let p_copy = prompt_text;
+                    card = card.child(
+                        make_row(
+                            "tl-ctx-copy",
+                            Icon::new(IconName::Copy).small().text_color(muted_fg),
+                            "Copy Text".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(p_copy.clone()));
+                                this.status_text = SharedString::from("Copied from Timeline");
+                                this.close_timeline_context_menu(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+                }
+                let tid_fork = turn_id;
+                card = card.child(
+                    make_row(
+                        "tl-ctx-fork",
+                        Icon::new(IconName::GitBranch).small().text_color(muted_fg),
+                        "Fork Session from Here".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.timeline_context_menu = None;
+                            this.fork_session_at_turn_by_id(&tid_fork, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+            TimelineMenuTarget::FileBackup {
+                rel_path,
+                backup_idx,
+            } => {
+                card = card.child(
+                    make_row(
+                        "tl-ctx-backup-open",
+                        Icon::new(IconName::Eye).small().text_color(muted_fg),
+                        "Inspect Diff in Document History".to_string(),
+                        fg,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.overlays.timeline_context_menu = None;
+                            this.open_timeline_backup_diff(&rel_path, backup_idx, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+                );
+            }
+            TimelineMenuTarget::QueuedJob { job_id } => {
+                let is_first = self
+                    .comfy
+                    .queue
+                    .front()
+                    .is_some_and(|e| e.id == job_id);
+                if !is_first {
+                    card = card.child(
+                        make_row(
+                            "tl-ctx-q-bump",
+                            Icon::new(IconName::ArrowUp).small().text_color(muted_fg),
+                            "Move to #1 Up Next".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.bump_queued_comfy_job_next(job_id, cx);
+                                this.close_timeline_context_menu(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+                }
+                card = card
+                    .child(
+                        make_row(
+                            "tl-ctx-q-yank",
+                            Icon::new(IconName::ArrowLeftFromLine)
+                                .small()
+                                .text_color(muted_fg),
+                            "Yank Prompt into Editor".to_string(),
+                            fg,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.overlays.timeline_context_menu = None;
+                                this.yank_queued_comfy_job(job_id, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    )
+                    .child(
+                        make_row(
+                            "tl-ctx-q-drop",
+                            Icon::new(IconName::Trash).small().text_color(danger),
+                            "Drop from Queue".to_string(),
+                            danger,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.drop_queued_comfy_job(job_id, cx);
+                                this.close_timeline_context_menu(window, cx);
+                                cx.stop_propagation();
+                            }),
+                        ),
+                    );
+            }
+        }
+
+        div()
+            .id("jinrai-timeline-ctx-backdrop")
+            .test_support()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_timeline_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.close_timeline_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| {
+                    this.close_timeline_context_menu(window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                anchored()
+                    .position(pos)
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .into_any_element()
+    }
+
     /// Phase 27: Floating popover for editing ComfyUI Negative Prompts across both layers:
     /// - Workflow Baseline (saved per-workflow in `config.toml`, resettable to workflow JSON `✦`)
     /// - Session Override (saved per-session in SQLite, inherits workflow baseline when cleared)

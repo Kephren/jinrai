@@ -3,4 +3,5 @@ mod deck_pane;
 mod doc_panel;
 mod lexicon_popover;
 mod modals;
+mod timeline_strip;
 mod top_bar;

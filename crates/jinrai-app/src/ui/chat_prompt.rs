@@ -2266,7 +2266,17 @@ impl JinraiApp {
                             )
                             .when(!self.comfy.queue.is_empty(), |el| {
                                 let qlen = self.comfy.queue.len();
-                                let primary = cx.theme().primary;
+                                let paused = self.comfy.queue_paused;
+                                let accent_col = if paused {
+                                    cx.theme().warning
+                                } else {
+                                    cx.theme().primary
+                                };
+                                let badge_label = if paused {
+                                    format!("+{qlen} paused")
+                                } else {
+                                    format!("+{qlen} queued")
+                                };
                                 el.child(
                                     div()
                                         .id("comfy-queue-badge")
@@ -2276,28 +2286,33 @@ impl JinraiApp {
                                         .px_1p5()
                                         .py(px(1.))
                                         .rounded_sm()
-                                        .bg(primary.opacity(0.14))
+                                        .bg(accent_col.opacity(0.14))
                                         .border_1()
-                                        .border_color(primary.opacity(0.45))
+                                        .border_color(accent_col.opacity(0.45))
                                         .text_base()
                                         .font_semibold()
-                                        .text_color(primary)
-                                        .hover(move |s| s.bg(primary.opacity(0.24)))
+                                        .text_color(accent_col)
+                                        .hover(move |s| s.bg(accent_col.opacity(0.24)))
                                         .tooltip(move |window, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(format!(
-                                                "{qlen} ComfyUI {} waiting in queue — click to clear waiting queue (active render keeps running)",
-                                                if qlen == 1 { "render" } else { "renders" }
+                                                "{qlen} ComfyUI {} waiting in queue — click to open Timeline & Queue ({})",
+                                                if qlen == 1 { "render" } else { "renders" },
+                                                if cfg!(target_os = "macos") {
+                                                    "⌘⇧B"
+                                                } else {
+                                                    "Ctrl+Shift+B"
+                                                }
                                             ))
                                             .build(window, cx)
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.clear_comfy_queue(cx);
+                                            cx.listener(|this, _, window, cx| {
+                                                this.open_timeline_to_queue(Some(window), cx);
                                                 cx.stop_propagation();
                                             }),
                                         )
-                                        .child(format!("+{qlen} queued ×")),
+                                        .child(badge_label),
                                 )
                             })
                             .child(

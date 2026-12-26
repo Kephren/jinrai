@@ -64,6 +64,7 @@ pub(crate) const SHORTCUTS_COLS: [&[HelpCardSpec]; 3] = [
             "Sessions & Search",
             &[
                 ("Ctrl + B", "Toggle Sessions sidebar"),
+                ("Ctrl + Shift + B", "Toggle bottom Timeline & Queue strip"),
                 ("Alt + S", "Open Session picker dropdown"),
                 ("Ctrl + F", "Find in Results (.* regex, Aa case)"),
                 ("Ctrl + Shift + F", "Search across all sessions (FTS5)"),
@@ -298,6 +299,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-[", CloseOverlay, None),
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-shift-b", ToggleTimeline, None),
         KeyBinding::new("alt-d", ToggleDocColumn, None),
         KeyBinding::new("alt-shift-d", ToggleCollageLayout, None),
         KeyBinding::new("alt-f", ExpandActivePane, None),
@@ -427,6 +429,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-f", OpenFindBar, None),
         KeyBinding::new("cmd-shift-f", OpenGlobalSearch, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-shift-b", ToggleTimeline, None),
         KeyBinding::new("cmd-p", OpenWorkspaceFiles, None),
         KeyBinding::new("cmd-shift-r", ToggleMarkdownMode, None),
         KeyBinding::new("cmd-shift-h", ToggleBriefMode, None),

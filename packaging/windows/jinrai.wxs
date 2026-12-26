@@ -1,5 +1,5 @@
 <?ifndef Version?>
-  <?define Version = "0.28.247"?>
+  <?define Version = "0.28.248"?>
 <?endif?>
 <?ifndef RepoRoot?>
   <?define RepoRoot = "."?>

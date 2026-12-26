@@ -596,12 +596,97 @@ impl JinraiApp {
     /// (`workflow`, `aspect_ratio`, `megapixels`, `count`, `seed`, `steps`, `cfg`, `negative`)
     /// with explicit user overrides taking priority. Pressing Stop (`Esc`) cancels immediately
     /// while preserving any cards that already finished rendering.
+    pub(crate) fn push_comfy_queue_job(&mut self, job: QueuedComfyJob) -> u64 {
+        let id = self.comfy.next_queue_id.max(1);
+        self.comfy.next_queue_id = id.saturating_add(1);
+        let created_at = format!("Q{id}");
+        self.comfy.queue.push_back(QueuedComfyEntry {
+            id,
+            created_at,
+            job,
+        });
+        id
+    }
+
+    pub(crate) fn drop_queued_comfy_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.comfy.queue.iter().position(|e| e.id == id) else {
+            return;
+        };
+        let removed = self.comfy.queue.remove(pos);
+        if let Some(entry) = removed {
+            let lbl = entry.prompt_preview(40);
+            self.status_text = SharedString::from(format!("Dropped queued render: {lbl}"));
+        }
+        self.sync_results_views(None, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn bump_queued_comfy_job_next(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.comfy.queue.iter().position(|e| e.id == id) else {
+            return;
+        };
+        if pos == 0 {
+            return;
+        }
+        if let Some(entry) = self.comfy.queue.remove(pos) {
+            let lbl = entry.prompt_preview(40);
+            self.comfy.queue.push_front(entry);
+            self.status_text = SharedString::from(format!("Moved to #1 Up Next: {lbl}"));
+            self.sync_results_views(None, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_comfy_queue_paused(&mut self, cx: &mut Context<Self>) {
+        self.comfy.queue_paused = !self.comfy.queue_paused;
+        if self.comfy.queue_paused {
+            self.status_text = SharedString::from(
+                "ComfyUI queue paused — active render finishes, queued jobs will wait",
+            );
+        } else {
+            self.status_text = SharedString::from("ComfyUI queue resumed");
+            self.drain_comfy_queue(cx);
+        }
+        self.sync_results_views(None, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn skip_current_comfy_render(&mut self, cx: &mut Context<Self>) {
+        if let Some(flag) = &self.comfy.cancel_flag {
+            self.comfy.skip_current_only = true;
+            flag.store(true, Ordering::Relaxed);
+            self.status_text = SharedString::from(if self.comfy.queue.is_empty() {
+                "Skipping active ComfyUI render…"
+            } else {
+                "Skipping active render — advancing to next queued job…"
+            });
+            self.sync_results_views(None, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn yank_queued_comfy_job(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.comfy.queue.iter().find(|e| e.id == id).cloned() else {
+            return;
+        };
+        let prompt = entry.raw_prompt();
+        if !prompt.trim().is_empty() {
+            self.pull_text_into_prompt(prompt, "Yanked queued render prompt into Prompt", window, cx);
+        }
+    }
+
     pub(crate) fn clear_comfy_queue(&mut self, cx: &mut Context<Self>) {
         let cleared = self.comfy.queue.len();
         if cleared == 0 {
             return;
         }
         self.comfy.queue.clear();
+        self.comfy.queue_paused = false;
         self.status_text = SharedString::from(format!(
             "Cleared {cleared} queued ComfyUI {}",
             if cleared == 1 { "render" } else { "renders" }
@@ -613,6 +698,8 @@ impl JinraiApp {
     pub(crate) fn stop_comfy_generation(&mut self, cx: &mut Context<Self>) -> bool {
         let had_queue = !self.comfy.queue.is_empty();
         self.comfy.queue.clear();
+        self.comfy.queue_paused = false;
+        self.comfy.skip_current_only = false;
         if let Some(flag) = &self.comfy.cancel_flag {
             flag.store(true, Ordering::Relaxed);
             self.status_text = SharedString::from(if had_queue {
@@ -634,13 +721,13 @@ impl JinraiApp {
     }
 
     fn drain_comfy_queue(&mut self, cx: &mut Context<Self>) {
-        if self.comfy.busy {
+        if self.comfy.busy || self.comfy.queue_paused {
             return;
         }
-        let Some(job) = self.comfy.queue.pop_front() else {
+        let Some(entry) = self.comfy.queue.pop_front() else {
             return;
         };
-        match job {
+        match entry.job {
             QueuedComfyJob::Single {
                 session_id,
                 session_name,
@@ -741,7 +828,7 @@ impl JinraiApp {
         }
         if self.comfy.busy {
             let count = valid_cards.len();
-            self.comfy.queue.push_back(QueuedComfyJob::PromptCards {
+            self.push_comfy_queue_job(QueuedComfyJob::PromptCards {
                 session_id: self.active_session_id.clone(),
                 session_name: self.active_session_name(),
                 cards: valid_cards,
@@ -1169,7 +1256,9 @@ impl JinraiApp {
                 if is_active {
                     app.sync_results_views(None, cx);
                 }
-                if !was_cancelled {
+                let advance_after_skip = app.comfy.skip_current_only;
+                app.comfy.skip_current_only = false;
+                if !was_cancelled || advance_after_skip {
                     app.drain_comfy_queue(cx);
                 }
                 cx.notify();
@@ -1193,7 +1282,7 @@ impl JinraiApp {
             return;
         }
         if self.comfy.busy {
-            self.comfy.queue.push_back(QueuedComfyJob::Single {
+            self.push_comfy_queue_job(QueuedComfyJob::Single {
                 session_id: self.active_session_id.clone(),
                 session_name: self.active_session_name(),
                 prompt_text: clean_prompt,
@@ -1545,7 +1634,9 @@ impl JinraiApp {
                 if is_active {
                     app.sync_results_views(None, cx);
                 }
-                if !was_cancelled {
+                let advance_after_skip = app.comfy.skip_current_only;
+                app.comfy.skip_current_only = false;
+                if !was_cancelled || advance_after_skip {
                     app.drain_comfy_queue(cx);
                 }
                 cx.notify();
@@ -1721,7 +1812,7 @@ impl JinraiApp {
         };
         if self.comfy.busy {
             let axis_lbl = spec.axis.label();
-            self.comfy.queue.push_back(QueuedComfyJob::Matrix {
+            self.push_comfy_queue_job(QueuedComfyJob::Matrix {
                 session_id: self.active_session_id.clone(),
                 session_name: self.active_session_name(),
                 spec,
@@ -2022,7 +2113,9 @@ impl JinraiApp {
                 if is_active {
                     app.sync_results_views(None, cx);
                 }
-                if !was_cancelled {
+                let advance_after_skip = app.comfy.skip_current_only;
+                app.comfy.skip_current_only = false;
+                if !was_cancelled || advance_after_skip {
                     app.drain_comfy_queue(cx);
                 }
                 cx.notify();
@@ -2051,7 +2144,7 @@ impl JinraiApp {
         }
         if self.comfy.busy {
             let n = frames.len();
-            self.comfy.queue.push_back(QueuedComfyJob::MoodStrip {
+            self.push_comfy_queue_job(QueuedComfyJob::MoodStrip {
                 session_id: self.active_session_id.clone(),
                 session_name: self.active_session_name(),
                 frames,
@@ -2302,7 +2395,9 @@ impl JinraiApp {
                 if is_active {
                     app.sync_results_views(None, cx);
                 }
-                if !was_cancelled {
+                let advance_after_skip = app.comfy.skip_current_only;
+                app.comfy.skip_current_only = false;
+                if !was_cancelled || advance_after_skip {
                     app.drain_comfy_queue(cx);
                 }
                 cx.notify();

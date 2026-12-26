@@ -118,6 +118,41 @@ impl JinraiApp {
                         }
                     })
                     .child({
+                        let q_cnt = self.comfy.queue.len();
+                        let tl_tip = if q_cnt > 0 {
+                            format!(
+                                "Timeline & Render Queue ({q_cnt} queued) — {}",
+                                if cfg!(target_os = "macos") {
+                                    "⌘⇧B"
+                                } else {
+                                    "Ctrl+Shift+B"
+                                }
+                            )
+                        } else {
+                            format!(
+                                "Toggle bottom Timeline & Render Queue strip ({})",
+                                if cfg!(target_os = "macos") {
+                                    "⌘⇧B"
+                                } else {
+                                    "Ctrl+Shift+B"
+                                }
+                            )
+                        };
+                        let tl_btn = Button::new("toggle-timeline")
+                            .outline()
+                            .xsmall()
+                            .icon(Icon::new(IconName::PanelBottom))
+                            .tooltip(tl_tip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_timeline(Some(window), cx);
+                            }));
+                        if self.layout.timeline_open || q_cnt > 0 {
+                            tl_btn.primary()
+                        } else {
+                            tl_btn
+                        }
+                    })
+                    .child({
                         let global_tip = if global_on {
                             "Global Online is ON — external LLM & ComfyUI providers unlocked (toggle OFF to lock back to Local-Only; independent of session Search)"
                         } else {

@@ -839,6 +839,22 @@ impl JinraiApp {
             }
             return;
         }
+        if let Some(id_str) = url.strip_prefix("jinrai://comfy-queue-drop/") {
+            if let Ok(job_id) = id_str.parse::<u64>() {
+                self.drop_queued_comfy_job(job_id, cx);
+            }
+            return;
+        }
+        if let Some(id_str) = url.strip_prefix("jinrai://comfy-queue-bump/") {
+            if let Ok(job_id) = id_str.parse::<u64>() {
+                self.bump_queued_comfy_job_next(job_id, cx);
+            }
+            return;
+        }
+        if url == "jinrai://comfy-queue-open" {
+            self.open_timeline_to_queue(Some(window), cx);
+            return;
+        }
         if let Some(encoded) = url.strip_prefix("jinrai://guide-yank/") {
             let cmd = decode_guide_uri_component(encoded);
             self.pull_text_into_prompt(cmd, "Yanked guide command into Prompt", window, cx);
@@ -1203,6 +1219,7 @@ impl JinraiApp {
         self.results.turn_actions_popover = None;
         self.overlays.word_web_context_menu = None;
         self.overlays.spark_context_menu = None;
+        self.overlays.timeline_context_menu = None;
         self.deck.matrix_menu_open = false;
         self.overlays.image_context_menu = Some(ImageContextMenuState {
             path,
@@ -1236,6 +1253,7 @@ impl JinraiApp {
         self.overlays.active_picker = None;
         self.overlays.image_context_menu = None;
         self.overlays.spark_context_menu = None;
+        self.overlays.timeline_context_menu = None;
         self.overlays.word_web_context_menu = Some(WordWebContextMenuState {
             word,
             is_seed,
@@ -1266,6 +1284,7 @@ impl JinraiApp {
         self.overlays.active_picker = None;
         self.overlays.image_context_menu = None;
         self.overlays.word_web_context_menu = None;
+        self.overlays.timeline_context_menu = None;
         self.overlays.spark_context_menu = Some(SparkContextMenuState { card_idx, position });
         self.root_focus_handle.focus(window, cx);
         cx.notify();
@@ -2473,6 +2492,9 @@ impl JinraiApp {
             return;
         } else if self.overlays.spark_context_menu.is_some() {
             self.close_spark_context_menu(window, cx);
+            return;
+        } else if self.overlays.timeline_context_menu.is_some() {
+            self.close_timeline_context_menu(window, cx);
             return;
         } else if self.overlays.image_lightbox.is_some() {
             self.close_image_lightbox(window, cx);
@@ -3870,6 +3892,40 @@ impl JinraiApp {
             } else {
                 md.push_str(&format!("> *{}*\n", prog.format_status()));
             }
+        }
+        if !self.comfy.queue.is_empty() {
+            let status_word = if self.comfy.queue_paused {
+                "Paused Queue"
+            } else {
+                "Up Next"
+            };
+            let parts: Vec<String> = self
+                .comfy
+                .queue
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let preview = e.prompt_preview(28);
+                    let bump = if i > 0 {
+                        format!(" [↑](jinrai://comfy-queue-bump/{})", e.id)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "**#{}** `{}` {}{} [×](jinrai://comfy-queue-drop/{})",
+                        i + 1,
+                        e.kind_badge(),
+                        preview,
+                        bump,
+                        e.id
+                    )
+                })
+                .collect();
+            md.push_str(&format!(
+                "\n> **{status_word} ({}):** {} · [Timeline](jinrai://comfy-queue-open)\n",
+                self.comfy.queue.len(),
+                parts.join(" • ")
+            ));
         }
         if self.llm.busy
             && streaming_in_place_id.is_none()

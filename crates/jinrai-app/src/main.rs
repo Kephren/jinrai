@@ -185,6 +185,7 @@ gpui_kit::actions!(
         CycleRepeat,
         ResetRepeat,
         ToggleSidebar,
+        ToggleTimeline,
         ToggleDocColumn,
         ToggleCollageLayout,
         ExpandActivePane,
@@ -429,6 +430,7 @@ impl Render for JinraiApp {
                     || this.overlays.image_context_menu.is_some()
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
+                    || this.overlays.timeline_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some())
                     && (ks.key == "escape"
                         || (ks.modifiers.control && !ks.modifiers.alt && ks.key == "["))
@@ -552,6 +554,15 @@ impl Render for JinraiApp {
                         };
                         this.layout.zen_ref_width = (start_size + dx).clamp(220.0, max_zen);
                     }
+                    ResizeKind::Timeline => {
+                        let dy: f32 = (start_pos.y - cur.y).into();
+                        let max_tl = if body_h > 120.0 {
+                            (body_h - safety_floor).max(260.0)
+                        } else {
+                            640.0
+                        };
+                        this.layout.timeline_height = (start_size + dy).clamp(148.0, max_tl);
+                    }
                 }
                 cx.notify();
             }))
@@ -645,6 +656,7 @@ impl Render for JinraiApp {
                     || this.overlays.image_context_menu.is_some()
                     || this.overlays.word_web_context_menu.is_some()
                     || this.overlays.spark_context_menu.is_some()
+                    || this.overlays.timeline_context_menu.is_some()
                     || this.overlays.image_lightbox.is_some()
                     || this.comfy.negative_popover_open.is_some()
                     || this.deck.matrix_menu_open
@@ -778,6 +790,11 @@ impl Render for JinraiApp {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 if !this.has_blocking_modal_overlay() {
                     this.toggle_sidebar(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTimeline, window, cx| {
+                if !this.has_blocking_modal_overlay() && !this.layout.zen_mode {
+                    this.toggle_timeline(Some(window), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleDocColumn, _, cx| {
@@ -1160,6 +1177,8 @@ impl Render for JinraiApp {
                     .child(self.render_zen_view(cx))
                     .into_any_element()
             } else {
+                let timeline_max = self.layout.timeline_open
+                    && self.layout.maximized_pane == Some(MaximizedPane::Timeline);
                 div()
                     .flex_1()
                     .min_h_0()
@@ -1167,7 +1186,12 @@ impl Render for JinraiApp {
                     .flex()
                     .flex_col()
                     .child(self.render_top_bar(cx))
-                    .child(div().flex_1().min_h_0().w_full().child(main_split))
+                    .when(!timeline_max, |el| {
+                        el.child(div().flex_1().min_h_0().w_full().child(main_split))
+                    })
+                    .when(self.layout.timeline_open, |el| {
+                        el.child(self.render_timeline_strip(cx))
+                    })
                     .into_any_element()
             })
             .when(self.ai_drawer.open && !self.layout.zen_mode, |el| {
@@ -1214,6 +1238,9 @@ impl Render for JinraiApp {
             })
             .when_some(self.overlays.spark_context_menu.as_ref(), |el, _| {
                 el.child(self.render_spark_context_menu(cx))
+            })
+            .when_some(self.overlays.timeline_context_menu.as_ref(), |el, _| {
+                el.child(self.render_timeline_context_menu(cx))
             })
             .when(self.comfy.negative_popover_open.is_some(), |el| {
                 el.child(self.render_negative_prompt_popover(cx))
@@ -1266,7 +1293,7 @@ impl Render for JinraiApp {
                         .absolute()
                         .inset_0()
                         .map(|d| match kind {
-                            ResizeKind::Prompt => d.cursor_row_resize(),
+                            ResizeKind::Prompt | ResizeKind::Timeline => d.cursor_row_resize(),
                             ResizeKind::Sidebar
                             | ResizeKind::Doc
                             | ResizeKind::ZenCompanion
