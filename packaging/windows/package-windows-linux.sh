@@ -131,7 +131,7 @@ STAGE="$WORK_DIR/stage/jinrai"
 mkdir -p "$STAGE"
 cp "$BIN_ABS" "$STAGE/jinrai.exe"
 cp -R "$ROOT_DIR/skills" "$STAGE/"
-cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/README.md" "$STAGE/"
+cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/README.md" "$ROOT_DIR/CHANGELOG.md" "$STAGE/"
 printf '%s\n' "$TAG" > "$STAGE/VERSION"
 rm -f "$ZIP_OUT"
 (cd "$WORK_DIR/stage" && zip -qr "$ZIP_OUT" jinrai)

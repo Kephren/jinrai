@@ -1,0 +1,21 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+      - skip-changelog
+    authors:
+      - github-actions[bot]
+      - dependabot[bot]
+  categories:
+    - title: Highlights & New Features
+      labels:
+        - enhancement
+        - feature
+        - feat
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+    - title: Other Changes
+      labels:
+        - "*"

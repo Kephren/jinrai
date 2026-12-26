@@ -2697,9 +2697,23 @@ impl JinraiApp {
         cx.notify();
     }
 
+    pub(crate) fn show_whats_new_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.help_modal = Some(HelpModalKind::WhatsNew);
+        self.overlays.about_modal_open = false;
+        self.workspace.panel_open = false;
+        self.comfy.modal_open = false;
+        self.overlays.skills_modal_open = false;
+        self.overlays.font_modal_open = false;
+        self.overlays.help_search_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+            inp.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     /// Universal `F1` help trigger:
     /// - When Lexicon is open, toggles the in-popover Lexicon Help Guide cleanly.
-    /// - Otherwise opens Help (Shortcuts) and cycles `Shortcuts -> Vim -> Lexicon -> Shortcuts` on each press.
+    /// - Otherwise opens Help (Shortcuts) and cycles `Shortcuts -> Vim -> Lexicon -> Guides -> WhatsNew -> Shortcuts` on each press.
     pub(crate) fn cycle_help_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.lexicon.open {
             self.lexicon.help_open = !self.lexicon.help_open;

@@ -192,6 +192,7 @@ pub(crate) enum HelpModalKind {
     Vim,
     Lexicon,
     Guides,
+    WhatsNew,
 }
 
 impl HelpModalKind {
@@ -200,7 +201,8 @@ impl HelpModalKind {
             Self::Shortcuts => Self::Vim,
             Self::Vim => Self::Lexicon,
             Self::Lexicon => Self::Guides,
-            Self::Guides => Self::Shortcuts,
+            Self::Guides => Self::WhatsNew,
+            Self::WhatsNew => Self::Shortcuts,
         }
     }
 }

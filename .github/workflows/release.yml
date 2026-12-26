@@ -255,7 +255,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\$target\release\jinrai.exe" $stage\
           Copy-Item -Recurse skills $stage\
-          Copy-Item LICENSE, README.md $stage\
+          Copy-Item LICENSE, README.md, CHANGELOG.md $stage\
           Set-Content -Path "$stage\VERSION" -Value $tag
           Compress-Archive -Path $stage -DestinationPath "target\release\bundle\${tag}-windows-x86_64.zip" -Force
           Remove-Item -Recurse -Force "target\release\bundle\stage"
@@ -301,8 +301,57 @@ jobs:
       - name: Create or Update GitHub Release
         run: |
           TAG="${{ needs.resolve-release.outputs.release_tag }}"
+          SEMVER="${{ needs.resolve-release.outputs.semver }}"
           NOTES_FILE="$(mktemp)"
-          cat > "$NOTES_FILE" <<EOF
+          CHANGELOG_SECTION="$(mktemp)"
+
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v ver="$SEMVER" '
+              BEGIN { in_sec = 0 }
+              /^## \[/ {
+                if (in_sec) exit
+                if (index($0, "## [" ver "]") == 1) { in_sec = 1; next }
+              }
+              in_sec { print }
+            ' CHANGELOG.md | awk 'NF { found = 1 } found { buf = buf $0 "\n" } END { sub(/\n+$/, "", buf); printf "%s", buf }' > "$CHANGELOG_SECTION"
+          fi
+
+          if [[ -s "$CHANGELOG_SECTION" ]]; then
+            {
+              printf '## Jinr.ai (%s)\n\n' "$TAG"
+              cat "$CHANGELOG_SECTION"
+              cat <<EOF
+
+          ---
+
+          ### Quick Install
+          Self-contained installers and precompiled binaries for **Linux (x86_64)**, **macOS (Apple Silicon & Intel)**, and **Windows (x86_64)**—each bundling built-in skills, icons, and desktop/app launchers.
+
+          - **Linux (1-file self-contained installer):**
+            \`\`\`sh
+            chmod +x ${TAG}-linux-x86_64.run && ./${TAG}-linux-x86_64.run
+            \`\`\`
+            *(Arch / Omarchy: \`sudo pacman -U ${TAG}-linux-x86_64.pkg.tar.zst\` • Debian/Ubuntu: \`sudo apt install ./${TAG}-linux-x86_64.deb\` • Portable: extract \`${TAG}-linux-x86_64.tar.gz\` and run \`./install.sh\`.)*
+          - **macOS (Apple Silicon \`arm64\` or Intel \`x86_64\`):**
+            Open \`${TAG}-macos-arm64.dmg\` (or \`x86_64.dmg\`) and drag **Jinr.ai.app** into **Applications**.
+            *(Unsigned local/CI build: run \`xattr -dr com.apple.quarantine /Applications/Jinr.ai.app\` on first launch if Gatekeeper prompts.)*
+          - **Windows (x86_64):**
+            Run \`${TAG}-windows-x86_64.msi\` for a full Start Menu / Desktop installation with uninstaller, or unzip \`${TAG}-windows-x86_64.zip\` to run portably.
+
+          Verify downloads anytime against \`${TAG}-SHA256SUMS.txt\` • [Full Changelog](https://github.com/Kephren/jinrai/blob/main/CHANGELOG.md)
+          EOF
+            } > "$NOTES_FILE"
+
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-assets/* --clobber
+              gh release edit "$TAG" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" release-assets/* \
+                --title "Jinr.ai ${TAG}" \
+                --notes-file "$NOTES_FILE"
+            fi
+          else
+            cat > "$NOTES_FILE" <<EOF
           ## Jinr.ai (${TAG})
 
           Self-contained installers and precompiled binaries for **Linux (x86_64)**, **macOS (Apple Silicon & Intel)**, and **Windows (x86_64)**—each bundling built-in skills, icons, and desktop/app launchers.
@@ -319,14 +368,15 @@ jobs:
           - **Windows (x86_64):**
             Run \`${TAG}-windows-x86_64.msi\` for a full Start Menu / Desktop installation with uninstaller, or unzip \`${TAG}-windows-x86_64.zip\` to run portably.
 
-          Verify downloads anytime against \`${TAG}-SHA256SUMS.txt\`.
+          Verify downloads anytime against \`${TAG}-SHA256SUMS.txt\` • [Full Changelog](https://github.com/Kephren/jinrai/blob/main/CHANGELOG.md)
           EOF
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-          else
-            gh release create "$TAG" release-assets/* \
-              --title "Jinr.ai ${TAG}" \
-              --notes-file "$NOTES_FILE" \
-              --generate-notes
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" release-assets/* --clobber
+            else
+              gh release create "$TAG" release-assets/* \
+                --title "Jinr.ai ${TAG}" \
+                --notes-file "$NOTES_FILE" \
+                --generate-notes
+            fi
           fi

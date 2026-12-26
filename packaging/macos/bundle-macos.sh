@@ -118,6 +118,7 @@ chmod 755 "$TAR_STAGE/jinrai/jinrai"
 cp -R "$ROOT_DIR/skills" "$TAR_STAGE/jinrai/skills"
 cp "$ROOT_DIR/LICENSE" "$TAR_STAGE/jinrai/LICENSE"
 cp "$ROOT_DIR/README.md" "$TAR_STAGE/jinrai/README.md"
+cp "$ROOT_DIR/CHANGELOG.md" "$TAR_STAGE/jinrai/CHANGELOG.md"
 printf '%s\n' "$RELEASE_TAG" > "$TAR_STAGE/jinrai/VERSION"
 TAR_OUT="$OUT_DIR/${RELEASE_TAG}-macos-${ARCH_LABEL}.tar.gz"
 tar -czf "$TAR_OUT" -C "$TAR_STAGE" jinrai

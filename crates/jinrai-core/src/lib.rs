@@ -1,3 +1,4 @@
+pub mod changelog;
 pub mod comfy;
 pub mod config;
 pub mod creative;
@@ -28,6 +29,10 @@ pub mod vim;
 pub mod workspace;
 pub mod workspace_index;
 
+pub use changelog::{
+    ChangelogItem, ChangelogRelease, ChangelogSection, extract_release_notes_markdown,
+    filter_changelog, parse_changelog,
+};
 pub use comfy::{
     COMFY_DEFAULT_ASPECT_RATIOS, COMFY_DEFAULT_SAMPLERS, COMFY_DEFAULT_SCHEDULERS, ComfyClient,
     ComfyDrawContext, ComfyPatchOptions, ComfyProgress, ComfyServerInfo, ComfyWorkflowSummary,

@@ -43,6 +43,7 @@ cp "$ROOT_DIR/assets/jinrai.png" "$PAYLOAD_DIR/assets/jinrai.png"
 cp "$ROOT_DIR/packaging/linux/jinrai.desktop" "$PAYLOAD_DIR/packaging/linux/jinrai.desktop"
 cp "$ROOT_DIR/LICENSE" "$PAYLOAD_DIR/LICENSE"
 cp "$ROOT_DIR/README.md" "$PAYLOAD_DIR/README.md"
+cp "$ROOT_DIR/CHANGELOG.md" "$PAYLOAD_DIR/CHANGELOG.md"
 printf '%s\n' "$RELEASE_TAG" > "$PAYLOAD_DIR/VERSION"
 
 cat > "$PAYLOAD_DIR/install.sh" <<'INSTALL_EOF'

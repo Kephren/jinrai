@@ -3088,7 +3088,7 @@ impl JinraiApp {
                 HelpModalKind::Shortcuts => Some(&SHORTCUTS_COLS),
                 HelpModalKind::Vim => Some(&VIM_COLS),
                 HelpModalKind::Lexicon => Some(&LEXICON_COLS),
-                HelpModalKind::Guides => None,
+                HelpModalKind::Guides | HelpModalKind::WhatsNew => None,
             }
         };
         let tab_name = |k: HelpModalKind| -> &'static str {
@@ -3097,6 +3097,7 @@ impl JinraiApp {
                 HelpModalKind::Vim => "Prompt Vim Reference",
                 HelpModalKind::Lexicon => "Lexicon Guide",
                 HelpModalKind::Guides => "Workflow Guides",
+                HelpModalKind::WhatsNew => "What's New",
             }
         };
         let short_tab_label = |k: HelpModalKind| -> &'static str {
@@ -3105,6 +3106,7 @@ impl JinraiApp {
                 HelpModalKind::Vim => "Prompt Vim",
                 HelpModalKind::Lexicon => "Lexicon",
                 HelpModalKind::Guides => "Guides",
+                HelpModalKind::WhatsNew => "What's New",
             }
         };
 
@@ -3129,7 +3131,35 @@ impl JinraiApp {
                 "Interactive SQLite FTS5 playbooks • Click any action to yank or jump • Or ask /guide <question>",
                 Some(IconName::CircleQuestionMark),
             ),
+            HelpModalKind::WhatsNew => (
+                "What's New",
+                "Release highlights, features, and fixes — filter any version or capability above",
+                Some(IconName::Sparkles),
+            ),
         };
+
+        static EMBEDDED_CHANGELOG_RELEASES: std::sync::LazyLock<Vec<ChangelogRelease>> =
+            std::sync::LazyLock::new(|| {
+                parse_changelog(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../CHANGELOG.md"
+                )))
+            });
+
+        let all_changelog_releases: &[ChangelogRelease] = &EMBEDDED_CHANGELOG_RELEASES;
+        let filtered_changelog_releases: Vec<ChangelogRelease> = if has_query {
+            filter_changelog(all_changelog_releases, &query)
+        } else {
+            all_changelog_releases.to_vec()
+        };
+        let changelog_matched_items: usize = filtered_changelog_releases
+            .iter()
+            .map(ChangelogRelease::item_count)
+            .sum();
+        let changelog_total_items: usize = all_changelog_releases
+            .iter()
+            .map(ChangelogRelease::item_count)
+            .sum();
 
         let guide_hits: Vec<GuideSearchHit> = if has_query {
             self.store.search_app_guide(&query, 24).unwrap_or_default()
@@ -3139,6 +3169,12 @@ impl JinraiApp {
         let count_for_kind = |k: HelpModalKind| -> (usize, usize) {
             if let Some(cols) = cols_for_kind(k) {
                 count_cols(cols)
+            } else if k == HelpModalKind::WhatsNew {
+                if has_query {
+                    (changelog_matched_items, changelog_total_items)
+                } else {
+                    (all_changelog_releases.len(), all_changelog_releases.len())
+                }
             } else if has_query {
                 (guide_hits.len(), PLAYBOOKS.len())
             } else {
@@ -3147,26 +3183,36 @@ impl JinraiApp {
         };
 
         let (active_matched, active_total) = count_for_kind(kind);
-        let other_kinds: [HelpModalKind; 3] = match kind {
+        let other_kinds: [HelpModalKind; 4] = match kind {
             HelpModalKind::Shortcuts => [
                 HelpModalKind::Vim,
                 HelpModalKind::Lexicon,
                 HelpModalKind::Guides,
+                HelpModalKind::WhatsNew,
             ],
             HelpModalKind::Vim => [
                 HelpModalKind::Lexicon,
                 HelpModalKind::Guides,
+                HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
             ],
             HelpModalKind::Lexicon => [
                 HelpModalKind::Guides,
+                HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
                 HelpModalKind::Vim,
             ],
             HelpModalKind::Guides => [
+                HelpModalKind::WhatsNew,
                 HelpModalKind::Shortcuts,
                 HelpModalKind::Vim,
                 HelpModalKind::Lexicon,
+            ],
+            HelpModalKind::WhatsNew => [
+                HelpModalKind::Shortcuts,
+                HelpModalKind::Vim,
+                HelpModalKind::Lexicon,
+                HelpModalKind::Guides,
             ],
         };
         let best_other = other_kinds
@@ -3192,13 +3238,218 @@ impl JinraiApp {
             } else {
                 format!("{} guides", PLAYBOOKS.len())
             }
+        } else if kind == HelpModalKind::WhatsNew {
+            if has_query {
+                format!(
+                    "{} match{}",
+                    active_matched,
+                    if active_matched == 1 { "" } else { "es" }
+                )
+            } else {
+                format!("{} releases", all_changelog_releases.len())
+            }
         } else if has_query {
             format!("{active_matched} / {active_total}")
         } else {
             format!("{active_total} keys")
         };
 
-        let body_el = if kind == HelpModalKind::Guides {
+        let body_el = if kind == HelpModalKind::WhatsNew {
+            if filtered_changelog_releases.is_empty() {
+                div()
+                    .id("jinrai-help-empty")
+                    .test_support()
+                    .w_full()
+                    .py_8()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(muted_fg)
+                            .child(format!("No changelog matches for \"{query}\".")),
+                    )
+                    .when(other_matched > 0, |el| {
+                        el.child(
+                            Button::new("help-empty-switch")
+                                .primary()
+                                .large()
+                                .h(px(28.))
+                                .px_2()
+                                .icon(Icon::new(IconName::CircleQuestionMark))
+                                .label(format!(
+                                    "Show {other_matched} match{} in {other_tab_name}",
+                                    if other_matched == 1 { "" } else { "es" }
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.overlays.help_modal = Some(switch_target);
+                                    this.overlays.help_search_input
+                                        .update(cx, |inp, cx| inp.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let mut list = div()
+                    .id("help-whats-new-scroll")
+                    .test_support()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .pr_1();
+
+                for (rel_idx, rel) in filtered_changelog_releases.iter().enumerate() {
+                    let version_label = if rel.is_unreleased {
+                        "Unreleased".to_string()
+                    } else {
+                        format!("v{}", rel.version)
+                    };
+                    let is_latest = rel_idx == 0;
+
+                    let mut sections_col = div().flex().flex_col().gap_2();
+                    for sec in &rel.sections {
+                        let sec_color = match sec.heading.as_str() {
+                            "Highlights" => accent,
+                            "Added" => theme.success,
+                            "Fixed" => theme.warning,
+                            _ => muted_fg,
+                        };
+                        let mut items_col = div().flex().flex_col().gap_1();
+                        for item in &sec.items {
+                            let item_text = if let Some(lead) = &item.lead {
+                                format!("{lead}: {}", item.body)
+                            } else {
+                                item.body.clone()
+                            };
+                            items_col = items_col.child(
+                                div()
+                                    .flex()
+                                    .items_start()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_base()
+                                            .text_color(sec_color)
+                                            .child("•"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_base()
+                                            .text_color(fg)
+                                            .child(item_text),
+                                    ),
+                            );
+                        }
+
+                        sections_col = sections_col.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_semibold()
+                                        .text_color(sec_color)
+                                        .child(sec.heading.clone()),
+                                )
+                                .child(items_col),
+                        );
+                    }
+
+                    list = list.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "whats-new-release-{}",
+                                rel.version
+                            )))
+                            .test_support()
+                            .w_full()
+                            .p_3()
+                            .gap_2()
+                            .flex()
+                            .flex_col()
+                            .rounded_md()
+                            .bg(panel)
+                            .border_1()
+                            .border_color(if is_latest {
+                                accent.opacity(0.6)
+                            } else {
+                                border
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .pb_1()
+                                    .border_b_1()
+                                    .border_color(border.opacity(0.75))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .py(px(1.))
+                                                    .rounded_sm()
+                                                    .bg(if is_latest {
+                                                        accent.opacity(0.18)
+                                                    } else {
+                                                        bg
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_latest {
+                                                        accent.opacity(0.55)
+                                                    } else {
+                                                        border
+                                                    })
+                                                    .font_family(mono_font.clone())
+                                                    .font_semibold()
+                                                    .text_base()
+                                                    .text_color(if is_latest { accent } else { fg })
+                                                    .child(version_label),
+                                            )
+                                            .when_some(rel.date.clone(), |el, dt| {
+                                                el.child(
+                                                    div()
+                                                        .text_base()
+                                                        .font_family(mono_font.clone())
+                                                        .text_color(muted_fg)
+                                                        .child(dt),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_family(mono_font.clone())
+                                            .text_color(muted_fg)
+                                            .child(format!(
+                                                "{} change{}",
+                                                rel.item_count(),
+                                                if rel.item_count() == 1 { "" } else { "s" }
+                                            )),
+                                    ),
+                            )
+                            .child(sections_col),
+                    );
+                }
+
+                list.into_any_element()
+            }
+        } else if kind == HelpModalKind::Guides {
             let render_playbook_card = |pb: &'static Playbook, cx: &mut Context<Self>| {
                 let mut steps_col = div().flex().flex_col().gap_1();
                 for (si, step) in pb.steps.iter().enumerate() {
@@ -3920,6 +4171,7 @@ impl JinraiApp {
                                             HelpModalKind::Vim,
                                             HelpModalKind::Lexicon,
                                             HelpModalKind::Guides,
+                                            HelpModalKind::WhatsNew,
                                         ]
                                         .into_iter()
                                         .map(|tab_k| {
@@ -4936,21 +5188,51 @@ impl JinraiApp {
                             .border_color(border)
                             .child(
                                 div()
-                                    .id("about-open-shortcuts")
-                                    .test_support()
-                                    .cursor_pointer()
-                                    .text_base()
-                                    .text_color(primary)
-                                    .hover(|s| s.underline())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, window, cx| {
-                                            this.overlays.about_modal_open = false;
-                                            this.show_shortcuts_doc(window, cx);
-                                            cx.stop_propagation();
-                                        }),
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .id("about-open-shortcuts")
+                                            .test_support()
+                                            .cursor_pointer()
+                                            .text_base()
+                                            .text_color(primary)
+                                            .hover(|s| s.underline())
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.overlays.about_modal_open = false;
+                                                    this.show_shortcuts_doc(window, cx);
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .child("Shortcuts (Ctrl+/)"),
                                     )
-                                    .child("Keyboard Shortcuts (Ctrl+/)"),
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .text_color(muted_fg)
+                                            .child("•"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("about-open-whats-new")
+                                            .test_support()
+                                            .cursor_pointer()
+                                            .text_base()
+                                            .text_color(primary)
+                                            .hover(|s| s.underline())
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.overlays.about_modal_open = false;
+                                                    this.show_whats_new_modal(window, cx);
+                                                    cx.stop_propagation();
+                                                }),
+                                            )
+                                            .child("What's New"),
+                                    ),
                             )
                             .child(
                                 Button::new("about-footer-close")

@@ -805,7 +805,7 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.click("help-modal-close", cx);
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
 
-        // F1 cycles cleanly through all 4 help tabs: Shortcuts -> Vim -> Lexicon -> Guides -> Shortcuts
+        // F1 cycles cleanly through all 5 help tabs: Shortcuts -> Vim -> Lexicon -> Guides -> WhatsNew -> Shortcuts
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
@@ -819,9 +819,61 @@ fn phase6_theme_accent_skills_and_help_modals(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.find("help-guides-scroll").visible());
         app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::WhatsNew));
+        window.render_frame(cx);
+        assert!(window.find("help-whats-new-scroll").visible());
+        assert!(window.find("whats-new-release-0.28.248").visible());
+        app_entity.update(cx, |app, cx| app.cycle_help_modal(window, cx));
         assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::Shortcuts));
         app_entity.update(cx, |app, cx| app.close_overlays(window, cx));
         assert!(app_entity.read(cx).overlays.help_modal.is_none());
+
+        // About modal exposes clickable "What's New" entry with live changelog filtering and Esc isolation
+        app_entity.update(cx, |app, cx| {
+            app.prompt.input.update(cx, |ed, cx| {
+                ed.set_value("draft stays intact", window, cx);
+            });
+            app.overlays.about_modal_open = true;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("about-open-whats-new").visible());
+        window.click("about-open-whats-new", cx);
+        window.render_frame(cx);
+        assert!(!app_entity.read(cx).overlays.about_modal_open);
+        assert_eq!(app_entity.read(cx).overlays.help_modal, Some(HelpModalKind::WhatsNew));
+        assert!(window.find("help-whats-new-scroll").visible());
+        assert!(window.find("whats-new-release-0.28.248").visible());
+
+        // Live search filters What's New cards cleanly
+        app_entity.update(cx, |app, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("Timeline", window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("whats-new-release-0.28.248").visible());
+        assert!(window.try_find("whats-new-release-0.1.0").is_none());
+
+        // Unmatched query displays empty state
+        app_entity.update(cx, |app, cx| {
+            app.overlays.help_search_input.update(cx, |inp, cx| {
+                inp.set_value("zzznomatch999", window, cx);
+            });
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.find("jinrai-help-empty").visible());
+
+        // Esc closes What's New cleanly without mutating the underlying prompt draft
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app_entity.read(cx).overlays.help_modal.is_none());
+        assert_eq!(
+            app_entity.read(cx).prompt.input.read(cx).value().as_str(),
+            "draft stays intact"
+        );
 
         // 2. Floating Skills modal (Alt+K) opens cleanly and dismisses on Esc
         app_entity.update(cx, |app, cx| {
